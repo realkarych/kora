@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import re
 from dataclasses import dataclass
 from functools import partial
@@ -9,6 +8,7 @@ from urllib.parse import parse_qsl
 from starlette.requests import Request
 from starlette.responses import Response
 
+from kora.api.cursors import EncodedCursor, decode_cursor_bytes
 from kora.api.exchange import COMPONENT
 from kora.api.run_event_query import RAW_QUERY_BYTES, CanonicalId
 from kora.api.run_event_route import (
@@ -40,7 +40,7 @@ from kora.models.action_status import (
     PublicationAction,
     action_key,
 )
-from kora.models.errors import ApiErrorCode, ReadProjectionDetails, WireRecord
+from kora.models.errors import ApiErrorCode, ReadProjectionDetails
 from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, EventLimit
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 from kora.protocols.publisher import RepositoryTarget
@@ -62,20 +62,13 @@ FINISHED = CATALOG.register(
 )
 
 
-class ActionPosition(WireRecord):
+class ActionPosition(EncodedCursor):
     version: Literal[1] = 1
     operation: Literal["run_actions"] = "run_actions"
     namespace: CanonicalId
     run: CanonicalId
     limit: EventLimit
     after: CanonicalId
-
-    def encode(self) -> str:
-        return (
-            base64.urlsafe_b64encode(self.model_dump_json().encode())
-            .rstrip(b"=")
-            .decode("ascii")
-        )
 
 
 def page_selector(
@@ -107,10 +100,7 @@ def page_selector(
     cursor = query.cursor
     if cursor is None:
         return query.limit, None, query.lookup
-    data = base64.b64decode(
-        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-    )
-    position = ActionPosition.model_validate_json(data)
+    position = ActionPosition.model_validate_json(decode_cursor_bytes(cursor))
     if (
         position.namespace != namespace
         or position.run != run

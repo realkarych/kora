@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -12,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
+from kora.api.cursors import EncodedCursor, decode_cursor_bytes
 from kora.api.errors import MESSAGES
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.responses import error_response
@@ -69,7 +69,6 @@ from kora.models.errors import (
     ConflictDetails,
     EmptyDetails,
     ReadProjectionDetails,
-    WireRecord,
 )
 from kora.models.run_events import CURSOR_BYTES, ULID_PATTERN
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
@@ -127,16 +126,7 @@ ARTIFACT_LINEAGE_FINISHED = CATALOG.register(
 )
 
 
-class _EncodedCursor(WireRecord):
-    def encode(self) -> str:
-        return (
-            base64.urlsafe_b64encode(self.model_dump_json().encode())
-            .rstrip(b"=")
-            .decode("ascii")
-        )
-
-
-class ArtifactListPosition(_EncodedCursor):
+class ArtifactListPosition(EncodedCursor):
     version: Literal[1] = 1
     operation: Literal["run_artifacts"] = "run_artifacts"
     order: Literal["id_asc"] = "id_asc"
@@ -146,7 +136,7 @@ class ArtifactListPosition(_EncodedCursor):
     after: CanonicalId
 
 
-class ArtifactLineagePosition(_EncodedCursor):
+class ArtifactLineagePosition(EncodedCursor):
     version: Literal[1] = 1
     operation: Literal["artifact_lineage"] = "artifact_lineage"
     order: Literal["input_peer_asc"] = "input_peer_asc"
@@ -229,12 +219,6 @@ def parse_lineage_query(raw: bytes) -> LineageQuery:
     )
 
 
-def _decode_cursor_bytes(cursor: str) -> bytes:
-    return base64.b64decode(
-        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-    )
-
-
 def decode_artifact_list_position(
     query: ArtifactsQuery, namespace_id: str, run_id: str
 ) -> ArtifactListPosition | None:
@@ -242,7 +226,7 @@ def decode_artifact_list_position(
     cursor = query.cursor
     if cursor is None:
         return None
-    position = ArtifactListPosition.model_validate_json(_decode_cursor_bytes(cursor))
+    position = ArtifactListPosition.model_validate_json(decode_cursor_bytes(cursor))
     if (
         position.namespace != namespace_id
         or position.run != run_id
@@ -260,7 +244,7 @@ def decode_lineage_position(
     cursor = query.cursor
     if cursor is None:
         return None
-    position = ArtifactLineagePosition.model_validate_json(_decode_cursor_bytes(cursor))
+    position = ArtifactLineagePosition.model_validate_json(decode_cursor_bytes(cursor))
     if (
         position.namespace != namespace_id
         or position.artifact != artifact_id

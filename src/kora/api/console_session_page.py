@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import re
 from collections.abc import Awaitable, Callable
 from hashlib import sha256
@@ -13,6 +12,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Scope
 
+from kora.api.cursors import EncodedCursor, decode_cursor_bytes
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.routes import RouteName
 from kora.api.run_event_route import READ_BUDGET, refusal
@@ -25,7 +25,7 @@ from kora.db.connection import (
 from kora.db.namespace_reads import InvalidNamespaceName, granted_namespace_names
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.models.console import CurrentSessionPage, SessionNamespace
-from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_events import (
     CURSOR_BYTES,
     CURSOR_PATTERN,
@@ -65,7 +65,7 @@ class InvalidSessionSelector(ValueError):
     pass
 
 
-class SessionPosition(WireRecord):
+class SessionPosition(EncodedCursor):
     version: Literal[1] = 1
     operation: Literal["current_session"] = "current_session"
     order: Literal["grant_order"] = "grant_order"
@@ -73,13 +73,6 @@ class SessionPosition(WireRecord):
     limit: EventLimit
     after: Identifier
     ceiling: Identifier
-
-    def encode(self) -> str:
-        return (
-            base64.urlsafe_b64encode(self.model_dump_json().encode())
-            .rstrip(b"=")
-            .decode("ascii")
-        )
 
 
 def take_session_query(scope: Scope) -> bytes | None:
@@ -110,11 +103,7 @@ def session_query(raw: bytes, tag: str) -> tuple[int, SessionPosition | None]:
         return int(limit), None
     if len(cursor) > CURSOR_BYTES or re.fullmatch(CURSOR_PATTERN, cursor) is None:
         raise ValueError
-    position = SessionPosition.model_validate_json(
-        base64.b64decode(
-            cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-        )
-    )
+    position = SessionPosition.model_validate_json(decode_cursor_bytes(cursor))
     if (
         position.limit != int(limit)
         or position.tag != tag
