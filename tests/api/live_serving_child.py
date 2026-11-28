@@ -39,6 +39,7 @@ NATIVE_RECORD_BYTES: int = 384 * 1024
 SECOND_RECORD: bytes = b'{"second":true}\n'
 ORDINARY_BODY: bytes = b"ordinary"
 DEADLINE_SECONDS: float = 15.0
+IDLE_DEADLINE_SECONDS: float = 60.0
 DARWIN_SO_NWRITE: int = 0x1024
 Phase = Literal["userspace", "native"]
 Interruption = Literal["expired", "draining", "disconnected", "cancelled", "forced"]
@@ -263,7 +264,7 @@ class FixtureApplication:
     async def idle(self, send: Send, case: IdleInterruption) -> None:
         live = current_exchange().open_live_response()
         await send({"type": "http.response.start", "status": 200})
-        deadline = asyncio.get_running_loop().time() + DEADLINE_SECONDS
+        deadline = asyncio.get_running_loop().time() + IDLE_DEADLINE_SECONDS
         waiting = asyncio.Event()
         expected = (
             LiveResponseRefusal.DRAINING

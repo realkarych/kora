@@ -11,6 +11,7 @@ import pytest
 
 from kora.api.live_response import MAX_RECORD_BYTES
 from tests.api.live_serving_child import (
+    IDLE_DEADLINE_SECONDS,
     NATIVE_RECORD_BYTES,
     ORDINARY_BODY,
     SECOND_RECORD,
@@ -320,6 +321,7 @@ async def test_installed_live_idle_wait_wakes_on_original_interruption(
     https: bool,
     case: IdleInterruption,
 ) -> None:
+    assert SERVE_TIMEOUT < IDLE_DEADLINE_SECONDS
     async with installed_listener(
         serving_installation, tmp_path, sqlite_template, https, case
     ) as installed:
