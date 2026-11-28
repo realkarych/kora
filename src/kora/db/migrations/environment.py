@@ -2,13 +2,14 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext, MigrationInfo
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, Connection
+from sqlalchemy import Column, Connection, inspect, text
 from sqlalchemy.schema import SchemaItem
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
@@ -48,11 +49,23 @@ from kora.db.run_input_locator_v1 import (
 from kora.db.run_queue_index_v1 import POSTGRES_QUEUE_INDEX, SQLITE_QUEUE_INDEX
 from kora.db.tables import GRAPH_VERSION_SCOPE_INDEX, metadata
 from kora.db.types import POSTGRESQL, SQLITE
+from kora.sqlite.driver import Connection as NativeConnection
+
+if TYPE_CHECKING:
+    from kora.db.custody_writer import CustodyDriverConnection
 
 MIGRATIONS_DIRECTORY: Path = Path(__file__).resolve().parent
 HEAD: str = "head"
 CONNECTION_ATTRIBUTE: str = "connection"
 ISOLATED_ANCESTRY: str = "isolated_sqlite_ancestry"
+SQLITE_REVISION = text(
+    "SELECT CASE WHEN octet_length(version_num) <= 64 THEN version_num END "
+    "FROM main.alembic_version LIMIT 2"
+)
+POSTGRESQL_REVISION = text(
+    "SELECT CASE WHEN pg_catalog.octet_length(version_num) <= 64 THEN version_num END "
+    "FROM alembic_version LIMIT 2"
+)
 
 
 @dataclass(frozen=True)
@@ -79,7 +92,19 @@ def head_revision(config: Config) -> str:
 
 
 def current_revision(connection: Connection) -> str | None:
-    return MigrationContext.configure(connection).get_current_revision()
+    schema = "main" if connection.dialect.name == SQLITE else None
+    if not inspect(connection).has_table("alembic_version", schema=schema):
+        return None
+    query = SQLITE_REVISION if schema is not None else POSTGRESQL_REVISION
+    stamps = connection.scalars(query).all()
+    match stamps:
+        case []:
+            return None
+        case [str(stamp)] if stamp != "base" and (
+            earlier_position_target(stamp) or stamp == POSITION_REVISION
+        ):
+            return stamp
+    raise PositionMaintenanceRefused
 
 
 def admitted_position_state(
@@ -164,8 +189,20 @@ def upgrade_to_head(
 @dataclass
 class IsolatedAncestry:
     connection: Connection
+    original: "CustodyDriverConnection"
+    attempt: NativeConnection
     expected: tuple[str, ...]
     applied: int = 0
+
+    def require_checkout(self, connection: Connection) -> None:
+        if (
+            connection is not self.connection
+            or not connection.in_transaction()
+            or connection.connection.driver_connection is not self.original
+            or self.original.native_candidate is not self.attempt
+            or not self.attempt.isolated_migration_active
+        ):
+            raise CustodyUnavailable
 
     def observe(
         self,
@@ -187,7 +224,12 @@ class IsolatedAncestry:
         self.applied += 1
 
 
-def upgrade_isolated_sqlite(connection: Connection, scripts: Path) -> None:
+def upgrade_isolated_sqlite(
+    connection: Connection,
+    scripts: Path,
+    original: "CustodyDriverConnection",
+    attempt: NativeConnection,
+) -> None:
     if connection.dialect.name != SQLITE or not connection.in_transaction():
         raise CustodyUnavailable
     config = alembic_config(connection)
@@ -213,13 +255,11 @@ def upgrade_isolated_sqlite(connection: Connection, scripts: Path) -> None:
         or current_revision(connection) is not None
     ):
         raise CustodyUnavailable
-    proof = IsolatedAncestry(connection, selected[::-1])
+    proof = IsolatedAncestry(connection, original, attempt, selected[::-1])
     config.attributes[ISOLATED_ANCESTRY] = proof
     command.upgrade(config, target.revision)
-    if (
-        proof.applied != len(proof.expected)
-        or current_revision(connection) != target.revision
-    ):
+    stamps = connection.scalars(SQLITE_REVISION).all()
+    if proof.applied != len(proof.expected) or stamps != [target.revision]:
         raise CustodyUnavailable
 
 

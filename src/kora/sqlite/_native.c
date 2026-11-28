@@ -160,14 +160,23 @@ static PyObject *openDatabaseOwner(PyObject *module, PyObject *args) {
   }
   int flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
               SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE;
-  if (snapshot) flags |= SQLITE_OPEN_URI | SQLITE_OPEN_NOFOLLOW;
-  if (exclusive) flags |= SQLITE_OPEN_NOFOLLOW;
-  if (journal != Py_None) flags |= SQLITE_OPEN_NOFOLLOW;
+  if (snapshot) flags |= SQLITE_OPEN_URI;
+  if (snapshot || exclusive || journal != Py_None) flags |= SQLITE_OPEN_NOFOLLOW;
   db->opener = pthread_self();
-  db->open = (KoraOpen){&db->main, approveMain, admit,
-                       journal == Py_None ? NULL : Py_NewRef(journal), directory,
-                       prepare ? path : NULL, pool, reuseOnly, 0, custody,
-                       authorityJournal, marker, 0, 0, readonlyWal};
+  db->open = (KoraOpen){
+    .owner = &db->main,
+    .admit = approveMain,
+    .context = admit,
+    .journal = journal == Py_None ? NULL : Py_NewRef(journal),
+    .directory = directory,
+    .preparePath = prepare ? path : NULL,
+    .pool = pool,
+    .reuseOnly = reuseOnly,
+    .custody = custody,
+    .authorityJournal = authorityJournal,
+    .marker = marker,
+    .snapshotOnly = readonlyWal,
+  };
   int result;
   Py_BEGIN_ALLOW_THREADS
   koraOpen = &db->open;

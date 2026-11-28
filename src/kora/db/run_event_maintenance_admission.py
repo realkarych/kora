@@ -112,7 +112,7 @@ POSTGRESQL_NO_POSITIONS = text("""
 PREDECESSOR_TABLES = tuple(
     (
         "alembic_version attempt attempt_dispatcher attempt_first_claim_basis "
-        "event graph_version namespace node_instance run worker"
+        "event graph_version namespace node_instance run worker run_inputs"
     ).split()
 )
 SQLITE_PREDECESSOR_SCHEMA = text("""
@@ -125,13 +125,13 @@ SQLITE_PREDECESSOR_SCHEMA = text("""
                       WHERE lower(name) = 'custody_frontier'
                       OR :pristine AND lower(name) IN ('run_event_position',
                           'run_event_position_state', 'run_event_position_transition'))
-    ORDER BY type, name COLLATE BINARY LIMIT 57
+    ORDER BY type, name COLLATE BINARY LIMIT 60
     """).bindparams(bindparam("tables", expanding=True))
 SQLITE_PREDECESSOR_SIGNATURE = (
-    "090467c26fdfba77dcfbf25195988d34d9642d960ce7c557776ef39a69a9bbd6"
+    "73eb1737c13bb1dd10cec919dabeaeed71a46a29fd66a7a2184d44c14fa51851"
 )
 POSTGRESQL_PREDECESSOR_SIGNATURE = (
-    "8e8eff29919d7cd3955215da3d9fafca0bf19d80b0a8efee10c4579d4f097927"
+    "b4ab67033a1a3ed8cd225815123165ae084263aaaeef29380d44fbcf97af761e"
 )
 
 Operation = Annotated[str, StringConstraints(pattern=r"\A[0-9a-f]{32}\z")]
@@ -314,6 +314,7 @@ def sqlite_snapshot(
     inspect: Callable[[Connection], Observation],
     *,
     owner: NativeConnection | None = None,
+    inspect_live: Callable[[Connection], Observation] | None = None,
 ) -> Observation:
     resources: list[NativeConnection] = []
     try:
@@ -336,7 +337,7 @@ def sqlite_snapshot(
             )
             with engine.connect() as connection:
                 connection.execute(text("BEGIN")).close()
-                return inspect(connection)
+                return (inspect if immutable else inspect_live or inspect)(connection)
     except (OSError, NativeSQLiteError, SQLAlchemyError):
         raise PositionMaintenanceRefused from None
     finally:

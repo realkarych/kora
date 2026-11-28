@@ -29,7 +29,6 @@ from kora.db.run_event_maintenance_admission import (
     SQLITE_FRESH_EMPTY,
     PositionMaintenanceRefused,
     earlier_position_target,
-    sqlite_has_sidecars,
     sqlite_main_admit,
     sqlite_snapshot,
 )
@@ -103,20 +102,23 @@ def sqlite_preflight(path: Path) -> Admission | MigrationReport | None:
     try:
         canonical = path.resolve(strict=True)
         admit = sqlite_main_admit(canonical)
-        live = sqlite_has_sidecars(canonical)
 
-        def inspect(connection: Connection) -> Admission | MigrationReport:
-            if current_revision(
-                connection
-            ) == POSITION_REVISION and prepared_position_catalog(connection):
-                return MigrationReport(
-                    "sqlite", POSITION_REVISION, POSITION_REVISION, 0
-                )
-            if not live and connection.scalar(SQLITE_FRESH_EMPTY) in (True, 1):
+        def inspect(
+            connection: Connection, allow_empty: bool = True
+        ) -> Admission | MigrationReport:
+            revision = current_revision(connection)
+            if revision == POSITION_REVISION and prepared_position_catalog(connection):
+                return MigrationReport("sqlite", revision, revision, 0)
+            if allow_empty and connection.scalar(SQLITE_FRESH_EMPTY) in (True, 1):
                 return admit
             raise PositionMaintenanceRefused
 
-        return sqlite_snapshot(canonical, admit, inspect)
+        return sqlite_snapshot(
+            canonical,
+            admit,
+            inspect,
+            inspect_live=lambda native: inspect(native, allow_empty=False),
+        )
     except (OSError, NativeSQLiteError):
         raise PositionMaintenanceRefused from None
 
@@ -130,10 +132,11 @@ async def upgrade_database(
     database: Database | None = None
     started = perf_counter()
     try:
+        positioned = not earlier_position_target(target)
+        if positioned and target not in (HEAD, POSITION_REVISION):
+            raise PositionMaintenanceRefused
         existing = None
-        qualify_sqlite = (
-            settings.dialect is Dialect.SQLITE and not earlier_position_target(target)
-        )
+        qualify_sqlite = settings.dialect is Dialect.SQLITE and positioned
         if qualify_sqlite:
             existing = await asyncio.to_thread(
                 sqlite_preflight, settings.sqlite_path.absolute()

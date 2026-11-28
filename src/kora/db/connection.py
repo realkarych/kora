@@ -670,7 +670,9 @@ class IsolatedMetadataMain:
                 await self.verify_migration_checkout(connection, original, creator)
                 try:
                     await connection.begin()
-                    await connection.run_sync(upgrade_isolated_sqlite, scripts)
+                    await connection.run_sync(
+                        upgrade_isolated_sqlite, scripts, original, attempt
+                    )
                     self.require_live()
                     await connection.commit()
                     committed = True

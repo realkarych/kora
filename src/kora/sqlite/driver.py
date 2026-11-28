@@ -113,6 +113,10 @@ class Connection:
     def commit_isolated_frontier(self) -> None:
         self.native.commit_migration(self.handle)
 
+    @property
+    def isolated_migration_active(self) -> bool:
+        return self._opened and self._migrating
+
     def checkpoint_isolated_migration(self, committed: bool) -> None:
         self.native.checkpoint_migration(self.handle, committed)
 

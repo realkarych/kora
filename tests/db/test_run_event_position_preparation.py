@@ -8,6 +8,7 @@ from typing import cast
 
 import pytest
 from sqlalchemy import delete, insert, literal_column, select, text, update
+from sqlalchemy.event import listen, remove
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -18,10 +19,12 @@ from kora.db.connection import (
     DatabaseSettings,
     Dialect,
 )
-from kora.db.migrations import upgrade_database
+from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
+from kora.db.migrations import current_revision, upgrade_database
 from kora.db.run_event_maintenance_admission import (
     PREDECESSOR_REVISION,
     MaintenanceProfile,
+    PositionMaintenanceRefused,
     parse_evidence,
     predecessor_shape,
     protected_open,
@@ -30,18 +33,25 @@ from kora.db.run_event_position_reads import (
     PositionTransition,
     read_position_transition,
 )
-from kora.db.run_event_position_v1 import MAX_POSITION, RunEventPositionRejected
+from kora.db.run_event_position_v1 import (
+    MAX_POSITION,
+    POSITION_REVISION,
+    RunEventPositionRejected,
+)
+from kora.db.run_input_parent import INPUT_SENTINEL
 from kora.db.tables import (
     event,
+    run,
     run_event_position,
     run_event_position_state,
     run_event_position_transition,
+    run_inputs,
 )
 from kora.db.transactions import writer_transaction
 from kora.db.types import as_json_value
 from kora.engine.locks import TransitionLocks
 from kora.engine.run_event_position_maintenance import prepare_run_event_positions
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, sqlite_companions
 from tests.db.run_event_position_cancellation import (
     Verifier,
     cancel_position_preparation,
@@ -97,6 +107,137 @@ async def test_prepared_catalog_refuses_drift_in_retained_run_schema(
     if settings.dialect is Dialect.SQLITE:
         with pytest.raises(RunEventPositionRejected):
             await asyncio.to_thread(sqlite_serving_admit, settings, None)
+
+
+@pytest.mark.asyncio
+async def test_prepared_catalog_refuses_missing_retained_run_input_lookup(
+    database: Database,
+) -> None:
+    settings = database.settings
+    assert (await upgrade_database(settings)).steps == 0
+    sqlite = settings.dialect is Dialect.SQLITE
+    lookup = (
+        text(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema "
+            "WHERE type = 'index' AND name = 'ix_run_inputs_locator')"
+        )
+        if sqlite
+        else text("SELECT pg_catalog.to_regclass('public.pk_run_inputs') IS NOT NULL")
+    )
+    damage = (
+        "DROP INDEX ix_run_inputs_locator"
+        if sqlite
+        else "ALTER TABLE run_inputs DROP CONSTRAINT pk_run_inputs"
+    )
+    projection, params = b'{"name":"retained"}', b'{"count":3,"name":"retained"}'
+    async with database.transaction() as writer:
+        scope = await seed_run(writer, "retained-inputs")
+        (
+            await writer.execute(
+                update(run)
+                .where(run.c.id == scope.run_id)
+                .values(
+                    input_encoding_version=1,
+                    cel_params_projection=INPUT_SENTINEL,
+                    params=INPUT_SENTINEL,
+                )
+            )
+        ).close()
+        (
+            await writer.execute(
+                insert(run_inputs).values(
+                    run_id=scope.run_id, cel_projection=projection, params=params
+                )
+            )
+        ).close()
+        assert await writer.scalar(lookup)
+        (await writer.exec_driver_sql(damage)).close()
+    await database.close()
+
+    image = settings.sqlite_path.read_bytes() if sqlite else None
+    probe = Database(settings)
+    ledger = ConnectionLedger(probe)
+    statements: list[str] = []
+
+    def capture(_: object, __: object, statement: str, *details: object) -> None:
+        statements.append(statement)
+
+    engine = probe.writer_engine.sync_engine
+    listen(engine, "before_cursor_execute", capture)
+    try:
+        with pytest.raises(
+            PositionMaintenanceRefused,
+            match=r"^Run-event position state was not admitted\.$",
+        ):
+            await upgrade_database(settings, lambda _: probe)
+    finally:
+        remove(engine, "before_cursor_execute", capture)
+        await probe.close()
+    assert ledger.outstanding == 0
+    assert ledger.opened == ledger.closed
+    assert bool(statements) is not sqlite
+    assert all(
+        statement.split(maxsplit=1)[0].upper() in {"SELECT", "SET", "SHOW"}
+        for statement in statements
+    )
+    if sqlite:
+        assert ledger.checkouts == 0
+        with pytest.raises(PositionMaintenanceRefused):
+            await asyncio.to_thread(sqlite_serving_admit, settings, None)
+        assert settings.sqlite_path.read_bytes() == image
+        assert not sqlite_companions(database)
+
+    reopened = Database(settings)
+    try:
+        async with reopened.read_snapshot() as reader:
+            assert await reader.run_sync(current_revision) == POSITION_REVISION
+            assert not await reader.scalar(lookup)
+            with await reader.execute(select(run_inputs)) as rows:
+                assert tuple(rows.one()) == (scope.run_id, projection, params)
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        pytest.param("unrecognized_revision", id="foreign"),
+        pytest.param(ISOLATED_FRONTIER_REVISION, id="isolated"),
+        pytest.param("界" * 24, id="oversized"),
+    ],
+)
+async def test_current_revision_bounds_and_refuses_invalid_stamps(
+    database: Database, stamp: str
+) -> None:
+    async with database.transaction() as writer:
+        assert await writer.run_sync(current_revision) == POSITION_REVISION
+        (
+            await writer.execute(
+                text("UPDATE alembic_version SET version_num = :stamp"),
+                {"stamp": stamp},
+            )
+        ).close()
+    async with database.read_snapshot() as reader:
+        with (
+            executed_queries(reader) as queries,
+            pytest.raises(
+                PositionMaintenanceRefused,
+                match=r"^Run-event position state was not admitted\.$",
+            ),
+        ):
+            await reader.run_sync(current_revision)
+        ((query, params),) = [
+            (query, params) for query, params in queries if "version_num" in query
+        ]
+        assert query.rstrip().endswith("LIMIT 2")
+        if len(stamp.encode()) > 64:
+            with await reader.exec_driver_sql(query, params) as rows:
+                assert rows.scalars().all() == [None]
+        assert (
+            await reader.scalar(text("SELECT version_num FROM alembic_version"))
+            == stamp
+        )
 
 
 @pytest.mark.asyncio

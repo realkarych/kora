@@ -207,10 +207,11 @@ async def prepare_position_maintenance(
                     connection, identity, inventory=inventory
                 )
 
-        def inspect(connection: Connection) -> None:
+        def inspect(connection: Connection, allow_predecessor: bool = True) -> None:
             revision = migration.current_revision(connection)
             if (
-                revision == maintenance.PREDECESSOR_REVISION
+                allow_predecessor
+                and revision == maintenance.PREDECESSOR_REVISION
                 and maintenance.predecessor_shape(connection, pristine=True)
                 or revision == POSITION_REVISION
                 and migration.prepared_position_catalog(connection, binding)
@@ -220,7 +221,14 @@ async def prepare_position_maintenance(
 
         try:
             if path is not None and admit is not None:
-                maintenance.sqlite_snapshot(path, admit, inspect)
+                maintenance.sqlite_snapshot(
+                    path,
+                    admit,
+                    inspect,
+                    inspect_live=lambda native: inspect(
+                        native, allow_predecessor=False
+                    ),
+                )
             async with database.migration_connection(sqlite_admit=admit) as connection:
                 await connection.run_sync(require_role, inventory=True)
                 await connection.run_sync(inspect)

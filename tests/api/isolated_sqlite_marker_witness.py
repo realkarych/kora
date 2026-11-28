@@ -16,6 +16,10 @@ from pathlib import Path
 from threading import Event, Thread, current_thread
 
 import pytest
+from alembic import command as alembic_command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import Connection as SqlConnection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import IsolatedMetadataMain
@@ -25,7 +29,19 @@ from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
 from kora.db.custody_sqlite import CustodySQLiteConnection
 from kora.db.custody_writer import CustodyDriverConnection
 from kora.db.first_claim_basis import SQLITE_DDL as FIRST_CLAIM_DDL
+from kora.db.migrations.environment import (
+    ISOLATED_ANCESTRY,
+    MIGRATIONS_DIRECTORY,
+    IsolatedAncestry,
+    alembic_config,
+    current_revision,
+)
+from kora.db.run_event_maintenance_admission import (
+    POSITION_AUTHORITY,
+    PositionMaintenanceRefused,
+)
 from kora.db.run_event_page_v1 import SQLITE_EVENT_DDL
+from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.sqlite.driver import Connection
 from kora.standalone.custody import (
     FirstFrontierCut,
@@ -79,6 +95,55 @@ FRONTIER_CASES = FRONTIER_UNKNOWN | {
 }
 MIGRATED_COPY_LIMIT: int = 2 * 1024 * 1024
 MIGRATED_WIRE_LIMIT: int = 128 * 1024
+
+
+def combined_alembic_config(connection: SqlConnection) -> Config:
+    config = alembic_config(connection)
+    private = Path(__file__).with_name("isolated_sqlite_migrations")
+    config.set_main_option("path_separator", "newline")
+    config.set_main_option(
+        "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
+    )
+    return config
+
+
+def assert_combined_upgrade_refuses_empty_catalog(
+    connection: SqlConnection, config: Config, target: str
+) -> None:
+    original = connection.get_transaction()
+    assert original is not None
+    assert original.is_active
+    assert current_revision(connection) is None
+    with connection.exec_driver_sql("SELECT name FROM main.sqlite_schema") as catalog:
+        assert catalog.all() == []
+    with pytest.raises(
+        PositionMaintenanceRefused,
+        match=r"^Run-event position state was not admitted\.$",
+    ):
+        alembic_command.upgrade(config, target)
+    assert connection.get_transaction() is original
+    assert original.is_active
+    assert current_revision(connection) is None
+    with connection.exec_driver_sql("SELECT name FROM main.sqlite_schema") as catalog:
+        assert catalog.all() == []
+
+
+def assert_private_checkout_refuses_ordinary_target(
+    connection: SqlConnection, original: CustodyDriverConnection, attempt: Connection
+) -> None:
+    config = combined_alembic_config(connection)
+    graph = ScriptDirectory.from_config(config)
+    expected = tuple(
+        script.revision
+        for script in graph.iterate_revisions(ISOLATED_FRONTIER_REVISION, "base")
+    )[::-1]
+    proof = IsolatedAncestry(connection, original, attempt, expected)
+    proof.require_checkout(connection)
+    assert POSITION_AUTHORITY not in connection.info
+    config.attributes[ISOLATED_ANCESTRY] = proof
+    assert_combined_upgrade_refuses_empty_catalog(connection, config, POSITION_REVISION)
+    assert proof.applied == 0
+    proof.require_checkout(connection)
 
 
 @dataclass(frozen=True)
@@ -202,6 +267,14 @@ class ObservedSchemaMain(ObservedMetadataMain):
                 lambda: candidate.checkpoint_isolated_migration(True)
             )
         assert refusal.value.sqlite_errorcode == sqlite3.SQLITE_MISUSE
+        if self.case is WitnessCase.MIGRATION:
+            probe = await connection.begin()
+            try:
+                await connection.run_sync(
+                    assert_private_checkout_refuses_ordinary_target, original, candidate
+                )
+            finally:
+                await probe.rollback()
 
     def mark(self, attempt: Connection) -> None:
         super().mark(attempt)
@@ -935,6 +1008,14 @@ def export_migrated_copies(main: Path, journal: Path, copies: Path) -> None:
                 assert db.execute(
                     "SELECT count(*) FROM custody_frontier"
                 ).fetchone() == (0,)
+                assert (
+                    db.execute(
+                        "SELECT name FROM sqlite_schema WHERE type = 'table' AND "
+                        "name IN ('run_event_position', 'run_event_position_state', "
+                        "'run_event_position_transition')"
+                    ).fetchall()
+                    == []
+                )
                 assert db.execute(
                     "SELECT sql FROM sqlite_schema WHERE "
                     "name IN ('ix_event_run_page_bounded', "

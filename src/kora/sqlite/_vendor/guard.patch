@@ -289,3 +289,33 @@
 @@ -47546,0 +47740,2 @@
 +  int role = koraMigrationIo ? koraMigrationRole(zPath) : 0;
 +  if( role ) return koraMigrationAccess(koraMigrationIo, role, pResOut);
+--- a/sqlite3.c
++++ b/sqlite3.c
+@@ -45693,0 +45694,5 @@
++  if( koraScope->snapshotOnly && pShmNode && !pShmNode->isReadonly ){
++    unixLeaveMutex();
++    sqlite3_free(p);
++    return SQLITE_READONLY_CANTINIT;
++  }
+@@ -45792 +45797,2 @@
+-                             KORA_SHM, sStat.st_mode&0777);
++                             KORA_SHM, koraScope->snapshotOnly
++                               ? 0 : sStat.st_mode&0777);
+@@ -45797 +45803,3 @@
+-      robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
++      if( !koraScope->snapshotOnly ){
++        robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
++      }
+@@ -47435,0 +47444,5 @@
++    if( koraAuthority->snapshotOnly ){
++      flags = (flags & ~(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)) | SQLITE_OPEN_READONLY;
++      isReadonly = 1;
++      isReadWrite = isCreate = isNewJrnl = 0;
++    }
+@@ -47540 +47553,2 @@
+-                             fd, eType, providerJournal && !created ? 0 : openMode);
++                             fd, eType, koraAuthority->snapshotOnly ||
++                             (providerJournal && !created) ? 0 : openMode);
+@@ -47562 +47576 @@
+-    if( openMode && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0 ){
++    if( openMode && koraSidecar && !koraAuthority->snapshotOnly ){

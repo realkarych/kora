@@ -16,8 +16,8 @@ from kora.db.connection import Database, DatabaseSettings, Dialect, parse_databa
 from kora.db.migrations import current_revision, upgrade_database
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.run_event_position_v1 import POSITION_REVISION
-from kora.db.tables import namespace, price_table
-from tests.db.closing import legacy_preparation
+from kora.db.tables import namespace, price_table, run_event_position_transition
+from tests.db.closing import legacy_preparation, sqlite_companions
 from tests.db.predecessor import PredecessorDbUpgrade
 from tests.db.seed import START, Seeder, seed_predecessor
 from tests.db.test_pricing_migration import price_check, retained_index_progress
@@ -79,6 +79,64 @@ def test_db_upgrade_succeeds_and_reruns_as_a_no_op(tmp_path: Path) -> None:
             "SELECT version_num FROM alembic_version"
         ).fetchall()
     assert version == [(POSITION_REVISION,)]
+
+
+@pytest.mark.asyncio
+async def test_db_upgrade_refuses_multiple_revision_stamps_without_effects(
+    database_settings: DatabaseSettings,
+) -> None:
+    settings = database_settings
+    database = Database(settings)
+    try:
+        async with database.transaction() as writer:
+            assert await writer.run_sync(current_revision) == POSITION_REVISION
+            (
+                await writer.execute(
+                    text("INSERT INTO alembic_version (version_num) VALUES ('0033')")
+                )
+            ).close()
+            with await writer.execute(run_event_position_transition.select()) as rows:
+                transition = rows.one()
+    finally:
+        await database.close()
+
+    environment = {
+        "KORA_DATABASE_URL": settings.url.render_as_string(hide_password=False)
+    }
+    sqlite = settings.dialect is Dialect.SQLITE
+    image = settings.sqlite_path.read_bytes() if sqlite else None
+    result = await asyncio.to_thread(upgrade, environment)
+    assert (result.code, result.stdout) == (78, b"")
+    failures = [
+        record for record in records(result) if record["event"] == "db.migration.failed"
+    ]
+    (failure,) = failures
+    chain = cast(list[dict[str, object]], failure["exception"])
+    assert [error["type"] for error in chain] == ["RunEventPositionRejected"]
+    assert "db.migration.started" not in events(result)
+    assert "db.migration.finished" not in events(result)
+
+    if sqlite:
+        serving = await asyncio.to_thread(run_kora, ["api", "--port", "0"], environment)
+        assert (serving.code, serving.stdout) == (78, b"")
+        assert [
+            r["reason"] for r in records(serving) if r["event"] == "api.serving_refused"
+        ] == ["sqlite_unprepared"]
+        assert "api.serving_bound" not in events(serving)
+        assert settings.sqlite_path.read_bytes() == image
+        assert not sqlite_companions(database)
+
+    reopened = Database(settings)
+    try:
+        async with reopened.read_snapshot() as reader:
+            with await reader.execute(
+                text("SELECT version_num FROM alembic_version")
+            ) as rows:
+                assert sorted(rows.scalars()) == ["0033", POSITION_REVISION]
+            with await reader.execute(run_event_position_transition.select()) as rows:
+                assert rows.one() == transition
+    finally:
+        await reopened.close()
 
 
 @pytest.mark.parametrize(

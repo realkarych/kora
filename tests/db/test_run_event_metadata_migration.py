@@ -247,8 +247,15 @@ async def test_run_event_upgrade_refuses_exact_private_0034_and_preserves_databa
         )
         async with database.read_snapshot() as reader:
             state = await native_catalog(reader)
-            revision = await reader.run_sync(current_revision)
+            revision = await reader.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
             current = (await reader.execute(select(attempt_dispatcher))).one()
+            with pytest.raises(
+                PositionMaintenanceRefused,
+                match=r"^Run-event position state was not admitted\.$",
+            ):
+                await reader.run_sync(current_revision)
             with pytest.raises(
                 ClaimSourcesRejected, match="claim sources are unavailable"
             ):
