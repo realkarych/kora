@@ -14,6 +14,7 @@ from kora.db.connection import (
     Dialect,
     Lifecycle,
 )
+from kora.db.run_event_maintenance_admission import sqlite_main_admit
 from kora.db.tables import namespace
 from kora.sqlite.driver import Connection as NativeSqliteConnection
 from tests.db.seed import Seeder
@@ -59,6 +60,16 @@ def legacy_preparation(
     if database.dialect is Dialect.SQLITE:
         return database.migration_connection(target="0001")
     return database.transaction()
+
+
+def admitted_migration_checkout(
+    database: Database,
+) -> AbstractAsyncContextManager[AsyncConnection]:
+    if database.dialect is Dialect.SQLITE:
+        return database.migration_connection(
+            sqlite_admit=sqlite_main_admit(database.settings.sqlite_path.absolute())
+        )
+    return database.migration_connection()
 
 
 class ConnectionLedger:

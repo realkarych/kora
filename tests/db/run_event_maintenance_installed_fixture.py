@@ -124,6 +124,18 @@ record = distribution("kora").read_text("RECORD")
 assert record is not None
 sys.stdout.write(sha256(record.encode()).hexdigest())
 """
+INSTALLATION_PATHS = """
+import json
+import sys
+from importlib.metadata import distribution
+from pathlib import Path
+
+base, environment = map(Path, sys.argv[1:])
+assert Path(sys.base_prefix).resolve() == base
+assert Path(sys.prefix).resolve() == environment
+assert Path(json.__file__).resolve().is_relative_to(base)
+assert Path(distribution("kora").locate_file("")).resolve().is_relative_to(environment)
+"""
 DENY_EVIDENCE_WRITE = """
 import sys
 from pathlib import Path
@@ -189,10 +201,16 @@ class InstalledProcess:
 
     def artifact(self) -> str:
         result = self.call(("-c", ARTIFACT_ID), api_environment(None))
-        assert result.returncode == 0, result.stderr
-        value = result.stdout.decode()
+        value = require_exit(result, 0).decode()
         assert len(value) == 64
         return value
+
+    def require_installation(self, base: Path) -> None:
+        result = self.call(
+            ("-c", INSTALLATION_PATHS, str(base), str(self.python.parent.parent)),
+            api_environment(None),
+        )
+        assert require_exit(result, 0) == b""
 
 
 @contextmanager
@@ -212,11 +230,44 @@ def disposable_installation() -> Generator[Path]:
             profile_directory.rmdir()
 
 
-def copy_installation(python: Path, destination: Path) -> Path:
+def copy_readable_tree(source: Path, destination: Path) -> None:
+    shutil.copytree(source, destination, symlinks=True)
+    for directory, _, files in os.walk(destination):
+        current = Path(directory)
+        current.chmod(0o755)
+        for name in files:
+            file = current / name
+            mode = file.lstat().st_mode
+            if stat.S_ISREG(mode):
+                permissions = 0o755 if mode & 0o111 else 0o644
+                if stat.S_IMODE(mode) != permissions:
+                    file.chmod(permissions)
+
+
+def copy_installation(
+    python: Path, destination: Path, base: Path, staged_base: Path
+) -> Path:
     assert python.parent.name == "bin"
-    shutil.copytree(python.parent.parent, destination, symlinks=True)
-    staged = destination / "bin" / python.name
-    assert staged.is_file()
+    copy_readable_tree(python.parent.parent, destination)
+    bin_directory = destination / "bin"
+    config = destination / "pyvenv.cfg"
+    assert stat.S_ISDIR(bin_directory.lstat().st_mode)
+    assert stat.S_ISREG(config.lstat().st_mode)
+    for executable in python.parent.glob("python*"):
+        if executable.is_symlink():
+            target = executable.resolve(strict=True).relative_to(base)
+            alias = bin_directory / executable.name
+            alias.unlink()
+            alias.symlink_to(staged_base / target)
+
+    lines = config.read_text(encoding="utf-8").splitlines()
+    (home,) = [line for line in lines if line.startswith("home = ")]
+    original_home = Path(home.removeprefix("home = ")).resolve(strict=True)
+    staged_home = staged_base / original_home.relative_to(base)
+    lines[lines.index(home)] = f"home = {staged_home}"
+    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    staged = bin_directory / python.name
+    assert staged.resolve(strict=True).is_relative_to(staged_base)
     return staged
 
 
@@ -504,7 +555,7 @@ async def read_https_events(
 
 
 def require_exit(result: subprocess.CompletedProcess[bytes], code: int) -> bytes:
-    assert result.returncode == code, result.stderr
+    assert result.returncode == code, result.stderr[-16_384:].decode(errors="replace")
     return result.stdout
 
 
@@ -940,11 +991,13 @@ async def managed_transition(
 
 
 async def run_managed_transition(
-    root: Path, original: InstalledProcess, successor: InstalledProcess
+    root: Path, base: Path, original: InstalledProcess, successor: InstalledProcess
 ) -> None:
     token = FIXTURE_DEADLINE.set(monotonic() + FIXTURE_SECONDS)
     try:
         async with asyncio.timeout(FIXTURE_SECONDS):
+            original.require_installation(base)
+            successor.require_installation(base)
             await managed_transition(root, original, successor)
     finally:
         FIXTURE_DEADLINE.reset(token)
@@ -956,15 +1009,24 @@ def main(arguments: Sequence[str]) -> None:
     uid, gid = int(successor_uid), int(successor_gid)
     assert uid not in (0, old.pw_uid)
     with disposable_installation() as root:
+        base = Path(sys.base_prefix).resolve(strict=True)
+        staged_base = root / "python"
+        copy_readable_tree(base, staged_base)
         original = InstalledProcess(
-            copy_installation(Path(predecessor_path), root / "predecessor"),
+            copy_installation(
+                Path(predecessor_path), root / "predecessor", base, staged_base
+            ),
             old.pw_uid,
             old.pw_gid,
         )
         successor = InstalledProcess(
-            copy_installation(Path(successor_path), root / "successor"), uid, gid
+            copy_installation(
+                Path(successor_path), root / "successor", base, staged_base
+            ),
+            uid,
+            gid,
         )
-        asyncio.run(run_managed_transition(root, original, successor))
+        asyncio.run(run_managed_transition(root, staged_base, original, successor))
 
 
 def test_installed_sqlite_managed_transition(
@@ -1000,8 +1062,7 @@ def test_installed_sqlite_managed_transition(
         capture_output=True,
         timeout=120,
     )
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout == b""
+    assert require_exit(completed, 0) == b""
 
 
 if __name__ == "__main__":

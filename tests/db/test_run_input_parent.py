@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from sqlalchemy import Connection, event, func, insert, select, update
+from sqlalchemy import Connection, bindparam, event, func, insert, select, update
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.util.concurrency import await_
@@ -383,12 +383,11 @@ async def test_run_input_parent_uses_the_partial_locator_next_to_legacy_keys(
         missing = replace(binding, run_id=encode(0))
         async with database.transaction() as writer:
             for key in ("0" * (4 * 1024 * 1024), b"0" * (4 * 1024 * 1024)):
-                run_id = await Seeder(writer).run(
+                values = Seeder(writer).run_values(
                     binding.namespace_id, binding.graph_id, binding.version_id
                 )
-                await writer.exec_driver_sql(
-                    "UPDATE main.run SET id = ? WHERE id = ?", (key, run_id)
-                )
+                values["id"] = bindparam("legacy_run_id", key)
+                await writer.execute(insert(run).values(**values))
 
         async with database.read_snapshot() as reader:
             with executed_queries(reader) as queries:

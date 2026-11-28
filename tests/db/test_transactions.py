@@ -32,6 +32,7 @@ from tests.db.closing import (
     REFUSAL_DEADLINE_SECONDS,
     ConnectionLedger,
     ShutdownDuringClose,
+    admitted_migration_checkout,
     failure_messages,
     hold_reader,
     hold_writer,
@@ -508,7 +509,7 @@ async def test_closed_migration_commit_rolls_back_before_releasing_its_lease(
     ledger = ConnectionLedger(closing)
 
     async def refused_commit() -> None:
-        async with closing.migration_connection() as connection:
+        async with admitted_migration_checkout(closing) as connection:
             await Seeder(connection).namespace("refused-migration")
             await closing.close(deadline_seconds=0)
             if closing.dialect is Dialect.POSTGRESQL:
