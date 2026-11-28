@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import cast
@@ -8,7 +9,7 @@ import pytest
 import pytest_asyncio
 from alembic import command
 from sqlalchemy import select
-from starlette.types import Message
+from starlette.types import Message, Receive, Scope, Send
 
 from kora.api.exchange import ApiExchange
 from kora.api.installed_worker import installed_worker_profile
@@ -67,6 +68,58 @@ class HeldClaimResponse(HttpCall):
                 raise ConnectionResetError("claim response receiver disconnected")
 
 
+class ClaimReplayTiming:
+    def __init__(self, app: ApiExchange) -> None:
+        self.app: ApiExchange = app
+        self.loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+        self.phases: dict[str, float] = {}
+
+    def mark(self, phase: str) -> None:
+        self.phases[phase] = self.loop.time()
+
+    def exchange_done(self, _: asyncio.Future[object]) -> None:
+        self.mark("exchange_done_observed")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        self.mark("asgi_entered")
+        task = asyncio.current_task()
+        if task is not None:
+            task.add_done_callback(self.exchange_done)
+
+        async def observed_send(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.start":
+                self.mark("asgi_headers_sent")
+            elif message["type"] == "http.response.body" and not message.get(
+                "more_body", False
+            ):
+                self.mark("asgi_body_sent")
+
+        await self.app(scope, receive, observed_send)
+        self.mark("asgi_returned")
+
+    @asynccontextmanager
+    async def watchdog(self) -> AsyncGenerator[None]:
+        timer = asyncio.timeout(10)
+        nested_timeout = False
+        try:
+            async with timer:
+                try:
+                    yield
+                except TimeoutError:
+                    nested_timeout = True
+                    raise
+        except TimeoutError as error:
+            deadline = timer.when()
+            if not nested_timeout and timer.expired() and deadline is not None:
+                phases = " ".join(
+                    f"{phase}={round((deadline - at) * 1000):+d}"
+                    for phase, at in self.phases.items()
+                )
+                error.add_note(f"Claim replay remaining milliseconds: {phases}"[:1024])
+            raise
+
+
 @pytest_asyncio.fixture
 async def claim_response_app(
     database: Database, evaluator: Evaluator, single_claim: bool
@@ -118,16 +171,20 @@ async def test_claim_settles_before_response_delivery_and_replays_after_loss(
         lose_response=receiver == "lost",
     )
     ledger = ConnectionLedger(database)
+    timing = ClaimReplayTiming(app)
 
     replayed = None
     pending = asyncio.create_task(call.run(app))
     try:
-        async with asyncio.timeout(10):
+        async with timing.watchdog():
             await call.sending.wait()
+            timing.mark("original_response_held")
             held_units = database.units_in_flight()
             held_connections = ledger.outstanding
             committed = await state(database)
+            timing.mark("state_read")
             async with KoraClient("http://127.0.0.1", BEARER, asgi_app=app) as client:
+                timing.mark("held_replay_started")
                 if single_claim:
                     with pytest.raises(ApiError) as busy:
                         await client.claim_worker(case.query.worker_id, request(case))
@@ -138,6 +195,7 @@ async def test_claim_settles_before_response_delivery_and_replays_after_loss(
                     replayed = await client.claim_worker(
                         case.query.worker_id, request(case)
                     )
+            timing.mark("held_replay_joined")
             if receiver == "cancelled":
                 pending.cancel()
                 with pytest.raises(asyncio.CancelledError):
@@ -149,7 +207,11 @@ async def test_claim_settles_before_response_delivery_and_replays_after_loss(
             else:
                 call.release.set()
                 await pending
-            async with KoraClient("http://127.0.0.1", BEARER, asgi_app=app) as client:
+            timing.mark("original_joined")
+            async with KoraClient(
+                "http://127.0.0.1", BEARER, asgi_app=timing
+            ) as client:
+                timing.mark("final_replay_started")
                 after_delivery = await client.claim_worker(
                     case.query.worker_id, request(case)
                 )
