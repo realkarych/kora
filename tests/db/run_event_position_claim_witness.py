@@ -126,7 +126,7 @@ async def issue_installed_claim(
 ) -> InstalledClaimReceipt:
     settings = sqlite_settings(path)
     database = Database(settings)
-    namespace = "positioned-claim" if positioned else NAMESPACE
+    namespace = "positioned_claim" if positioned else NAMESPACE
     try:
         user = await seed_case(database, namespace)
         namespace_id = user.principal.namespaces[0].namespace_id
@@ -173,6 +173,7 @@ async def issue_installed_claim(
                 bearer(user),
                 namespace_id,
                 namespace=namespace,
+                attempt_capacity=3 if positioned else 1,
             )
         finally:
             await staging.close()

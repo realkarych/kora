@@ -80,6 +80,7 @@ from tests.engine.test_claim_expiry_handoff import expiry_wait_state, open_expir
 from tests.engine.test_http_trigger_admission import KEY, promotion_from_http
 from tests.plugins.authentication.support import AuthenticationCase, seed_case
 from tests.support.databases import copy_sqlite_template, sqlite_settings
+from tests.support.observability import ProcessResult
 
 __all__ = ["serving_installation"]
 
@@ -283,6 +284,14 @@ async def test_installed_worker_requires_current_schema_before_open(
     )
 
 
+def stage_output(command: str, result: ProcessResult) -> bytes:
+    assert result.code == 0, (
+        f"{command} exited with code {result.code}. "
+        f"stdout={result.stdout[:1024]!r} stderr={result.stderr[-1024:]!r}"
+    )
+    return result.stdout
+
+
 async def stage_root(
     python: Path,
     directory: Path,
@@ -293,8 +302,10 @@ async def stage_root(
     *,
     extended_params: str | None = None,
     namespace: str = NAMESPACE,
+    attempt_capacity: int = 1,
 ) -> AcceptedRun:
     ir = scheduler_claim_ir()
+    ir_child(ir, "graph")["namespace"] = namespace
     ir_child(ir, "graph", "nodes", "agent", "config")["harness"] = "claude"
     if extended_params is not None:
         ir_child(ir, "graph", "params", "properties")["text"] = {"type": "string"}
@@ -304,8 +315,7 @@ async def stage_root(
     deployed = await installed_cli(
         python, directory, environment, ["deploy", str(file), "--json"]
     )
-    assert deployed.code == 0, deployed.stderr
-    saved = DeployResponse.model_validate_json(deployed.stdout)
+    saved = DeployResponse.model_validate_json(stage_output("deploy", deployed))
     started = await installed_cli(
         python,
         directory,
@@ -322,8 +332,7 @@ async def stage_root(
             f"quantity={PARAMS['quantity']}",
         ],
     )
-    assert started.code == 0, started.stderr
-    accepted = AcceptedRun.model_validate_json(started.stdout)
+    accepted = AcceptedRun.model_validate_json(stage_output("trigger", started))
     limits = LIMITS
     if extended_params is not None:
         profile = installed_worker_profile("2000")
@@ -361,13 +370,12 @@ async def stage_root(
         deployment_selection("claude", runtime),
         clock.now,
         identifiers,
-        1,
-        1,
+        attempt_capacity,
+        attempt_capacity,
         INTERVAL,
     )
-    assert (
-        await process(processor, root, periodic=False) is AttemptAdmissionState.QUEUED
-    )
+    admission = await process(processor, root, periodic=False)
+    assert admission is AttemptAdmissionState.QUEUED, admission
     return accepted
 
 
