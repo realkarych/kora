@@ -27,17 +27,17 @@ from kora.db.custody_models import (
 from kora.db.custody_native import file_anchor, require_native_file
 from kora.db.custody_schema import ISOLATED_FRONTIER_VERSION
 from kora.db.types import SQLITE_SYNCHRONOUS_FULL
-from kora.sqlite.driver import Connection, Cursor, Error
+from kora.sqlite.driver import Connection, Cursor, Error, Parameters
 
 _READ_FRONTIER = (
     "SELECT singleton FROM main.custody_frontier "
-    "WHERE singleton = 1 AND format_version = 1 AND metadata_id = ? AND journal_id = ? "
+    "WHERE singleton = 1 AND format_version = ? AND metadata_id = ? AND journal_id = ? "
     "AND generation = ? AND commit_sequence = ? AND token = ?"
 )
 _ADVANCE_FRONTIER = (
     "UPDATE main.custody_frontier SET generation = ?, commit_sequence = ?, token = ?, "
     "previous_generation = ?, previous_commit = ?, previous_token = ? "
-    "WHERE singleton = 1 AND format_version = 1 AND metadata_id = ? AND journal_id = ? "
+    "WHERE singleton = 1 AND format_version = ? AND metadata_id = ? AND journal_id = ? "
     "AND generation = ? AND commit_sequence = ? AND token = ?"
 )
 
@@ -72,6 +72,8 @@ class CustodySQLiteConnection(Connection):
         require_acl: Callable[[int], None],
         descriptor: int,
         empty: int,
+        *,
+        readonly: bool = False,
     ) -> bool:
         path = Path(os.fsdecode(anchor.canonical_path))
         require_sqlite_anchor(path, anchor)
@@ -79,7 +81,8 @@ class CustodySQLiteConnection(Connection):
         if (
             empty
             or file_anchor(native, path) != anchor
-            or fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDWR
+            or fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE
+            != (os.O_RDONLY if readonly else os.O_RDWR)
         ):
             raise CustodyUnavailable
         require_acl(descriptor)
@@ -101,15 +104,17 @@ class CustodySQLiteConnection(Connection):
         frontier: CustodyFrontier,
         *,
         isolated_live: Callable[[], None] | None = None,
+        issuer_kind: CustodyIssuerKind = CustodyIssuerKind.ORDINARY,
     ) -> CustodySQLiteRoot:
         if (
             self.root is not None
-            or frontier.is_initial != (isolated_live is not None)
+            or frontier.is_initial != (issuer_kind is CustodyIssuerKind.PROVISIONING)
+            or (isolated_live is None and issuer_kind is not CustodyIssuerKind.ORDINARY)
             or not self.in_transaction
         ):
             raise CustodyUnavailable
         root = CustodySQLiteRoot(
-            self, anchor, metadata_id, journal_id, frontier, isolated_live
+            self, anchor, metadata_id, journal_id, frontier, isolated_live, issuer_kind
         )
         self.root = root
         with ExitStack() as cleanup:
@@ -147,6 +152,7 @@ class CustodySQLiteRoot:
     _journal_id: bytes
     _frontier: CustodyFrontier
     _isolated_live: Callable[[], None] | None = None
+    _issuer_kind: CustodyIssuerKind = CustodyIssuerKind.ORDINARY
     _worker: Thread = field(default_factory=current_thread, init=False)
     _nonce: UUID = field(default_factory=uuid4, init=False)
     _stage: _RootStage = field(default=_RootStage.NEW, init=False)
@@ -166,7 +172,7 @@ class CustodySQLiteRoot:
             if row != (0, "main", str(path)) or cursor.fetchone() is not None:
                 raise CustodyUnavailable
         self.settings_digest = self._settings()
-        if self._isolated_live is None:
+        if not self._frontier.is_initial:
             with closing(self._execute(_READ_FRONTIER, self._frontier_key())) as cursor:
                 if cursor.fetchone() != (1,):
                     raise CustodyUnavailable
@@ -189,9 +195,7 @@ class CustodySQLiteRoot:
             raise CustodyUnavailable
         return self._connection.require_anchor(self._anchor)
 
-    def _execute(
-        self, statement: str, parameters: tuple[int | bytes, ...] | dict[str, str] = ()
-    ) -> Cursor:
+    def _execute(self, statement: str, parameters: Parameters = ()) -> Cursor:
         try:
             return self._connection.execute(statement, parameters)
         except sqlite3.Error:
@@ -233,7 +237,7 @@ class CustodySQLiteRoot:
             raise CustodyUnavailable
         self._stage = stage
 
-    def mutate(self, sql: str, parameters: Mapping[str, str]) -> int:
+    def mutate(self, sql: str, parameters: Mapping[str, object]) -> int:
         self._take_stage(_RootStage.ARMED)
         self._require_active()
         with closing(self._execute(sql, dict(parameters))) as cursor:
@@ -242,21 +246,22 @@ class CustodySQLiteRoot:
         self._stage = _RootStage.ARMED
         return count
 
-    def _frontier_key(self) -> tuple[bytes, bytes, int, int, bytes]:
-        return self._metadata_id, self._journal_id, *_frontier_values(self._frontier)
+    def _frontier_key(self) -> tuple[int, bytes, bytes, int, int, bytes]:
+        version = 1 if self._isolated_live is None else ISOLATED_FRONTIER_VERSION
+        return (
+            version,
+            self._metadata_id,
+            self._journal_id,
+            *_frontier_values(self._frontier),
+        )
 
     def advance_frontier(self, pending: CustodyPendingCommit) -> None:
         self.require_original()
         self._take_stage(_RootStage.ARMED)
         previous = pending.previous
         binding = pending.transaction
-        kind = (
-            CustodyIssuerKind.ORDINARY
-            if self._isolated_live is None
-            else CustodyIssuerKind.PROVISIONING
-        )
         if (
-            pending.issuer_kind is not kind
+            pending.issuer_kind is not self._issuer_kind
             or pending.phase is not CustodyCommitPhase.PREPARED
             or pending.journal_id != self._journal_id
             or previous != self._frontier
@@ -268,7 +273,7 @@ class CustodySQLiteRoot:
         self._control(f"RELEASE custody_inner_{self._nonce.hex}")
         self._require_active()
         triples = (*_frontier_values(pending.frontier), *_frontier_values(previous))
-        if self._isolated_live is None:
+        if not self._frontier.is_initial:
             values = (*triples, *self._frontier_key())
             with closing(self._execute(_ADVANCE_FRONTIER, values)) as cursor:
                 if cursor.rowcount != 1:

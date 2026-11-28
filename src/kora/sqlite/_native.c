@@ -145,8 +145,9 @@ static PyObject *openDatabaseOwner(PyObject *module, PyObject *args) {
       (journal != Py_None && !PyCallable_Check(journal)) ||
       (custody && (pool || prepare || reuseOnly)) ||
       (authorityJournal && (!custody || journal == Py_None || directory < 0 || readOnly)) ||
-      (marker && (marker < KORA_MARKER_METADATA || marker > KORA_MARKER_METADATA_REOPEN ||
-                  !custody || readOnly || journal == Py_None || directory < 0 ||
+      (marker && (marker < KORA_MARKER_METADATA || marker > KORA_MARKER_METADATA_READ ||
+                  !custody || (!!readOnly != (marker == KORA_MARKER_METADATA_READ)) ||
+                  journal == Py_None || directory < 0 ||
                   authorityJournal != (marker == KORA_MARKER_JOURNAL || marker == KORA_MARKER_JOURNAL_REOPEN)))) {
     return dbError(SQLITE_MISUSE, "SQLite main admission is unavailable");
   }
@@ -231,7 +232,8 @@ static int koraOriginalMetadata(NativeDb *db) {
   struct stat info;
   return db->connection && pthread_equal(db->opener, pthread_self()) &&
     ((scope->marker == KORA_MARKER_METADATA && scope->markerConfirmed && !scope->markerPending) ||
-     scope->marker == KORA_MARKER_METADATA_REOPEN) &&
+     scope->marker == KORA_MARKER_METADATA_REOPEN ||
+     scope->marker == KORA_MARKER_METADATA_READ) &&
     main->state == KORA_FD_LIVE && !fstat(main->descriptor, &info) &&
     info.st_dev == main->device && info.st_ino == main->inode &&
     koraNamedFile(scope, "main.db", main) == 1 &&
@@ -281,7 +283,8 @@ static PyObject *commitMigration(PyObject *module, PyObject *capsule) {
   NativeDb *db = nativePointer(capsule, dbCapsuleName);
   if (!db) return NULL;
   KoraOpen *scope = &db->open;
-  if (!scope->migration || scope->migrationCommit || !koraOriginalMetadata(db) ||
+  if (!scope->migration || scope->migrationCommit ||
+      scope->marker == KORA_MARKER_METADATA_READ || !koraOriginalMetadata(db) ||
       sqlite3_get_autocommit(db->connection))
     return dbError(SQLITE_MISUSE, "SQLite private migration transaction is unavailable.");
   scope->migrationCommit = -1;
@@ -306,7 +309,8 @@ static PyObject *checkpointMigration(PyObject *module, PyObject *args) {
   NativeDb *db = nativePointer(capsule, dbCapsuleName);
   if (!db) return NULL;
   KoraOpen *scope = &db->open;
-  if (!scope->migration || scope->checkpoint || !koraOriginalMetadata(db) ||
+  if (!scope->migration || scope->checkpoint ||
+      scope->marker == KORA_MARKER_METADATA_READ || !koraOriginalMetadata(db) ||
       scope->migrationCommit != committed || !sqlite3_get_autocommit(db->connection) ||
       sqlite3_next_stmt(db->connection, NULL))
     return dbError(SQLITE_MISUSE, "SQLite private migration checkpoint is unavailable.");

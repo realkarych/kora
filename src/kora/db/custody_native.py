@@ -96,6 +96,10 @@ class CustodyDescriptor:
             raise CustodyUnavailable
         return self._descriptor
 
+    @property
+    def retired(self) -> bool:
+        return self._descriptor is None and not self._close_failed
+
     def close(self) -> None:
         with FORK_GUARD:
             self._close_native()
@@ -230,10 +234,14 @@ class CustodyNativeDirectory:
         *,
         provision: bool,
         _isolated_launch: Callable[[], None] | None = None,
+        _after_first_open: CustodyNativeDirectory | None = None,
     ) -> None:
         self._isolated_launch = _isolated_launch
+        self._isolated_active = _after_first_open is not None
+        if self._isolated_active != (not provision and _isolated_launch is not None):
+            raise CustodyUnavailable
         if _isolated_launch is not None:
-            if not provision or sys.platform != "linux":
+            if sys.platform != "linux":
                 raise CustodyUnavailable
             _isolated_launch()
         with custody_native_job(), ExitStack() as cleanup:
@@ -308,12 +316,40 @@ class CustodyNativeDirectory:
             if provision:
                 platform.persist_directory(self._root.descriptor)
                 platform.persist_directory(self._parent.descriptor)
+            if _after_first_open is not None:
+                if (
+                    not _after_first_open._fresh
+                    or not all(
+                        handle.retired
+                        for handle in (
+                            _after_first_open._parent,
+                            _after_first_open._root,
+                            *_after_first_open._files.values(),
+                        )
+                    )
+                    or _after_first_open._isolated_launch != _isolated_launch
+                    or self.process != _after_first_open.process
+                    or self.filesystem != _after_first_open.filesystem
+                    or self.parent_anchor != _after_first_open.parent_anchor
+                    or self.root_anchor != _after_first_open.root_anchor
+                    or self.file_anchors != _after_first_open.file_anchors
+                ):
+                    raise CustodyUnavailable
             self.read_latch()
             cleanup.pop_all()
 
     def require_isolated(self) -> None:
-        if self._isolated_launch is None or self.read_latch() is not CustodyLatch.ARMED:
+        if (
+            self._isolated_launch is None
+            or self._isolated_active
+            or self.read_latch() is not CustodyLatch.ARMED
+        ):
             raise CustodyUnavailable
+
+    def require_active_isolated(self) -> None:
+        if not self._isolated_active:
+            raise CustodyUnavailable
+        self.require_open_latch()
 
     def require_current(self) -> None:
         if self._isolated_launch is not None:

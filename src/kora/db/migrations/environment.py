@@ -21,7 +21,10 @@ from kora.db.connection import (
     POSTGRESQL_MIGRATION_TIMEOUT_QUERY,
 )
 from kora.db.custody_models import CustodyUnavailable
-from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
+from kora.db.custody_schema import (
+    ISOLATED_FRONTIER_REVISION,
+    ISOLATED_PARTICIPANT_REVISION,
+)
 from kora.db.graph_publication_digest_v1 import INVALID_ID_INDEX
 from kora.db.graph_publication_ordinal_v1 import (
     ORDINAL_INVALID_INDEX,
@@ -128,8 +131,14 @@ class IsolatedAncestry:
         self.applied += 1
 
 
-def upgrade_isolated_sqlite(connection: Connection, scripts: Path) -> None:
-    if connection.dialect.name != SQLITE or not connection.in_transaction():
+def upgrade_isolated_sqlite(
+    connection: Connection, scripts: Path, revision: str = ISOLATED_FRONTIER_REVISION
+) -> None:
+    if (
+        revision not in (ISOLATED_FRONTIER_REVISION, ISOLATED_PARTICIPANT_REVISION)
+        or connection.dialect.name != SQLITE
+        or not connection.in_transaction()
+    ):
         raise CustodyUnavailable
     config = alembic_config(connection)
     prefix = "run_event_metadata_0034"
@@ -139,16 +148,25 @@ def upgrade_isolated_sqlite(connection: Connection, scripts: Path) -> None:
         "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{scripts}"
     )
     graph = ScriptDirectory.from_config(config)
-    target = graph.get_revision(ISOLATED_FRONTIER_REVISION)
+    private = (
+        (revision, ISOLATED_FRONTIER_REVISION)
+        if revision == ISOLATED_PARTICIPANT_REVISION
+        else (revision,)
+    )
+    for name, parent in zip(private, (*private[1:], prefix), strict=True):
+        script = graph.get_revision(name)
+        if (
+            script.down_revision != parent
+            or Path(script.path) != scripts / f"{name}.py"
+        ):
+            raise CustodyUnavailable
     selected = tuple(
-        script.revision for script in graph.iterate_revisions(target.revision, "base")
+        script.revision for script in graph.iterate_revisions(revision, "base")
     )
     if (
-        target.down_revision != prefix
-        or Path(target.path) != scripts / f"{ISOLATED_FRONTIER_REVISION}.py"
-        or selected
+        selected
         != (
-            target.revision,
+            *private,
             *(script.revision for script in ordinary.iterate_revisions(prefix, "base")),
         )
         or current_revision(connection) is not None
@@ -156,11 +174,8 @@ def upgrade_isolated_sqlite(connection: Connection, scripts: Path) -> None:
         raise CustodyUnavailable
     proof = IsolatedAncestry(connection, selected[::-1])
     config.attributes[ISOLATED_ANCESTRY] = proof
-    command.upgrade(config, target.revision)
-    if (
-        proof.applied != len(proof.expected)
-        or current_revision(connection) != target.revision
-    ):
+    command.upgrade(config, revision)
+    if proof.applied != len(proof.expected) or current_revision(connection) != revision:
         raise CustodyUnavailable
 
 

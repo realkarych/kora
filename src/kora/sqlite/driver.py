@@ -35,6 +35,7 @@ class IsolatedMarker(IntEnum):
     JOURNAL = 2
     JOURNAL_REOPEN = 3
     METADATA_REOPEN = 4
+    METADATA_READ = 5
 
 
 @cache

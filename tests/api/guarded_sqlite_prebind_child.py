@@ -57,6 +57,8 @@ class WitnessCase(StrEnum):
     MIGRATION_ACQUIRE_FAILED = "migration_acquire_failed"
     MIGRATION_JOURNAL_UNKNOWN = "migration_journal_unknown"
     MIGRATION_JOURNAL_WITHDRAWN = "migration_journal_withdrawn"
+    PARTICIPANT = "participant"
+    PARTICIPANT_WITHDRAWN = "participant_withdrawn"
     FRONTIER = "frontier"
     FRONTIER_ABORT = "frontier_abort"
     FRONTIER_HELD = "frontier_held"

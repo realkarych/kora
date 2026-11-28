@@ -527,15 +527,19 @@ class IsolatedMetadataMain:
             raise
         return attempt
 
-    def open_first_frontier(
+    def open_private_checkout(
         self,
         attempt: CustodySQLiteConnection,
         require_live: Callable[[], None],
         require_acl: Callable[[int], None],
+        *,
+        readonly: bool = False,
     ) -> NativeConnection:
         def admit(descriptor: int, empty: int) -> bool:
             require_live()
-            return attempt.admit_main(self.anchor, require_acl, descriptor, empty)
+            return attempt.admit_main(
+                self.anchor, require_acl, descriptor, empty, readonly=readonly
+            )
 
         def observe(descriptor: int, stage: int) -> bool:
             require_live()
@@ -547,13 +551,17 @@ class IsolatedMetadataMain:
         try:
             attempt.open(
                 self.path,
-                False,
+                readonly,
                 0,
                 admit,
                 custody=True,
                 directory=self.directory,
                 journal=self.admit_journal,
-                _marker=IsolatedMarker.METADATA_REOPEN,
+                _marker=(
+                    IsolatedMarker.METADATA_READ
+                    if readonly
+                    else IsolatedMarker.METADATA_REOPEN
+                ),
             )
             require_live()
             attempt.begin_isolated_frontier(observe)
@@ -563,7 +571,7 @@ class IsolatedMetadataMain:
         return attempt
 
     @asynccontextmanager
-    async def first_frontier_checkout(
+    async def private_writer_checkout(
         self, driver: CustodyDriverConnection, require_live: Callable[[], None]
     ) -> AsyncGenerator[AsyncConnection]:
         admitted = False
@@ -611,6 +619,7 @@ class IsolatedMetadataMain:
         attempt: NativeConnection,
         scripts: Path,
         checkpoint: Callable[[], None],
+        revision: str,
     ) -> None:
         from kora.db.migrations.environment import upgrade_isolated_sqlite
 
@@ -654,7 +663,9 @@ class IsolatedMetadataMain:
                 await self.verify_migration_checkout(connection, original, creator)
                 try:
                     await connection.begin()
-                    await connection.run_sync(upgrade_isolated_sqlite, scripts)
+                    await connection.run_sync(
+                        upgrade_isolated_sqlite, scripts, revision
+                    )
                     self.require_live()
                     await connection.commit()
                     committed = True
