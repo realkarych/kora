@@ -285,8 +285,9 @@ async def test_installed_worker_requires_current_schema_before_open(
 
 
 def stage_output(command: str, result: ProcessResult) -> bytes:
-    assert result.code == 0, (
-        f"{command} exited with code {result.code}. "
+    code = result.code
+    assert code == 0, (
+        f"{command} exited with code {code}. "
         f"stdout={result.stdout[:1024]!r} stderr={result.stderr[-1024:]!r}"
     )
     return result.stdout
