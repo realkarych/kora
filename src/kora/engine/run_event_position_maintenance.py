@@ -1,11 +1,11 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import exists, insert, select, update
+from sqlalchemy import insert, literal, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.completion import complete
-from kora.db.connection import Database
+from kora.db.connection import Database, Dialect
 from kora.db.first_claim_basis import read_position_revision
 from kora.db.maintenance import (
     NativeReadExpired,
@@ -53,7 +53,7 @@ async def _verify_position_tail(
     checkpoint: RunPositionCheckpoint,
 ) -> None:
     cols = positions.c
-    exact_event = exists().where(
+    exact_event = select(literal(True)).where(
         event.c.id == cols.event_id,
         event.c.run_id == frozen.id,
         event.c.namespace_id == frozen.namespace_id,
@@ -62,7 +62,7 @@ async def _verify_position_tail(
         select(
             cols.position,
             bounded_position_text(connection, cols.event_id, 26),
-            exact_event,
+            exact_event.scalar_subquery(),
         )
         .where(cols.run_id == frozen.id)
         .order_by(cols.position.desc())
@@ -138,6 +138,13 @@ async def _advance_run(connection: AsyncConnection, frozen: FrozenRun) -> bool:
 async def _advance_transition(
     connection: AsyncConnection, current: PositionTransition
 ) -> bool:
+    if connection.dialect.name == Dialect.POSTGRESQL:
+        ordered_seeks = text("""
+            SELECT pg_catalog.set_config('enable_seqscan', 'off', true),
+                   pg_catalog.set_config('enable_bitmapscan', 'off', true),
+                   pg_catalog.set_config('enable_indexscan', 'on', true)
+            """)
+        await connection.scalar(ordered_seeks)
     if current.after_run_id is not None:
         await _verify_previous_run(connection, current.after_run_id)
     frozen = await next_frozen_run(connection, current.after_run_id)

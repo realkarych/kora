@@ -2,6 +2,7 @@ import asyncio
 import os
 import signal
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
 
@@ -24,6 +25,7 @@ from kora.db.tables import (
     run_event_position_transition,
 )
 from kora.db.transactions import writer_transaction
+from kora.db.types import as_json_value
 from kora.engine.locks import TransitionLocks
 from kora.engine.run_event_position_maintenance import prepare_run_event_positions
 from tests.db.closing import ConnectionLedger
@@ -31,6 +33,9 @@ from tests.db.run_event_position_cancellation import (
     Verifier,
     cancel_position_preparation,
 )
+from tests.db.seed import START
+from tests.db.test_grant_history_reads import plan_nodes
+from tests.db.test_graph_read_admission import executed_queries
 from tests.db.test_run_event_reads import SYSTEM, USER, seed_event, seed_run
 from tests.engine.lock_support import DeliberateRollback, lock_inventory
 
@@ -87,6 +92,150 @@ async def run_checkpoint(
             )
         ) as rows:
             return cast(tuple[int, str | None, bool], tuple(rows.one()))
+
+
+@pytest.mark.asyncio
+async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
+    database: Database,
+) -> None:
+    postgres = database.dialect is Dialect.POSTGRESQL
+    histories = 1025
+    identities = [f"{ordinal:026d}" for ordinal in range(1, histories + 1)]
+    async with database.transaction() as writer:
+        scope = await seed_run(writer, "indexed-history")
+        unrelated = await seed_run(writer, "unrelated-history")
+        for owner, offset in ((scope, 0), (unrelated, histories)):
+            await writer.execute(
+                insert(event),
+                [
+                    {
+                        "id": f"{ordinal + offset:026d}",
+                        "namespace_id": owner.namespace_id,
+                        "run_id": owner.run_id,
+                        "node_instance_id": owner.node_id,
+                        "attempt_id": owner.attempt_id,
+                        "kind": "run.succeeded",
+                        "actor": SYSTEM,
+                        "at": START,
+                        "payload": {"private": "p" * 1024},
+                        "created_at": START,
+                        "updated_at": START,
+                    }
+                    for ordinal in range(1, histories + 1)
+                ],
+            )
+        await mark_frozen_fixture(writer)
+        for owner, keys in (
+            (scope, identities[:-1]),
+            (
+                unrelated,
+                [f"{ordinal + histories:026d}" for ordinal in range(1, histories + 1)],
+            ),
+        ):
+            await writer.execute(
+                insert(run_event_position),
+                [
+                    {"run_id": owner.run_id, "position": ordinal, "event_id": identity}
+                    for ordinal, identity in enumerate(keys, start=1)
+                ],
+            )
+            await writer.execute(
+                insert(run_event_position_state).values(
+                    run_id=owner.run_id,
+                    namespace_id=owner.namespace_id,
+                    high_water=len(keys),
+                    legacy_event_id=keys[-1],
+                    ready=False,
+                )
+            )
+        for relation in ("event", "run", "run_event_position"):
+            await writer.exec_driver_sql("ANALYZE " + relation)
+
+    planner_settings = text("""
+        SELECT pg_catalog.current_setting('enable_seqscan'),
+               pg_catalog.current_setting('enable_bitmapscan'),
+               pg_catalog.current_setting('enable_indexscan'),
+               pg_catalog.pg_backend_pid()
+        """)
+    async with database.transaction() as writer:
+        planner_before = (
+            (await writer.execute(planner_settings)).one() if postgres else None
+        )
+
+    async def verify_fence() -> None:
+        assert database.writer_is_free()
+
+    batches: list[list[tuple[str, tuple[object, ...]]]] = []
+    with ExitStack() as observers:
+
+        async def record_batch(writer: AsyncConnection) -> None:
+            batches.append(observers.enter_context(executed_queries(writer)))
+
+        await prepare_run_event_positions(
+            database, OPERATION, PROOF, verify_fence, verify_writer=record_batch
+        )
+    assert await run_checkpoint(database, scope.run_id) == (
+        histories,
+        identities[-1],
+        True,
+    )
+    assert await run_checkpoint(database, unrelated.run_id) == (
+        histories,
+        f"{2 * histories:026d}",
+        True,
+    )
+
+    async with database.transaction() as writer:
+        if postgres:
+            assert (await writer.execute(planner_settings)).one() == planner_before
+        for statements, expected_rows in zip(
+            batches, ((1, 1), (1, 1, 0), (1,)), strict=True
+        ):
+            queries = [
+                (sequence, query, arguments)
+                for sequence, (query, arguments) in enumerate(statements)
+                if query.startswith("SELECT") and "FROM event" in query
+            ]
+            if postgres:
+                [setting] = [
+                    sequence
+                    for sequence, (query, _) in enumerate(statements)
+                    if "set_config('enable_seqscan'" in query
+                ]
+                assert setting < queries[0][0]
+                query, arguments = statements[setting]
+                await writer.exec_driver_sql(query, arguments)
+                planner_during = (await writer.execute(planner_settings)).one()
+                assert tuple(planner_during[:3]) == ("off", "off", "on")
+            for (_, query, arguments), expected in zip(
+                queries, expected_rows, strict=True
+            ):
+                if postgres:
+                    result = await writer.exec_driver_sql(
+                        "EXPLAIN (ANALYZE, FORMAT JSON) " + query, arguments
+                    )
+                    [access] = [
+                        node
+                        for node in plan_nodes(as_json_value(result.scalar_one()))
+                        if node.get("Relation Name") == "event"
+                    ]
+                    assert access.get("Node Type") in ("Index Scan", "Index Only Scan")
+                    condition = str(access["Index Cond"])
+                    assert "run_id" in condition
+                    assert "(id)" in condition
+                    assert access["Actual Loops"] == 1
+                    assert access["Actual Rows"] == expected
+                    assert access.get("Rows Removed by Filter", 0) == 0
+                else:
+                    result = await writer.exec_driver_sql(
+                        "EXPLAIN QUERY PLAN " + query, arguments
+                    )
+                    entries = [str(row["detail"]) for row in result.mappings()]
+                    assert any(
+                        entry.startswith("SEARCH event ") and " INDEX " in entry
+                        for entry in entries
+                    )
+                    assert not any(entry.startswith("SCAN event") for entry in entries)
 
 
 @pytest.mark.asyncio
