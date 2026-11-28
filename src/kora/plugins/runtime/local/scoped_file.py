@@ -1,0 +1,623 @@
+import asyncio
+import os
+import signal
+import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import TypeVar
+
+from pydantic import ValidationError
+
+from kora.observability import (
+    CATALOG,
+    EventSpec,
+    FieldKind,
+    Level,
+    SecretAdmissionError,
+    current_diagnostics,
+)
+from kora.plugins.runtime.local.bound_checkout import BoundCheckout, BoundCheckoutError
+from kora.plugins.runtime.local.command import COMPONENT
+from kora.plugins.runtime.local.command_stop import GRACE_NS
+from kora.plugins.runtime.local.environment import candidate_environment
+from kora.plugins.runtime.local.file_role_protocol import (
+    MAX_CUTOFF,
+    READ_BYTES,
+    ROLE_MODULE,
+    Commit,
+    Correlation,
+    Done,
+    Frame,
+    Prepare,
+    Prepared,
+    ReadAction,
+    Refused,
+    RoleReady,
+    digest,
+    receive,
+    record_bytes,
+    send,
+)
+from kora.plugins.runtime.local.reaper import AdoptedReaper
+from kora.plugins.runtime.local.workspace_target import (
+    PhysicalFileKey,
+    WorkspaceTargetError,
+    WorkspaceTargetProof,
+    checkout_root_proof,
+    validate_workspace_path,
+)
+from kora.protocols.lifetime import (
+    EnvironmentVariable,
+    ProcessDomain,
+    ProcessLaunch,
+    ProcessOutput,
+    ProcessRegistration,
+    new_operation_id,
+)
+from kora.protocols.secret_value import SecretRevealRefused, SecretScope, SecretValue
+from kora.protocols.time import Clock
+from kora.runner.channels import (
+    BoundedChannel,
+    ChannelError,
+    ChannelFailure,
+    wait_future,
+)
+from kora.runner.identity import SCAN_NS, IdentityReader
+from kora.runner.native_io import NativeExecutor, NativeIOUnresolved, observed
+from kora.runner.processes import (
+    GatedProcess,
+    ProcessCondition,
+    ProcessError,
+    SignalResult,
+    mapped_deadline_ns,
+    start_gated,
+)
+
+Result = TypeVar("Result")
+SCOPED_FILE = CATALOG.register(
+    EventSpec(
+        "runtime.local.scoped_file",
+        COMPONENT,
+        Level.INFO,
+        "the attempt runner handled a scoped Read",
+        {
+            "outcome": FieldKind.STRING,
+            "issued": FieldKind.BOOLEAN,
+            "released": FieldKind.BOOLEAN,
+        },
+    )
+)
+
+
+class ReadFailure(StrEnum):
+    BUSY = "busy"
+    REJECTED = "rejected"
+    STOPPED = "stopped"
+    EXPIRED = "expired"
+    REFUSED = "refused"
+    LOST = "lost"
+    UNRESOLVED = "unresolved"
+
+
+class ScopedReadError(Exception):
+    def __init__(self, reason: ReadFailure) -> None:
+        self.reason = reason
+        super().__init__(reason.value)
+
+
+class ReadProof(StrEnum):
+    INDEPENDENT = "independent"
+
+
+@dataclass(frozen=True, repr=False, slots=True, eq=False)
+class NativeReadCall:
+    _claimed: bool = field(default=False, init=False)
+
+    def claim(self) -> None:
+        if self._claimed:
+            raise ScopedReadError(ReadFailure.REJECTED)
+        object.__setattr__(self, "_claimed", True)
+
+
+@dataclass(frozen=True, repr=False, slots=True, eq=False)
+class ReadCall:
+    attempt: object
+    session: object
+    native_call: NativeReadCall
+    action: ReadAction
+    cutoff_ns: int
+    current: Callable[[], bool]
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class ReadAdmission:
+    call: ReadCall
+    proof: ReadProof | WorkspaceTargetProof
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class PreparedRead:
+    handle: object
+    target: WorkspaceTargetProof
+
+
+class OwnedRead:
+    def __init__(self, call: ReadCall, generation: int) -> None:
+        loop = asyncio.get_running_loop()
+        self.call = call
+        self.correlation = Correlation(
+            operation=new_operation_id(),
+            generation=generation,
+            nonce=new_operation_id(),
+        )
+        self.handle = object()
+        self.stopped = asyncio.Event()
+        self.ready: asyncio.Future[None] = loop.create_future()
+        self.prepared: asyncio.Future[tuple[PreparedRead, str] | None] = (
+            loop.create_future()
+        )
+        self.admitted: asyncio.Future[str] = loop.create_future()
+        self.commit: Commit | None = None
+        self.issued = False
+        self.failure: ReadFailure | None = None
+        self.gate: GatedProcess | None = None
+        self.activating = False
+        self.completing = False
+        self.native_unresolved = False
+        self.waiter: asyncio.Task[object] | None = None
+        self.cancellations = 0
+        self.task: asyncio.Task[str | None] | None = None
+        self.retry: asyncio.Task[bool] | None = None
+
+    def stop(self, failure: ReadFailure) -> None:
+        if self.failure is None:
+            self.failure = failure
+            self.stopped.set()
+            if self.gate is not None:
+                try:
+                    self.gate.close_gate()
+                except OSError:
+                    return
+
+    def mark_issued(self) -> None:
+        self.issued = True
+
+    def first_terminal_byte(self) -> None:
+        if not self.issued:
+            raise ChannelError(ChannelFailure.MALFORMED)
+
+
+class ScopedFile:
+    def __init__(
+        self,
+        checkout: BoundCheckout,
+        *,
+        attempt: object,
+        session: object,
+        attempt_token: SecretValue,
+        secrets: SecretScope,
+        clock: Clock,
+        reaper: AdoptedReaper,
+        identities: IdentityReader | None = None,
+    ) -> None:
+        if not attempt_token.belongs_to(secrets):
+            raise ScopedReadError(ReadFailure.REJECTED)
+        self._checkout = checkout
+        self._attempt = attempt
+        self._session = session
+        self._attempt_token = attempt_token
+        self._secrets = secrets
+        self._clock = clock
+        self._reaper = reaper
+        self._identities = identities
+        self._generation = 0
+        self._active: OwnedRead | None = None
+        diagnostics = current_diagnostics()
+        self._log = diagnostics.logger(COMPONENT) if diagnostics is not None else None
+
+    @property
+    def occupied(self) -> bool:
+        return self._active is not None
+
+    def stop(self) -> None:
+        if self._active is not None:
+            self._active.stop(ReadFailure.STOPPED)
+
+    async def prepare(self, call: ReadCall) -> PreparedRead:
+        if self._active is not None:
+            raise ScopedReadError(ReadFailure.BUSY)
+        if call.attempt is not self._attempt or call.session is not self._session:
+            raise ScopedReadError(ReadFailure.REJECTED)
+        try:
+            validate_workspace_path(call.action.path, str(self._checkout.path))
+            self._check_path(call.action)
+        except (WorkspaceTargetError, SecretAdmissionError):
+            raise ScopedReadError(ReadFailure.REJECTED) from None
+        call.native_call.claim()
+        self._generation += 1
+        owned = OwnedRead(call, self._generation)
+        self._active = owned
+        owned.task = asyncio.create_task(self._run(owned))
+        result = await self._wait(owned, owned.prepared)
+        if result is None:
+            raise ScopedReadError(owned.failure or ReadFailure.UNRESOLVED)
+        self._check(owned)
+        return result[0]
+
+    async def complete(self, handle: object, admission: ReadAdmission) -> str:
+        owned = self._active
+        if (
+            owned is None
+            or handle is not owned.handle
+            or owned.completing
+            or owned.task is None
+            or not owned.prepared.done()
+        ):
+            raise ScopedReadError(ReadFailure.REJECTED)
+        owned.completing = True
+        prepared = owned.prepared.result()
+        if (
+            admission.call is not owned.call
+            or prepared is None
+            or (
+                admission.proof is not ReadProof.INDEPENDENT
+                and admission.proof != prepared[0].target
+            )
+        ):
+            owned.stop(ReadFailure.REJECTED)
+        else:
+            owned.admitted.set_result(prepared[1])
+        result = await self._wait(owned, owned.task)
+        if result is None:
+            raise ScopedReadError(owned.failure or ReadFailure.UNRESOLVED)
+        self._check(owned)
+        return result
+
+    async def _wait(self, owned: OwnedRead, result: asyncio.Future[Result]) -> Result:
+        owned.waiter = asyncio.current_task()
+        owned.cancellations = 0 if owned.waiter is None else owned.waiter.cancelling()
+        try:
+            return await asyncio.shield(result)
+        except asyncio.CancelledError:
+            owned.stop(ReadFailure.STOPPED)
+            raise
+        finally:
+            owned.waiter = None
+
+    async def settle(self, cutoff: int) -> bool:
+        owned = self._active
+        if owned is None:
+            return True
+        owned.stop(ReadFailure.STOPPED)
+        if owned.task is None:
+            return False
+        try:
+            await wait_future(owned.task, cutoff, self._clock)
+        except ChannelError:
+            return False
+        if self._clock.monotonic_ns() >= cutoff:
+            return False
+        if self._active is not owned:
+            return True
+        if owned.native_unresolved:
+            return False
+        if owned.retry is None or owned.retry.done():
+            owned.retry = asyncio.create_task(self._retry(owned))
+        try:
+            await wait_future(owned.retry, cutoff, self._clock)
+        except ChannelError:
+            return False
+        return owned.retry.result() and self._clock.monotonic_ns() < cutoff
+
+    def _check(self, owned: OwnedRead) -> None:
+        if owned.failure is None:
+            if (
+                owned.waiter is not None
+                and owned.waiter.cancelling() > owned.cancellations
+            ):
+                owned.stop(ReadFailure.STOPPED)
+            elif self._clock.monotonic_ns() >= owned.call.cutoff_ns:
+                owned.stop(ReadFailure.EXPIRED)
+            elif self._secrets.released or not owned.call.current():
+                owned.stop(ReadFailure.LOST)
+        if owned.failure is not None:
+            raise ScopedReadError(owned.failure)
+
+    def _verify(self, cutoff: int) -> None:
+        self._checkout.verify(self._checkout.path, cutoff, self._clock)
+
+    def _check_path(self, action: ReadAction) -> None:
+        if any(secret in action.path for secret in self._secrets.result_spellings()):
+            raise ScopedReadError(ReadFailure.REJECTED)
+
+    def _launch(self, owned: OwnedRead, cutoff: int) -> GatedProcess:
+        environment = candidate_environment(
+            cwd=self._checkout.path,
+            attempt_token=self._attempt_token,
+            workload={},
+            secrets={},
+            harness_credentials={},
+            adapter={},
+        )
+        operation = owned.correlation.operation
+        launch = ProcessLaunch(
+            executable=sys.executable,
+            argv=(sys.executable, "-I", "-m", ROLE_MODULE, str(cutoff)),
+            environment=tuple(
+                EnvironmentVariable(name=name, value=value)
+                for name, value in environment.items()
+            ),
+            working_directory_resource_id=operation,
+            stdin=None,
+            stdout=None,
+            stderr=ProcessOutput.CAPTURE,
+            domain=ProcessDomain.DETACHED,
+        )
+        return start_gated(
+            launch,
+            operation,
+            self._checkout.anchor.descriptor,
+            owned.call.cutoff_ns,
+            self._clock,
+            self._identities,
+            raw_stdio=True,
+            wait_owner=self._reaper,
+        )
+
+    async def _read(
+        self,
+        owned: OwnedRead,
+        gate: GatedProcess,
+        registration: ProcessRegistration,
+        channel: BoundedChannel,
+        prepare: Prepare,
+    ) -> bytes | None:
+        cutoff = owned.call.cutoff_ns
+        try:
+            ready, _ = await receive(channel, cutoff, Frame.READY, RoleReady)
+            self._check(owned)
+            if (
+                ready != prepare.ready
+                or gate.registration is not registration
+                or registration.acquisition_operation_id != prepare.call.operation
+                or gate.observe(cutoff).condition is not ProcessCondition.LIVE
+            ):
+                raise ScopedReadError(ReadFailure.REJECTED)
+            owned.ready.set_result(None)
+            prepared, payload = await receive(channel, cutoff, Frame.PREPARED, Prepared)
+            if prepared.call != prepare.call or prepared.action != digest(
+                record_bytes(prepare.action)
+            ):
+                raise ChannelError(ChannelFailure.MALFORMED)
+            if isinstance(prepared.outcome, Refused):
+                await channel.expect_eof(cutoff)
+                raise ScopedReadError(ReadFailure.REFUSED)
+            self._check(owned)
+            owned.prepared.set_result(
+                (PreparedRead(owned.handle, prepared.outcome.target), digest(payload))
+            )
+            done, _ = await receive(
+                channel,
+                cutoff,
+                Frame.DONE,
+                Done,
+                received=owned.first_terminal_byte,
+            )
+            if done.commit != owned.commit:
+                raise ChannelError(ChannelFailure.MALFORMED)
+            if isinstance(done.outcome, Refused):
+                await channel.expect_eof(cutoff)
+                raise ScopedReadError(ReadFailure.REFUSED)
+            length = done.outcome.size
+            _, body = await channel.read_typed_frame(cutoff, {Frame.READ_BODY: length})
+            if len(body) != length:
+                raise ChannelError(ChannelFailure.MALFORMED)
+            await channel.expect_eof(cutoff)
+            return body
+        except (ScopedReadError, ChannelError, ProcessError, OSError) as error:
+            self._fail(owned, error)
+            return None
+
+    async def _execute(self, owned: OwnedRead, native: NativeExecutor) -> str:
+        self._check(owned)
+        cutoff = owned.call.cutoff_ns
+        child_cutoff = mapped_deadline_ns(cutoff, self._clock)
+        if not 0 < child_cutoff <= MAX_CUTOFF:
+            raise ScopedReadError(ReadFailure.REJECTED)
+        gate = owned.gate = self._launch(owned, child_cutoff)
+        registration = await gate.prepare()
+
+        def prove_checkout() -> RoleReady:
+            self._verify(cutoff)
+            return RoleReady(
+                version="1",
+                root=checkout_root_proof(
+                    self._checkout, PhysicalFileKey.observe(os.stat("/"))
+                ),
+            )
+
+        ready = await native.run(prove_checkout)
+        self._check(owned)
+        owned.activating = True
+        await gate.acknowledge()
+        channel = gate.borrow_channel(registration)
+        prepare = Prepare(
+            call=owned.correlation,
+            ready=ready,
+            action=owned.call.action,
+            cutoff=child_cutoff,
+        )
+        reader = asyncio.create_task(
+            self._read(owned, gate, registration, channel, prepare)
+        )
+
+        @contextmanager
+        def guard() -> Generator[bool]:
+            self._check(owned)
+            yield gate.registration is registration
+
+        @contextmanager
+        def prepare_guard() -> Generator[bool]:
+            self._check_path(prepare.action)
+            with guard() as allowed:
+                yield allowed
+
+        try:
+            await owned.ready
+            await send(channel, cutoff, Frame.PREPARE, prepare, guard=prepare_guard)
+            prepared = await owned.admitted
+            await native.run(lambda: self._verify(cutoff))
+            self._check(owned)
+            owned.commit = Commit(
+                call=owned.correlation,
+                prepared=prepared,
+                challenge=new_operation_id(),
+            )
+            await send(
+                channel,
+                cutoff,
+                Frame.COMMIT,
+                owned.commit,
+                guard=guard,
+                sent=owned.mark_issued,
+            )
+            body = await reader
+            if body is None:
+                raise ScopedReadError(owned.failure or ReadFailure.LOST)
+        finally:
+            if not reader.done():
+                reader.cancel()
+            await observed(reader)
+        await gate.settle(cutoff)
+        await gate.drain(cutoff)
+        if gate.release(cutoff) != 0 or gate.gate_close_failed:
+            raise ScopedReadError(ReadFailure.LOST)
+        self._check(owned)
+        body.decode("utf-8")
+        masked = bytearray()
+
+        def retain(text: str) -> None:
+            encoded = text.encode("utf-8")
+            if len(masked) + len(encoded) > READ_BYTES:
+                raise ScopedReadError(ReadFailure.REFUSED)
+            masked.extend(encoded)
+
+        with self._secrets.stream_masker(retain) as masker:
+            masker.feed(body)
+        return masked.decode("utf-8")
+
+    def _fail(self, owned: OwnedRead, error: BaseException) -> None:
+        if isinstance(error, ScopedReadError):
+            failure = error.reason
+        elif (
+            isinstance(error, ChannelError) and error.reason is ChannelFailure.DEADLINE
+        ):
+            failure = ReadFailure.EXPIRED
+        else:
+            failure = ReadFailure.LOST
+        owned.stop(failure)
+
+    async def _run(self, owned: OwnedRead) -> str | None:
+        native = NativeExecutor(1, 1)
+        job = asyncio.create_task(self._execute(owned, native))
+        stop = asyncio.create_task(owned.stopped.wait())
+        expiry = asyncio.create_task(self._clock.sleep_until(owned.call.cutoff_ns))
+        result: str | None = None
+        try:
+            await asyncio.wait((job, stop, expiry), return_when=asyncio.FIRST_COMPLETED)
+            if expiry.done():
+                expiry.result()
+                owned.stop(ReadFailure.EXPIRED)
+            if job.done():
+                result = job.result()
+        except (
+            ScopedReadError,
+            BoundCheckoutError,
+            ChannelError,
+            ProcessError,
+            NativeIOUnresolved,
+            OSError,
+            ValidationError,
+            UnicodeError,
+            SecretRevealRefused,
+            SecretAdmissionError,
+        ) as error:
+            self._fail(owned, error)
+        finally:
+            for task in (job, stop, expiry):
+                if not task.done():
+                    task.cancel()
+            closed = await self._close(owned)
+            await asyncio.gather(job, stop, expiry, return_exceptions=True)
+            try:
+                await native.close()
+            except NativeIOUnresolved:
+                owned.native_unresolved = True
+                closed = False
+            if closed:
+                self._active = None
+            if not owned.prepared.done():
+                owned.prepared.set_result(None)
+            if self._log is not None:
+                failure = owned.failure or (None if closed else ReadFailure.UNRESOLVED)
+                self._log.emit_at(
+                    Level.INFO if failure is None else Level.WARNING,
+                    SCOPED_FILE,
+                    outcome=failure or "settled",
+                    issued=owned.issued,
+                    released=closed,
+                )
+        return result if closed and owned.failure is None else None
+
+    async def _retry(self, owned: OwnedRead) -> bool:
+        if not await self._close(owned):
+            return False
+        self._active = None
+        return True
+
+    async def _close(self, owned: OwnedRead) -> bool:
+        gate = owned.gate
+        if gate is None or gate.closed:
+            return gate is None or not gate.gate_close_failed
+        if gate.registration is None:
+            return False
+        if not owned.activating:
+            try:
+                await gate.release_unactivated(self._clock.monotonic_ns() + SCAN_NS)
+            except ChannelError as error:
+                if error.reason is not ChannelFailure.DEADLINE:
+                    return False
+            except (OSError, ProcessError):
+                return False
+            else:
+                return gate.closed and not gate.gate_close_failed
+        deadline = self._clock.monotonic_ns() + GRACE_NS
+        for interrupt, limit in (
+            (signal.SIGTERM, deadline),
+            (signal.SIGKILL, deadline + SCAN_NS),
+        ):
+            try:
+                if gate.returncode is not None:
+                    gate.release(limit)
+                else:
+                    signalled = gate.signal(interrupt, limit)
+                    if signalled is SignalResult.MISMATCH:
+                        return False
+                    if owned.activating:
+                        await gate.settle(limit)
+                        await gate.drain(limit)
+                        gate.release(limit)
+                    elif signalled is SignalResult.UNKNOWN:
+                        return False
+                    else:
+                        await gate.release_unactivated(limit)
+            except ChannelError as error:
+                if error.reason is ChannelFailure.DEADLINE:
+                    continue
+                return False
+            except (OSError, ProcessError):
+                return False
+            return gate.closed and not gate.gate_close_failed
+        return False

@@ -1,10 +1,11 @@
 import hashlib
 import os
 import stat
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated
 from unicodedata import category
 
@@ -16,9 +17,11 @@ from kora.protocols.boundary import BoundaryModel
 from kora.protocols.lifetime_records import Uint32, Uint64
 from kora.protocols.time import Clock
 from kora.runner.filesystem import (
+    DirectoryAnchor,
     DirectoryIdentity,
     FilesystemError,
     identity_of,
+    open_ancestry,
     require_local_filesystem,
 )
 
@@ -130,6 +133,49 @@ def _path_parts(path: str, *, link: bool = False) -> list[str]:
     return parts
 
 
+def _workspace_path_parts(path: str, pwd: str) -> tuple[str, list[str]]:
+    if path.startswith("/") and (
+        not _bounded(path, MAX_PWD_BYTES + 1 + MAX_PATH_BYTES) or _forbidden_chars(path)
+    ):
+        raise WorkspaceTargetError(TargetRefusal.PATH)
+    lexical = _relative(path, pwd)
+    return lexical, _path_parts(lexical)
+
+
+def validate_workspace_path(path: str, pwd: str) -> None:
+    _pwd_parts(pwd)
+    _workspace_path_parts(path, pwd)
+
+
+def checkout_root_proof(
+    checkout: BoundCheckout, system_root: PhysicalFileKey
+) -> WorkspaceRootProof:
+    lineage = hashlib.sha256(str(checkout.path).encode("utf-8") + b"\0")
+    lineage.update(system_root.model_dump_json().encode("utf-8"))
+    for ancestor in checkout.anchor.ancestors:
+        lineage.update(b"\0" + ancestor.model_dump_json().encode("utf-8"))
+    return WorkspaceRootProof(
+        key=PhysicalFileKey.observe(checkout.anchor.identity),
+        lineage=f"sha256:{lineage.hexdigest()}",
+    )
+
+
+@contextmanager
+def workspace_cwd(pwd: str) -> Generator[BoundCheckout]:
+    _pwd_parts(pwd)
+    path = Path(pwd)
+    descriptor = os.open(".", DIRECTORY)
+    try:
+        observed, ancestors = open_ancestry(path)
+        os.close(observed)
+        identity = identity_of(descriptor, path.name)
+        if identity != ancestors[-1]:
+            raise WorkspaceTargetError(TargetRefusal.ROOT)
+        yield BoundCheckout(path, DirectoryAnchor(descriptor, identity, ancestors))
+    finally:
+        os.close(descriptor)
+
+
 def _freshness(metadata: os.stat_result) -> tuple[int, int, int]:
     return metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
 
@@ -214,10 +260,7 @@ class WorkspaceTarget:
             require_local_filesystem(anchor.descriptor)
             parent = os.open("/", DIRECTORY)
             try:
-                lineage = hashlib.sha256(self._pwd.encode("utf-8") + b"\0")
-                lineage.update(
-                    PhysicalFileKey.observe(os.fstat(parent)).model_dump_json().encode()
-                )
+                system_root = PhysicalFileKey.observe(os.fstat(parent))
                 for name, expected in zip(
                     self._ancestors, anchor.ancestors, strict=True
                 ):
@@ -231,14 +274,11 @@ class WorkspaceTarget:
                         os.getuid(),
                     ):
                         raise WorkspaceTargetError(TargetRefusal.ROOT)
-                    lineage.update(b"\0" + observed.model_dump_json().encode())
                 root = PhysicalFileKey.observe(os.fstat(parent))
                 if root != PhysicalFileKey.observe(anchor.identity):
                     raise WorkspaceTargetError(TargetRefusal.ROOT)
                 self._check()
-                return WorkspaceRootProof(
-                    key=root, lineage=f"sha256:{lineage.hexdigest()}"
-                )
+                return checkout_root_proof(self._checkout, system_root)
             finally:
                 os.close(parent)
         except (OSError, FilesystemError, ValueError):
@@ -246,13 +286,7 @@ class WorkspaceTarget:
 
     def _open(self, path: str) -> _OpenedTarget:
         self._check()
-        if path.startswith("/") and (
-            not _bounded(path, MAX_PWD_BYTES + 1 + MAX_PATH_BYTES)
-            or _forbidden_chars(path)
-        ):
-            raise WorkspaceTargetError(TargetRefusal.PATH)
-        lexical = _relative(path, self._pwd)
-        pending = _path_parts(lexical)
+        lexical, pending = _workspace_path_parts(path, self._pwd)
         anchor = self._checkout.anchor
         try:
             anchor.verify()
