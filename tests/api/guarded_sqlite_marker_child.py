@@ -6,6 +6,7 @@ import sqlite3
 import stat
 import sys
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,10 @@ from sqlalchemy.exc import DBAPIError
 
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_native import DIRECTORY_FLAGS, CustodyLatch, file_anchor
-from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
+from kora.db.custody_schema import (
+    ISOLATED_FRONTIER_REVISION,
+    ISOLATED_PARTICIPANT_REVISION,
+)
 from kora.db.migrations.environment import MIGRATIONS_DIRECTORY
 from kora.standalone.custody import (
     isolated_marker_checkpoints,
@@ -50,11 +54,13 @@ from tests.api.isolated_sqlite_marker_witness import (
     FRONTIER_UNKNOWN,
     MIGRATION_CASES,
     MODULE,
+    PARTICIPANT_CASES,
     ObservedSchemaMain,
     assert_mountpoint_pinned,
     barrier,
     check_refusal,
     checkpoint,
+    observe_participant,
     observe_schema,
     run_original,
     schema_canceller,
@@ -71,7 +77,7 @@ NAMESPACE_GATE = Path("/proc/sys/kernel/unprivileged_userns_clone")
 UNSETTLED_LAUNCH: list[ExitStack] = []
 
 
-def isolated_head() -> str:
+def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
     private = Path(__file__).with_name("isolated_sqlite_migrations")
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIRECTORY))
@@ -80,10 +86,18 @@ def isolated_head() -> str:
         "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
     )
     graph = ScriptDirectory.from_config(config)
-    head = graph.get_current_head()
-    if head != ISOLATED_FRONTIER_REVISION:
+    if graph.get_current_head() != ISOLATED_PARTICIPANT_REVISION or revision not in (
+        ISOLATED_FRONTIER_REVISION,
+        ISOLATED_PARTICIPANT_REVISION,
+    ):
         raise CustodyUnavailable
-    script = graph.get_revision(head)
+    participant = graph.get_revision(ISOLATED_PARTICIPANT_REVISION)
+    if (
+        participant.down_revision != ISOLATED_FRONTIER_REVISION
+        or Path(participant.path) != private / f"{ISOLATED_PARTICIPANT_REVISION}.py"
+    ):
+        raise CustodyUnavailable
+    script = graph.get_revision(ISOLATED_FRONTIER_REVISION)
     if script.down_revision != "run_event_metadata_0034" or Path(script.path) != Path(
         PRIVATE_REVISION_PATH
     ):
@@ -96,7 +110,7 @@ def isolated_head() -> str:
     ]
     if versions != ["singleton = 1 AND format_version = 1073741825"]:
         raise CustodyUnavailable
-    return head
+    return revision
 
 
 def verify_writable(launch: ProtectedRead, parent: int) -> None:
@@ -171,16 +185,22 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
                     original, isolated_head(), lambda: None, lambda: None
                 )
 
+        schema = None
+        revision = ISOLATED_FRONTIER_REVISION
+        if case in MIGRATION_CASES or case in FRONTIER_CASES:
+            schema = observe_schema(original, journal, case, refuse_repeat)
+        if case in PARTICIPANT_CASES and schema is not None:
+            revision = ISOLATED_PARTICIPANT_REVISION
+            schema = replace(schema, participant=observe_participant(original, journal))
+
         refused = False
         try:
             sequence = await isolated_marker_checkpoints(
                 original,
-                isolated_head(),
+                isolated_head(revision),
                 lambda: checkpoint(journal, b"KJT1"),
                 metadata_checkpoint,
-                schema=observe_schema(original, journal, case, refuse_repeat)
-                if case in MIGRATION_CASES or case in FRONTIER_CASES
-                else None,
+                schema=schema,
             )
         except asyncio.CancelledError:
             if case not in (
@@ -210,6 +230,26 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
             refused = True
             sequence = None
         except CustodyUnavailable:
+            if case is WitnessCase.PARTICIPANT_WITHDRAWN:
+                assert isolated_marker_owner_retained()
+                assert original.active_modes == []
+                assert len(original.active_attempts) == 1
+                assert not original.active_attempts[0].acquired_main()
+                assert not held_main_descriptors(launch.binding.main)
+                assert not held_main_descriptors(native_identity(journal))
+                for name in ("recovery.lock", "lifetime.lock", "commit.lock"):
+                    assert (
+                        len(
+                            held_main_descriptors(
+                                native_identity(journal.parent / name)
+                            )
+                        )
+                        == 2
+                    )
+                await refuse_repeat()
+                barrier(b"PARTICIPANT_RETAINED")
+                sys.stdout.write("PARTICIPANT_UNAVAILABLE\n")
+                return
             if case is WitnessCase.FRONTIER_ABORT:
                 assert not isolated_marker_owner_retained()
                 assert not held_main_descriptors(launch.binding.main)
@@ -397,7 +437,11 @@ def test_isolated_sqlite_finishes_first_open_after_active_cut_once(
 
 
 def run_case(domain: Path, device: str, case: WitnessCase) -> None:
-    if case is WitnessCase.FRONTIER:
+    if case in PARTICIPANT_CASES:
+        test_isolated_sqlite_marks_each_original_main_before_schema(
+            domain, device, case
+        )
+    elif case is WitnessCase.FRONTIER:
         test_isolated_sqlite_installs_first_frontier_before_open(domain, device)
     elif case in {WitnessCase.FRONTIER_ABORT, WitnessCase.FRONTIER_HELD}:
         test_isolated_sqlite_keeps_first_frontier_fenced_until_original_settles(
@@ -442,7 +486,10 @@ if __name__ == "__main__":
                 raise
             sys.stdout.write("REFUSED\n")
         else:
-            if isolated_marker_owner_retained():
+            if (
+                isolated_marker_owner_retained()
+                and case is not WitnessCase.PARTICIPANT_WITHDRAWN
+            ):
                 barrier(b"RETAINED_AT_EXIT")
                 sys.stdout.write(
                     "FIRST_UNSETTLED\n"

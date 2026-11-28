@@ -21,15 +21,20 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.db.connection import IsolatedMetadataMain
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_native import CustodyLatch
-from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
+from kora.db.custody_schema import (
+    ISOLATED_FRONTIER_REVISION,
+    ISOLATED_PARTICIPANT_REVISION,
+)
 from kora.db.custody_sqlite import CustodySQLiteConnection
 from kora.db.custody_writer import CustodyDriverConnection
 from kora.db.first_claim_basis import SQLITE_DDL as FIRST_CLAIM_DDL
+from kora.db.identifiers import is_identifier
 from kora.db.run_event_page_v1 import SQLITE_EVENT_DDL
 from kora.sqlite.driver import Connection
 from kora.standalone.custody import (
     FirstFrontierCut,
     IsolatedSchema,
+    ParticipantCut,
     isolated_marker_owner_retained,
 )
 from tests.api.guarded_sqlite_prebind_child import (
@@ -71,12 +76,19 @@ FRONTIER_UNKNOWN = frozenset(
         WitnessCase.FRONTIER_READBACK_UNKNOWN,
     }
 )
-FRONTIER_CASES = FRONTIER_UNKNOWN | {
-    WitnessCase.FRONTIER,
-    WitnessCase.FRONTIER_ABORT,
-    WitnessCase.FRONTIER_HELD,
-    WitnessCase.FRONTIER_CANCELLED,
-}
+PARTICIPANT_CASES = frozenset(
+    {WitnessCase.PARTICIPANT, WitnessCase.PARTICIPANT_WITHDRAWN}
+)
+FRONTIER_CASES = (
+    FRONTIER_UNKNOWN
+    | PARTICIPANT_CASES
+    | {
+        WitnessCase.FRONTIER,
+        WitnessCase.FRONTIER_ABORT,
+        WitnessCase.FRONTIER_HELD,
+        WitnessCase.FRONTIER_CANCELLED,
+    }
+)
 MIGRATED_COPY_LIMIT: int = 2 * 1024 * 1024
 MIGRATED_WIRE_LIMIT: int = 128 * 1024
 
@@ -155,21 +167,42 @@ class ObservedSchemaMain(ObservedMetadataMain):
 
     workers: list[Thread] = field(default_factory=list[Thread], init=False)
     first_statements: list[str] = field(default_factory=list[str], init=False)
+    active_modes: list[bool] = field(default_factory=list[bool], init=False)
+    active_attempts: list[CustodySQLiteConnection] = field(
+        default_factory=list[CustodySQLiteConnection], init=False
+    )
+    active_commits: list[Thread] = field(default_factory=list[Thread], init=False)
 
-    def open_first_frontier(
+    def open_private_checkout(
         self,
         attempt: CustodySQLiteConnection,
         require_live: Callable[[], None],
         require_acl: Callable[[int], None],
+        *,
+        readonly: bool = False,
     ) -> Connection:
         self.require_j_released()
-        assert len(self.workers) == 1
+        active = len(self.workers) > 1
         assert not self.workers[0].is_alive()
         assert current_thread() is not self.workers[0]
-        self.workers.append(current_thread())
-        native = super().open_first_frontier(attempt, require_live, require_acl)
-        native.set_trace_callback(self.record_first_statement)
+        if active:
+            assert self.case in PARTICIPANT_CASES
+            self.active_attempts.append(attempt)
+        else:
+            self.workers.append(current_thread())
+        native = super().open_private_checkout(
+            attempt, require_live, require_acl, readonly=readonly
+        )
+        if active:
+            self.active_modes.append(readonly)
+        native.set_trace_callback(
+            self.record_active_statement if active else self.record_first_statement
+        )
         return native
+
+    def record_active_statement(self, statement: str) -> None:
+        if statement == "COMMIT":
+            self.active_commits.append(current_thread())
 
     def record_first_statement(self, statement: str) -> None:
         if statement.startswith("RELEASE custody_inner_"):
@@ -439,6 +472,78 @@ def observe_schema(
     )
 
 
+def observe_participant(
+    main: ObservedSchemaMain, journal: Path
+) -> Callable[[ParticipantCut], None]:
+    directory = journal.parent
+    keys = ("recovery.lock", "lifetime.lock", "commit.lock", "journal-order.lock")
+    names = (main.path.with_name("main.db-wal"), main.path.with_name("main.db-shm"))
+    files: tuple[FileIdentity, ...] = ()
+    original_rl: tuple[tuple[int, ...], ...] = ()
+    closure_c: tuple[int, ...] = ()
+
+    def observe(cut: ParticipantCut) -> None:
+        nonlocal files, original_rl, closure_c
+        held = tuple(
+            held_main_descriptors(native_identity(directory / name)) for name in keys
+        )
+        journal_fd = held_main_descriptors(native_identity(journal))
+        main_fd = held_main_descriptors(native_identity(main.path))
+        assert (directory / keys[0]).read_bytes() == CustodyLatch.OPEN.value
+        assert bool(journal_fd) == (cut is ParticipantCut.REGISTRAR_COMMITTED)
+        if cut is ParticipantCut.CLOSED:
+            assert held == ((), (), (), ())
+            assert main.active_modes == [True, False, True, False]
+            assert len(main.active_commits) == 2
+            assert all(not worker.is_alive() for worker in main.active_commits)
+            assert all(not held_main_descriptors(key) for key in files)
+            assert not mapped(files[-1])
+        else:
+            assert tuple(map(len, held)) == (
+                2,
+                2,
+                2,
+                2 if cut is ParticipantCut.REGISTRAR_COMMITTED else 1,
+            )
+        if cut is ParticipantCut.BEFORE_REGISTRATION:
+            original_rl = held[:2]
+        elif cut is not ParticipantCut.CLOSED:
+            assert original_rl == held[:2]
+        if cut in {
+            ParticipantCut.BEFORE_REGISTRATION,
+            ParticipantCut.REGISTRAR_COMMITTED,
+            ParticipantCut.REGISTRAR_RETIRED,
+        }:
+            assert main.active_attempts == []
+        if cut is ParticipantCut.CLOSING:
+            closure_c = held[2]
+            assert len(main.active_commits) == 1
+        if cut in {
+            ParticipantCut.FRONTIER_LIVE,
+            ParticipantCut.PROJECTION_LIVE,
+            ParticipantCut.ENROLLMENT_COMMITTED,
+            ParticipantCut.CLOSURE_COMMITTED,
+        }:
+            assert len(main_fd) == 1
+            read = cut in {ParticipantCut.FRONTIER_LIVE, ParticipantCut.PROJECTION_LIVE}
+            assert fcntl.fcntl(main_fd[0], fcntl.F_GETFL) & os.O_ACCMODE == (
+                os.O_RDONLY if read else os.O_RDWR
+            )
+            files = tuple(native_identity(path) for path in names)
+            assert all(len(held_main_descriptors(key)) == 1 for key in files)
+            assert mapped(files[-1])
+            if cut is ParticipantCut.CLOSURE_COMMITTED:
+                assert closure_c == held[2]
+                assert len(main.active_commits) == 2
+        else:
+            assert not main_fd
+            assert not any(path.exists() for path in names)
+            assert not any(held_main_descriptors(key) or mapped(key) for key in files)
+        barrier(cut.value.encode("ascii"))
+
+    return observe
+
+
 def assert_mountpoint_pinned(main: Path) -> None:
     for operation in (
         main.unlink,
@@ -592,6 +697,13 @@ def run_original(
             )
         if case in FRONTIER_CASES:
             verify_first_frontier(child, backing, journal, case)
+            if case in PARTICIPANT_CASES:
+                verify_participant(child, backing, journal, case, owned.scope.close)
+                if case is WitnessCase.PARTICIPANT:
+                    for marker in PRIVATE_CASES:
+                        test_installed_ordinary_open_refuses_real_marker_only_copies(
+                            copies, marker.decode("ascii")
+                        )
             return
         result, _ = child.communicate(timeout=WITNESS_TIMEOUT)
         assert child.returncode == 0
@@ -820,6 +932,8 @@ def verify_first_frontier(
             verify_first_phase(child, journal, b"RETAINED_AT_EXIT", require_active)
         else:
             verify_first_phase(child, journal, b"FIRST_OPEN", require_active)
+    if case in PARTICIPANT_CASES:
+        return
     result, _ = child.communicate(timeout=WITNESS_TIMEOUT)
     assert child.returncode == 0
     assert not Path(f"/proc/{child.pid}").exists()
@@ -854,6 +968,100 @@ def verify_first_frontier(
         with (journal.parent / name).open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     fixture_message(f"FRONTIER_RESULT case={case.value} child_reaped=1")
+
+
+def verify_participant(
+    child: subprocess.Popen[bytes],
+    backing: Path,
+    journal: Path,
+    case: WitnessCase,
+    withdraw: Callable[[], None],
+) -> None:
+    def read_gates(gate: str, sequence: int) -> None:
+        with closing(
+            sqlite3.connect(f"{journal.as_uri()}?immutable=1", uri=True)
+        ) as db:
+            assert db.execute(
+                "SELECT mode, allocated_issuer, confirmed_commit FROM authority"
+            ).fetchone() == ("active", 4, sequence)
+            assert db.execute("SELECT incarnation, gate FROM recovery").fetchall() == [
+                (3, gate)
+            ]
+            assert db.execute(
+                "SELECT slot, issuer_sequence, gate, closure_revision FROM participant"
+            ).fetchall() == [(0, 4, gate, sequence if gate == "closed" else None)]
+            assert db.execute("SELECT count(*) FROM provisioning").fetchone() == (0,)
+
+    def verify_projection(state: str, sequence: int) -> None:
+        with closing(
+            sqlite3.connect(f"{backing.as_uri()}?immutable=1", uri=True)
+        ) as db:
+            assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+                ISOLATED_PARTICIPANT_REVISION,
+            )
+            issuer, *values = db.execute(
+                "SELECT issuer_id, format_version, issuer_sequence, state, "
+                "closure_revision, allocated_receiver, allocated_invocation, "
+                "receiver_sequence, receiver_state FROM content_issuer"
+            ).fetchone()
+            assert isinstance(issuer, str)
+            assert is_identifier(issuer)
+            assert values == [
+                1,
+                4,
+                state,
+                sequence if state == "closed" else None,
+                0,
+                0,
+                None,
+                None,
+            ]
+            frontier = db.execute(
+                "SELECT commit_sequence FROM custody_frontier"
+            ).fetchone()
+            assert frontier == (sequence,)
+
+    expect_schema_barrier(child, b"BEFORE_REGISTRATION")
+    expect_schema_barrier(
+        child, b"REGISTRAR_COMMITTED", observe=lambda: read_gates("open", 1)
+    )
+    if case is WitnessCase.PARTICIPANT_WITHDRAWN:
+        expect_schema_barrier(child, b"REGISTRAR_RETIRED", observe=withdraw)
+        expect_schema_barrier(
+            child, b"PARTICIPANT_RETAINED", observe=lambda: read_gates("open", 1)
+        )
+    else:
+        for cut in (
+            b"REGISTRAR_RETIRED",
+            b"FRONTIER_LIVE",
+            b"FRONTIER_READ",
+            b"ENROLLMENT_COMMITTED",
+            b"PROJECTION_LIVE",
+        ):
+            expect_schema_barrier(child, cut)
+        expect_schema_barrier(
+            child, b"PROJECTION_READ", observe=lambda: verify_projection("open", 2)
+        )
+        expect_schema_barrier(
+            child, b"PARTICIPANT_CLOSING", observe=lambda: read_gates("closing", 2)
+        )
+        expect_schema_barrier(child, b"CLOSURE_COMMITTED")
+        expect_schema_barrier(
+            child, b"PARTICIPANT_CLOSED", observe=lambda: read_gates("closed", 3)
+        )
+        verify_projection("closed", 3)
+    result, _ = child.communicate(timeout=WITNESS_TIMEOUT)
+    assert result == (
+        b"PARTICIPANT_UNAVAILABLE\n"
+        if case is WitnessCase.PARTICIPANT_WITHDRAWN
+        else b"FIRST_SETTLED original_closed=1\n"
+    )
+    assert child.returncode == 0
+    assert not Path(f"/proc/{child.pid}").exists()
+    for name in ("recovery.lock", "lifetime.lock", "commit.lock", "journal-order.lock"):
+        with (journal.parent / name).open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fixture_message(f"PARTICIPANT_RESULT case={case.value} child_reaped=1")
 
 
 def read_schema_phase(journal: Path) -> str:
