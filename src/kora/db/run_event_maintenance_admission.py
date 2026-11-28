@@ -314,7 +314,7 @@ def sqlite_snapshot(
     try:
         canonical = path.resolve(strict=True)
         with ExitStack() as stack:
-            sidecars = sqlite_sidecars(path)
+            sidecars = sqlite_sidecars(canonical)
             wal = sidecars.get("-wal") if len(sidecars) == 1 else None
             checkpointed = (
                 inspect_live is not None
@@ -327,7 +327,7 @@ def sqlite_snapshot(
                 guard = stack.enter_context(closing(NativeConnection()))
                 resources.append(guard)
                 guard.open(canonical, False, 0, admit, snapshot="exclusive")
-                if sqlite_sidecars(path) != sidecars:
+                if sqlite_sidecars(canonical) != sidecars:
                     raise PositionMaintenanceRefused
             native = stack.enter_context(closing(NativeConnection()))
             resources.append(native)

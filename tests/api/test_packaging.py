@@ -2128,6 +2128,75 @@ async def test_installed_server_awaits_pending_sqlite_native_retirement(
 
 
 @pytest.mark.asyncio
+async def test_installed_api_waits_for_refused_prebind_probe_retirement(
+    serving_installation: Path, tmp_path: Path, sqlite_template: Path
+) -> None:
+    database_directory = tmp_path.resolve() / "metadata"
+    database_directory.mkdir()
+    alias = tmp_path.resolve() / "store"
+    alias.symlink_to(database_directory, target_is_directory=True)
+    path = alias / f"{PRIVATE_MARKER}.sqlite"
+    settings = copy_sqlite_template(sqlite_template, path)
+    assert settings.sqlite_path == path
+    fixture = Path(__file__).with_name("serving_lifecycle_child.py")
+    release_read, release_write = os.pipe()
+    observed: list[dict[object, object]] = []
+
+    try:
+        try:
+            child = await asyncio.create_subprocess_exec(
+                str(serving_installation),
+                "-I",
+                str(fixture),
+                "hold_prebind_retirement",
+                str(release_read),
+                pass_fds=(release_read,),
+                cwd=tmp_path,
+                env=api_environment(str(settings.url)),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        finally:
+            os.close(release_read)
+        assert child.stdout is not None
+        assert child.stderr is not None
+        try:
+            async with asyncio.timeout(SERVE_TIMEOUT):
+                assert await child.stdout.readline() == b"probe_incumbent_held\n"
+                refusal = await serving_event(
+                    child.stderr, "api.serving_refused", observed=observed
+                )
+                assert refusal["reason"] == "drain_unfinished"
+                os.write(release_write, b"c")
+                assert await child.stdout.readline() == b"prebind_retirement_pending\n"
+                assert child.returncode is None
+                os.write(release_write, b"r")
+                output, trailing = await child.communicate()
+        finally:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+    finally:
+        os.close(release_write)
+
+    assert child.returncode == 70
+    assert output == b"prebind_retirement_settled\n"
+    records = [*observed, *diagnostics(trailing)]
+    refusals = [
+        record["reason"]
+        for record in records
+        if record["event"] == "api.serving_refused"
+    ]
+    assert refusals == ["drain_unfinished"]
+    assert all(
+        record["event"] not in {"api.serving_bound", "api.serving_stopped"}
+        for record in records
+    )
+    assert PRIVATE_MARKER not in str(observed)
+    assert PRIVATE_MARKER.encode() not in trailing
+
+
+@pytest.mark.asyncio
 async def test_serving_settles_abandoned_preparation_and_sqlite_after_forced_drain(
     serving_installation: Path,
     tmp_path: Path,

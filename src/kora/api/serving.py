@@ -25,6 +25,7 @@ from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.cel_eval.binding import BindingUnavailable
 from kora.db import run_event_maintenance_admission as maintenance
+from kora.db.completion import complete
 from kora.db.connection import (
     DEFAULT_CLOSE_DEADLINE_SECONDS,
     Database,
@@ -725,7 +726,7 @@ def sqlite_serving_admit(
             raise RunEventPositionRejected
         return admit
 
-    return maintenance.sqlite_snapshot(path.resolve(strict=True), capture, inspect)
+    return maintenance.sqlite_snapshot(path, capture, inspect)
 
 
 async def serve_on_loop(
@@ -740,26 +741,26 @@ async def serve_on_loop(
     tls_context: SSLContext | None = None,
     maintenance_acl: maintenance.RequireACL | None = None,
 ) -> int:
+    admission: maintenance.Admission | None = None
+
+    def admit(descriptor: int, empty: int) -> bool:
+        return admission is not None and admission(descriptor, empty)
+
     try:
-        admission = await asyncio.to_thread(
-            sqlite_serving_admit, settings, maintenance_acl
-        )
-        database = Database(
-            settings, observe_sqlite_serving=True, sqlite_admit=admission
-        )
-    except (
-        DatabaseConfigurationError,
-        DBAPIError,
-        RunEventPositionRejected,
-        KoraProtocolError,
-        OSError,
-    ):
+        database = Database(settings, observe_sqlite_serving=True, sqlite_admit=admit)
+    except DatabaseConfigurationError:
         return refuse(log, ServingRefusal.SQLITE_UNPREPARED, 78)
     domain: AsyncExitStack | None = None
     server: ApiServer | None = None
     failure: ServingRefusal | None = None
     try:
-        if signals.received is None:
+        try:
+            admission = await complete(
+                asyncio.to_thread(sqlite_serving_admit, settings, maintenance_acl)
+            )
+        except (DBAPIError, RunEventPositionRejected, KoraProtocolError, OSError):
+            failure = ServingRefusal.SQLITE_UNPREPARED
+        if failure is None and signals.received is None:
             if preparer is not None:
                 domain = AsyncExitStack()
                 try:
