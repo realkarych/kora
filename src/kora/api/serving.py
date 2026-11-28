@@ -7,21 +7,30 @@ import socket
 from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from csv import Error as CsvError
+from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from ssl import PROTOCOL_TLS_SERVER, SSLContext
 from types import FrameType
-from typing import Protocol
+from typing import Protocol, cast
 
 from sqlalchemy.exc import DBAPIError
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn import Config, Server
+from uvicorn._types import ASGI3Application
 from uvicorn.lifespan.on import LifespanOn
-from uvicorn.protocols.http.h11_impl import H11Protocol
+from uvicorn.protocols.http.h11_impl import H11Protocol, RequestResponseCycle
+from uvicorn.server import ServerState
 
 from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.live_response import (
+    ORIGINAL_LIVE_RESPONSE,
+    LiveResponseOwner,
+    LiveResponseRefusal,
+)
+from kora.api.serving_buffers import ConnectionSendQueues
 from kora.cel_eval.binding import BindingUnavailable
 from kora.db.connection import (
     DEFAULT_CLOSE_DEADLINE_SECONDS,
@@ -200,9 +209,101 @@ def own_server_logs() -> Generator[None]:
             logger.disabled = previous
 
 
+class _ServingConfig(Config):
+    drain_started: asyncio.Event
+
+
+@dataclass(frozen=True)
+class _RequestOutput:
+    protocol: "_ServingHttpConnection"
+    cycle: RequestResponseCycle
+    scope: Scope
+    transport: asyncio.Transport
+
+    def refusal(self) -> LiveResponseRefusal | None:
+        if (
+            self.cycle is not self.protocol.cycle
+            or self.cycle.scope is not self.scope
+            or self.transport is not self.protocol.transport
+            or self.transport is not self.cycle.transport
+            or self.cycle.flow is not self.protocol.flow
+            or self.cycle.response_complete
+        ):
+            return LiveResponseRefusal.STALE
+        if self.cycle.disconnected or self.transport.is_closing():
+            return LiveResponseRefusal.DISCONNECTED
+        return None
+
+    def can_write(self) -> bool:
+        return self.cycle.response_started and not self.cycle.flow.write_paused
+
+    def observe(self) -> ConnectionSendQueues:
+        return ConnectionSendQueues(self.transport, self.protocol)
+
+
 class _ServingHttpConnection(H11Protocol):
     _released: asyncio.Event
     connected: bool = False
+    _live_response: LiveResponseOwner | None
+
+    def __init__(
+        self,
+        config: Config,
+        server_state: ServerState,
+        app_state: dict[str, object],
+        _loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
+        super().__init__(config, server_state, app_state, _loop)
+        self._application = cast("ASGIApp", self.app)
+        self.app = cast("ASGI3Application", self._run_request)
+        self._live_response = None
+
+    async def _run_request(self, scope: Scope, receive: Receive, send: Send) -> None:
+        cycle = self.cycle
+        if (
+            not isinstance(self.config, _ServingConfig)
+            or type(cycle) is not RequestResponseCycle
+            or scope is not cycle.scope
+            or scope.get("http_version") != "1.1"
+            or getattr(send, "__self__", None) is not cycle
+            or getattr(send, "__func__", None) is not RequestResponseCycle.send
+        ):
+            await self._application(scope, receive, send)
+            return
+        output = _RequestOutput(self, cycle, scope, self.transport)
+        owner = LiveResponseOwner(scope, send, output, self.config.drain_started)
+        self._live_response = owner
+        previous = ORIGINAL_LIVE_RESPONSE.set(owner)
+        try:
+            await self._application(scope, receive, send)
+        finally:
+            self._retire_response(owner, LiveResponseRefusal.STALE, abort=True)
+            ORIGINAL_LIVE_RESPONSE.reset(previous)
+
+    def _retire_response(
+        self,
+        owner: LiveResponseOwner | None,
+        reason: LiveResponseRefusal,
+        *,
+        abort: bool = False,
+    ) -> None:
+        if owner is not None:
+            owner.retire(reason, abort=abort)
+            if owner is self._live_response:
+                self._live_response = None
+
+    def start_drain(self) -> None:
+        if self._live_response is not None:
+            self._live_response.retire(LiveResponseRefusal.DRAINING, abort=True)
+
+    def on_response_complete(self) -> None:
+        self._retire_response(self._live_response, LiveResponseRefusal.STALE)
+        super().on_response_complete()
+
+    def resume_writing(self) -> None:
+        super().resume_writing()
+        if self._live_response is not None:
+            self._live_response.wake()
 
     def connection_made(self, transport: asyncio.Transport) -> None:
         self._released = asyncio.Event()
@@ -210,6 +311,7 @@ class _ServingHttpConnection(H11Protocol):
         super().connection_made(transport)
 
     def connection_lost(self, exc: Exception | None) -> None:
+        self._retire_response(self._live_response, LiveResponseRefusal.DISCONNECTED)
         super().connection_lost(exc)
         self._released.set()
 
@@ -350,7 +452,7 @@ class _WorkerLifespan(LifespanOn):
             raise _StoppedBeforeBind()
 
 
-class _WorkerConfig(Config):
+class _WorkerConfig(_ServingConfig):
     startup_stopped: Callable[[], bool]
     startup_recovery: Callable[[], Awaitable[None]]
 
@@ -372,6 +474,7 @@ class ApiServer(Server):
     _drain_unfinished: bool
     _scheduler_task: asyncio.Task[None] | None
     _tls_listener: _TlsListener | None
+    _drain_started: asyncio.Event
 
     def __init__(
         self,
@@ -383,7 +486,8 @@ class ApiServer(Server):
         scheduler: ServingScheduler | None = None,
         tls_context: SSLContext | None = None,
     ) -> None:
-        config_type = _WorkerConfig if worker_startup else Config
+        config_type = _WorkerConfig if worker_startup else _ServingConfig
+        self._drain_started = asyncio.Event()
         config = config_type(
             app,
             host=LOOPBACK,
@@ -400,6 +504,7 @@ class ApiServer(Server):
             log_config=None,
             use_colors=False,
         )
+        config.drain_started = self._drain_started
         if isinstance(config, _WorkerConfig):
             config.startup_stopped = self._startup_stopped
             config.startup_recovery = self._recover_scheduler
@@ -575,10 +680,18 @@ class ApiServer(Server):
         for connection in connections:
             await connection.wait_released()
 
+    def _publish_drain_start(self) -> None:
+        if not self._drain_started.is_set():
+            self._drain_started.set()
+            for connection in cast("set[object]", self.server_state.connections):
+                if isinstance(connection, _ServingHttpConnection):
+                    connection.start_drain()
+
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
         self.drain_deadline = deadline
+        self._publish_drain_start()
         connections = await self.seal_connections()
         self.log.emit(DRAINING)
         for connection in connections:
@@ -615,6 +728,7 @@ class ApiServer(Server):
 
     async def _drain_http(self) -> None:
         self.should_exit = True
+        self._publish_drain_start()
         connections = await self.seal_connections()
         for connection in connections:
             connection.transport.abort()
