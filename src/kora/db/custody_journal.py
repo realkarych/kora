@@ -91,11 +91,15 @@ ACTIVE_LEASES: Final[set["CustodyJournalLease"]] = set()
 SQLITE_DIALECT: Final = sqlite_dialect(paramstyle="named")
 
 
-async def complete_native_journal_job(pending: Awaitable[Result]) -> Result:
+async def complete_native_journal_job(
+    pending: Awaitable[Result], *, interrupted: asyncio.Event | None = None
+) -> Result:
     task = asyncio.ensure_future(pending)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
+        if interrupted is not None:
+            interrupted.set()
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
         def settled(_: asyncio.Future[Result]) -> None:
@@ -360,6 +364,13 @@ class CustodyJournalPhase:
         self._order = None
 
 
+@dataclass(frozen=True)
+class IsolatedFrontierGrant:
+    authority: NativeRow
+    provisioning: NativeRow
+    issuer_sequence: int
+
+
 class CustodyJournalTransaction:
     _connection: Connection
     _completion_owner: object | None
@@ -371,10 +382,15 @@ class CustodyJournalTransaction:
         *,
         completion_owner: object | None,
         relations: tuple[CustodyRelation, ...] = RELATIONS,
+        isolated_grant: IsolatedFrontierGrant | None = None,
     ) -> None:
         self._connection = connection
         self._completion_owner = completion_owner
         self._relations = relations
+        self._authority = (
+            ISOLATED_AUTHORITY if relations is ISOLATED_RELATIONS else AUTHORITY
+        )
+        self._isolated_grant = isolated_grant
         self._open = True
 
     def close(self) -> None:
@@ -445,7 +461,7 @@ class CustodyJournalTransaction:
     def update(
         self, relation: CustodyRelation, values: Mapping[str, object], *, key: int = 1
     ) -> None:
-        if relation in (PENDING, AUTHORITY):
+        if relation in (PENDING, AUTHORITY, ISOLATED_AUTHORITY):
             raise CustodyUnavailable
         self._update(relation, values, key=key)
 
@@ -472,7 +488,7 @@ class CustodyJournalTransaction:
                 raise CustodyUnavailable
 
     def delete(self, relation: CustodyRelation, *, key: int = 1) -> None:
-        if relation in (PENDING, AUTHORITY):
+        if relation in (PENDING, AUTHORITY, ISOLATED_AUTHORITY):
             raise CustodyUnavailable
         self._delete(relation, key=key)
 
@@ -698,6 +714,66 @@ class CustodyJournalTransaction:
             raise CustodyUnavailable
         return authority
 
+    def begin_isolated_frontier(
+        self, authority: NativeRow, provisioning: NativeRow
+    ) -> IsolatedFrontierGrant:
+        if (
+            authority["mode"] != CustodyMode.PROVISIONING
+            or authority["recovery_priority_incarnation"] is not None
+            or (
+                authority["confirmed_generation"],
+                authority["confirmed_commit"],
+                authority["confirmed_token"],
+            )
+            != (0, 0, bytes(16))
+            or provisioning["phase"] != "schema_complete"
+            or provisioning["migration_connection_sequence"] is None
+            or self.read(ISOLATED_AUTHORITY) != authority
+            or self.read(ISOLATED_PROVISIONING) != provisioning
+            or self.read(PENDING) is not None
+            or any(
+                self.read(PARTICIPANT, slot) is not None
+                for slot in range(MAX_CUSTODY_PARTICIPANTS)
+            )
+        ):
+            raise CustodyUnavailable
+        issuer = custody_counter(
+            max(
+                custody_counter(authority["allocated_issuer"], allow_zero=True),
+                custody_counter(provisioning["recovery_incarnation"]),
+            )
+            + 1
+        )
+        self._update(ISOLATED_AUTHORITY, {"allocated_issuer": issuer})
+        self._update(ISOLATED_PROVISIONING, {"phase": "frontier_running"})
+        return IsolatedFrontierGrant(
+            {**authority, "allocated_issuer": issuer},
+            {**provisioning, "phase": "frontier_running"},
+            issuer,
+        )
+
+    def _require_isolated_issuer(
+        self, issuer: int, kind: CustodyIssuerKind, allocated: int | None = None
+    ) -> None:
+        grant = self._isolated_grant
+        if self._authority is AUTHORITY:
+            if kind is CustodyIssuerKind.PROVISIONING:
+                raise CustodyUnavailable
+            return
+        if (
+            grant is None
+            or kind is not CustodyIssuerKind.PROVISIONING
+            or issuer != grant.issuer_sequence
+            or self.read(ISOLATED_AUTHORITY)
+            != (
+                grant.authority
+                if allocated is None
+                else {**grant.authority, "allocated_commit": allocated}
+            )
+            or self.read(ISOLATED_PROVISIONING) != grant.provisioning
+        ):
+            raise CustodyUnavailable
+
     def prepare_commit(
         self,
         *,
@@ -707,7 +783,7 @@ class CustodyJournalTransaction:
         issuer_kind: CustodyIssuerKind,
         original: CustodyTransactionBinding,
     ) -> CustodyPendingCommit:
-        authority = self.read(AUTHORITY)
+        authority = self.read(self._authority)
         if (
             authority is None
             or self.read(PENDING) is not None
@@ -724,6 +800,7 @@ class CustodyJournalTransaction:
             > custody_counter(authority["allocated_issuer"], allow_zero=True)
         ):
             raise CustodyUnavailable
+        self._require_isolated_issuer(original.issuer_sequence, issuer_kind)
         postgres = original.postgres
         if (authority["system_identifier"], authority["database_oid"]) != (
             (None, None)
@@ -745,7 +822,7 @@ class CustodyJournalTransaction:
             original,
             CustodyCommitPhase.PREPARED,
         )
-        self._update(AUTHORITY, {"allocated_commit": sequence})
+        self._update(self._authority, {"allocated_commit": sequence})
         self._insert(PENDING, pending_commit_values(pending))
         return pending
 
@@ -788,7 +865,7 @@ class CustodyJournalTransaction:
         ):
             raise CustodyUnavailable
         self._require_exact_pending(pending, (pending.phase,))
-        authority = self.read(AUTHORITY)
+        authority = self.read(self._authority)
         if (
             authority is None
             or authority["journal_id"] != pending.journal_id
@@ -802,14 +879,15 @@ class CustodyJournalTransaction:
         ):
             raise CustodyUnavailable
         if pending.phase is CustodyCommitPhase.COMMITTED:
-            self._update(
-                AUTHORITY,
-                {
-                    "confirmed_generation": pending.frontier.generation,
-                    "confirmed_commit": pending.frontier.sequence,
-                    "confirmed_token": pending.frontier.token,
-                },
-            )
+            confirmed: NativeRow = {
+                "confirmed_generation": pending.frontier.generation,
+                "confirmed_commit": pending.frontier.sequence,
+                "confirmed_token": pending.frontier.token,
+            }
+            if self._authority is ISOLATED_AUTHORITY:
+                confirmed["mode"] = CustodyMode.ACTIVE.value
+                self._delete(ISOLATED_PROVISIONING)
+            self._update(self._authority, confirmed)
         self._delete(PENDING)
 
     def _require_completion_owner(self) -> object:
@@ -821,6 +899,11 @@ class CustodyJournalTransaction:
     def _require_exact_pending(
         self, pending: CustodyPendingCommit, phases: tuple[CustodyCommitPhase, ...]
     ) -> None:
+        self._require_isolated_issuer(
+            pending.transaction.issuer_sequence,
+            pending.issuer_kind,
+            pending.frontier.sequence,
+        )
         saved = self.read(PENDING)
         if saved is None or saved["phase"] not in phases:
             raise CustodyUnavailable
@@ -958,6 +1041,8 @@ class CustodyJournalLease:
     _closing: bool
     _initialized_isolated: bool = False
     _isolated_sequence: int | None = None
+    _isolated_schema: tuple[NativeRow, NativeRow] | None = None
+    _isolated_grant: IsolatedFrontierGrant | None = None
     _phase: CustodyJournalPhase
     _last_outcome: CustodyNativeOutcome | None
     _original_owner: object
@@ -968,10 +1053,15 @@ class CustodyJournalLease:
     _deferred_checkout: Callable[[], None] | None
 
     def __init__(
-        self, root: CustodyNativeDirectory, ownership: CustodyDescriptor
+        self,
+        root: CustodyNativeDirectory,
+        ownership: CustodyDescriptor,
+        *,
+        isolated: bool = False,
     ) -> None:
         self._root = root
         self._ownership = ownership
+        self._isolated = isolated
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="kora-custody"
         )
@@ -1132,20 +1222,31 @@ class CustodyJournalLease:
 
         await complete(dispatch_and_commit())
 
-    async def settle_original(self, original: OriginalCustodyTransaction) -> None:
+    async def settle_original(
+        self,
+        original: OriginalCustodyTransaction,
+        *,
+        recorded: Callable[[], None] | None = None,
+    ) -> None:
         self._require_available(allow_closing=True)
+        if recorded is not None and not self._isolated:
+            raise CustodyUnavailable
         pending = self._prepared
         if self._original is not original or pending is None:
             raise CustodyUnavailable
         released = ReleasedCustodyCommit(original, pending, self._original_owner)
-        await complete(self._settle(released))
+        await complete(self._settle(released, recorded))
 
-    async def _settle(self, released: ReleasedCustodyCommit) -> None:
+    async def _settle(
+        self, released: ReleasedCustodyCommit, recorded: Callable[[], None] | None
+    ) -> None:
         finished = await self._run_transaction(
             lambda journal: journal.record_original_outcome(released),
             allow_closing=True,
             completion_owner=self._original_owner,
         )
+        if recorded is not None:
+            recorded()
         await self._run_transaction(
             lambda journal: journal.compact_original_commit(finished),
             allow_closing=True,
@@ -1230,13 +1331,25 @@ class CustodyJournalLease:
     ) -> Result:
         def invoke(connection: Connection) -> Result:
             transaction = CustodyJournalTransaction(
-                connection, completion_owner=completion_owner
+                connection,
+                completion_owner=completion_owner,
+                relations=ISOLATED_RELATIONS if self._isolated else RELATIONS,
+                isolated_grant=self._isolated_grant,
             )
             try:
                 return operation(transaction)
             finally:
                 transaction.close()
 
+        if self._isolated:
+            self._last_outcome = None
+            self._root.require_isolated()
+            if self._root.read_latch() is not CustodyLatch.ARMED:
+                raise CustodyUnavailable
+            with self._phase.connection(
+                marker=IsolatedMarker.JOURNAL_REOPEN
+            ) as connection:
+                return self._commit(connection, invoke, isolated=True)
         return self._perform(invoke)
 
     def _perform(
@@ -1384,6 +1497,24 @@ class CustodyJournalLease:
                 )
 
         await self._run(complete_schema)
+        self._isolated_schema = authority, {**bound, "phase": "schema_complete"}
+
+    async def begin_isolated_frontier(self) -> int:
+        schema = self._isolated_schema
+        if not self._isolated or schema is None:
+            raise CustodyUnavailable
+        self._isolated_schema = None
+        authority, provisioning = schema
+        self._isolated_grant = await self._run_transaction(
+            lambda journal: journal.begin_isolated_frontier(authority, provisioning)
+        )
+        return self._isolated_grant.issuer_sequence
+
+    async def wait_isolated_phase_release(self) -> None:
+        if not self._isolated:
+            raise CustodyUnavailable
+        if not self._phase.released:
+            await self._phase.released_event.wait()
 
     def _require_isolated_rows(
         self,
@@ -1437,7 +1568,7 @@ def open_isolated_journal_lease(root: CustodyNativeDirectory) -> CustodyJournalL
     with ExitStack() as entry:
         ownership = root.lock("commit.lock")
         entry.callback(ownership.close)
-        lease = CustodyJournalLease(root, ownership)
+        lease = CustodyJournalLease(root, ownership, isolated=True)
         entry.pop_all()
         return lease
 

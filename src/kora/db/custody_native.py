@@ -7,7 +7,7 @@ import sys
 import threading
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
-from enum import Enum
+from enum import Enum, auto
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
@@ -43,6 +43,12 @@ class CustodyLatch(Enum):
     OPEN = b"\xa5"
     ARMED = b"\x5a"
     BOOTSTRAP_FROM_OPEN = b"\x3c"
+
+
+class _LatchStep(Enum):
+    WRITTEN = auto()
+    SYNCHRONIZED = auto()
+    READ = auto()
 
 
 class NativeThreadState(threading.local):
@@ -378,19 +384,36 @@ class CustodyNativeDirectory:
         if self.read_latch() is not CustodyLatch.OPEN:
             raise CustodyUnavailable
 
-    def _write_latch(self, handle: CustodyDescriptor, state: CustodyLatch) -> None:
+    def _write_latch(
+        self,
+        handle: CustodyDescriptor,
+        state: CustodyLatch,
+        observe: Callable[[_LatchStep], None] | None = None,
+    ) -> None:
         if os.pwrite(handle.descriptor, state.value, 0) != 1:
             raise CustodyUnavailable
+        if observe is not None:
+            observe(_LatchStep.WRITTEN)
         self._platform.persist_file(handle.descriptor)
+        if observe is not None:
+            observe(_LatchStep.SYNCHRONIZED)
 
     def transition_latch(
-        self, handle: CustodyDescriptor, previous: CustodyLatch, state: CustodyLatch
+        self,
+        handle: CustodyDescriptor,
+        previous: CustodyLatch,
+        state: CustodyLatch,
+        *,
+        observe: Callable[[_LatchStep], None] | None = None,
     ) -> None:
         with custody_native_job():
             if self._read_latch(handle) is not previous:
                 raise CustodyUnavailable
-            self._write_latch(handle, state)
-            if self._read_latch(handle) is not state:
+            self._write_latch(handle, state, observe)
+            result = self._read_latch(handle)
+            if observe is not None:
+                observe(_LatchStep.READ)
+            if result is not state:
                 raise CustodyUnavailable
 
     def deny_for_successor(self, handle: CustodyDescriptor) -> CustodyLatch:
@@ -563,7 +586,15 @@ class CustodyLifetimeLease:
         self._owner.close()
 
 
+class _FirstOpening(Enum):
+    WRITING = auto()
+    SYNCHRONIZING = auto()
+    VERIFYING = auto()
+    COMPLETE = auto()
+
+
 class CustodyRecoveryLease:
+    _opening: _FirstOpening | None = None
     _root: CustodyNativeDirectory
     _owner: CustodyDescriptor
 
@@ -594,6 +625,33 @@ class CustodyRecoveryLease:
 
     def reopen(self) -> None:
         self._root.transition_latch(self._owner, CustodyLatch.ARMED, CustodyLatch.OPEN)
+
+    def reopen_isolated(
+        self,
+        *,
+        written: Callable[[], None],
+        synchronized: Callable[[], None],
+        readback: Callable[[], None],
+    ) -> None:
+        self._root.require_isolated()
+        if self._opening is not None:
+            raise CustodyUnavailable
+        self._opening = _FirstOpening.WRITING
+
+        def track(step: _LatchStep) -> None:
+            if step is _LatchStep.WRITTEN:
+                self._opening = _FirstOpening.SYNCHRONIZING
+                written()
+            elif step is _LatchStep.SYNCHRONIZED:
+                synchronized()
+                self._opening = _FirstOpening.VERIFYING
+            else:
+                readback()
+
+        self._root.transition_latch(
+            self._owner, CustodyLatch.ARMED, CustodyLatch.OPEN, observe=track
+        )
+        self._opening = _FirstOpening.COMPLETE
 
     def close(self) -> None:
         self._owner.close()

@@ -34,6 +34,7 @@ class IsolatedMarker(IntEnum):
     METADATA = 1
     JOURNAL = 2
     JOURNAL_REOPEN = 3
+    METADATA_REOPEN = 4
 
 
 @cache
@@ -97,6 +98,12 @@ class Connection:
     def begin_isolated_migration(self, observer: Callable[[int, int], bool]) -> None:
         self.native.begin_migration(self.handle, observer)
         self._migrating = True
+
+    def begin_isolated_frontier(self, observer: Callable[[int, int], bool]) -> None:
+        self.native.begin_migration(self.handle, observer)
+
+    def commit_isolated_frontier(self) -> None:
+        self.native.commit_migration(self.handle)
 
     def checkpoint_isolated_migration(self, committed: bool) -> None:
         self.native.checkpoint_migration(self.handle, committed)

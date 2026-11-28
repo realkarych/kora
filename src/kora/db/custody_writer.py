@@ -80,7 +80,11 @@ class CustodyDriverConnection(SqliteDriverConnection):
             resume()
 
     async def bind_custody_root(
-        self, installation: CustodySQLiteInstallation, journal_id: bytes
+        self,
+        installation: CustodySQLiteInstallation,
+        journal_id: bytes,
+        *,
+        isolated_live: Callable[[], None] | None = None,
     ) -> CustodySQLiteRoot:
         native = self.native_candidate
         if native is None:
@@ -91,6 +95,7 @@ class CustodyDriverConnection(SqliteDriverConnection):
                 installation.metadata_id,
                 journal_id,
                 installation.frontier,
+                isolated_live=isolated_live,
             )
         )
 

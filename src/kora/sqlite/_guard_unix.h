@@ -21,7 +21,8 @@ static int koraOpenMain(const char *path, int flags, mode_t mode) {
 }
 
 static const char *koraJournalName(const KoraOpen *scope) {
-  if (scope->marker == KORA_MARKER_METADATA) return "main.db-journal";
+  if (scope->marker == KORA_MARKER_METADATA ||
+      scope->marker == KORA_MARKER_METADATA_REOPEN) return "main.db-journal";
   return scope->authorityJournal ? "authority.sqlite3-journal" : "control.sqlite-journal";
 }
 
@@ -410,6 +411,7 @@ static int koraSelectMain(unixFile *file, int fd, const char *path) {
   result = SQLITE_NOTADB;
   int marker = koraOpen->marker;
   int expected = marker == KORA_MARKER_JOURNAL_REOPEN ? kind == KORA_MAIN_JOURNAL_TEST
+    : marker == KORA_MARKER_METADATA_REOPEN ? kind == KORA_MAIN_METADATA_TEST
     : marker ? kind == KORA_MAIN_EMPTY
     : kind == KORA_MAIN_EMPTY || kind == KORA_MAIN_ORDINARY;
   if (expected) {

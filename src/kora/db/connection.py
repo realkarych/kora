@@ -94,7 +94,7 @@ from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
 if TYPE_CHECKING:
     from kora.db.custody_journal import CustodyJournalLease, CustodySQLiteInstallation
     from kora.db.custody_models import CustodyFileAnchor
-    from kora.db.custody_sqlite import SQLiteWorkerOriginal
+    from kora.db.custody_sqlite import CustodySQLiteConnection, SQLiteWorkerOriginal
     from kora.db.custody_transaction import OriginalCustodyTransaction
     from kora.db.custody_writer import (
         CustodyDriverConnection,
@@ -526,6 +526,73 @@ class IsolatedMetadataMain:
             attempt.close()
             raise
         return attempt
+
+    def open_first_frontier(
+        self,
+        attempt: CustodySQLiteConnection,
+        require_live: Callable[[], None],
+        require_acl: Callable[[int], None],
+    ) -> NativeConnection:
+        def admit(descriptor: int, empty: int) -> bool:
+            require_live()
+            return attempt.admit_main(self.anchor, require_acl, descriptor, empty)
+
+        def observe(descriptor: int, stage: int) -> bool:
+            require_live()
+            return self.observe_migration(descriptor, stage)
+
+        require_live()
+        if self.path.name != "main.db":
+            raise CustodyUnavailable
+        try:
+            attempt.open(
+                self.path,
+                False,
+                0,
+                admit,
+                custody=True,
+                directory=self.directory,
+                journal=self.admit_journal,
+                _marker=IsolatedMarker.METADATA_REOPEN,
+            )
+            require_live()
+            attempt.begin_isolated_frontier(observe)
+        except BaseException:
+            attempt.close()
+            raise
+        return attempt
+
+    @asynccontextmanager
+    async def first_frontier_checkout(
+        self, driver: CustodyDriverConnection, require_live: Callable[[], None]
+    ) -> AsyncGenerator[AsyncConnection]:
+        admitted = False
+
+        async def creator() -> CustodyDriverConnection:
+            nonlocal admitted
+            require_live()
+            if admitted:
+                raise CustodyUnavailable
+            admitted = True
+            await driver
+            return driver
+
+        engine = create_async_engine(
+            "sqlite+aiosqlite://",
+            poolclass=NullPool,
+            module=sqlite_driver_module(),
+            async_creator=creator,
+        )
+        event.listen(engine.sync_engine, "connect", configure_full_sync_writer)
+        event.listen(engine.sync_engine, "begin", begin_verified_sqlite_write)
+        try:
+            async with engine.connect() as connection:
+                if await sqlite_checkout_worker(connection) is not driver:
+                    raise CustodyUnavailable
+                await connection.begin()
+                yield connection
+        finally:
+            await engine.dispose()
 
     def mark(self, attempt: NativeConnection) -> None:
         self.require_live()

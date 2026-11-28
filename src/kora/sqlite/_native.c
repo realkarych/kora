@@ -145,9 +145,9 @@ static PyObject *openDatabaseOwner(PyObject *module, PyObject *args) {
       (journal != Py_None && !PyCallable_Check(journal)) ||
       (custody && (pool || prepare || reuseOnly)) ||
       (authorityJournal && (!custody || journal == Py_None || directory < 0 || readOnly)) ||
-      (marker && (marker < KORA_MARKER_METADATA || marker > KORA_MARKER_JOURNAL_REOPEN ||
+      (marker && (marker < KORA_MARKER_METADATA || marker > KORA_MARKER_METADATA_REOPEN ||
                   !custody || readOnly || journal == Py_None || directory < 0 ||
-                  authorityJournal != (marker != KORA_MARKER_METADATA)))) {
+                  authorityJournal != (marker == KORA_MARKER_JOURNAL || marker == KORA_MARKER_JOURNAL_REOPEN)))) {
     return dbError(SQLITE_MISUSE, "SQLite main admission is unavailable");
   }
   int flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
@@ -230,7 +230,8 @@ static int koraOriginalMetadata(NativeDb *db) {
   KoraFd *main = db->main;
   struct stat info;
   return db->connection && pthread_equal(db->opener, pthread_self()) &&
-    scope->marker == KORA_MARKER_METADATA && scope->markerConfirmed && !scope->markerPending &&
+    ((scope->marker == KORA_MARKER_METADATA && scope->markerConfirmed && !scope->markerPending) ||
+     scope->marker == KORA_MARKER_METADATA_REOPEN) &&
     main->state == KORA_FD_LIVE && !fstat(main->descriptor, &info) &&
     info.st_dev == main->device && info.st_ino == main->inode &&
     koraNamedFile(scope, "main.db", main) == 1 &&
@@ -242,7 +243,7 @@ static int migrationAuthorizer(void *context, int action, const char *first,
   KoraOpen *scope = context;
   if (action == SQLITE_ATTACH ||
       (action == SQLITE_TRANSACTION && !sqlite3_stricmp(first, "COMMIT") &&
-       scope->migrationCommit != -1)) return SQLITE_DENY;
+       !scope->committing)) return SQLITE_DENY;
   if (action == SQLITE_PRAGMA &&
       (!sqlite3_stricmp(first, "wal_checkpoint") ||
        (second && (!sqlite3_stricmp(first, "wal_autocheckpoint") ||
@@ -284,12 +285,14 @@ static PyObject *commitMigration(PyObject *module, PyObject *capsule) {
       sqlite3_get_autocommit(db->connection))
     return dbError(SQLITE_MISUSE, "SQLite private migration transaction is unavailable.");
   scope->migrationCommit = -1;
+  scope->committing = 1;
   int result;
   Py_BEGIN_ALLOW_THREADS
   KoraOpen *previous = koraSwapMigrationIo(scope);
   result = sqlite3_exec(db->connection, "COMMIT", NULL, NULL, NULL);
   koraMigrationIo = previous;
   Py_END_ALLOW_THREADS
+  scope->committing = 0;
   if (result != SQLITE_OK || !sqlite3_get_autocommit(db->connection))
     return dbError(result ? result : SQLITE_IOERR, "SQLite private migration commit was not confirmed.");
   scope->migrationCommit = 1;
