@@ -7,9 +7,11 @@ import sys
 import threading
 import unicodedata
 from collections.abc import AsyncGenerator, Callable, Generator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import ParamSpec, TypeVar
 
 import pytest
 
@@ -61,8 +63,10 @@ from kora.runner.channels import BoundedChannel, DescriptorReadiness
 from kora.runner.identity import (
     IdentityObservation,
     IdentityReader,
+    IdentityState,
     NativeIdentityReader,
 )
+from kora.runner.native_io import NativeExecutor
 from kora.runner.processes import GatedProcess, mapped_deadline_ns, start_gated
 from tests.plugins.runtime.local.frames_support import StepClock, frame
 from tests.plugins.runtime.local.test_scoped_shell import (
@@ -154,6 +158,7 @@ class WitnessRead(ScopedFile):
         self.block_term = block_term
         self.substitute_registration = substitute_registration
         self.gates: list[GatedProcess] = []
+        self.executed = asyncio.Event()
 
     def _verify(self, cutoff: int) -> None:
         super()._verify(cutoff)
@@ -162,6 +167,11 @@ class WitnessRead(ScopedFile):
 
     def observe_operation(self) -> OwnedRead | None:
         return self._active
+
+    async def _execute(self, owned: OwnedRead, native: NativeExecutor) -> str:
+        result = await super()._execute(owned, native)
+        self.executed.set()
+        return result
 
     async def _read(
         self,
@@ -888,6 +898,7 @@ raise SystemExit(result)
 PEER = """
 import asyncio
 import os
+import signal
 import socket
 import sys
 from pathlib import Path
@@ -903,7 +914,10 @@ from kora.runner.channels import BoundedChannel, ChannelError, TYPED_HEADER
 case = sys.argv[1]
 cutoff = int(sys.argv[-1])
 clock = SystemClock()
+negative_ready = {'no-ready', 'malformed-ready', 'wrong-lineage', 'other-registration'}
 async def go():
+    if case in negative_ready:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     os.close(1)
     with (
         socket.socket(fileno=0) as endpoint,
@@ -918,27 +932,31 @@ async def go():
         finally:
             target.close()
             channel.close()
+async def witness_no_action(channel):
+    byte = await asyncio.get_running_loop().sock_recv(channel._endpoint, 1)
+    Path('observed-ready-byte' if byte else 'observed-ready-eof').touch()
+    assert not byte
 async def conversation(channel, target):
     ready = RoleReady(version='1', root=target.root)
     if case in ('pre-ready', 'no-ready'):
         Path('awaiting-ready').touch()
         if case == 'no-ready':
-            await channel.expect_eof(cutoff)
+            await witness_no_action(channel)
             return
         while not Path('release-ready').exists():
             await asyncio.sleep(0.001)
     if case == 'malformed-ready':
         await channel.write_typed_frame(Frame.READY, b'{}', cutoff)
-        await channel.expect_eof(cutoff)
+        await witness_no_action(channel)
         return
     if case == 'wrong-lineage':
         ready = ready.model_copy(update={'root': ready.root.model_copy(
             update={'lineage': 'sha256:' + '0' * 64}
         )})
-        await send(channel, cutoff, Frame.READY, ready)
-        await channel.expect_eof(cutoff)
-        return
     await send(channel, cutoff, Frame.READY, ready)
+    if case in negative_ready:
+        await witness_no_action(channel)
+        return
     request, _ = await receive(channel, cutoff, Frame.PREPARE, Prepare)
     Path('received-prepare').touch()
     correlation = request.call
@@ -1000,6 +1018,9 @@ async def conversation(channel, target):
     if case == 'long-body':
         body = b'aa'
     await channel.write_typed_frame(Frame.READ_BODY, body, cutoff)
+    if case == 'nonzero-exit':
+        Path('exact-body-sent').touch()
+        raise SystemExit(37)
     if case == 'second-body':
         await channel.write_typed_frame(Frame.READ_BODY, body, cutoff)
     if case == 'duplicate-terminal':
@@ -1088,8 +1109,9 @@ async def check_ready_case(root: Path, case: str, active: ReadFixture) -> None:
     else:
         with pytest.raises(ScopedReadError):
             await operation
-        assert not (root / "received-prepare").exists()
-    assert_reaped(active.owner.gates[-1], active.reaper)
+        assert (root / "observed-ready-eof").exists()
+        assert not (root / "observed-ready-byte").exists()
+    assert assert_reaped(active.owner.gates[-1], active.reaper) == 0
 
 
 @pytest.mark.asyncio
@@ -1154,6 +1176,7 @@ async def test_scoped_read_initial_prepare_is_bounded_by_launch_cutoff(
         "trailing-byte",
         "oversize-done",
         "oversize-body",
+        "nonzero-exit",
     ],
 )
 async def test_scoped_read_refuses_unmatched_terminal_or_body(
@@ -1166,7 +1189,10 @@ async def test_scoped_read_refuses_unmatched_terminal_or_body(
         with pytest.raises(ScopedReadError) as refusal:
             await active.read("target")
         assert refusal.value.reason is ReadFailure.LOST
-        assert_reaped(active.owner.gates[-1], active.reaper)
+        status = assert_reaped(active.owner.gates[-1], active.reaper)
+        if case == "nonzero-exit":
+            assert (root / "exact-body-sent").exists()
+            assert status == 37
         assert not active.owner.occupied
     assert gate_descriptors() == before
 
@@ -1415,3 +1441,314 @@ async def test_scoped_read_stops_masks_and_proves_actual_release(
     assert str(root) not in dumped
     assert MARKER not in dumped
     assert "prefix" not in dumped
+
+
+class MissingInitialIdentity(NativeIdentityReader):
+    def __init__(self) -> None:
+        super().__init__()
+        self.unavailable_pid: int | None = None
+
+    def read(self, pid: int) -> IdentityObservation:
+        actual = super().read(pid)
+        if self.unavailable_pid is None:
+            assert actual.state is IdentityState.PRESENT
+            assert actual.process is not None
+            assert actual.process.identity.pid == pid
+            self.unavailable_pid = pid
+            return IdentityObservation(IdentityState.UNKNOWN)
+        return actual
+
+
+@pytest.mark.asyncio
+async def test_scoped_read_reaps_unactivated_gate_without_initial_registration(
+    tmp_path: Path, read_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    (root / "target").write_text("after initial refusal")
+    identities = MissingInitialIdentity()
+    async with read_fixture(root, read_diagnostics, identities=identities) as active:
+        with pytest.raises(ScopedReadError) as refused:
+            await active.owner.prepare(active.call("target"))
+
+        assert refused.value.reason is ReadFailure.LOST
+        (gate,) = active.owner.gates
+        assert gate.registration is None
+        assert getattr(gate, "_activated", None) is False
+        assert gate.closed
+        assert not gate.gate_close_failed
+        assert gate.returncode is not None
+        assert gate.returncode > 0
+        pid = identities.unavailable_pid
+        assert pid is not None
+        assert active.reaper.receipts == [pid]
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+        assert not active.owner.occupied
+        assert not gate.readiness()
+        assert await active.read("target") == "after initial refusal"
+
+
+class RetryObservationClock(OffsetClock):
+    def __init__(self) -> None:
+        super().__init__()
+        self.held_deadline: int | None = None
+        self.waiting = asyncio.Event()
+        self.cleaning = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def sleep_until(self, deadline_ns: int) -> None:
+        if deadline_ns != self.held_deadline:
+            await super().sleep_until(deadline_ns)
+            return
+        self.waiting.set()
+        try:
+            await super().sleep_until(deadline_ns)
+        finally:
+            self.cleaning.set()
+            await self.resume.wait()
+
+
+@pytest.mark.asyncio
+async def test_scoped_read_concurrent_observers_keep_their_original_retry_receipt(
+    tmp_path: Path, read_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    (root / "target").write_text("after one confirmed release")
+    barrier = VerifyBarrier(1)
+    identities = ObservedIdentity()
+    clock = RetryObservationClock()
+    async with read_fixture(
+        root, read_diagnostics, barrier=barrier, identities=identities, clock=clock
+    ) as active:
+        preparing = asyncio.create_task(active.owner.prepare(active.call("target")))
+        observers: list[asyncio.Task[bool]] = []
+        pid: int | None = None
+        try:
+            await asyncio.wait_for(barrier.passed.wait(), 4)
+            (gate,) = active.owner.gates
+            registration = gate.registration
+            assert registration is not None
+            pid = registration.process.pid
+            os.kill(pid, signal.SIGSTOP)
+            identity, status = await asyncio.to_thread(os.waitpid, pid, os.WUNTRACED)
+            assert identity == pid
+            assert os.WIFSTOPPED(status)
+            identities.pin(registration)
+            identities.mode = "unknown"
+            active.owner.stop()
+            barrier.proceed.set()
+            with pytest.raises(ScopedReadError) as stopped:
+                await preparing
+            assert stopped.value.reason is ReadFailure.STOPPED
+            owned = active.owner.observe_operation()
+            assert owned is not None
+            assert owned.retry is None
+            assert gate.returncode is None
+
+            observer_deadline = cutoff(clock)
+            clock.held_deadline = observer_deadline
+            first = asyncio.create_task(active.owner.settle(observer_deadline))
+            observers.append(first)
+            await asyncio.wait_for(clock.waiting.wait(), 4)
+            original = owned.retry
+            assert original is not None
+            assert not original.done()
+
+            assert not await active.owner.settle(cutoff(clock))
+            await asyncio.wait_for(clock.cleaning.wait(), 4)
+            assert not first.done()
+            assert original.done()
+            assert original.result() is False
+            assert owned.retry is original
+
+            later = asyncio.create_task(active.owner.settle(cutoff(clock)))
+            observers.append(later)
+            await until(lambda: owned.retry is not original)
+            replacement = owned.retry
+            assert replacement is not None
+            assert not replacement.done()
+            clock.resume.set()
+
+            assert not await first
+            assert not later.done()
+            assert active.owner.occupied
+            assert gate.returncode is None
+            identities.mode = "native"
+            os.kill(pid, signal.SIGCONT)
+            pid = None
+            assert await later
+            assert assert_reaped(gate, active.reaper) >= 0
+            assert await active.read("target") == "after one confirmed release"
+        finally:
+            clock.resume.set()
+            barrier.proceed.set()
+            identities.mode = "native"
+            if pid is not None:
+                os.kill(pid, signal.SIGCONT)
+            await asyncio.gather(preparing, *observers, return_exceptions=True)
+
+
+class NativeDeadlineClock(StepClock):
+    def __init__(self) -> None:
+        super().__init__()
+        self.test_thread = threading.current_thread()
+        self.native_cutoff: int | None = None
+        self.observed_native_cutoff = threading.Event()
+
+    def monotonic_ns(self) -> int:
+        if (
+            self.native_cutoff is not None
+            and threading.current_thread() is not self.test_thread
+        ):
+            self.offset_ns += self.native_cutoff - super().monotonic_ns()
+            self.observed_native_cutoff.set()
+        return super().monotonic_ns()
+
+
+@pytest.mark.asyncio
+async def test_scoped_read_retains_native_checkout_deadline_as_first_cause(
+    tmp_path: Path, read_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    (root / "target").write_text("never returned")
+    clock = NativeDeadlineClock()
+    async with read_fixture(root, read_diagnostics, clock=clock) as active:
+        call = active.call("target")
+        clock.native_cutoff = call.cutoff_ns
+
+        with pytest.raises(ScopedReadError) as refused:
+            await active.owner.prepare(call)
+
+        assert clock.observed_native_cutoff.is_set()
+        assert clock.monotonic_ns() == call.cutoff_ns
+        assert any(deadline == call.cutoff_ns for deadline, _ in clock.sleepers)
+        assert refused.value.reason is ReadFailure.EXPIRED
+        assert_reaped(active.owner.gates[-1], active.reaper)
+
+
+Parameters = ParamSpec("Parameters")
+ExecutorResult = TypeVar("ExecutorResult")
+
+
+class JoinBarrierExecutor(ThreadPoolExecutor):
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.join_submitted = asyncio.Event()
+        self.submissions = 0
+
+    def submit(
+        self,
+        fn: Callable[Parameters, ExecutorResult],
+        /,
+        *args: Parameters.args,
+        **kwargs: Parameters.kwargs,
+    ) -> Future[ExecutorResult]:
+        submitted = super().submit(fn, *args, **kwargs)
+        self.submissions += 1
+        if self.submissions == 2:
+            self.join_submitted.set()
+        return submitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["expired", "lost"])
+async def test_scoped_read_observes_accepted_outcome_after_native_worker_release(
+    tmp_path: Path, condition: str, read_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    (root / "target").write_text("never returned")
+    clock = StepClock()
+    loop = asyncio.get_running_loop()
+    before_native_join = threading.Event()
+    may_join = threading.Event()
+    authorized = True
+    executor = JoinBarrierExecutor()
+    loop.set_default_executor(executor)
+
+    def occupy_native_join_worker() -> None:
+        before_native_join.set()
+        assert may_join.wait(WINDOW_NS / 1_000_000_000)
+
+    def current() -> bool:
+        return authorized
+
+    worker = loop.run_in_executor(None, occupy_native_join_worker)
+    try:
+        await until(before_native_join.is_set)
+        async with read_fixture(root, read_diagnostics, clock=clock) as active:
+            call = active.call("target", current)
+            prepared = await active.owner.prepare(call)
+            completing = asyncio.create_task(
+                active.owner.complete(
+                    prepared.handle, ReadAdmission(call, ReadProof.INDEPENDENT)
+                )
+            )
+            try:
+                await asyncio.wait_for(executor.join_submitted.wait(), 4)
+                assert active.owner.executed.is_set()
+                assert assert_reaped(active.owner.gates[-1], active.reaper) == 0
+                assert not completing.done()
+                assert active.owner.occupied
+                if condition == "expired":
+                    clock.advance(call.cutoff_ns - clock.monotonic_ns())
+                    assert clock.monotonic_ns() == call.cutoff_ns
+                else:
+                    authorized = False
+            finally:
+                may_join.set()
+            with pytest.raises(ScopedReadError) as refused:
+                await completing
+
+            assert refused.value.reason is ReadFailure(condition)
+            assert not active.owner.occupied
+    finally:
+        may_join.set()
+        await worker
+        executor.shutdown(wait=True)
+
+    entries = [
+        (row.get("level"), row.get("outcome"), row.get("issued"), row.get("released"))
+        for row in read_diagnostics.finish()
+        if row.get("event") == "runtime.local.scoped_file"
+    ]
+    assert entries == [("WARNING", condition, True, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["prepare", "complete"])
+async def test_scoped_read_checks_cutoff_after_caller_authority_returns(
+    tmp_path: Path, phase: str, read_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    (root / "target").write_text("never returned")
+    clock = StepClock()
+    consumer = asyncio.current_task()
+    armed = phase == "prepare"
+    expiry_observed = False
+
+    async with read_fixture(root, read_diagnostics, clock=clock) as active:
+
+        def current() -> bool:
+            nonlocal expiry_observed
+            if armed and asyncio.current_task() is consumer:
+                clock.advance(call.cutoff_ns - clock.monotonic_ns())
+                assert clock.monotonic_ns() == call.cutoff_ns
+                expiry_observed = True
+            return True
+
+        call = active.call("target", current)
+        if phase == "prepare":
+            with pytest.raises(ScopedReadError) as expired:
+                await active.owner.prepare(call)
+        else:
+            prepared = await active.owner.prepare(call)
+            armed = True
+            with pytest.raises(ScopedReadError) as expired:
+                await active.owner.complete(
+                    prepared.handle, ReadAdmission(call, ReadProof.INDEPENDENT)
+                )
+
+        assert expiry_observed
+        assert expired.value.reason is ReadFailure.EXPIRED
+        assert await active.owner.settle(cutoff(clock))
+        assert_reaped(active.owner.gates[-1], active.reaper)

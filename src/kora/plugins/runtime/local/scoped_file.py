@@ -18,7 +18,11 @@ from kora.observability import (
     SecretAdmissionError,
     current_diagnostics,
 )
-from kora.plugins.runtime.local.bound_checkout import BoundCheckout, BoundCheckoutError
+from kora.plugins.runtime.local.bound_checkout import (
+    BoundCheckout,
+    BoundCheckoutError,
+    CheckoutFailure,
+)
 from kora.plugins.runtime.local.command import COMPONENT
 from kora.plugins.runtime.local.command_stop import GRACE_NS
 from kora.plugins.runtime.local.environment import candidate_environment
@@ -303,15 +307,21 @@ class ScopedFile:
             return True
         if owned.native_unresolved:
             return False
-        if owned.retry is None or owned.retry.done():
-            owned.retry = asyncio.create_task(self._retry(owned))
+        retry = owned.retry
+        if retry is None or retry.done():
+            retry = owned.retry = asyncio.create_task(self._retry(owned))
         try:
-            await wait_future(owned.retry, cutoff, self._clock)
+            await wait_future(retry, cutoff, self._clock)
         except ChannelError:
             return False
-        return owned.retry.result() and self._clock.monotonic_ns() < cutoff
+        return retry.result() and self._clock.monotonic_ns() < cutoff
 
     def _check(self, owned: OwnedRead) -> None:
+        self._observe_failure(owned)
+        if owned.failure is not None:
+            raise ScopedReadError(owned.failure)
+
+    def _observe_failure(self, owned: OwnedRead) -> None:
         if owned.failure is None:
             if (
                 owned.waiter is not None
@@ -322,8 +332,8 @@ class ScopedFile:
                 owned.stop(ReadFailure.EXPIRED)
             elif self._secrets.released or not owned.call.current():
                 owned.stop(ReadFailure.LOST)
-        if owned.failure is not None:
-            raise ScopedReadError(owned.failure)
+            elif self._clock.monotonic_ns() >= owned.call.cutoff_ns:
+                owned.stop(ReadFailure.EXPIRED)
 
     def _verify(self, cutoff: int) -> None:
         self._checkout.verify(self._checkout.path, cutoff, self._clock)
@@ -513,6 +523,9 @@ class ScopedFile:
             failure = error.reason
         elif (
             isinstance(error, ChannelError) and error.reason is ChannelFailure.DEADLINE
+        ) or (
+            isinstance(error, BoundCheckoutError)
+            and error.reason is CheckoutFailure.DEADLINE
         ):
             failure = ReadFailure.EXPIRED
         else:
@@ -556,6 +569,8 @@ class ScopedFile:
             except NativeIOUnresolved:
                 owned.native_unresolved = True
                 closed = False
+            if result is not None:
+                self._observe_failure(owned)
             if closed:
                 self._active = None
             if not owned.prepared.done():
@@ -581,8 +596,6 @@ class ScopedFile:
         gate = owned.gate
         if gate is None or gate.closed:
             return gate is None or not gate.gate_close_failed
-        if gate.registration is None:
-            return False
         if not owned.activating:
             try:
                 await gate.release_unactivated(self._clock.monotonic_ns() + SCAN_NS)
@@ -593,6 +606,8 @@ class ScopedFile:
                 return False
             else:
                 return gate.closed and not gate.gate_close_failed
+        if gate.registration is None:
+            return False
         deadline = self._clock.monotonic_ns() + GRACE_NS
         for interrupt, limit in (
             (signal.SIGTERM, deadline),
