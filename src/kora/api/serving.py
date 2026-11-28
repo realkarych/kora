@@ -29,6 +29,7 @@ from kora.api.live_response import (
     ORIGINAL_LIVE_RESPONSE,
     LiveResponseOwner,
     LiveResponseRefusal,
+    StaleLiveResponse,
 )
 from kora.api.serving_buffers import ConnectionSendQueues
 from kora.cel_eval.binding import BindingUnavailable
@@ -276,6 +277,9 @@ class _ServingHttpConnection(H11Protocol):
         previous = ORIGINAL_LIVE_RESPONSE.set(owner)
         try:
             await self._application(scope, receive, send)
+        except StaleLiveResponse as error:
+            if error.owner is not owner or not cycle.response_complete:
+                raise
         finally:
             self._retire_response(owner, LiveResponseRefusal.STALE, abort=True)
             ORIGINAL_LIVE_RESPONSE.reset(previous)

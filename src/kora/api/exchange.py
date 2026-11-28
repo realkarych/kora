@@ -187,7 +187,8 @@ class ApiExchange:
                             if deadline is not None:
                                 await owner.write_record(message, deadline)
                                 return
-                            owner.allow_ordinary_body(message)
+                            await owner.send_ordinary_body(message)
+                            return
                         if head:
                             message = {**message, "body": b""}
                     await send(message)
@@ -218,6 +219,7 @@ class ApiExchange:
                     }
                     await self.application(projected, receive, canonical_send)
                 finally:
+                    exchange.acquire_live_response = None
                     exchange.logger.emit(
                         COMPLETED,
                         route=exchange.route,

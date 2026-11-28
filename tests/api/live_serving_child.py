@@ -42,7 +42,10 @@ DEADLINE_SECONDS: float = 15.0
 DARWIN_SO_NWRITE: int = 0x1024
 Phase = Literal["userspace", "native"]
 Interruption = Literal["expired", "draining", "disconnected", "cancelled", "forced"]
-Case = Phase | Interruption
+IdleInterruption = Literal["idle-draining", "idle-disconnected"]
+Case = (
+    Phase | Interruption | IdleInterruption | Literal["final-draining", "unavailable"]
+)
 BUFFERED_HEADER: bytes = b"p" * MAX_RECORD_BYTES
 UNSUBMITTED_RECORD: bytes = b'{"fixture_pre_write_marker":true}\n'
 
@@ -150,6 +153,7 @@ class FixtureApplication:
         self.record_task: asyncio.Task[None] | None = None
         self.records_constructed: int = 0
         self.marker_submissions: int = 0
+        self.next_occupied = asyncio.Event()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") == "http" and scope.get("path") in {"/live", "/next"}:
@@ -171,7 +175,13 @@ class FixtureApplication:
         try:
             await self.exchange(scope, receive, send)
         except (AssertionError, LiveResponseInterrupted) as error:
-            traceback.print_exception(error)
+            if not (
+                isinstance(error, LiveResponseInterrupted)
+                and error.reason is LiveResponseRefusal.STALE
+                and self.case in {"userspace", "native"}
+                and scope.get("path") == "/live"
+            ):
+                traceback.print_exception(error)
             raise
 
     async def dispatch(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -185,6 +195,12 @@ class FixtureApplication:
         elif scope["path"] == "/live":
             if case in ("userspace", "native"):
                 await self.live(send, case)
+            elif case in ("idle-draining", "idle-disconnected"):
+                await self.idle(send, case)
+            elif case == "final-draining":
+                await self.final(send)
+            elif case == "unavailable":
+                await self.unavailable(send)
             else:
                 await self.interrupted(send, case)
         elif scope["path"] == "/next":
@@ -212,10 +228,20 @@ class FixtureApplication:
         assert self.original is not None
         live = self.saved = current_exchange().open_live_response()
         await send({"type": "http.response.start", "status": 200})
+        deadline = asyncio.get_running_loop().time() + DEADLINE_SECONDS
+        if phase == "userspace":
+            try:
+                await live.send_record(
+                    record_of_size(MAX_RECORD_BYTES + 1), deadline=deadline
+                )
+            except LiveResponseInterrupted as error:
+                reason = error.reason
+            else:
+                raise AssertionError("an over-limit live record was admitted")
+            assert reason is LiveResponseRefusal.INVALID_RECORD
         size = MAX_RECORD_BYTES if phase == "userspace" else NATIVE_RECORD_BYTES
         record = record_of_size(size)
         self.records_constructed += 1
-        deadline = asyncio.get_running_loop().time() + DEADLINE_SECONDS
 
         async def submit() -> None:
             await live.send_record(record, deadline=deadline)
@@ -229,6 +255,97 @@ class FixtureApplication:
         self.records_constructed += 1
         await live.send_record(SECOND_RECORD, deadline=deadline)
         await send({"type": "http.response.body", "body": b""})
+        async with asyncio.timeout_at(deadline):
+            await self.next_occupied.wait()
+        await live.send_record(SECOND_RECORD, deadline=deadline)
+        raise AssertionError("a completed response submitted from its original task")
+
+    async def idle(self, send: Send, case: IdleInterruption) -> None:
+        live = current_exchange().open_live_response()
+        await send({"type": "http.response.start", "status": 200})
+        deadline = asyncio.get_running_loop().time() + DEADLINE_SECONDS
+        waiting = asyncio.Event()
+        expected = (
+            LiveResponseRefusal.DRAINING
+            if case == "idle-draining"
+            else LiveResponseRefusal.DISCONNECTED
+        )
+
+        async def observe_interruption() -> None:
+            waiting.set()
+            reason = await live.wait_interrupted(deadline=deadline)
+            assert reason is expected
+
+        async with asyncio.TaskGroup() as tasks:
+            pending = self.record_task = tasks.create_task(observe_interruption())
+            await waiting.wait()
+            assert active_pacing_timers(pending) == 1
+            receipt("idle-held")
+            await pending
+        assert active_pacing_timers(pending) == 0
+        receipt(f"idle-{expected.value}")
+
+    async def final(self, send: Send) -> None:
+        original = self.original
+        assert original is not None
+        current_exchange().open_live_response()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"x-fixture-pad", BUFFERED_HEADER)],
+            }
+        )
+        original.cycle.transport.set_write_buffer_limits(high=0, low=0)
+        assert original.cycle.flow.write_paused
+        assert original.raw.get_write_buffer_size() > 0
+        sending = asyncio.Event()
+
+        async def finish() -> None:
+            sending.set()
+            try:
+                await send({"type": "http.response.body", "body": b""})
+            except LiveResponseInterrupted as error:
+                reason = error.reason
+            else:
+                raise AssertionError(
+                    "paused final framing returned without interruption"
+                )
+            assert reason is LiveResponseRefusal.DRAINING
+
+        async with asyncio.TaskGroup() as tasks:
+            pending = self.record_task = tasks.create_task(finish())
+            await sending.wait()
+            assert not pending.done()
+            assert original.cycle.flow.write_paused
+            assert not original.cycle.response_complete
+            receipt("final-held")
+            await pending
+        assert not original.cycle.response_complete
+        receipt("final-draining")
+
+    async def unavailable(self, send: Send) -> None:
+        original = self.original
+        assert original is not None
+        transport = original.cycle.transport
+        different_receiver = asyncio.Protocol()
+        transport.set_protocol(different_receiver)
+        try:
+            assert transport.get_protocol() is different_receiver
+            try:
+                current_exchange().open_live_response()
+            except LiveResponseInterrupted as error:
+                reason = error.reason
+            else:
+                raise AssertionError("a differently owned transport qualified")
+            assert reason is LiveResponseRefusal.UNAVAILABLE
+        finally:
+            transport.set_protocol(original.h11)
+        assert transport.get_protocol() is original.h11
+        current_exchange().open_live_response()
+        await send({"type": "http.response.start", "status": 200})
+        await send({"type": "http.response.body", "body": b""})
+        receipt("observation-refused")
 
     async def interrupted(self, send: Send, case: Interruption) -> None:
         original = self.original
@@ -318,17 +435,34 @@ class FixtureApplication:
         else:
             raise AssertionError("a completed request was allowed to submit")
         assert reason is LiveResponseRefusal.STALE
+        assert self.original_task is not None
+        self.next_occupied.set()
+        await self.original_task
         receipt("stale-refused")
         await ordinary(send)
 
     def check_settled(self) -> None:
-        expected = 2 if self.case in {"userspace", "native"} else 1
+        if self.case in {"userspace", "native"}:
+            expected = 2
+        elif self.case in {
+            "expired",
+            "draining",
+            "disconnected",
+            "cancelled",
+            "forced",
+        }:
+            expected = 1
+        else:
+            expected = 0
         assert self.records_constructed == expected
         assert self.marker_submissions == 0
         assert self.original_task is not None
         assert self.original_task.done()
-        assert self.record_task is not None
-        assert self.record_task.done()
+        if self.case == "unavailable":
+            assert self.record_task is None
+        else:
+            assert self.record_task is not None
+            assert self.record_task.done()
         assert self.original is not None
         assert self.original.connection.fileno() == -1
         assert self.original.h11.timeout_keep_alive_task is None
@@ -359,7 +493,11 @@ def main() -> int:
             | "draining"
             | "disconnected"
             | "cancelled"
-            | "forced" as case
+            | "forced"
+            | "idle-draining"
+            | "idle-disconnected"
+            | "final-draining"
+            | "unavailable" as case
         ):
             selected: Case = case
         case _:

@@ -16,6 +16,7 @@ from tests.api.live_serving_child import (
     SECOND_RECORD,
     UNSUBMITTED_RECORD,
     Case,
+    IdleInterruption,
     Interruption,
     Phase,
     lower_transport,
@@ -307,3 +308,100 @@ async def test_installed_live_interruption_releases_the_original_request(
     assert installed.process.returncode == expected_exit, installed.early + trailing
     assert b"api.serving_stopped" in trailing
     assert b"api.serving_refused" not in trailing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("https", [False, True], ids=["http", "https"])
+@pytest.mark.parametrize("case", ["idle-draining", "idle-disconnected"])
+async def test_installed_live_idle_wait_wakes_on_original_interruption(
+    serving_installation: Path,
+    tmp_path: Path,
+    sqlite_template: Path,
+    https: bool,
+    case: IdleInterruption,
+) -> None:
+    async with installed_listener(
+        serving_installation, tmp_path, sqlite_template, https, case
+    ) as installed:
+        async with asyncio.timeout(SERVE_TIMEOUT):
+            async with client(installed.port, installed.tls) as (reader, writer):
+                writer.write(LIVE_REQUEST)
+                await writer.drain()
+                assert await installed.stdout.readline() == b"idle-held\n"
+                headers = await reader.readuntil(b"\r\n\r\n")
+                if case == "idle-draining":
+                    installed.process.send_signal(signal.SIGTERM)
+                    body = await aborted_bytes(reader)
+                else:
+                    writer.transport.abort()
+                    body = b""
+                interrupted = await installed.stdout.readline()
+            if case == "idle-disconnected":
+                installed.process.send_signal(signal.SIGTERM)
+            remaining, trailing = await installed.process.communicate()
+
+    assert headers.startswith(b"HTTP/1.1 200 OK\r\n")
+    assert body == b""
+    assert interrupted == f"{case}\n".encode("ascii")
+    assert remaining == b"original-settled\ndatabase-settled\n"
+    assert installed.process.returncode == 0, installed.early + trailing
+    assert b"api.serving_stopped" in trailing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("https", [False, True], ids=["http", "https"])
+async def test_installed_live_drain_interrupts_paused_final_framing(
+    serving_installation: Path,
+    tmp_path: Path,
+    sqlite_template: Path,
+    https: bool,
+) -> None:
+    async with installed_listener(
+        serving_installation, tmp_path, sqlite_template, https, "final-draining"
+    ) as installed:
+        async with asyncio.timeout(SERVE_TIMEOUT):
+            async with client(installed.port, installed.tls, bounded_receive=True) as (
+                reader,
+                writer,
+            ):
+                underlying = await hold_reader(writer)
+                assert await installed.stdout.readline() == b"final-held\n"
+                installed.process.send_signal(signal.SIGTERM)
+                interrupted = await installed.stdout.readline()
+                underlying.resume_reading()
+                partial = await aborted_bytes(reader)
+            remaining, trailing = await installed.process.communicate()
+
+    assert interrupted == b"final-draining\n"
+    assert not partial.endswith(b"\r\n0\r\n\r\n")
+    assert remaining == b"original-settled\ndatabase-settled\n"
+    assert installed.process.returncode == 0, installed.early + trailing
+    assert b"api.serving_stopped" in trailing
+    assert b"drain_unfinished" not in trailing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("https", [False, True], ids=["http", "https"])
+async def test_installed_live_refuses_inconsistent_transport_ownership(
+    serving_installation: Path,
+    tmp_path: Path,
+    sqlite_template: Path,
+    https: bool,
+) -> None:
+    request = LIVE_REQUEST.replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n")
+    async with installed_listener(
+        serving_installation, tmp_path, sqlite_template, https, "unavailable"
+    ) as installed:
+        async with asyncio.timeout(SERVE_TIMEOUT):
+            async with client(installed.port, installed.tls) as (reader, writer):
+                writer.write(request)
+                await writer.drain()
+                response = await reader.read()
+            installed.process.send_signal(signal.SIGTERM)
+            remaining, trailing = await installed.process.communicate()
+
+    assert response.startswith(b"HTTP/1.1 200 OK\r\n")
+    assert response.endswith(b"\r\n0\r\n\r\n")
+    assert remaining == b"observation-refused\noriginal-settled\ndatabase-settled\n"
+    assert installed.process.returncode == 0, installed.early + trailing
+    assert b"api.serving_stopped" in trailing

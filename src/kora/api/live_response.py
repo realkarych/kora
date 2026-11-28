@@ -30,6 +30,12 @@ class LiveResponseInterrupted(Exception):
         super().__init__(reason.value)
 
 
+class StaleLiveResponse(LiveResponseInterrupted):
+    def __init__(self, owner: "LiveResponseOwner") -> None:
+        self.owner = owner
+        super().__init__(LiveResponseRefusal.STALE)
+
+
 class LiveOutput(Protocol):
     def refusal(self) -> LiveResponseRefusal | None: ...
 
@@ -86,16 +92,24 @@ class LiveResponseOwner:
         if self._queues is None:
             self._queues = self.output.observe()
 
-    def allow_ordinary_body(self, message: Message) -> None:
-        if self._queues is not None:
-            self._require_current()
-            if (
-                self._pending
-                or message.get("more_body", False)
-                or message.get("body", b"")
-            ):
-                raise LiveResponseInterrupted(LiveResponseRefusal.BUSY)
-        self.retire(LiveResponseRefusal.STALE)
+    async def send_ordinary_body(self, message: Message) -> None:
+        if self._queues is None:
+            self.retire(LiveResponseRefusal.STALE)
+            await self.send(message)
+            return
+        self._require_current()
+        if self._pending or message.get("more_body", False) or message.get("body", b""):
+            raise LiveResponseInterrupted(LiveResponseRefusal.BUSY)
+        self._pending = True
+        try:
+            await self.send(message)
+        except asyncio.CancelledError:
+            self.retire(LiveResponseRefusal.CANCELLED, abort=True)
+            raise
+        finally:
+            self._pending = False
+        if self._reason is not None and self._reason is not LiveResponseRefusal.STALE:
+            raise LiveResponseInterrupted(self._reason)
 
     def wake(self) -> None:
         self._changed.set()
@@ -130,11 +144,15 @@ class LiveResponseOwner:
             self._pending = False
 
     def _require_current(self) -> None:
+        if self._reason is LiveResponseRefusal.STALE:
+            raise StaleLiveResponse(self)
         if self._reason is not None:
             raise LiveResponseInterrupted(self._reason)
         if asyncio.get_running_loop() is not self.loop:
-            raise LiveResponseInterrupted(LiveResponseRefusal.STALE)
+            raise StaleLiveResponse(self)
         refusal = self.output.refusal()
+        if refusal is LiveResponseRefusal.STALE:
+            raise StaleLiveResponse(self)
         if refusal is not None:
             raise LiveResponseInterrupted(refusal)
         if self.drain_started.is_set():
