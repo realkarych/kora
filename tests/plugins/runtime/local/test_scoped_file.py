@@ -91,6 +91,7 @@ from tests.support.local_peers import until
 
 MARKER = "read-private-recovery-marker"
 WINDOW_NS = 16_000_000_000
+WITNESS_STDERR_BYTES = 16 * 8192
 
 
 def cutoff(clock: Clock) -> int:
@@ -886,8 +887,13 @@ def audit(event, values):
             raise AssertionError('duplicate socket not closed')
         observed.append(event)
 sys.addaudithook(audit)
+block = b's' * 8192
 for _ in range(16):
-    assert os.write(2, b's' * 8192) == 8192
+    remaining = memoryview(block)
+    while remaining:
+        written = os.write(2, remaining)
+        assert 0 < written <= len(remaining)
+        remaining = remaining[written:]
 sys.argv = ['role', sys.argv[-1]]
 result = main()
 assert observed == ['socket.__new__']
@@ -1093,19 +1099,37 @@ async def check_ready_case(root: Path, case: str, active: ReadFixture) -> None:
             (root / "release-ready").touch()
         else:
             active.owner.stop()
-    if case in ("real-witness", "pre-ready"):
+    if case == "real-witness":
+        try:
+            result = await operation
+        except ScopedReadError as error:
+            gate = active.owner.gates[-1] if active.owner.gates else None
+            discarded = gate.capture_bytes if gate is not None else 0
+            raise AssertionError(
+                {
+                    "outcome": error.reason.value,
+                    "gate_present": gate is not None,
+                    "activated": getattr(gate, "_activated", None),
+                    "closed": gate.closed if gate is not None else None,
+                    "returncode": gate.returncode if gate is not None else None,
+                    "stderr_discarded_bounded": min(discarded, WITNESS_STDERR_BYTES),
+                    "stderr_above_witness": discarded > WITNESS_STDERR_BYTES,
+                    "occupied": active.owner.occupied,
+                }
+            ) from error
+        assert result == "a"
+        gate = active.owner.gates[-1]
+        assert gate.capture_bytes == WITNESS_STDERR_BYTES
+        actual = getattr(gate, "_launch", None)
+        assert isinstance(actual, ProcessLaunch)
+        assert tuple(item.name for item in actual.environment) == (
+            "PATH",
+            "PWD",
+            "KORA_ATTEMPT_TOKEN",
+        )
+    elif case == "pre-ready":
         assert await operation == "a"
-        if case == "real-witness":
-            assert active.owner.gates[-1].capture_bytes == 16 * 8192
-            actual = getattr(active.owner.gates[-1], "_launch", None)
-            assert isinstance(actual, ProcessLaunch)
-            assert tuple(item.name for item in actual.environment) == (
-                "PATH",
-                "PWD",
-                "KORA_ATTEMPT_TOKEN",
-            )
-        else:
-            assert (root / "received-prepare").exists()
+        assert (root / "received-prepare").exists()
     else:
         with pytest.raises(ScopedReadError):
             await operation
