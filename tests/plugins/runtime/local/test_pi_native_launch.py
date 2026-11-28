@@ -1873,6 +1873,20 @@ class BashQualification:
         self.dispatches: int = 0
         self.on_admission_check: Callable[[], None] | None = None
 
+    async def require_shell_settled(self, capture: Capture) -> None:
+        settled = await self.scoped.settle(
+            self.gate.clock.monotonic_ns() + PROCESS_CLEANUP_NS
+        )
+        assert settled, json.dumps(
+            [
+                record
+                for record in capture.reader.records()
+                if record.get("event")
+                in ("runtime.local.command_stop", "runtime.local.scoped_shell")
+            ],
+            sort_keys=True,
+        )
+
     async def dispatch(
         self,
         command: str,
@@ -1959,21 +1973,7 @@ async def bash_witness(
                 try:
                     yield qualification
                 finally:
-                    settled = await scoped.settle(
-                        gate.clock.monotonic_ns() + PROCESS_CLEANUP_NS
-                    )
-                    assert settled, json.dumps(
-                        [
-                            record
-                            for record in capture.reader.records()
-                            if record.get("event")
-                            in (
-                                "runtime.local.command_stop",
-                                "runtime.local.scoped_shell",
-                            )
-                        ],
-                        sort_keys=True,
-                    )
+                    await qualification.require_shell_settled(capture)
         finally:
             await reaper.stop()
 
@@ -2492,14 +2492,14 @@ async def assert_stopped_shell(
                 gate.stop()
             with pytest.raises(BridgeRefused) as refused:
                 await pending
-            assert not witness_.scoped.occupied
+            assert refused.value.code == "closed"
+            await witness_.require_shell_settled(capture)
             exit_status = await gate.release(natural=False)
         finally:
             if not pending.done():
                 pending.cancel()
                 await observed(pending)
 
-        assert refused.value.code == "closed"
         if lose_sdk:
             assert exit_status == -signal.SIGKILL
         else:
@@ -2509,6 +2509,7 @@ async def assert_stopped_shell(
         assert_gone(descendant)
         assert not witness_.scoped.occupied
         assert len(witness_.policy.requests) == 1
+        assert witness_.dispatches == 1
         assert witness_.results == []
         assert len(peer.requests) == 1
         assert (workspace_ / "effect").read_text() == "1"
