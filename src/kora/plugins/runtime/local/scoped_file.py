@@ -2,6 +2,7 @@ import asyncio
 import os
 import signal
 import sys
+from asyncio import Future
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -158,17 +159,16 @@ class OwnedRead:
         )
         self.handle = object()
         self.stopped = asyncio.Event()
-        self.ready: asyncio.Future[None] = loop.create_future()
-        self.prepared: asyncio.Future[tuple[PreparedRead, str] | None] = (
-            loop.create_future()
-        )
-        self.admitted: asyncio.Future[str] = loop.create_future()
+        self.ready: Future[None] = loop.create_future()
+        self.prepared: Future[tuple[PreparedRead, str] | None] = loop.create_future()
+        self.admitted: Future[str] = loop.create_future()
         self.commit: Commit | None = None
         self.issued = False
         self.failure: ReadFailure | None = None
         self.gate: GatedProcess | None = None
         self.activating = False
         self.completing = False
+        self.handoff = False
         self.native_unresolved = False
         self.waiter: asyncio.Task[object] | None = None
         self.cancellations = 0
@@ -245,9 +245,6 @@ class ScopedFile:
         self._active = owned
         owned.task = asyncio.create_task(self._run(owned))
         result = await self._wait(owned, owned.prepared)
-        if result is None:
-            raise ScopedReadError(owned.failure or ReadFailure.UNRESOLVED)
-        self._check(owned)
         return result[0]
 
     async def complete(self, handle: object, admission: ReadAdmission) -> str:
@@ -273,22 +270,26 @@ class ScopedFile:
             owned.stop(ReadFailure.REJECTED)
         else:
             owned.admitted.set_result(prepared[1])
-        result = await self._wait(owned, owned.task)
-        if result is None:
-            raise ScopedReadError(owned.failure or ReadFailure.UNRESOLVED)
-        self._check(owned)
-        return result
+        return await self._wait(owned, owned.task)
 
-    async def _wait(self, owned: OwnedRead, result: asyncio.Future[Result]) -> Result:
+    async def _wait(self, owned: OwnedRead, result: Future[Result | None]) -> Result:
         owned.waiter = asyncio.current_task()
         owned.cancellations = 0 if owned.waiter is None else owned.waiter.cancelling()
+        accepted = False
         try:
-            return await asyncio.shield(result)
+            value = await asyncio.shield(result)
+            if value is None:
+                raise ScopedReadError(owned.failure or ReadFailure.UNRESOLVED)
+            self._check(owned)
+            accepted = True
+            return value
         except asyncio.CancelledError:
             owned.stop(ReadFailure.STOPPED)
             raise
         finally:
             owned.waiter = None
+            if owned.handoff and result is owned.task:
+                self._report(owned, True, delivered=accepted)
 
     async def settle(self, cutoff: int) -> bool:
         owned = self._active
@@ -322,18 +323,19 @@ class ScopedFile:
             raise ScopedReadError(owned.failure)
 
     def _observe_failure(self, owned: OwnedRead) -> None:
-        if owned.failure is None:
-            if (
-                owned.waiter is not None
-                and owned.waiter.cancelling() > owned.cancellations
-            ):
-                owned.stop(ReadFailure.STOPPED)
-            elif self._clock.monotonic_ns() >= owned.call.cutoff_ns:
-                owned.stop(ReadFailure.EXPIRED)
-            elif self._secrets.released or not owned.call.current():
-                owned.stop(ReadFailure.LOST)
-            elif self._clock.monotonic_ns() >= owned.call.cutoff_ns:
-                owned.stop(ReadFailure.EXPIRED)
+        if owned.failure is not None:
+            return
+        waiter = owned.waiter
+        if waiter is not None and waiter.cancelling() > owned.cancellations:
+            owned.stop(ReadFailure.STOPPED)
+        elif self._clock.monotonic_ns() < owned.call.cutoff_ns and (
+            self._secrets.released or not owned.call.current()
+        ):
+            owned.stop(ReadFailure.LOST)
+        elif waiter is not None and waiter.cancelling() > owned.cancellations:
+            owned.stop(ReadFailure.STOPPED)
+        elif self._clock.monotonic_ns() >= owned.call.cutoff_ns:
+            owned.stop(ReadFailure.EXPIRED)
 
     def _verify(self, cutoff: int) -> None:
         self._checkout.verify(self._checkout.path, cutoff, self._clock)
@@ -409,11 +411,7 @@ class ScopedFile:
                 (PreparedRead(owned.handle, prepared.outcome.target), digest(payload))
             )
             done, _ = await receive(
-                channel,
-                cutoff,
-                Frame.DONE,
-                Done,
-                received=owned.first_terminal_byte,
+                channel, cutoff, Frame.DONE, Done, received=owned.first_terminal_byte
             )
             if done.commit != owned.commit:
                 raise ChannelError(ChannelFailure.MALFORMED)
@@ -441,11 +439,9 @@ class ScopedFile:
 
         def prove_checkout() -> RoleReady:
             self._verify(cutoff)
+            system_root = PhysicalFileKey.observe(os.stat("/"))
             return RoleReady(
-                version="1",
-                root=checkout_root_proof(
-                    self._checkout, PhysicalFileKey.observe(os.stat("/"))
-                ),
+                version="1", root=checkout_root_proof(self._checkout, system_root)
             )
 
         ready = await native.run(prove_checkout)
@@ -497,8 +493,7 @@ class ScopedFile:
             if body is None:
                 raise ScopedReadError(owned.failure or ReadFailure.LOST)
         finally:
-            if not reader.done():
-                reader.cancel()
+            reader.cancel()
             await observed(reader)
         await gate.settle(cutoff)
         await gate.drain(cutoff)
@@ -520,17 +515,16 @@ class ScopedFile:
 
     def _fail(self, owned: OwnedRead, error: BaseException) -> None:
         if isinstance(error, ScopedReadError):
-            failure = error.reason
+            owned.stop(error.reason)
         elif (
             isinstance(error, ChannelError) and error.reason is ChannelFailure.DEADLINE
         ) or (
             isinstance(error, BoundCheckoutError)
             and error.reason is CheckoutFailure.DEADLINE
         ):
-            failure = ReadFailure.EXPIRED
+            owned.stop(ReadFailure.EXPIRED)
         else:
-            failure = ReadFailure.LOST
-        owned.stop(failure)
+            owned.stop(ReadFailure.LOST)
 
     async def _run(self, owned: OwnedRead) -> str | None:
         native = NativeExecutor(1, 1)
@@ -560,8 +554,7 @@ class ScopedFile:
             self._fail(owned, error)
         finally:
             for task in (job, stop, expiry):
-                if not task.done():
-                    task.cancel()
+                task.cancel()
             closed = await self._close(owned)
             await asyncio.gather(job, stop, expiry, return_exceptions=True)
             try:
@@ -575,16 +568,23 @@ class ScopedFile:
                 self._active = None
             if not owned.prepared.done():
                 owned.prepared.set_result(None)
-            if self._log is not None:
-                failure = owned.failure or (None if closed else ReadFailure.UNRESOLVED)
-                self._log.emit_at(
-                    Level.INFO if failure is None else Level.WARNING,
-                    SCOPED_FILE,
-                    outcome=failure or "settled",
-                    issued=owned.issued,
-                    released=closed,
-                )
-        return result if closed and owned.failure is None else None
+            owned.handoff = closed and owned.failure is None and result is not None
+            if not owned.handoff:
+                self._report(owned, closed)
+        return result if owned.handoff else None
+
+    def _report(
+        self, owned: OwnedRead, released: bool, *, delivered: bool = False
+    ) -> None:
+        if self._log is not None:
+            failure = ReadFailure.LOST if released else ReadFailure.UNRESOLVED
+            self._log.emit_at(
+                Level.INFO if delivered else Level.WARNING,
+                SCOPED_FILE,
+                outcome="settled" if delivered else owned.failure or failure,
+                issued=owned.issued,
+                released=released,
+            )
 
     async def _retry(self, owned: OwnedRead) -> bool:
         if not await self._close(owned):

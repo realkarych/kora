@@ -1650,8 +1650,18 @@ class JoinBarrierExecutor(ThreadPoolExecutor):
         return submitted
 
 
+def scoped_read_outcomes(
+    diagnostics: Capture,
+) -> list[tuple[object, object, object, object]]:
+    return [
+        (row.get("level"), row.get("outcome"), row.get("issued"), row.get("released"))
+        for row in diagnostics.finish()
+        if row.get("event") == "runtime.local.scoped_file"
+    ]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("condition", ["expired", "lost"])
+@pytest.mark.parametrize("condition", ["expired", "lost", "cancelled"])
 async def test_scoped_read_observes_accepted_outcome_after_native_worker_release(
     tmp_path: Path, condition: str, read_diagnostics: Capture
 ) -> None:
@@ -1692,26 +1702,30 @@ async def test_scoped_read_observes_accepted_outcome_after_native_worker_release
                 if condition == "expired":
                     clock.advance(call.cutoff_ns - clock.monotonic_ns())
                     assert clock.monotonic_ns() == call.cutoff_ns
-                else:
+                elif condition == "lost":
                     authorized = False
+                else:
+                    completing.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await completing
+                    assert active.owner.occupied
             finally:
                 may_join.set()
-            with pytest.raises(ScopedReadError) as refused:
-                await completing
 
-            assert refused.value.reason is ReadFailure(condition)
+            if condition == "cancelled":
+                assert await active.owner.settle(cutoff(clock))
+            else:
+                with pytest.raises(ScopedReadError) as refused:
+                    await completing
+                assert refused.value.reason is ReadFailure(condition)
             assert not active.owner.occupied
     finally:
         may_join.set()
         await worker
         executor.shutdown(wait=True)
 
-    entries = [
-        (row.get("level"), row.get("outcome"), row.get("issued"), row.get("released"))
-        for row in read_diagnostics.finish()
-        if row.get("event") == "runtime.local.scoped_file"
-    ]
-    assert entries == [("WARNING", condition, True, True)]
+    outcome = "stopped" if condition == "cancelled" else condition
+    assert scoped_read_outcomes(read_diagnostics) == [("WARNING", outcome, True, True)]
 
 
 @pytest.mark.asyncio
@@ -1752,3 +1766,51 @@ async def test_scoped_read_checks_cutoff_after_caller_authority_returns(
         assert expired.value.reason is ReadFailure.EXPIRED
         assert await active.owner.settle(cutoff(clock))
         assert_reaped(active.owner.gates[-1], active.reaper)
+
+    assert scoped_read_outcomes(read_diagnostics) == [
+        ("WARNING", "expired", phase == "complete", True)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_at_handoff", [False, True])
+async def test_scoped_read_records_one_terminal_outcome_at_handoff(
+    tmp_path: Path, cancel_at_handoff: bool, read_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    (root / "target").write_text("physically settled")
+    async with read_fixture(root, read_diagnostics) as active:
+        call = active.call("target")
+        prepared = await active.owner.prepare(call)
+        retained = active.owner.observe_operation()
+        assert retained is not None
+        assert retained.task is not None
+        handed = asyncio.create_task(
+            active.owner.complete(
+                prepared.handle, ReadAdmission(call, ReadProof.INDEPENDENT)
+            )
+        )
+        settlement: asyncio.Future[tuple[str | None, bool]] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+        def after_cleanup(finished: asyncio.Future[str | None]) -> None:
+            cancellation_recorded = handed.cancel() if cancel_at_handoff else False
+            settlement.set_result((finished.result(), cancellation_recorded))
+
+        retained.task.add_done_callback(after_cleanup)
+        observed, cancelled = await asyncio.wait_for(settlement, 4)
+
+        assert observed == "physically settled"
+        assert cancelled is cancel_at_handoff
+        assert not active.owner.occupied
+        assert assert_reaped(active.owner.gates[-1], active.reaper) == 0
+        if cancel_at_handoff:
+            with pytest.raises(asyncio.CancelledError):
+                await handed
+            assert retained.failure is ReadFailure.STOPPED
+        else:
+            assert await handed == observed
+
+    expected = ("WARNING", "stopped") if cancel_at_handoff else ("INFO", "settled")
+    assert scoped_read_outcomes(read_diagnostics) == [(*expected, True, True)]
