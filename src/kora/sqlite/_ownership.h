@@ -37,7 +37,8 @@ struct KoraFd {
 };
 
 enum {
-  KORA_MARKER_NONE, KORA_MARKER_METADATA, KORA_MARKER_JOURNAL, KORA_MARKER_JOURNAL_REOPEN
+  KORA_MARKER_NONE, KORA_MARKER_METADATA, KORA_MARKER_JOURNAL,
+  KORA_MARKER_JOURNAL_REOPEN, KORA_MARKER_METADATA_REOPEN
 };
 
 enum { KORA_SHM_ACQUIRED = 1, KORA_SHM_UNMAPPED = 2 };
@@ -60,6 +61,7 @@ typedef struct {
   int markerConfirmed;
   int migration;
   int migrationCommit;
+  int committing;
   int checkpoint;
   KoraFd *wal;
   KoraFd *shm;

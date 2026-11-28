@@ -1,9 +1,10 @@
 import asyncio
 import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from kora.db import CUSTODY_UNFINISHED, custody_log
@@ -16,20 +17,27 @@ from kora.db.connection import (
 )
 from kora.db.custody_journal import (
     CustodyJournalLease,
+    CustodySQLiteInstallation,
     NativeRow,
     complete_native_journal_job,
     open_isolated_journal_lease,
 )
 from kora.db.custody_models import (
     CustodyFileAnchor,
+    CustodyFrontier,
+    CustodyIssuerKind,
     CustodyNativeOutcome,
     CustodyParticipantRegistration,
     CustodyProcessIdentity,
     CustodyUnavailable,
+    custody_counter,
+    custody_identity,
 )
 from kora.db.custody_native import (
+    CustodyLatch,
     CustodyLifetimeLease,
     CustodyNativeDirectory,
+    CustodyRecoveryLease,
     custody_native_job,
     file_anchor,
     register_custody_fork,
@@ -38,7 +46,8 @@ from kora.db.custody_schema import (
     ISOLATED_AUTHORITY_VERSION,
     ISOLATED_FRONTIER_REVISION,
 )
-from kora.db.custody_sqlite import CustodySQLiteConnection
+from kora.db.custody_sqlite import CustodySQLiteConnection, SQLiteWorkerOriginal
+from kora.db.custody_transaction import OriginalCustodyTransaction
 from kora.db.custody_writer import (
     LOCAL_SQLITE_NATIVE_SEQUENCE,
     CustodyDriverConnection,
@@ -139,6 +148,19 @@ def _isolated_initial_rows(
     return authority, provisioning
 
 
+class FirstFrontierCut(StrEnum):
+    PREPARED = "FIRST_PREPARED"
+    COMMITTED = "FIRST_COMMITTED"
+    RETIRED = "FIRST_RETIRED"
+    RECORDED = "FIRST_RECORDED"
+    ACTIVE = "FIRST_ACTIVE"
+    JOURNAL_CLOSED = "FIRST_CLOSED"
+    WRITTEN = "OPEN_WRITTEN"
+    SYNCHRONIZED = "OPEN_SYNC"
+    READBACK = "OPEN_READBACK"
+    OPENED = "FIRST_OPEN"
+
+
 @dataclass(frozen=True)
 class IsolatedSchema:
     scripts: Path
@@ -147,6 +169,133 @@ class IsolatedSchema:
     journal_dispatch: Callable[[], None]
     journal_committed: Callable[[], None]
     journal_retired: Callable[[], None]
+    first_frontier: Callable[[FirstFrontierCut], None] | None = None
+    before_open: Callable[[], Awaitable[None]] | None = None
+    requester_interrupted: asyncio.Event | None = None
+
+
+async def retire_isolated_writer(
+    driver: CustodyDriverConnection, attempt: Connection
+) -> None:
+    def retire_names() -> bool:
+        with custody_native_job():
+            return attempt.retire_isolated_migration_names()
+
+    try:
+        if not driver.joined:
+            await driver.close()
+    finally:
+        if not driver.retired:
+            custody_log(CUSTODY_UNFINISHED, "native_turn")
+            retired = asyncio.Event()
+            driver.after_retirement(retired.set)
+            await retired.wait()
+        if not await asyncio.to_thread(retire_names):
+            raise CustodyUnavailable
+
+
+async def install_first_frontier(
+    main: IsolatedMetadataMain,
+    root: CustodyNativeDirectory,
+    journal: CustodyJournalLease,
+    scopes: AsyncExitStack,
+    authority: NativeRow,
+    observe: Callable[[FirstFrontierCut], None],
+) -> None:
+    def require_live() -> None:
+        root.require_isolated()
+        if root.read_latch() is not CustodyLatch.ARMED:
+            raise CustodyUnavailable
+
+    def retain(candidate: Connection) -> None:
+        NativeRetirement.retain(
+            main.path, candidate, lambda: driver.observe_retirement(candidate)
+        )
+
+    issuer = await journal.begin_isolated_frontier()
+    checkout_owner = object()
+    journal.own_sqlite_checkout(checkout_owner)
+    attempt = CustodySQLiteConnection(retain)
+
+    def open_writer() -> Connection:
+        with custody_native_job():
+            return main.open_first_frontier(
+                attempt, require_live, root.require_private_acl
+            )
+
+    driver = CustodyDriverConnection(open_writer)
+    driver.native_candidate = attempt
+    retired = False
+    original: OriginalCustodyTransaction | None = None
+
+    async def require_retired() -> None:
+        if not retired or not driver.retired:
+            raise CustodyUnavailable
+
+    scopes.push_async_callback(require_retired)
+    try:
+        async with main.first_frontier_checkout(driver, require_live) as connection:
+            try:
+                empty = CustodyFrontier(0, 0, bytes(16))
+                installation = CustodySQLiteInstallation(
+                    main.anchor, custody_identity(authority["metadata_id"]), empty
+                )
+                journal_id = custody_identity(authority["journal_id"])
+                writer_root = await driver.bind_custody_root(
+                    installation,
+                    journal_id,
+                    isolated_live=require_live,
+                )
+                original = await OriginalCustodyTransaction.capture(
+                    connection,
+                    metadata_id=installation.metadata_id,
+                    issuer_sequence=issuer,
+                    connection_sequence=custody_counter(
+                        next(LOCAL_SQLITE_NATIVE_SEQUENCE)
+                    ),
+                    transaction_sequence=custody_counter(
+                        next(LOCAL_SQLITE_NATIVE_SEQUENCE)
+                    ),
+                    sqlite=SQLiteWorkerOriginal(driver, writer_root),
+                )
+                pending = await journal.prepare_original_commit(
+                    original,
+                    journal_id=journal_id,
+                    generation=custody_counter(authority["generation"]),
+                    previous=empty,
+                    issuer_kind=CustodyIssuerKind.PROVISIONING,
+                )
+                observe(FirstFrontierCut.PREPARED)
+                await journal.commit_prepared(original, pending)
+            finally:
+                await journal.wait_isolated_phase_release()
+                if original is None:
+                    await connection.rollback()
+                    await driver.custody_worker(
+                        lambda: attempt.checkpoint_isolated_migration(False)
+                    )
+                else:
+                    if original.outcome is None:
+                        await original.rollback()
+                    committed = original.outcome is CustodyNativeOutcome.COMMITTED
+                    if committed:
+                        observe(FirstFrontierCut.COMMITTED)
+                    if original.outcome is not CustodyNativeOutcome.UNKNOWN:
+                        await driver.custody_worker(
+                            lambda: attempt.checkpoint_isolated_migration(committed)
+                        )
+                    await original.close_sqlite()
+    finally:
+        await retire_isolated_writer(driver, attempt)
+        retired = True
+        if original is not None:
+            original.confirm_sqlite_release()
+            observe(FirstFrontierCut.RETIRED)
+            if await journal.has_sqlite_preparation(original):
+                await journal.settle_original(
+                    original, recorded=lambda: observe(FirstFrontierCut.RECORDED)
+                )
+        journal.release_sqlite_checkout(checkout_owner)
 
 
 async def isolated_marker_checkpoints(
@@ -179,7 +328,7 @@ async def isolated_marker_checkpoints(
     schema_dispatched = False
     _isolated_incomplete = scopes
 
-    async def finish_owner() -> None:
+    async def finish_owner(opening: Callable[[], None] | None = None) -> None:
         global _isolated_incomplete
         if journal is not None:
             if journal.last_outcome is not CustodyNativeOutcome.UNKNOWN:
@@ -187,6 +336,8 @@ async def isolated_marker_checkpoints(
                 if journal.defer_sqlite_checkout(released.set):
                     await released.wait()
             await journal.close()
+        if opening is not None:
+            opening()
         await scopes.aclose()
         _isolated_incomplete = None
 
@@ -198,8 +349,10 @@ async def isolated_marker_checkpoints(
             _isolated_launch=main.require_live,
         )
         scopes.callback(root.close)
-        scopes.callback(root.lock("recovery.lock").close)
-        scopes.callback(root.lock("lifetime.lock").close)
+        recovery = CustodyRecoveryLease(root)
+        scopes.callback(recovery.close)
+        lifetime = root.lock("lifetime.lock")
+        scopes.callback(lifetime.close)
         authority, provisioning = _isolated_initial_rows(
             root, main, provider, provider_root, revision
         )
@@ -237,7 +390,34 @@ async def isolated_marker_checkpoints(
                     await finish_owner()
                 raise
             selected.journal_retired()
-            await finish_owner()
+            observe = selected.first_frontier
+            if observe is None:
+                await finish_owner()
+                return
+            try:
+                await install_first_frontier(
+                    main, root, lease, scopes, authority, observe
+                )
+            except (OSError, Error, CustodyUnavailable):
+                if lease.last_outcome is not CustodyNativeOutcome.UNKNOWN:
+                    await finish_owner()
+                raise
+
+            def open_first() -> None:
+                root.require_isolated()
+                root.require_file("lifetime.lock", lifetime.descriptor)
+                observe(FirstFrontierCut.JOURNAL_CLOSED)
+                recovery.reopen_isolated(
+                    written=lambda: observe(FirstFrontierCut.WRITTEN),
+                    synchronized=lambda: observe(FirstFrontierCut.SYNCHRONIZED),
+                    readback=lambda: observe(FirstFrontierCut.READBACK),
+                )
+                observe(FirstFrontierCut.OPENED)
+
+            observe(FirstFrontierCut.ACTIVE)
+            if selected.before_open is not None:
+                await selected.before_open()
+            await finish_owner(open_first)
 
         async def run_schema(selected: IsolatedSchema, sequence: int) -> None:
             migrated = False
@@ -280,7 +460,10 @@ async def isolated_marker_checkpoints(
                     raise asyncio.CancelledError
                 schema_dispatched = True
                 try:
-                    await complete_native_journal_job(run_schema(schema, sequence))
+                    await complete_native_journal_job(
+                        run_schema(schema, sequence),
+                        interrupted=schema.requester_interrupted,
+                    )
                 except (OSError, Error, CustodyUnavailable):
                     if isolated_marker_owner_retained():
                         custody_log(CUSTODY_UNFINISHED, "native_turn")

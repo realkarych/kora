@@ -8,13 +8,14 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import CheckConstraint
 from sqlalchemy.exc import DBAPIError
 
 from kora.db.custody_models import CustodyUnavailable
-from kora.db.custody_native import DIRECTORY_FLAGS, file_anchor
+from kora.db.custody_native import DIRECTORY_FLAGS, CustodyLatch, file_anchor
 from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
 from kora.db.migrations.environment import MIGRATIONS_DIRECTORY
 from kora.standalone.custody import (
@@ -45,6 +46,8 @@ from tests.api.guarded_sqlite_prebind_child import (
     unprivileged,
 )
 from tests.api.isolated_sqlite_marker_witness import (
+    FRONTIER_CASES,
+    FRONTIER_UNKNOWN,
     MIGRATION_CASES,
     MODULE,
     ObservedSchemaMain,
@@ -152,25 +155,31 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
                 assert caller is not None
                 caller.cancel()
 
+        original = ObservedSchemaMain(
+            launch.main,
+            file_anchor(info, launch.main),
+            parent,
+            require_live,
+            ObservedSchemaMain.canceller(case),
+            schema_canceller() if case is WitnessCase.MIGRATION_CANCELLED else None,
+            case,
+        )
+
+        async def refuse_repeat() -> None:
+            with pytest.raises(CustodyUnavailable):
+                await isolated_marker_checkpoints(
+                    original, isolated_head(), lambda: None, lambda: None
+                )
+
         refused = False
         try:
             sequence = await isolated_marker_checkpoints(
-                ObservedSchemaMain(
-                    launch.main,
-                    file_anchor(info, launch.main),
-                    parent,
-                    require_live,
-                    ObservedSchemaMain.canceller(case),
-                    schema_canceller()
-                    if case is WitnessCase.MIGRATION_CANCELLED
-                    else None,
-                    case,
-                ),
+                original,
                 isolated_head(),
                 lambda: checkpoint(journal, b"KJT1"),
                 metadata_checkpoint,
-                schema=observe_schema(launch.main, journal, case)
-                if case in MIGRATION_CASES
+                schema=observe_schema(original, journal, case, refuse_repeat)
+                if case in MIGRATION_CASES or case in FRONTIER_CASES
                 else None,
             )
         except asyncio.CancelledError:
@@ -178,6 +187,7 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
                 WitnessCase.CANCELLED,
                 WitnessCase.MIGRATION_CANCELLED,
                 WitnessCase.MIGRATION_PRE_CANCEL,
+                WitnessCase.FRONTIER_CANCELLED,
             ):
                 raise
             sequence = None
@@ -200,6 +210,19 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
             refused = True
             sequence = None
         except CustodyUnavailable:
+            if case is WitnessCase.FRONTIER_ABORT:
+                assert not isolated_marker_owner_retained()
+                assert not held_main_descriptors(launch.binding.main)
+                assert not held_main_descriptors(native_identity(journal))
+                sys.stdout.write("FIRST_ABORTED\n")
+                return
+            if case in FRONTIER_UNKNOWN:
+                assert isolated_marker_owner_retained()
+                assert not held_main_descriptors(launch.binding.main)
+                assert not held_main_descriptors(native_identity(journal))
+                await refuse_repeat()
+                barrier(b"FIRST_RETAINED")
+                return
             if case is WitnessCase.MIGRATION_JOURNAL_WITHDRAWN:
                 assert not sidecar.exists()
                 assert not launch.main.with_name("main.db-wal").exists()
@@ -237,8 +260,17 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
                 UNSETTLED_LAUNCH.append(owned.pop_all())
         assert not held_main_descriptors(native_identity(journal))
         assert not held_main_descriptors(launch.binding.main)
-        assert (journal.parent / "recovery.lock").read_bytes() == b"\x5a"
         assert not isolated_marker_owner_retained()
+        latch = CustodyLatch.OPEN if case in FRONTIER_CASES else CustodyLatch.ARMED
+        assert (journal.parent / "recovery.lock").read_bytes() == latch.value
+        if case in FRONTIER_CASES:
+            assert (sequence is None) == (case is WitnessCase.FRONTIER_CANCELLED)
+            sys.stdout.write(
+                "FIRST_CANCELLED original_closed=1\n"
+                if sequence is None
+                else "FIRST_SETTLED original_closed=1\n"
+            )
+            return
         result = (
             f"SETTLED sequence={sequence}"
             if sequence
@@ -342,8 +374,40 @@ def test_isolated_sqlite_private_migration_keeps_unsettled_original_fenced(
     test_isolated_sqlite_marks_each_original_main_before_schema(domain, device, case)
 
 
+def test_isolated_sqlite_installs_first_frontier_before_open(
+    domain: Path, device: str
+) -> None:
+    test_isolated_sqlite_marks_each_original_main_before_schema(
+        domain, device, WitnessCase.FRONTIER
+    )
+
+
+def test_isolated_sqlite_keeps_first_frontier_fenced_until_original_settles(
+    domain: Path, device: str, case: WitnessCase
+) -> None:
+    assert case in {WitnessCase.FRONTIER_ABORT, WitnessCase.FRONTIER_HELD}
+    test_isolated_sqlite_marks_each_original_main_before_schema(domain, device, case)
+
+
+def test_isolated_sqlite_finishes_first_open_after_active_cut_once(
+    domain: Path, device: str, case: WitnessCase
+) -> None:
+    assert case in FRONTIER_UNKNOWN or case is WitnessCase.FRONTIER_CANCELLED
+    test_isolated_sqlite_marks_each_original_main_before_schema(domain, device, case)
+
+
 def run_case(domain: Path, device: str, case: WitnessCase) -> None:
-    if case is WitnessCase.MIGRATION:
+    if case is WitnessCase.FRONTIER:
+        test_isolated_sqlite_installs_first_frontier_before_open(domain, device)
+    elif case in {WitnessCase.FRONTIER_ABORT, WitnessCase.FRONTIER_HELD}:
+        test_isolated_sqlite_keeps_first_frontier_fenced_until_original_settles(
+            domain, device, case
+        )
+    elif case in FRONTIER_CASES:
+        test_isolated_sqlite_finishes_first_open_after_active_cut_once(
+            domain, device, case
+        )
+    elif case is WitnessCase.MIGRATION:
         test_isolated_sqlite_private_migration_publishes_schema_complete_after_release(
             domain, device
         )
@@ -366,16 +430,25 @@ if __name__ == "__main__":
         try:
             asyncio.run(run_marker_child(int(initial), int(live), case))
         except (CustodyUnavailable, WitnessScopeClosed):
-            if case in MIGRATION_CASES or case in (
-                WitnessCase.SCHEMA,
-                WitnessCase.CANCELLED,
+            if (
+                case in MIGRATION_CASES
+                or case in FRONTIER_CASES
+                or case
+                in (
+                    WitnessCase.SCHEMA,
+                    WitnessCase.CANCELLED,
+                )
             ):
                 raise
             sys.stdout.write("REFUSED\n")
         else:
             if isolated_marker_owner_retained():
                 barrier(b"RETAINED_AT_EXIT")
-                sys.stdout.write("MIGRATION_UNSETTLED\n")
+                sys.stdout.write(
+                    "FIRST_UNSETTLED\n"
+                    if case in FRONTIER_UNKNOWN
+                    else "MIGRATION_UNSETTLED\n"
+                )
     elif role == "launcher":
         base, namespace, selected = words
         run_launcher(

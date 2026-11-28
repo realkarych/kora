@@ -25,8 +25,9 @@ from kora.db.custody_models import (
     CustodyUnavailable,
 )
 from kora.db.custody_native import file_anchor, require_native_file
+from kora.db.custody_schema import ISOLATED_FRONTIER_VERSION
 from kora.db.types import SQLITE_SYNCHRONOUS_FULL
-from kora.sqlite.driver import Connection, Cursor
+from kora.sqlite.driver import Connection, Cursor, Error
 
 _READ_FRONTIER = (
     "SELECT singleton FROM main.custody_frontier "
@@ -38,6 +39,19 @@ _ADVANCE_FRONTIER = (
     "previous_generation = ?, previous_commit = ?, previous_token = ? "
     "WHERE singleton = 1 AND format_version = 1 AND metadata_id = ? AND journal_id = ? "
     "AND generation = ? AND commit_sequence = ? AND token = ?"
+)
+
+_FIRST_FRONTIER = (
+    "INSERT INTO main.custody_frontier "
+    "(singleton, format_version, metadata_id, journal_id, generation, commit_sequence, "
+    "token, previous_generation, previous_commit, previous_token) "
+    "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_READ_FIRST_FRONTIER = (
+    "SELECT format_version, metadata_id, journal_id, generation, commit_sequence, "
+    "token, "
+    "previous_generation, previous_commit, previous_token "
+    "FROM main.custody_frontier WHERE singleton = 1"
 )
 
 
@@ -85,10 +99,18 @@ class CustodySQLiteConnection(Connection):
         metadata_id: bytes,
         journal_id: bytes,
         frontier: CustodyFrontier,
+        *,
+        isolated_live: Callable[[], None] | None = None,
     ) -> CustodySQLiteRoot:
-        if self.root is not None or frontier.is_initial or not self.in_transaction:
+        if (
+            self.root is not None
+            or frontier.is_initial != (isolated_live is not None)
+            or not self.in_transaction
+        ):
             raise CustodyUnavailable
-        root = CustodySQLiteRoot(self, anchor, metadata_id, journal_id, frontier)
+        root = CustodySQLiteRoot(
+            self, anchor, metadata_id, journal_id, frontier, isolated_live
+        )
         self.root = root
         with ExitStack() as cleanup:
             cleanup.callback(root.require_native_closed)
@@ -124,6 +146,7 @@ class CustodySQLiteRoot:
     _metadata_id: bytes
     _journal_id: bytes
     _frontier: CustodyFrontier
+    _isolated_live: Callable[[], None] | None = None
     _worker: Thread = field(default_factory=current_thread, init=False)
     _nonce: UUID = field(default_factory=uuid4, init=False)
     _stage: _RootStage = field(default=_RootStage.NEW, init=False)
@@ -143,9 +166,14 @@ class CustodySQLiteRoot:
             if row != (0, "main", str(path)) or cursor.fetchone() is not None:
                 raise CustodyUnavailable
         self.settings_digest = self._settings()
-        with closing(self._execute(_READ_FRONTIER, self._frontier_key())) as cursor:
-            if cursor.fetchone() != (1,):
-                raise CustodyUnavailable
+        if self._isolated_live is None:
+            with closing(self._execute(_READ_FRONTIER, self._frontier_key())) as cursor:
+                if cursor.fetchone() != (1,):
+                    raise CustodyUnavailable
+        else:
+            with closing(self._execute(_READ_FIRST_FRONTIER)) as cursor:
+                if cursor.fetchone() is not None:
+                    raise CustodyUnavailable
         self._control(f"SAVEPOINT custody_outer_{self._nonce.hex}")
         self._control(f"SAVEPOINT custody_inner_{self._nonce.hex}")
         self._stage = _RootStage.ARMED
@@ -155,6 +183,8 @@ class CustodySQLiteRoot:
             raise CustodyUnavailable
 
     def _require_active(self) -> Path:
+        if self._isolated_live is not None:
+            self._isolated_live()
         if not self._connection.in_transaction:
             raise CustodyUnavailable
         return self._connection.require_anchor(self._anchor)
@@ -220,8 +250,13 @@ class CustodySQLiteRoot:
         self._take_stage(_RootStage.ARMED)
         previous = pending.previous
         binding = pending.transaction
+        kind = (
+            CustodyIssuerKind.ORDINARY
+            if self._isolated_live is None
+            else CustodyIssuerKind.PROVISIONING
+        )
         if (
-            pending.issuer_kind is not CustodyIssuerKind.ORDINARY
+            pending.issuer_kind is not kind
             or pending.phase is not CustodyCommitPhase.PREPARED
             or pending.journal_id != self._journal_id
             or previous != self._frontier
@@ -232,14 +267,25 @@ class CustodySQLiteRoot:
             raise CustodyUnavailable
         self._control(f"RELEASE custody_inner_{self._nonce.hex}")
         self._require_active()
-        values = (
-            *_frontier_values(pending.frontier),
-            *_frontier_values(previous),
-            *self._frontier_key(),
-        )
-        with closing(self._execute(_ADVANCE_FRONTIER, values)) as cursor:
-            if cursor.rowcount != 1:
-                raise CustodyUnavailable
+        triples = (*_frontier_values(pending.frontier), *_frontier_values(previous))
+        if self._isolated_live is None:
+            values = (*triples, *self._frontier_key())
+            with closing(self._execute(_ADVANCE_FRONTIER, values)) as cursor:
+                if cursor.rowcount != 1:
+                    raise CustodyUnavailable
+        else:
+            values = (
+                ISOLATED_FRONTIER_VERSION,
+                self._metadata_id,
+                self._journal_id,
+                *triples,
+            )
+            with closing(self._execute(_FIRST_FRONTIER, values)) as cursor:
+                if cursor.rowcount != 1:
+                    raise CustodyUnavailable
+            with closing(self._execute(_READ_FIRST_FRONTIER)) as cursor:
+                if cursor.fetchone() != values:
+                    raise CustodyUnavailable
         self._require_active()
         self._stage = _RootStage.ADVANCED
 
@@ -248,7 +294,17 @@ class CustodySQLiteRoot:
         self._take_stage(_RootStage.ADVANCED)
         self._control(f"RELEASE custody_outer_{self._nonce.hex}")
         self._require_active()
-        self._terminal("COMMIT", CustodyNativeOutcome.COMMITTED)
+        if self._isolated_live is None:
+            self._terminal("COMMIT", CustodyNativeOutcome.COMMITTED)
+            return
+        if self._settings() != self.settings_digest:
+            raise CustodyUnavailable
+        self._outcome = CustodyNativeOutcome.UNKNOWN
+        try:
+            self._connection.commit_isolated_frontier()
+        except Error:
+            raise CustodyUnavailable from None
+        self._outcome = CustodyNativeOutcome.COMMITTED
 
     def rollback(self) -> None:
         self._require_owner()

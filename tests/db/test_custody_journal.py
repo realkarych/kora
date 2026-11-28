@@ -4,12 +4,13 @@ import threading
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
+from threading import BoundedSemaphore
 from types import FrameType
 from typing import cast
 
 import pytest
 
-from kora.db.connection import Database, DatabaseSettings
+from kora.db.connection import Database, DatabaseSettings, open_sqlite_file
 from kora.db.custody_journal import (
     ACTIVE_LEASES,
     CustodyJournalLease,
@@ -38,7 +39,18 @@ from kora.db.custody_native import (
     CustodyRecoveryLease,
 )
 from kora.db.custody_recovery import CustodyRecoveryPriority
-from kora.db.custody_schema import AUTHORITY, PARTICIPANT, PENDING, RECOVERY, RELATIONS
+from kora.db.custody_schema import (
+    AUTHORITY,
+    ISOLATED_AUTHORITY,
+    ISOLATED_AUTHORITY_VERSION,
+    ISOLATED_FRONTIER_REVISION,
+    ISOLATED_PROVISIONING,
+    ISOLATED_RELATIONS,
+    PARTICIPANT,
+    PENDING,
+    RECOVERY,
+    RELATIONS,
+)
 from kora.sqlite.driver import Connection as GuardedConnection
 from kora.standalone.custody import NativeCustodyPlatform
 from tests.api.guarded_sqlite_prebind_child import (
@@ -141,6 +153,91 @@ def prepare_pending(transaction: CustodyJournalTransaction) -> CustodyPendingCom
         issuer_kind=CustodyIssuerKind.ORDINARY,
         original=CustodyTransactionBinding(b"m" * 16, 1, 2, 3, b"s" * 32, None),
     )
+
+
+def test_private_first_frontier_requires_the_exact_issued_provisioning_identity(
+    tmp_path: Path,
+) -> None:
+    with closing(
+        CustodyNativeDirectory(
+            journal_path(tmp_path), NativeCustodyPlatform(), provision=True
+        )
+    ) as root:
+        path = tmp_path / "intent.db"
+        with closing(sqlite3.connect(path)) as seed:
+            seed.execute("CREATE TABLE fixture_seed (id INTEGER)").close()
+        row: NativeRow = {
+            **authority(root, 0),
+            "format_version": ISOLATED_AUTHORITY_VERSION,
+            "mode": "provisioning",
+            "generation": 1,
+            "allocated_issuer": 0,
+            "confirmed_generation": 0,
+            "confirmed_commit": 0,
+            "confirmed_token": bytes(16),
+            "qualification_digest": None,
+        }
+        provisioning: NativeRow = {
+            column.name: row[column.name]
+            for column in ISOLATED_PROVISIONING.columns
+            if column.name in row
+        }
+        provisioning.update(
+            {
+                **asdict(root.process),
+                "format_version": 1,
+                "recovery_incarnation": 1,
+                "phase": "schema_complete",
+                "alembic_revision": ISOLATED_FRONTIER_REVISION,
+                "migration_connection_sequence": 1,
+                "backend_pid": None,
+                "backend_start_us": None,
+                "server_start_us": None,
+            }
+        )
+        with closing(open_sqlite_file(path, BoundedSemaphore(1))) as connection:
+            connection.execute("BEGIN IMMEDIATE").close()
+            for relation in ISOLATED_RELATIONS:
+                connection.execute(relation.create).close()
+            with closing(
+                CustodyJournalTransaction(
+                    connection, completion_owner=None, relations=ISOLATED_RELATIONS
+                )
+            ) as transaction:
+                transaction.insert(ISOLATED_AUTHORITY, row)
+                transaction.insert(ISOLATED_PROVISIONING, provisioning)
+                grant = transaction.begin_isolated_frontier(row, provisioning)
+
+            def prepare(
+                transaction: CustodyJournalTransaction, issuer: int
+            ) -> CustodyPendingCommit:
+                return transaction.prepare_commit(
+                    journal_id=b"j" * 16,
+                    generation=1,
+                    previous=CustodyFrontier(0, 0, bytes(16)),
+                    issuer_kind=CustodyIssuerKind.PROVISIONING,
+                    original=CustodyTransactionBinding(
+                        b"m" * 16, issuer, 2, 3, b"s" * 32, None
+                    ),
+                )
+
+            assert grant.issuer_sequence == 2
+            with closing(
+                CustodyJournalTransaction(
+                    connection,
+                    completion_owner=None,
+                    relations=ISOLATED_RELATIONS,
+                    isolated_grant=grant,
+                )
+            ) as transaction:
+                with pytest.raises(CustodyUnavailable):
+                    prepare(transaction, 1)
+                assert transaction.read(PENDING) is None
+                assert transaction.read(ISOLATED_AUTHORITY) == grant.authority
+                pending = prepare(transaction, grant.issuer_sequence)
+                assert pending.transaction.issuer_sequence == grant.issuer_sequence
+                assert pending.frontier.sequence == 1
+            connection.commit()
 
 
 @pytest.mark.asyncio

@@ -11,21 +11,27 @@ import sys
 import zlib
 from collections.abc import Awaitable, Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread, current_thread
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import IsolatedMetadataMain
 from kora.db.custody_models import CustodyUnavailable
+from kora.db.custody_native import CustodyLatch
 from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
+from kora.db.custody_sqlite import CustodySQLiteConnection
 from kora.db.custody_writer import CustodyDriverConnection
 from kora.db.first_claim_basis import SQLITE_DDL as FIRST_CLAIM_DDL
 from kora.db.run_event_page_v1 import SQLITE_EVENT_DDL
 from kora.sqlite.driver import Connection
-from kora.standalone.custody import IsolatedSchema
+from kora.standalone.custody import (
+    FirstFrontierCut,
+    IsolatedSchema,
+    isolated_marker_owner_retained,
+)
 from tests.api.guarded_sqlite_prebind_child import (
     API_UID,
     BINDING_LIMIT,
@@ -59,6 +65,18 @@ MIGRATION_CASES: frozenset[WitnessCase] = frozenset(
         WitnessCase.MIGRATION_JOURNAL_WITHDRAWN,
     )
 )
+FRONTIER_UNKNOWN = frozenset(
+    {
+        WitnessCase.FRONTIER_SYNC_UNKNOWN,
+        WitnessCase.FRONTIER_READBACK_UNKNOWN,
+    }
+)
+FRONTIER_CASES = FRONTIER_UNKNOWN | {
+    WitnessCase.FRONTIER,
+    WitnessCase.FRONTIER_ABORT,
+    WitnessCase.FRONTIER_HELD,
+    WitnessCase.FRONTIER_CANCELLED,
+}
 MIGRATED_COPY_LIMIT: int = 2 * 1024 * 1024
 MIGRATED_WIRE_LIMIT: int = 128 * 1024
 
@@ -135,6 +153,39 @@ class ObservedSchemaMain(ObservedMetadataMain):
     trace: Callable[[str], None] | None
     case: WitnessCase
 
+    workers: list[Thread] = field(default_factory=list[Thread], init=False)
+    first_statements: list[str] = field(default_factory=list[str], init=False)
+
+    def open_first_frontier(
+        self,
+        attempt: CustodySQLiteConnection,
+        require_live: Callable[[], None],
+        require_acl: Callable[[int], None],
+    ) -> Connection:
+        self.require_j_released()
+        assert len(self.workers) == 1
+        assert not self.workers[0].is_alive()
+        assert current_thread() is not self.workers[0]
+        self.workers.append(current_thread())
+        native = super().open_first_frontier(attempt, require_live, require_acl)
+        native.set_trace_callback(self.record_first_statement)
+        return native
+
+    def record_first_statement(self, statement: str) -> None:
+        if statement.startswith("RELEASE custody_inner_"):
+            self.first_statements.append("inner")
+        elif statement.startswith("INSERT INTO main.custody_frontier"):
+            self.first_statements.append("insert")
+        elif statement.startswith("SELECT format_version, metadata_id"):
+            self.first_statements.append("readback")
+        elif statement.startswith("RELEASE custody_outer_"):
+            self.first_statements.append("outer")
+        elif statement == "COMMIT":
+            self.require_j_released()
+            self.first_statements.append("commit")
+        elif statement == "ROLLBACK":
+            self.first_statements.append("rollback")
+
     async def verify_migration_checkout(
         self,
         connection: AsyncConnection,
@@ -154,6 +205,7 @@ class ObservedSchemaMain(ObservedMetadataMain):
 
     def mark(self, attempt: Connection) -> None:
         super().mark(attempt)
+        self.workers.append(current_thread())
         if self.trace is not None:
             attempt.set_trace_callback(self.trace)
         if self.case is WitnessCase.MIGRATION_ACQUIRE_FAILED:
@@ -207,7 +259,13 @@ def mapped(identity: FileIdentity) -> bool:
     return False
 
 
-def observe_schema(main: Path, journal: Path, case: WitnessCase) -> IsolatedSchema:
+def observe_schema(
+    original: ObservedSchemaMain,
+    journal: Path,
+    case: WitnessCase,
+    refuse_repeat: Callable[[], Awaitable[None]],
+) -> IsolatedSchema:
+    main = original.path
     sidecars = tuple(main.with_name(main.name + suffix) for suffix in ("-wal", "-shm"))
     captured: list[FileIdentity] = []
     held = (
@@ -242,8 +300,14 @@ def observe_schema(main: Path, journal: Path, case: WitnessCase) -> IsolatedSche
         assert all(not path.exists() for path in sidecars)
         barrier(b"MAIN_RETIRED")
 
+    lock_bindings: tuple[tuple[int, ...], ...] = ()
+
     def journal_retired() -> None:
+        nonlocal lock_bindings
         require_scope()
+        lock_bindings = tuple(
+            held_main_descriptors(native_identity(path)) for path in locks
+        )
         barrier(b"JOURNAL_RETIRED")
 
     def require_active_journal() -> None:
@@ -272,6 +336,92 @@ def observe_schema(main: Path, journal: Path, case: WitnessCase) -> IsolatedSche
         if case is WitnessCase.MIGRATION_JOURNAL_UNKNOWN:
             raise CustodyUnavailable
 
+    original_requester = asyncio.current_task()
+    requester_interrupted = asyncio.Event()
+    writer_files: tuple[FileIdentity, ...] = ()
+    observed: list[FirstFrontierCut] = []
+    repeat: asyncio.Future[None] | None = None
+
+    def first_frontier(cut: FirstFrontierCut) -> None:
+        nonlocal writer_files, repeat
+        assert isolated_marker_owner_retained()
+        assert cut not in observed
+        observed.append(cut)
+        assert not held_main_descriptors(native_identity(journal))
+        assert (
+            len(
+                held_main_descriptors(
+                    native_identity(journal.parent / "journal-order.lock")
+                )
+            )
+            == 1
+        )
+        opening = cut in {
+            FirstFrontierCut.WRITTEN,
+            FirstFrontierCut.SYNCHRONIZED,
+            FirstFrontierCut.READBACK,
+            FirstFrontierCut.OPENED,
+        }
+        latch = CustodyLatch.OPEN if opening else CustodyLatch.ARMED
+        assert locks[0].read_bytes() == latch.value
+        assert (
+            tuple(held_main_descriptors(native_identity(path)) for path in locks[:2])
+            == lock_bindings[:2]
+        )
+        assert [
+            len(held_main_descriptors(native_identity(path))) for path in locks
+        ] == [
+            2,
+            2,
+            1 if opening or cut is FirstFrontierCut.JOURNAL_CLOSED else 2,
+        ]
+        assert len(original.workers) == 2
+        if cut is FirstFrontierCut.PREPARED:
+            writer_files = tuple(native_identity(path) for path in (main, *sidecars))
+            assert len(set(writer_files)) == 3
+            assert original.first_statements == ["readback"]
+        if cut in {FirstFrontierCut.PREPARED, FirstFrontierCut.COMMITTED}:
+            assert original.workers[1].is_alive()
+            assert all(len(held_main_descriptors(key)) == 1 for key in writer_files)
+            assert mapped(writer_files[2])
+        else:
+            assert not original.workers[1].is_alive()
+            assert all(not held_main_descriptors(key) for key in writer_files)
+            assert not mapped(writer_files[2])
+            assert all(not path.exists() for path in sidecars)
+        if cut is FirstFrontierCut.COMMITTED:
+            if case is WitnessCase.FRONTIER_HELD:
+                repeat = asyncio.ensure_future(refuse_repeat())
+            assert original.first_statements == [
+                "readback",
+                "inner",
+                "insert",
+                "readback",
+                "outer",
+                "commit",
+            ]
+        if cut is FirstFrontierCut.RETIRED and case is WitnessCase.FRONTIER_HELD:
+            assert repeat is not None
+            assert repeat.done()
+            repeat.result()
+        if cut is FirstFrontierCut.RETIRED and case is WitnessCase.FRONTIER_ABORT:
+            assert original.first_statements == ["readback", "rollback"]
+        if cut is FirstFrontierCut.ACTIVE and case is WitnessCase.FRONTIER_CANCELLED:
+            assert original_requester is not None
+            original_requester.cancel()
+        barrier(cut.value.encode("ascii"))
+        if (case, cut) in {
+            (WitnessCase.FRONTIER_ABORT, FirstFrontierCut.PREPARED),
+            (WitnessCase.FRONTIER_SYNC_UNKNOWN, FirstFrontierCut.SYNCHRONIZED),
+            (WitnessCase.FRONTIER_READBACK_UNKNOWN, FirstFrontierCut.READBACK),
+        }:
+            raise CustodyUnavailable
+
+    async def require_interruption() -> None:
+        await asyncio.wait_for(requester_interrupted.wait(), timeout=WITNESS_TIMEOUT)
+        require_scope()
+        barrier(b"FIRST_CANCEL_DELIVERED")
+
     return IsolatedSchema(
         Path(__file__).with_name("isolated_sqlite_migrations"),
         checkpoint_done,
@@ -279,6 +429,13 @@ def observe_schema(main: Path, journal: Path, case: WitnessCase) -> IsolatedSche
         journal_dispatch,
         journal_committed,
         journal_retired,
+        first_frontier if case in FRONTIER_CASES else None,
+        before_open=require_interruption
+        if case is WitnessCase.FRONTIER_CANCELLED
+        else None,
+        requester_interrupted=requester_interrupted
+        if case is WitnessCase.FRONTIER_CANCELLED
+        else None,
     )
 
 
@@ -367,10 +524,14 @@ def run_original(
             copy_original(original, copies / marker.decode(), marker)
             child.stdin.write(b"1")
             child.stdin.flush()
-        if case in (
-            WitnessCase.MIGRATION,
-            WitnessCase.MIGRATION_CANCELLED,
-            WitnessCase.MIGRATION_JOURNAL_UNKNOWN,
+        if (
+            case
+            in (
+                WitnessCase.MIGRATION,
+                WitnessCase.MIGRATION_CANCELLED,
+                WitnessCase.MIGRATION_JOURNAL_UNKNOWN,
+            )
+            or case in FRONTIER_CASES
         ):
             if case is WitnessCase.MIGRATION_CANCELLED:
                 expect_schema_barrier(child, b"MIGRATING")
@@ -429,6 +590,9 @@ def run_original(
             expect_schema_barrier(
                 child, b"ACQUIRE_INTERRUPTED", journal, "schema_running"
             )
+        if case in FRONTIER_CASES:
+            verify_first_frontier(child, backing, journal, case)
+            return
         result, _ = child.communicate(timeout=WITNESS_TIMEOUT)
         assert child.returncode == 0
         if case in MIGRATION_CASES:
@@ -508,6 +672,188 @@ def run_original(
         assert len(image) == NATIVE_PAGE
         packed = base64.b64encode(zlib.compress(image)).decode("ascii")
         fixture_message(f"MARKER_COPY {marker.decode()} {packed}")
+
+
+def read_pending(journal: Path, phase: str) -> tuple[object, ...]:
+    with closing(sqlite3.connect(f"{journal.as_uri()}?immutable=1", uri=True)) as db:
+        assert db.execute(
+            "SELECT mode, allocated_issuer, allocated_commit, confirmed_generation, "
+            "confirmed_commit, confirmed_token, recovery_priority_incarnation "
+            "FROM authority"
+        ).fetchone() == ("provisioning", 2, 1, 0, 0, bytes(16), None)
+        assert db.execute(
+            "SELECT phase, recovery_incarnation, migration_connection_sequence "
+            "FROM provisioning"
+        ).fetchall() == [("frontier_running", 1, 1)]
+        assert db.execute("SELECT count(*) FROM participant").fetchone() == (0,)
+        (pending,) = db.execute(
+            "SELECT metadata_id, journal_id, generation, commit_sequence, token, "
+            "previous_generation, previous_commit, previous_token, issuer_kind, "
+            "issuer_sequence, connection_sequence, "
+            "transaction_sequence, settings_digest, phase FROM pending_commit"
+        ).fetchall()
+    assert pending[2:4] == (1, 1)
+    assert type(pending[4]) is bytes
+    assert len(pending[4]) == 16
+    assert pending[4] != bytes(16)
+    assert pending[5:10] == (0, 0, bytes(16), "provisioning", 2)
+    assert pending[10:12] == (2, 3)
+    assert type(pending[12]) is bytes
+    assert len(pending[12]) == 32
+    assert pending[13] == phase
+    return tuple(pending[:13])
+
+
+def read_first_metadata(backing: Path) -> list[tuple[object, ...]]:
+    with closing(sqlite3.connect(f"{backing.as_uri()}?immutable=1", uri=True)) as db:
+        return [
+            tuple(row)
+            for row in db.execute(
+                "SELECT format_version, metadata_id, journal_id, generation, "
+                "commit_sequence, token, previous_generation, previous_commit, "
+                "previous_token FROM custody_frontier"
+            )
+        ]
+
+
+def verify_first_phase(
+    child: subprocess.Popen[bytes], journal: Path, cut: bytes, check: Callable[[], None]
+) -> None:
+    opening = cut in (
+        b"OPEN_WRITTEN",
+        b"OPEN_SYNC",
+        b"OPEN_READBACK",
+        b"FIRST_OPEN",
+        b"FIRST_RETAINED",
+        b"RETAINED_AT_EXIT",
+    )
+    recovery = journal.parent / "recovery.lock"
+
+    def observe() -> None:
+        assert (
+            recovery.read_bytes()
+            == (CustodyLatch.OPEN if opening else CustodyLatch.ARMED).value
+        )
+        for name in (
+            "recovery.lock",
+            "lifetime.lock",
+            "commit.lock",
+            "journal-order.lock",
+        ):
+            available = name == "journal-order.lock" or (
+                (opening or cut == b"FIRST_CLOSED") and name == "commit.lock"
+            )
+            mode = fcntl.LOCK_SH if name == "lifetime.lock" else fcntl.LOCK_EX
+            with (journal.parent / name).open("rb") as lock:
+                try:
+                    fcntl.flock(lock, mode | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    assert not available
+                else:
+                    assert available
+        check()
+
+    expect_schema_barrier(child, cut, observe=observe)
+
+
+def verify_first_frontier(
+    child: subprocess.Popen[bytes], backing: Path, journal: Path, case: WitnessCase
+) -> None:
+    prepared: tuple[object, ...] | None = None
+
+    def require_prepared() -> None:
+        nonlocal prepared
+        prepared = read_pending(journal, "prepared")
+        assert read_first_metadata(backing) == []
+
+    def require_dispatched() -> None:
+        assert read_pending(journal, "dispatching") == prepared
+
+    def require_retired() -> None:
+        assert prepared is not None
+        if case is WitnessCase.FRONTIER_ABORT:
+            assert read_pending(journal, "prepared") == prepared
+            assert read_first_metadata(backing) == []
+        else:
+            require_dispatched()
+            assert read_first_metadata(backing) == [(1073741825, *prepared[:8])]
+
+    def require_active() -> None:
+        assert prepared is not None
+        with closing(
+            sqlite3.connect(f"{journal.as_uri()}?immutable=1", uri=True)
+        ) as db:
+            assert db.execute(
+                "SELECT metadata_id, journal_id, confirmed_generation, "
+                "confirmed_commit, "
+                "confirmed_token, mode, allocated_issuer, allocated_commit, "
+                "recovery_priority_incarnation FROM authority"
+            ).fetchall() == [(*prepared[:5], "active", 2, 1, None)]
+            assert db.execute("SELECT count(*) FROM provisioning").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM pending_commit").fetchone() == (0,)
+            assert db.execute("SELECT count(*) FROM participant").fetchone() == (0,)
+        assert read_first_metadata(backing) == [(1073741825, *prepared[:8])]
+
+    verify_first_phase(child, journal, b"FIRST_PREPARED", require_prepared)
+    if case is not WitnessCase.FRONTIER_ABORT:
+        verify_first_phase(child, journal, b"FIRST_COMMITTED", require_dispatched)
+    verify_first_phase(child, journal, b"FIRST_RETIRED", require_retired)
+
+    def require_recorded() -> None:
+        terminal = "aborted" if case is WitnessCase.FRONTIER_ABORT else "committed"
+        assert read_pending(journal, terminal) == prepared
+
+    verify_first_phase(child, journal, b"FIRST_RECORDED", require_recorded)
+    if case is not WitnessCase.FRONTIER_ABORT:
+        verify_first_phase(child, journal, b"FIRST_ACTIVE", require_active)
+        if case is WitnessCase.FRONTIER_CANCELLED:
+            verify_first_phase(
+                child, journal, b"FIRST_CANCEL_DELIVERED", require_active
+            )
+        verify_first_phase(child, journal, b"FIRST_CLOSED", require_active)
+        verify_first_phase(child, journal, b"OPEN_WRITTEN", require_active)
+        verify_first_phase(child, journal, b"OPEN_SYNC", require_active)
+        if case is not WitnessCase.FRONTIER_SYNC_UNKNOWN:
+            verify_first_phase(child, journal, b"OPEN_READBACK", require_active)
+        if case in FRONTIER_UNKNOWN:
+            verify_first_phase(child, journal, b"FIRST_RETAINED", require_active)
+            verify_first_phase(child, journal, b"RETAINED_AT_EXIT", require_active)
+        else:
+            verify_first_phase(child, journal, b"FIRST_OPEN", require_active)
+    result, _ = child.communicate(timeout=WITNESS_TIMEOUT)
+    assert child.returncode == 0
+    assert not Path(f"/proc/{child.pid}").exists()
+    if case in FRONTIER_UNKNOWN:
+        assert result == b"FIRST_UNSETTLED\n"
+    elif case is WitnessCase.FRONTIER_ABORT:
+        assert result == b"FIRST_ABORTED\n"
+        with closing(
+            sqlite3.connect(f"{journal.as_uri()}?immutable=1", uri=True)
+        ) as db:
+            assert db.execute(
+                "SELECT mode, allocated_issuer, allocated_commit, "
+                "confirmed_generation, "
+                "confirmed_commit, confirmed_token FROM authority"
+            ).fetchone() == ("provisioning", 2, 1, 0, 0, bytes(16))
+            assert db.execute("SELECT phase FROM provisioning").fetchone() == (
+                "frontier_running",
+            )
+            assert db.execute("SELECT count(*) FROM pending_commit").fetchone() == (0,)
+        assert read_first_metadata(backing) == []
+        assert (
+            journal.parent / "recovery.lock"
+        ).read_bytes() == CustodyLatch.ARMED.value
+    else:
+        assert result == (
+            b"FIRST_CANCELLED original_closed=1\n"
+            if case is WitnessCase.FRONTIER_CANCELLED
+            else b"FIRST_SETTLED original_closed=1\n"
+        )
+        require_active()
+    for name in ("recovery.lock", "lifetime.lock", "commit.lock", "journal-order.lock"):
+        with (journal.parent / name).open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fixture_message(f"FRONTIER_RESULT case={case.value} child_reaped=1")
 
 
 def read_schema_phase(journal: Path) -> str:
