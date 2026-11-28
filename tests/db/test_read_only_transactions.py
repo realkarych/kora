@@ -26,6 +26,7 @@ from kora.observability import Level, LoggingSettings
 from tests.db.closing import (
     CONDITION_DEADLINE_SECONDS,
     ConnectionLedger,
+    admitted_migration_checkout,
     narrow_settings,
     until,
 )
@@ -181,7 +182,10 @@ async def test_ordinary_read_mode_does_not_escape_to_writer_or_migration(
             .where(namespace.c.id == namespace_id)
             .values(policy_revision=2)
         )
-    async with database.migration_connection() as connection:
+    if database.dialect is Dialect.SQLITE:
+        assert ledger.outstanding == database.units_in_flight() == 0
+        await database.writer_engine.dispose()
+    async with admitted_migration_checkout(database) as connection:
         migration_mode = await settings(connection, database.dialect)
         await connection.execute(
             update(namespace)

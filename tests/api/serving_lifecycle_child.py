@@ -10,6 +10,7 @@ import sys
 import threading
 from asyncio.trsock import TransportSocket
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from functools import partial
@@ -43,6 +44,7 @@ from kora.db.connection import (
     read_database_settings,
 )
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.run_event_maintenance_admission import sqlite_main_admit
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.observability import (
@@ -84,6 +86,43 @@ def sqlite_descriptors(path: Path) -> Iterator[int]:
 
 def owns_sqlite_descriptor(path: Path) -> bool:
     return next(sqlite_descriptors(path), None) is not None
+
+
+def hold_probe_incumbent(path: Path, release: int, ready: threading.Event) -> None:
+    with closing(GuardedConnection()) as incumbent:
+        incumbent.open(
+            path.resolve(strict=True),
+            False,
+            0,
+            sqlite_main_admit(path),
+            snapshot="exclusive",
+        )
+        incumbent_fds = set(sqlite_descriptors(path))
+        assert incumbent_fds
+        os.write(1, b"probe_incumbent_held\n")
+        ready.set()
+        assert os.read(release, 1) == b"c"
+        assert incumbent_fds < set(sqlite_descriptors(path))
+        assert not NativeRetirement.drain(path, report=False)
+        os.write(1, b"prebind_retirement_pending\n")
+        assert os.read(release, 1) == b"r"
+
+
+def exercise_prebind_retirement(
+    settings: DatabaseSettings, diagnostics: ProcessDiagnostics, release: int
+) -> int:
+    path = settings.sqlite_path
+    ready = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        incumbent = worker.submit(hold_probe_incumbent, path, release, ready)
+        ready.wait()
+        result = serve_sqlite(
+            settings, 0, diagnostics.logger(COMPONENT), held_request_app
+        )
+        assert not owns_sqlite_descriptor(path)
+        incumbent.result()
+    os.write(1, b"prebind_retirement_settled\n")
+    return result
 
 
 def await_native_release(path: Path, release: int, *, native_sigterm: bool) -> None:
@@ -621,6 +660,8 @@ def launch() -> int:
                 )
             case ["refuse_lifespan"]:
                 make_application = refused_lifespan
+            case ["hold_prebind_retirement", release]:
+                return exercise_prebind_retirement(settings, diagnostics, int(release))
             case ["hold_native", release]:
                 make_application = partial(held_request_app, release=int(release))
             case ["hold_retirement", release]:

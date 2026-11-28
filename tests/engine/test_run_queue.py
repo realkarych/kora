@@ -43,6 +43,7 @@ INVALID_RUN = "private-invalid-run-key"
 class QueueCase:
     namespace: str
     graph: str
+    old_version: str
     candidate: str
     oldest: str
     earlier: str
@@ -79,7 +80,7 @@ async def queue_case(database: Database) -> QueueCase:
         earlier = await seed.run(namespace, graph, old, "pending")
         candidate = await seed.run(namespace, graph, current, "pending")
         later = await seed.run(namespace, graph, current, "pending")
-    return QueueCase(namespace, graph, candidate, oldest, earlier, later)
+    return QueueCase(namespace, graph, old, candidate, oldest, earlier, later)
 
 
 async def acquire(writer: AsyncConnection, case: QueueCase) -> TransitionLocks:
@@ -111,9 +112,11 @@ async def test_queue_precedence_and_exact_scope_across_versions(
                 .values(status="running", params=marker)
             )
             states.append(await case.observe(writer, locks))
-            await writer.execute(
-                update(run).where(run.c.id == case.earlier).values(id=INVALID_RUN)
+            malformed = Seeder(writer).run_values(
+                case.namespace, case.graph, case.old_version, "pending"
             )
+            malformed["id"] = INVALID_RUN
+            await writer.execute(insert(run).values(**malformed))
             states.append(await case.observe(writer, locks))
             await writer.execute(
                 update(run).where(run.c.id == INVALID_RUN).values(status="running")
@@ -124,7 +127,7 @@ async def test_queue_precedence_and_exact_scope_across_versions(
             states.append(await case.observe(writer, locks))
             await writer.execute(
                 update(run)
-                .where(run.c.id.in_((INVALID_RUN, case.oldest)))
+                .where(run.c.id.in_((INVALID_RUN, case.oldest, case.earlier)))
                 .values(status="succeeded")
             )
             states.append(await case.observe(writer, locks))
