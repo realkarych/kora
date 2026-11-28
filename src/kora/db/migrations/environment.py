@@ -9,9 +9,10 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext, MigrationInfo
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, Connection, inspect, text
+from sqlalchemy import Column, Connection, RootTransaction, inspect, text
 from sqlalchemy.schema import SchemaItem
 from sqlalchemy.types import TypeDecorator, TypeEngine
+from sqlalchemy.util import await_
 
 from kora.db import run_event_position_reads as position_reads
 from kora.db.admission_wait_v1 import SQLITE_OWNER_INDEX
@@ -191,16 +192,22 @@ class IsolatedAncestry:
     connection: Connection
     original: "CustodyDriverConnection"
     attempt: NativeConnection
+    transaction: RootTransaction
     expected: tuple[str, ...]
     applied: int = 0
 
     def require_checkout(self, connection: Connection) -> None:
         if (
             connection is not self.connection
-            or not connection.in_transaction()
+            or connection.get_transaction() is not self.transaction
+            or not self.transaction.is_active
             or connection.connection.driver_connection is not self.original
             or self.original.native_candidate is not self.attempt
-            or not self.attempt.isolated_migration_active
+            or not await_(
+                self.original.custody_worker(
+                    lambda: self.attempt.isolated_migration_active
+                )
+            )
         ):
             raise CustodyUnavailable
 
@@ -230,7 +237,8 @@ def upgrade_isolated_sqlite(
     original: "CustodyDriverConnection",
     attempt: NativeConnection,
 ) -> None:
-    if connection.dialect.name != SQLITE or not connection.in_transaction():
+    transaction = connection.get_transaction()
+    if connection.dialect.name != SQLITE or transaction is None:
         raise CustodyUnavailable
     config = alembic_config(connection)
     prefix = "run_event_metadata_0034"
@@ -255,7 +263,7 @@ def upgrade_isolated_sqlite(
         or current_revision(connection) is not None
     ):
         raise CustodyUnavailable
-    proof = IsolatedAncestry(connection, original, attempt, selected[::-1])
+    proof = IsolatedAncestry(connection, original, attempt, transaction, selected[::-1])
     config.attributes[ISOLATED_ANCESTRY] = proof
     command.upgrade(config, target.revision)
     stamps = connection.scalars(SQLITE_STAMPS).all()

@@ -115,7 +115,7 @@ class Connection:
 
     @property
     def isolated_migration_active(self) -> bool:
-        return self._opened and self._migrating
+        return self._opened and self._migrating and self.in_transaction
 
     def checkpoint_isolated_migration(self, committed: bool) -> None:
         self.native.checkpoint_migration(self.handle, committed)

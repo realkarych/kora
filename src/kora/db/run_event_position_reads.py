@@ -51,15 +51,13 @@ async def read_position_transition(connection: AsyncConnection) -> PositionTrans
 
 def read_position_transition_sync(connection: Connection) -> PositionTransition:
     table = run_event_position_transition
-    with connection.execute(
-        select(
-            bounded_position_text(connection, table.c.operation, 32),
-            bounded_position_text(connection, table.c.proof, 64),
-            bounded_position_text(connection, table.c.after_run_id, 26),
-            table.c.ready,
-        ).where(table.c.id == 1, table.c.ready.in_((False, True)))
-    ) as result:
-        row = result.one_or_none()
+    statement = select(
+        bounded_position_text(connection, table.c.operation, 32),
+        bounded_position_text(connection, table.c.proof, 64),
+        bounded_position_text(connection, table.c.after_run_id, 26),
+        table.c.ready,
+    ).where(table.c.id == 1, table.c.ready.in_((False, True)))
+    row = connection.execute(statement).one_or_none()
     if row is None:
         raise RunEventPositionRejected()
     observed: tuple[object, ...] = tuple(row)
@@ -122,8 +120,7 @@ async def next_frozen_run(
     )
     if after is not None:
         statement = statement.where(run.c.id > after)
-    with await connection.execute(statement) as result:
-        row = result.one_or_none()
+    row = (await connection.execute(statement)).one_or_none()
     if row is None:
         return None
     return FrozenRun(position_identifier(row[0]), position_identifier(row[1]))
@@ -133,15 +130,13 @@ async def read_run_position_checkpoint(
     connection: AsyncConnection, frozen: FrozenRun
 ) -> RunPositionCheckpoint | None:
     cols = run_event_position_state.c
-    with await connection.execute(
-        select(
-            bounded_position_text(connection, cols.namespace_id, 26),
-            cols.high_water,
-            bounded_position_text(connection, cols.legacy_event_id, 26),
-            cols.ready,
-        ).where(cols.run_id == frozen.id, cols.ready.in_((False, True)))
-    ) as rows:
-        row = rows.one_or_none()
+    statement = select(
+        bounded_position_text(connection, cols.namespace_id, 26),
+        cols.high_water,
+        bounded_position_text(connection, cols.legacy_event_id, 26),
+        cols.ready,
+    ).where(cols.run_id == frozen.id, cols.ready.in_((False, True)))
+    row = (await connection.execute(statement)).one_or_none()
     if row is None:
         return None
     namespace_id, high_water, legacy_event_id, ready = tuple(row)

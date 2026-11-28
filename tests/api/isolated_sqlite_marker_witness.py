@@ -21,6 +21,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection as SqlConnection
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.util import await_
 
 from kora.db.connection import IsolatedMetadataMain
 from kora.db.custody_models import CustodyUnavailable
@@ -107,15 +108,19 @@ def combined_alembic_config(connection: SqlConnection) -> Config:
     return config
 
 
+def assert_empty_catalog(connection: SqlConnection) -> None:
+    assert current_revision(connection) is None
+    with connection.exec_driver_sql("SELECT name FROM main.sqlite_schema") as catalog:
+        assert catalog.all() == []
+
+
 def assert_combined_upgrade_refuses_empty_catalog(
     connection: SqlConnection, config: Config, target: str
 ) -> None:
     original = connection.get_transaction()
     assert original is not None
     assert original.is_active
-    assert current_revision(connection) is None
-    with connection.exec_driver_sql("SELECT name FROM main.sqlite_schema") as catalog:
-        assert catalog.all() == []
+    assert_empty_catalog(connection)
     with pytest.raises(
         PositionMaintenanceRefused,
         match=r"^Run-event position state was not admitted\.$",
@@ -123,12 +128,10 @@ def assert_combined_upgrade_refuses_empty_catalog(
         alembic_command.upgrade(config, target)
     assert connection.get_transaction() is original
     assert original.is_active
-    assert current_revision(connection) is None
-    with connection.exec_driver_sql("SELECT name FROM main.sqlite_schema") as catalog:
-        assert catalog.all() == []
+    assert_empty_catalog(connection)
 
 
-def assert_private_checkout_refuses_ordinary_target(
+def assert_private_checkout_refusals(
     connection: SqlConnection, original: CustodyDriverConnection, attempt: Connection
 ) -> None:
     config = combined_alembic_config(connection)
@@ -137,13 +140,30 @@ def assert_private_checkout_refuses_ordinary_target(
         script.revision
         for script in graph.iterate_revisions(ISOLATED_FRONTIER_REVISION, "base")
     )[::-1]
-    proof = IsolatedAncestry(connection, original, attempt, expected)
+    transaction = connection.get_transaction()
+    assert transaction is not None
+    proof = IsolatedAncestry(connection, original, attempt, transaction, expected)
     proof.require_checkout(connection)
     assert POSITION_AUTHORITY not in connection.info
     config.attributes[ISOLATED_ANCESTRY] = proof
     assert_combined_upgrade_refuses_empty_catalog(connection, config, POSITION_REVISION)
     assert proof.applied == 0
     proof.require_checkout(connection)
+
+    def end_native_transaction() -> None:
+        assert attempt.in_transaction
+        attempt.rollback()
+        assert not attempt.in_transaction
+
+    await_(original.custody_worker(end_native_transaction))
+    assert connection.get_transaction() is transaction
+    assert transaction.is_active
+    with pytest.raises(CustodyUnavailable):
+        proof.require_checkout(connection)
+    with pytest.raises(CustodyUnavailable):
+        alembic_command.upgrade(config, ISOLATED_FRONTIER_REVISION)
+    assert proof.applied == 0
+    assert_empty_catalog(connection)
 
 
 @dataclass(frozen=True)
@@ -271,7 +291,7 @@ class ObservedSchemaMain(ObservedMetadataMain):
             probe = await connection.begin()
             try:
                 await connection.run_sync(
-                    assert_private_checkout_refuses_ordinary_target, original, candidate
+                    assert_private_checkout_refusals, original, candidate
                 )
             finally:
                 await probe.rollback()

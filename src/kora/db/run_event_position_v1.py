@@ -31,6 +31,11 @@ def _integer(column: str, name: str, dialect: str | None) -> tuple[SchemaItem, .
     )
 
 
+def _ready_column(constraint: str) -> sa.Column[bool]:
+    boolean = sa.Boolean(create_constraint=True, name=conv(constraint))
+    return sa.Column("ready", boolean, nullable=False)
+
+
 def position_elements(dialect: str | None = None) -> tuple[SchemaItem, ...]:
     return (
         sa.Column("run_id", _text(26), nullable=False),
@@ -50,11 +55,7 @@ def position_state_elements(dialect: str | None = None) -> tuple[SchemaItem, ...
         sa.Column("run_id", _text(26), nullable=False),
         sa.Column("namespace_id", _text(26), nullable=False),
         sa.Column("high_water", sa.BigInteger(), nullable=False),
-        sa.Column(
-            "ready",
-            sa.Boolean(create_constraint=True, name=conv("ck_revstate_ready")),
-            nullable=False,
-        ),
+        _ready_column("ck_revstate_ready"),
         sa.Column("legacy_event_id", _text(26)),
         sa.PrimaryKeyConstraint("run_id", name="pk_run_event_position_state"),
         sa.ForeignKeyConstraint(("run_id",), ("run.id",), name="fk_revstate_run"),
@@ -72,11 +73,7 @@ def position_transition_elements() -> tuple[SchemaItem, ...]:
         sa.Column("operation", _text(32)),
         sa.Column("proof", _text(64)),
         sa.Column("after_run_id", _text(26)),
-        sa.Column(
-            "ready",
-            sa.Boolean(create_constraint=True, name=conv("ck_revtrans_ready")),
-            nullable=False,
-        ),
+        _ready_column("ck_revtrans_ready"),
         sa.PrimaryKeyConstraint("id", name="pk_run_event_position_transition"),
         sa.CheckConstraint("id = 1", name=conv("ck_revtrans_singleton")),
         sa.CheckConstraint(

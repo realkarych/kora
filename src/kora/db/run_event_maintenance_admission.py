@@ -26,6 +26,7 @@ from kora.sqlite.driver import Error as NativeSQLiteError
 from kora.sqlite.driver import NativeRetirement
 
 PREDECESSOR_REVISION: str = "run_event_metadata_0034"
+EARLIER_TARGETS = frozenset(f"{number:04d}" for number in range(1, 34))
 PROFILE_PATH: Path = Path(
     "/private/etc/kora/run-event-maintenance.json"
     if sys.platform == "darwin"
@@ -144,12 +145,7 @@ Timestamp = Annotated[str, StringConstraints(min_length=20, max_length=36)]
 
 
 def earlier_position_target(target: str) -> bool:
-    numbered = len(target) == 4 and target.isascii() and target.isdecimal()
-    return (
-        target in {"base", PREDECESSOR_REVISION}
-        or numbered
-        and "0001" <= target <= "0033"
-    )
+    return target in EARLIER_TARGETS or target in ("base", PREDECESSOR_REVISION)
 
 
 @dataclass(frozen=True)
@@ -184,8 +180,7 @@ def fresh_position_authority(connection: Connection) -> PositionMigrationAuthori
             if not original.is_active or owner.get_transaction() is not original:
                 raise PositionMaintenanceRefused
     else:
-        with connection.execute(POSTGRESQL_FRESH_OWNER) as result:
-            observed = result.one_or_none()
+        observed = connection.execute(POSTGRESQL_FRESH_OWNER).one_or_none()
         if (
             observed is None
             or not connection.scalar(POSTGRESQL_FRESH_EMPTY)
@@ -194,9 +189,8 @@ def fresh_position_authority(connection: Connection) -> PositionMigrationAuthori
             raise PositionMaintenanceRefused
 
         def verify(owner: Connection) -> None:
-            with owner.execute(POSTGRESQL_FRESH_OWNER) as rows:
-                if rows.one_or_none() != observed:
-                    raise PositionMaintenanceRefused
+            if owner.execute(POSTGRESQL_FRESH_OWNER).one_or_none() != observed:
+                raise PositionMaintenanceRefused
 
     return PositionMigrationAuthority(connection, verify, None)
 
@@ -246,11 +240,11 @@ def require_postgresql_fence(
         connection.execute(text("SET LOCAL statement_timeout = '5s'")).close()
     if not connection.scalar(POSTGRESQL_MANAGED_OWNER, identity.model_dump()):
         raise PositionMaintenanceRefused
-    if inventory:
-        if not connection.scalar(POSTGRESQL_INVENTORY_BOUND) or not connection.scalar(
-            POSTGRESQL_QUIET
-        ):
-            raise PositionMaintenanceRefused
+    if inventory and not (
+        connection.scalar(POSTGRESQL_INVENTORY_BOUND)
+        and connection.scalar(POSTGRESQL_QUIET)
+    ):
+        raise PositionMaintenanceRefused
 
 
 class RestoreReceipt(Evidence):
@@ -283,14 +277,14 @@ EvidenceType = TypeVar("EvidenceType", bound=Evidence)
 Observation = TypeVar("Observation")
 
 
-def sqlite_has_sidecars(path: Path) -> bool:
+def sqlite_sidecars(path: Path) -> dict[str, os.stat_result]:
+    sidecars: dict[str, os.stat_result] = {}
     for suffix in ("-wal", "-shm", "-journal"):
         try:
-            path.with_name(path.name + suffix).lstat()
+            sidecars[suffix] = path.with_name(path.name + suffix).lstat()
         except FileNotFoundError:
             continue
-        return True
-    return False
+    return sidecars
 
 
 def sqlite_main_admit(path: Path) -> Admission:
@@ -320,12 +314,20 @@ def sqlite_snapshot(
     try:
         canonical = path.resolve(strict=True)
         with ExitStack() as stack:
-            immutable = owner is not None or not sqlite_has_sidecars(path)
+            sidecars = sqlite_sidecars(path)
+            wal = sidecars.get("-wal") if len(sidecars) == 1 else None
+            checkpointed = (
+                inspect_live is not None
+                and wal is not None
+                and (wal.st_mode, wal.st_uid, wal.st_nlink)
+                == (stat.S_IFREG | 0o600, os.geteuid(), 1)
+            )
+            immutable = owner is not None or not sidecars or checkpointed
             if owner is None and immutable:
                 guard = stack.enter_context(closing(NativeConnection()))
                 resources.append(guard)
                 guard.open(canonical, False, 0, admit, snapshot="exclusive")
-                if sqlite_has_sidecars(path):
+                if sqlite_sidecars(path) != sidecars:
                     raise PositionMaintenanceRefused
             native = stack.enter_context(closing(NativeConnection()))
             resources.append(native)
@@ -337,7 +339,7 @@ def sqlite_snapshot(
             )
             with engine.connect() as connection:
                 connection.execute(text("BEGIN")).close()
-                return (inspect if immutable else inspect_live or inspect)(connection)
+                return ((inspect_live or inspect) if sidecars else inspect)(connection)
     except (OSError, NativeSQLiteError, SQLAlchemyError):
         raise PositionMaintenanceRefused from None
     finally:

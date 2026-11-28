@@ -90,7 +90,7 @@ from kora.db.run_event_maintenance_admission import (
     PositionMaintenanceRefused,
     earlier_position_target,
     position_migration_authority,
-    sqlite_has_sidecars,
+    sqlite_sidecars,
     sqlite_snapshot,
 )
 from kora.db.transactions import (
@@ -863,7 +863,7 @@ def open_sqlite_file(
             snapshot="exclusive" if exclusive else None,
         )
         if exclusive and (
-            sqlite_has_sidecars(path)
+            sqlite_sidecars(path)
             or not sqlite_snapshot(
                 path,
                 admit,
