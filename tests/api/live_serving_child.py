@@ -258,7 +258,15 @@ class FixtureApplication:
         await send({"type": "http.response.body", "body": b""})
         async with asyncio.timeout_at(deadline):
             await self.next_occupied.wait()
-        await live.send_record(SECOND_RECORD, deadline=deadline)
+
+        async def submit_retired() -> None:
+            await live.send_record(SECOND_RECORD, deadline=deadline)
+
+        if phase == "native":
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(submit_retired())
+        else:
+            await submit_retired()
         raise AssertionError("a completed response submitted from its original task")
 
     async def idle(self, send: Send, case: IdleInterruption) -> None:
