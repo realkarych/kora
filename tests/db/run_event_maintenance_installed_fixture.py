@@ -27,6 +27,8 @@ from kora.db.run_event_maintenance_admission import (
     PREDECESSOR_REVISION,
     PROFILE_PATH,
     RELEASE_EVIDENCE,
+    PositionMaintenanceRefused,
+    require_unreleased,
 )
 from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.models.run_events import RunEvent, RunEventPage
@@ -249,6 +251,20 @@ def database_files(path: Path) -> tuple[DatabaseFile, ...]:
     return tuple(observed)
 
 
+def restore_held_image(
+    control: Path, backup: Path, database: Path, original: InstalledProcess
+) -> None:
+    with (control / CONTROL_LOCK).open("rb") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        directory = os.open(control, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            require_unreleased(directory)
+            shutil.copyfile(backup, database)
+            transfer_directory(database.parent, database, original)
+        finally:
+            os.close(directory)
+
+
 @contextmanager
 def original_owner(
     owner: InstalledProcess, path: Path, earlier_id: str, event_id: str
@@ -269,7 +285,7 @@ def original_owner(
         with selectors.DefaultSelector() as ready:
             ready.register(process.stdout, selectors.EVENT_READ)
             assert ready.select(process_timeout())
-            status = process.stdout.readline(16)
+            status = os.read(process.stdout.fileno(), 16)
         if status != b"ready\n":
             _, errors = process.communicate(timeout=process_timeout())
             raise AssertionError(errors.decode(errors="replace"))
@@ -644,14 +660,10 @@ async def managed_transition(
     held_files = database_files(database)
     assert tuple(file.name for file in held_files) == (database.name,)
     assert held_files[0].digest != files[0].digest
-    with lock.open("rb") as owner:
-        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert not (control / RELEASE_EVIDENCE).exists()
-        shutil.copyfile(backup, database)
-        restored_files = database_files(database)
-        assert tuple(file.digest for file in restored_files) == (files[0].digest,)
-        assert restored_files[0].identity[:2] == held_files[0].identity[:2]
-        transfer_directory(live, database, original)
+    restore_held_image(control, backup, database, original)
+    restored_files = database_files(database)
+    assert tuple(file.digest for file in restored_files) == (files[0].digest,)
+    assert restored_files[0].identity[:2] == held_files[0].identity[:2]
     await replay_installed_claim(
         original.python, original.uid, original.gid, database, claim
     )
@@ -709,6 +721,9 @@ async def managed_transition(
     with lock.open("rb") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         write_evidence(control / RELEASE_EVIDENCE, released)
+    with pytest.raises(PositionMaintenanceRefused):
+        restore_held_image(control, backup, database, original)
+    assert database_files(database) == staged_files
     require_exit(
         successor.call(
             (
