@@ -203,8 +203,9 @@ class PiUsage:
             sequence = _MAX_RESPONSES * len(_STAGES) + index
             identity = f"{data.message_id}-settled"
             self._ledger.observe(
-                data.model_copy(
-                    update={
+                UsageData.model_validate(
+                    data.model_dump()
+                    | {
                         "observation_id": identity,
                         "observation_sequence": sequence,
                         "coverage": UsageCoverage(
