@@ -854,40 +854,68 @@ async def test_scoped_read_escalates_exact_pre_ack_child_while_verifier_is_held(
 
 REAL_ROLE_WITNESS = """
 import errno
+import fcntl
 import os
+import stat
 import sys
-standard_fds = {0, 1, 2}
-exact = 0
-missing_standard = 1
-foreign = 2
-unavailable = 4
-def descriptor_class() -> int:
+Descriptor = tuple[int, int, int, int, int]
+def require(condition: bool, exit_status: int) -> None:
+    if not condition:
+        raise SystemExit(exit_status)
+def descriptor_inventory() -> dict[int, Descriptor]:
     seen: set[int] = set()
     try:
         with os.scandir('/dev/fd') as entries:
             for index, entry in enumerate(entries):
-                if index == 32:
-                    return unavailable
+                require(index < 32, 85)
                 seen.add(int(entry.name))
     except (OSError, ValueError):
-        return unavailable
-    held: set[int] = set()
-    for fd in seen:
-        try:
-            os.fstat(fd)
-        except OSError as error:
-            if error.errno != errno.EBADF:
-                return unavailable
-        else:
-            held.add(fd)
-    missing = missing_standard if not standard_fds <= held else exact
-    extra = foreign if held - standard_fds else exact
-    return missing | extra
-before_import = descriptor_class()
+        raise SystemExit(85) from None
+    held: dict[int, Descriptor] = {}
+    try:
+        for fd in seen:
+            try:
+                info = os.fstat(fd)
+            except OSError as error:
+                if error.errno != errno.EBADF:
+                    raise
+            else:
+                held[fd] = (
+                    info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode),
+                    fcntl.fcntl(fd, fcntl.F_GETFL), fcntl.fcntl(fd, fcntl.F_GETFD),
+                )
+    except OSError:
+        raise SystemExit(86) from None
+    return held
+before_ctypes = descriptor_inventory()
+require(before_ctypes.keys() == {0, 1, 2}, 87)
+import ctypes
+after_ctypes = descriptor_inventory()
+require(all(after_ctypes.get(fd) == value for fd, value in before_ctypes.items()), 94)
+opened = after_ctypes.keys() - before_ctypes.keys()
+if opened:
+    require(
+        len(opened) == 1
+        and sys.platform == 'linux'
+        and os.uname().machine == 'x86_64'
+        and sys.implementation.name == 'cpython'
+        and sys.version_info[:3] == (3, 15, 0)
+        and sys.version_info.releaselevel == 'final',
+        95,
+    )
+    device, inode, kind, access, flags = after_ctypes[opened.pop()]
+    try:
+        executable = os.stat('/proc/self/exe')
+    except OSError:
+        raise SystemExit(96) from None
+    require(
+        kind == stat.S_IFREG
+        and (device, inode) == (executable.st_dev, executable.st_ino)
+        and (access & (os.O_ACCMODE | os.O_PATH)) == os.O_RDONLY
+        and bool(flags & fcntl.FD_CLOEXEC),
+        96,
+    )
 from kora.plugins.runtime.local.file_role import main
-def require(condition: bool, exit_status: int) -> None:
-    if not condition:
-        raise SystemExit(exit_status)
 provided = {'PATH', 'PWD', 'KORA_ATTEMPT_TOKEN'}
 implicit = {'LC_CTYPE'}
 if sys.platform == 'darwin':
@@ -896,10 +924,7 @@ require(provided <= set(os.environ) <= provided | implicit, 81)
 require(os.environ['PATH'] == '/usr/bin:/bin', 82)
 require(os.environ['PWD'] == os.getcwd(), 83)
 require(os.environ['KORA_ATTEMPT_TOKEN'] == 'read-private-recovery-marker', 84)
-after_import = descriptor_class()
-require(after_import != unavailable, 94)
-if after_import != exact:
-    raise SystemExit(100 + 3 * before_import + after_import - missing_standard)
+require(descriptor_inventory() == after_ctypes, 97)
 require(os.fstat(0) == os.fstat(1), 88)
 observed = []
 def audit(event, values):
