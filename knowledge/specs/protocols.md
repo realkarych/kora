@@ -2852,6 +2852,10 @@ Resolved node-config field → harness option. The table covers the Claude Agent
 
 Fields with the same semantics on every harness are the kora vocabulary; fields that only one harness has are mapped on that harness and warned on the others, never silently dropped (FR-3.3).
 
+### Pi usage qualification
+
+For the [selected Pi usage witness](pi-execution-profile.md#private-usage-qualification), confirmed direct Anthropic `input_tokens` is uncached input. Map `cache_read_input_tokens` to `cached_input_tokens` and `cache_creation_input_tokens` to `cache_creation_tokens`. Attribute the 5-minute and 1-hour `cache_creation` members only as a pair whose sum matches the confirmed cache-write total. Map `output_tokens_details.thinking_tokens` to `reasoning_tokens`, a subset of the confirmed `output_tokens`. A dimension may have a known zero or an unknown lower bound. Cumulative snapshots replace values in their original response slot and the runner folds each admitted response once. The qualification uses `price_table` and `api_key` and carries no reported USD. The shared ledger records an unavailable coverage gap even when there is no model row or source time. The final coverage requires the response, terminal and settlement evidence of the selected witness.
+
 ### Codex usage contract (issue #142)
 
 The app-server's `thread/tokenUsage/updated` notification carries thread/turn identity and `tokenUsage.total`/`last`. `turn/completed` carries a turn without usage. The adapter takes coherent cumulative observations/deltas with stable identity/order; it never sums snapshots, or adds `last` to its overlapping `total`. Thread totals from a resumed session require the previous-attempt baseline. A turn's completion does not imply all usage was received.
