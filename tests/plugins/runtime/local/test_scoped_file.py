@@ -857,46 +857,59 @@ import errno
 import os
 import sys
 from kora.plugins.runtime.local.file_role import main
+def require(condition: bool, exit_status: int) -> None:
+    if not condition:
+        raise SystemExit(exit_status)
 provided = {'PATH', 'PWD', 'KORA_ATTEMPT_TOKEN'}
 implicit = {'LC_CTYPE'}
 if sys.platform == 'darwin':
     implicit.add('__CF_USER_TEXT_ENCODING')
-assert provided <= set(os.environ) <= provided | implicit
-assert os.environ['PATH'] == '/usr/bin:/bin'
-assert os.environ['PWD'] == os.getcwd()
-assert os.environ['KORA_ATTEMPT_TOKEN'] == 'read-private-recovery-marker'
+require(provided <= set(os.environ) <= provided | implicit, 81)
+require(os.environ['PATH'] == '/usr/bin:/bin', 82)
+require(os.environ['PWD'] == os.getcwd(), 83)
+require(os.environ['KORA_ATTEMPT_TOKEN'] == 'read-private-recovery-marker', 84)
 held = set()
-for name in os.listdir('/dev/fd'):
+try:
+    names = os.listdir('/dev/fd')
+except OSError:
+    raise SystemExit(85) from None
+for name in names:
     fd = int(name)
     try:
         os.fstat(fd)
     except OSError as error:
-        assert error.errno == errno.EBADF
+        require(error.errno == errno.EBADF, 86)
     else:
         held.add(fd)
-assert held == {0, 1, 2}
-assert os.fstat(0) == os.fstat(1)
+require(held == {0, 1, 2}, 87)
+require(os.fstat(0) == os.fstat(1), 88)
 observed = []
 def audit(event, values):
     if event == 'socket.__new__' and not observed:
         try:
             os.fstat(1)
         except OSError as error:
-            assert error.errno == errno.EBADF
+            require(error.errno == errno.EBADF, 89)
         else:
-            raise AssertionError('duplicate socket not closed')
+            raise SystemExit(89)
         observed.append(event)
-sys.addaudithook(audit)
+try:
+    sys.addaudithook(audit)
+except RuntimeError:
+    raise SystemExit(90) from None
 block = b's' * 8192
 for _ in range(16):
     remaining = memoryview(block)
     while remaining:
-        written = os.write(2, remaining)
-        assert 0 < written <= len(remaining)
+        try:
+            written = os.write(2, remaining)
+        except OSError:
+            raise SystemExit(91) from None
+        require(0 < written <= len(remaining), 92)
         remaining = remaining[written:]
 sys.argv = ['role', sys.argv[-1]]
 result = main()
-assert observed == ['socket.__new__']
+require(observed == ['socket.__new__'], 93)
 raise SystemExit(result)
 """
 
