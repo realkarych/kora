@@ -377,6 +377,8 @@ The project owner reviewed and accepted the installed browser amendment line by 
 
 The maintenance command checks the bounded operator proof against the installed successor, native database and durable transition state. The fixed host profile and operator's control directory protect the proof and release evidence. The successor can read the release evidence; the operator alone can publish it. Keep the fence through completion or verified restoration. Publishing release outside the restore set makes the handoff irreversible before admitting successor production writes or external effects. For TM-06 and TM-07, command diagnostics use fixed outcomes and exclude proof values, database URLs, artifact and backup identifiers, private paths and native error text. [Managed transition](../knowledge/specs/run-event-follow.md#legacy-prefix-and-activation).
 
+The project owner reviewed and accepted the managed transition wording line by line on 2026-11-28. [Owner approval](https://github.com/realkarych/kora/pull/2013#issuecomment-7239530514).
+
 ### API failures, streams and installation metrics
 
 The #135 contract extends existing threats without creating execution authority from error output. For TM-01/TM-02, uniform API009 credential refusal, API005 principal/namespace/flag checks and complete handler/mount classification follow [API conventions](../knowledge/specs/api-and-agent-surface.md#error-codes-and-statuses). Accepted idempotency receipts and current authority survive lost responses; TM-09 recovery never assumes an unknown mutation had no effect or replays a cached credential.
