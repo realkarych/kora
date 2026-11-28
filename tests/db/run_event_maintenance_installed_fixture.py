@@ -982,11 +982,14 @@ async def managed_transition(
         operator.call(prepare, original_env), "refused", str(database), str(proof_file)
     )
     await read_https_events(successor, database, final_page, credential, tls)
-    await replay_installed_claim(
-        successor.python, successor.uid, successor.gid, database, claim, positioned=True
-    )
     fresh = await issue_installed_claim(
-        successor.python, successor.uid, successor.gid, database, root, positioned=True
+        successor.python,
+        successor.uid,
+        successor.gid,
+        database,
+        root,
+        positioned=True,
+        prior=claim,
     )
     assert fresh.claim.attempt_id != claim.claim.attempt_id
     positioned = fresh.rows.positions

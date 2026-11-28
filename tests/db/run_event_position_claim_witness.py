@@ -123,7 +123,13 @@ async def issue_installed_claim(
     directory: Path,
     *,
     positioned: bool = False,
+    prior: InstalledClaimReceipt | None = None,
 ) -> InstalledClaimReceipt:
+    prior_rows = (
+        await retained_claim_rows(path, prior, positioned=positioned)
+        if prior is not None
+        else None
+    )
     settings = sqlite_settings(path)
     database = Database(settings)
     namespace = "positioned_claim" if positioned else NAMESPACE
@@ -163,6 +169,11 @@ async def issue_installed_claim(
         installed_worker(python, uid, gid, path) as origin,
         KoraClient(origin, token) as client,
     ):
+        if prior is not None:
+            await replay_claim(origin, prior)
+            assert (
+                await claim_rows(path, prior.claim, positioned=positioned) == prior_rows
+            )
         staging = Database(settings)
         try:
             accepted = await stage_root(
@@ -179,6 +190,8 @@ async def issue_installed_claim(
             await staging.close()
         worker = await client.register_worker(identity)
         response = await client.claim_worker(worker.worker_id, request)
+    if prior is not None:
+        assert await claim_rows(path, prior.claim, positioned=positioned) == prior_rows
     claim = response.claim
     assert claim is not None
     assert claim.run_id == accepted.run_id.removeprefix("run_")
@@ -189,15 +202,9 @@ async def issue_installed_claim(
     return InstalledClaimReceipt(token, worker.worker_id, request, claim, rows)
 
 
-async def replay_installed_claim(
-    python: Path,
-    uid: int,
-    gid: int,
-    path: Path,
-    held: InstalledClaimReceipt,
-    *,
-    positioned: bool = False,
-) -> None:
+async def retained_claim_rows(
+    path: Path, held: InstalledClaimReceipt, *, positioned: bool
+) -> ClaimRows:
     before = await claim_rows(path, held.claim, positioned=positioned)
     assert before.receipt == held.rows.receipt
     assert before.basis == held.rows.basis
@@ -210,10 +217,25 @@ async def replay_installed_claim(
             for _, key, kind in before.positions.positions
             if kind == "attempt.claimed"
         ] == [held.rows.claimed["id"]]
-    async with (
-        installed_worker(python, uid, gid, path) as origin,
-        KoraClient(origin, held.token) as client,
-    ):
+    return before
+
+
+async def replay_claim(origin: str, held: InstalledClaimReceipt) -> None:
+    async with KoraClient(origin, held.token) as client:
         replay = await client.claim_worker(held.worker_id, held.request)
     assert replay.claim == held.claim
+
+
+async def replay_installed_claim(
+    python: Path,
+    uid: int,
+    gid: int,
+    path: Path,
+    held: InstalledClaimReceipt,
+    *,
+    positioned: bool = False,
+) -> None:
+    before = await retained_claim_rows(path, held, positioned=positioned)
+    async with installed_worker(python, uid, gid, path) as origin:
+        await replay_claim(origin, held)
     assert await claim_rows(path, held.claim, positioned=positioned) == before
