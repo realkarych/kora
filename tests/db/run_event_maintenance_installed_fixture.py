@@ -15,9 +15,11 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -30,6 +32,8 @@ from kora.db.run_event_maintenance_admission import (
     PREDECESSOR_REVISION,
     PROFILE_PATH,
     RELEASE_EVIDENCE,
+    MaintenanceProfile,
+    MaintenanceProof,
     PositionMaintenanceRefused,
     require_unreleased,
     sqlite_main_admit,
@@ -71,7 +75,12 @@ FIXTURE_DEADLINE: ContextVar[float] = ContextVar("fixture_deadline")
 LATE_EVENT_ID = "0" * 26
 ROLLED_BACK_EVENT_ID = "0" * 25 + "3"
 POSITIONS_JSON = TypeAdapter(SavedPositions)
+FROZEN_EVENT_IDS = TypeAdapter(tuple[tuple[str, str], ...])
 PREPARATION_PROBE = Path(__file__).with_name("run_event_installed_preparation_probe.py")
+FROZEN_EVENTS_SQL = (
+    "SELECT run_id, id FROM main.event "
+    "ORDER BY run_id COLLATE BINARY, id COLLATE BINARY"
+)
 LIVE_WRITER = """
 import asyncio
 from sqlalchemy import text
@@ -266,9 +275,11 @@ def database_files(path: Path) -> tuple[DatabaseFile, ...]:
 
 
 @contextmanager
-def immutable_main(path: Path) -> Generator[NativeConnection]:
+def observe_database(
+    path: Path, snapshot: Literal["immutable", "live"] = "immutable"
+) -> Generator[NativeConnection]:
     with closing(NativeConnection()) as connection:
-        connection.open(path, True, 0, sqlite_main_admit(path), snapshot="immutable")
+        connection.open(path, True, 0, sqlite_main_admit(path), snapshot=snapshot)
         yield connection
 
 
@@ -334,7 +345,8 @@ async def resume_installed_preparation(
     operator: InstalledProcess,
     path: Path,
     prepare: tuple[str, ...],
-    proof: dict[str, object],
+    binding: tuple[str, str],
+    successor_artifact: str,
     cut: PreparationCut,
 ) -> None:
     prefix = await interrupt_installed_preparation(operator, path, prepare, cut)
@@ -346,27 +358,45 @@ async def resume_installed_preparation(
     )
     if cut is PreparationCut.CHECKPOINT:
         keep_settled_wal_only(path, operator)
-    with immutable_main(path) as reader:
+    files = database_files(path)
+    with observe_database(path) as reader:
         with closing(reader.execute(REVISION_SQL)) as stamp:
             assert stamp.fetchone() == (POSITION_REVISION,)
         with closing(reader.execute(TRANSITION_SQL)) as transition:
-            assert transition.fetchone() == (proof["operation"], 0)
+            assert transition.fetchone() == (*binding, 0)
         with closing(reader.execute(POSITIONS_SQL)) as positions:
             checkpointed = prefix if cut is PreparationCut.CHECKPOINT else ()
             assert tuple(positions.fetchall()) == checkpointed
+    mode = "immutable" if cut is PreparationCut.CHECKPOINT else "live"
+    with observe_database(path, mode) as reader:
+        with closing(reader.execute(POSITIONS_SQL)) as positions:
+            assert tuple(positions.fetchall()) == prefix
+        with closing(reader.execute(FROZEN_EVENTS_SQL)) as events:
+            frozen_events = FROZEN_EVENT_IDS.validate_python(
+                tuple(events.fetchall()), strict=True
+            )
+    expected = tuple(
+        (run_id, position, event[1])
+        for run_id, group in groupby(frozen_events, key=lambda event: event[0])
+        for position, event in enumerate(group, start=1)
+    )
+    assert set(prefix).issubset(expected)
+    assert database_files(path) == files
     require_maintenance(
         operator.call(prepare, db_environment(path)),
         "prepared",
         str(path),
         prepare[-1],
-        str(proof["successor_artifact"]),
+        successor_artifact,
     )
     assert tuple(item.name for item in database_files(path)) == (path.name,)
-    with immutable_main(path) as reader:
+    with observe_database(path) as reader:
         with closing(reader.execute(TRANSITION_SQL)) as transition:
-            assert transition.fetchone() == (proof["operation"], 1)
+            assert transition.fetchone() == (*binding, 1)
         with closing(reader.execute(POSITIONS_SQL)) as positions:
-            assert set(prefix).issubset(positions.fetchall())
+            assert tuple(positions.fetchall()) == expected
+        with closing(reader.execute(FROZEN_EVENTS_SQL)) as events:
+            assert tuple(events.fetchall()) == frozen_events
 
 
 def restore_held_image(
@@ -738,6 +768,8 @@ async def managed_transition(
     assert database_files(database) == fenced_files
     proof["restore"] = restore_binding(files[0].digest, final_page)
     write_evidence(proof_file, proof)
+    proven = MaintenanceProof.model_validate(proof)
+    binding = proven.binding(MaintenanceProfile.model_validate(profile))
     require_exit(operator.call(upgrade, original_env), 78)
     shared_principal = control / "shared-principal.json"
     write_evidence(
@@ -769,9 +801,16 @@ async def managed_transition(
     assert not await interrupt_installed_preparation(
         operator, database, prepare, PreparationCut.MIGRATION
     )
+    pending_migration = database_files(database)
+    with observe_database(database, "live") as reader:
+        with closing(reader.execute(REVISION_SQL)) as stamp:
+            assert stamp.fetchone() == (POSITION_REVISION,)
+        with closing(reader.execute(TRANSITION_SQL)) as transition:
+            assert transition.fetchone() == (*binding, 0)
+    assert database_files(database) == pending_migration
     keep_settled_wal_only(database, operator)
     with (
-        immutable_main(database) as reader,
+        observe_database(database) as reader,
         closing(reader.execute(REVISION_SQL)) as stamp,
     ):
         assert stamp.fetchone() == (PREDECESSOR_REVISION,)
@@ -784,7 +823,12 @@ async def managed_transition(
     restore_held_image(control, backup, database, original)
     transfer_directory(live, database, operator)
     await resume_installed_preparation(
-        operator, database, prepare, proof, PreparationCut.BACKFILL
+        operator,
+        database,
+        prepare,
+        binding,
+        proven.successor_artifact,
+        PreparationCut.BACKFILL,
     )
     require_maintenance(
         operator.call(prepare, original_env),
@@ -806,7 +850,12 @@ async def managed_transition(
     )
     transfer_directory(live, database, operator)
     await resume_installed_preparation(
-        operator, database, prepare, proof, PreparationCut.CHECKPOINT
+        operator,
+        database,
+        prepare,
+        binding,
+        proven.successor_artifact,
+        PreparationCut.CHECKPOINT,
     )
 
     other_control = root / "other-control"

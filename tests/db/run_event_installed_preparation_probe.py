@@ -17,7 +17,9 @@ POSITIONS_SQL = (
     "SELECT run_id, position, event_id FROM main.run_event_position "
     "ORDER BY run_id, position"
 )
-TRANSITION_SQL = "SELECT operation, ready FROM main.run_event_position_transition"
+TRANSITION_SQL = (
+    "SELECT operation, proof, ready FROM main.run_event_position_transition"
+)
 SavedPositions = tuple[tuple[str, int, str], ...]
 
 
