@@ -75,7 +75,7 @@ FIXTURE_DEADLINE: ContextVar[float] = ContextVar("fixture_deadline")
 LATE_EVENT_ID = "0" * 26
 ROLLED_BACK_EVENT_ID = "0" * 25 + "3"
 POSITIONS_JSON = TypeAdapter(SavedPositions)
-FROZEN_EVENT_IDS = TypeAdapter(tuple[tuple[str, str], ...])
+FROZEN_EVENT_IDS = TypeAdapter(tuple[tuple[str | None, str], ...])
 PREPARATION_PROBE = Path(__file__).with_name("run_event_installed_preparation_probe.py")
 FROZEN_EVENTS_SQL = (
     "SELECT run_id, id FROM main.event "
@@ -378,6 +378,7 @@ async def resume_installed_preparation(
     expected = tuple(
         (run_id, position, event[1])
         for run_id, group in groupby(frozen_events, key=lambda event: event[0])
+        if run_id is not None
         for position, event in enumerate(group, start=1)
     )
     assert set(prefix).issubset(expected)
