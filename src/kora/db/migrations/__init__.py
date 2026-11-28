@@ -108,7 +108,7 @@ def sqlite_preflight(path: Path) -> Admission | MigrationReport | None:
         ) -> Admission | MigrationReport:
             revision = current_revision(connection)
             if revision == POSITION_REVISION and prepared_position_catalog(connection):
-                return MigrationReport("sqlite", revision, revision, 0)
+                return MigrationReport("sqlite", revision, POSITION_REVISION, 0)
             if allow_empty and connection.scalar(SQLITE_FRESH_EMPTY) in (True, 1):
                 return admit
             raise PositionMaintenanceRefused

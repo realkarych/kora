@@ -58,11 +58,11 @@ MIGRATIONS_DIRECTORY: Path = Path(__file__).resolve().parent
 HEAD: str = "head"
 CONNECTION_ATTRIBUTE: str = "connection"
 ISOLATED_ANCESTRY: str = "isolated_sqlite_ancestry"
-SQLITE_REVISION = text(
+SQLITE_STAMPS = text(
     "SELECT CASE WHEN octet_length(version_num) <= 64 THEN version_num END "
     "FROM main.alembic_version LIMIT 2"
 )
-POSTGRESQL_REVISION = text(
+POSTGRES_STAMPS = text(
     "SELECT CASE WHEN pg_catalog.octet_length(version_num) <= 64 THEN version_num END "
     "FROM alembic_version LIMIT 2"
 )
@@ -95,8 +95,7 @@ def current_revision(connection: Connection) -> str | None:
     schema = "main" if connection.dialect.name == SQLITE else None
     if not inspect(connection).has_table("alembic_version", schema=schema):
         return None
-    query = SQLITE_REVISION if schema is not None else POSTGRESQL_REVISION
-    stamps = connection.scalars(query).all()
+    stamps = connection.scalars(SQLITE_STAMPS if schema else POSTGRES_STAMPS).all()
     match stamps:
         case []:
             return None
@@ -104,7 +103,8 @@ def current_revision(connection: Connection) -> str | None:
             earlier_position_target(stamp) or stamp == POSITION_REVISION
         ):
             return stamp
-    raise PositionMaintenanceRefused
+        case _:
+            raise PositionMaintenanceRefused
 
 
 def admitted_position_state(
@@ -258,7 +258,7 @@ def upgrade_isolated_sqlite(
     proof = IsolatedAncestry(connection, original, attempt, selected[::-1])
     config.attributes[ISOLATED_ANCESTRY] = proof
     command.upgrade(config, target.revision)
-    stamps = connection.scalars(SQLITE_REVISION).all()
+    stamps = connection.scalars(SQLITE_STAMPS).all()
     if proof.applied != len(proof.expected) or stamps != [target.revision]:
         raise CustodyUnavailable
 
