@@ -12,6 +12,7 @@ from sqlalchemy import Column, Connection
 from sqlalchemy.schema import SchemaItem
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
+from kora.db import run_event_position_reads as position_reads
 from kora.db.admission_wait_v1 import SQLITE_OWNER_INDEX
 from kora.db.attempt_capacity_v1 import SQLITE_DEPLOYED_INDEX
 from kora.db.claim_sources_v1 import LOCATORS
@@ -35,9 +36,9 @@ from kora.db.run_event_maintenance_admission import (
     PositionMigrationAuthority,
     earlier_position_target,
     fresh_position_authority,
+    predecessor_shape,
 )
 from kora.db.run_event_page_v1 import SQLITE_EVENT_PAGE_INDEX
-from kora.db.run_event_position_reads import read_position_transition_sync
 from kora.db.run_event_position_schema import position_schema_available
 from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.db.run_input_locator_v1 import (
@@ -81,12 +82,18 @@ def current_revision(connection: Connection) -> str | None:
     return MigrationContext.configure(connection).get_current_revision()
 
 
+def admitted_position_state(
+    connection: Connection,
+) -> position_reads.PositionTransition:
+    if not predecessor_shape(connection) or not position_schema_available(connection):
+        raise PositionMaintenanceRefused
+    return position_reads.read_position_transition_sync(connection)
+
+
 def prepared_position_catalog(
     connection: Connection, binding: tuple[str, str] | None = None
 ) -> bool:
-    if not position_schema_available(connection):
-        return False
-    state = read_position_transition_sync(connection)
+    state = admitted_position_state(connection)
     return state.ready if binding is None else binding == (state.operation, state.proof)
 
 

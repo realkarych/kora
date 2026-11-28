@@ -32,9 +32,7 @@ from kora.db.connection import (
     DatabaseSettings,
 )
 from kora.db.migrations import is_current_revision
-from kora.db.run_event_page_v1 import SQLITE_EVENT_SCHEMA
-from kora.db.run_event_position_reads import read_position_transition_sync
-from kora.db.run_event_position_schema import position_schema_available
+from kora.db.migrations.environment import admitted_position_state
 from kora.db.run_event_position_v1 import RunEventPositionRejected
 from kora.observability import CATALOG, ComponentLogger, EventSpec, FieldKind, Level
 from kora.protocols.errors import KoraProtocolError
@@ -711,13 +709,9 @@ def sqlite_serving_admit(
         return original(native, empty)
 
     def inspect(connection: Connection) -> maintenance.Admission:
-        if not is_current_revision(connection) or not connection.scalar(
-            SQLITE_EVENT_SCHEMA
-        ):
+        if not is_current_revision(connection):
             raise RunEventPositionRejected
-        if not position_schema_available(connection):
-            raise RunEventPositionRejected
-        state = read_position_transition_sync(connection)
+        state = admitted_position_state(connection)
         if not state.ready:
             raise RunEventPositionRejected
         if state.operation is None and state.proof is None:

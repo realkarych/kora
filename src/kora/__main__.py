@@ -182,7 +182,8 @@ async def prepare_position_maintenance(
     from kora.plugins.storage.native import validate_acl
     from kora.sqlite.driver import NativeRetirement
 
-    with maintenance.hold_position_control(proof_path, validate_acl) as (proof, verify):
+    with maintenance.hold_position_control(proof_path, validate_acl) as held:
+        proof, binding, verify = held
         identity = proof.database
         if settings.dialect != identity.backend:
             raise maintenance.PositionMaintenanceRefused
@@ -190,7 +191,6 @@ async def prepare_position_maintenance(
         if isinstance(identity, maintenance.SQLiteIdentity):
             path = settings.sqlite_path.absolute()
             admit = maintenance.qualified_sqlite_main(path, identity, validate_acl)
-        binding = proof.binding()
         database = Database(settings, sqlite_admit=admit)
 
         async def check() -> None:
@@ -209,14 +209,13 @@ async def prepare_position_maintenance(
 
         def inspect(connection: Connection) -> None:
             revision = migration.current_revision(connection)
-            if maintenance.predecessor_shape(connection):
-                if revision == maintenance.PREDECESSOR_REVISION:
-                    return
-                if (
-                    revision == POSITION_REVISION
-                    and migration.prepared_position_catalog(connection, binding)
-                ):
-                    return
+            if (
+                revision == maintenance.PREDECESSOR_REVISION
+                and maintenance.predecessor_shape(connection, pristine=True)
+                or revision == POSITION_REVISION
+                and migration.prepared_position_catalog(connection, binding)
+            ):
+                return
             raise maintenance.PositionMaintenanceRefused
 
         try:

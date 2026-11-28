@@ -11,8 +11,21 @@ from sqlalchemy import delete, insert, literal_column, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.connection import DATABASE_URL_VARIABLE, Database, Dialect
-from kora.db.run_event_maintenance_admission import MaintenanceProfile, parse_evidence
+from kora.api.serving import sqlite_serving_admit
+from kora.db.connection import (
+    DATABASE_URL_VARIABLE,
+    Database,
+    DatabaseSettings,
+    Dialect,
+)
+from kora.db.migrations import upgrade_database
+from kora.db.run_event_maintenance_admission import (
+    PREDECESSOR_REVISION,
+    MaintenanceProfile,
+    parse_evidence,
+    predecessor_shape,
+    protected_open,
+)
 from kora.db.run_event_position_reads import (
     PositionTransition,
     read_position_transition,
@@ -53,6 +66,69 @@ def test_maintenance_evidence_refuses_large_json_integers_with_fixed_error() -> 
         RunEventPositionRejected, match=r"^Run-event position state was not admitted\.$"
     ):
         parse_evidence(payload, MaintenanceProfile)
+
+
+def test_maintenance_open_refuses_nonrepresentable_path_with_fixed_error(
+    tmp_path: Path,
+) -> None:
+    def accept_acl(_: int) -> None:
+        raise AssertionError("invalid path reached descriptor admission")
+
+    with ExitStack() as stack, pytest.raises(RunEventPositionRejected):
+        protected_open(stack, tmp_path / "invalid\0path", os.getuid(), accept_acl)
+
+
+@pytest.mark.asyncio
+async def test_prepared_catalog_refuses_drift_in_retained_run_schema(
+    database: Database,
+) -> None:
+    settings = database.settings
+    assert (await upgrade_database(settings)).steps == 0
+    async with database.transaction() as writer:
+        (
+            await writer.execute(
+                text("ALTER TABLE run RENAME COLUMN namespace_id TO wrong_scope")
+            )
+        ).close()
+    await database.close()
+
+    with pytest.raises(RunEventPositionRejected):
+        await upgrade_database(settings)
+    if settings.dialect is Dialect.SQLITE:
+        with pytest.raises(RunEventPositionRejected):
+            await asyncio.to_thread(sqlite_serving_admit, settings, None)
+
+
+@pytest.mark.asyncio
+async def test_predecessor_refuses_colliding_successor_relation(
+    empty_database_settings: DatabaseSettings,
+) -> None:
+    settings = empty_database_settings
+    await upgrade_database(settings, target=PREDECESSOR_REVISION)
+    database = Database(settings)
+    try:
+        async with database.transaction() as writer:
+            assert await writer.run_sync(predecessor_shape, pristine=True)
+            collision = text("CREATE TABLE run_event_position (id integer)")
+            (await writer.execute(collision)).close()
+            assert not await writer.run_sync(predecessor_shape, pristine=True)
+            assert await writer.run_sync(predecessor_shape)
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_preparation_normalizes_refusal_before_writer_checkout(
+    database: Database,
+) -> None:
+    async def observe_fence() -> None:
+        assert database.units_in_flight() == 0
+
+    await database.close()
+    ledger = ConnectionLedger(database)
+    with pytest.raises(RunEventPositionRejected):
+        await prepare_run_event_positions(database, OPERATION, PROOF, observe_fence)
+    assert ledger.opened == ledger.closed == 0
 
 
 async def mark_frozen_fixture(connection: AsyncConnection) -> None:

@@ -5,7 +5,7 @@ from sqlalchemy import insert, literal, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.completion import complete
-from kora.db.connection import Database, Dialect
+from kora.db.connection import Database, DatabaseWriterRejected, Dialect
 from kora.db.first_claim_basis import read_position_revision
 from kora.db.maintenance import (
     NativeReadExpired,
@@ -29,19 +29,10 @@ from kora.db.run_event_position_v1 import (
     POSITION_REVISION,
     RunEventPositionRejected,
 )
-from kora.db.tables import (
-    event,
-    run,
-)
-from kora.db.tables import (
-    run_event_position as positions,
-)
-from kora.db.tables import (
-    run_event_position_state as states,
-)
-from kora.db.tables import (
-    run_event_position_transition as transition,
-)
+from kora.db.tables import event, run
+from kora.db.tables import run_event_position as positions
+from kora.db.tables import run_event_position_state as states
+from kora.db.tables import run_event_position_transition as transition
 from kora.engine.locks import TransitionLocks
 
 PREPARATION_BATCH_SECONDS: float = 5.0
@@ -82,11 +73,8 @@ async def _verify_position_tail(
 
 
 async def _verify_previous_run(connection: AsyncConnection, run_id: str) -> None:
-    namespace: object = await connection.scalar(
-        select(bounded_position_text(connection, run.c.namespace_id, 26)).where(
-            run.c.id == run_id
-        )
-    )
+    statement = select(bounded_position_text(connection, run.c.namespace_id, 26))
+    namespace: object = await connection.scalar(statement.where(run.c.id == run_id))
     frozen = FrozenRun(run_id, position_identifier(namespace))
     checkpoint = await read_run_position_checkpoint(connection, frozen)
     if checkpoint is None or not checkpoint.ready:
@@ -148,12 +136,9 @@ async def _advance_transition(
     if current.after_run_id is not None:
         await _verify_previous_run(connection, current.after_run_id)
     frozen = await next_frozen_run(connection, current.after_run_id)
-    if frozen is None:
-        values: dict[str, object] = {"ready": True}
-    elif await _advance_run(connection, frozen):
-        values = {"after_run_id": frozen.id}
-    else:
+    if frozen is not None and not await _advance_run(connection, frozen):
         return False
+    values = {"ready": True} if frozen is None else {"after_run_id": frozen.id}
     (
         await connection.execute(
             update(transition).where(transition.c.id == 1).values(**values)
@@ -215,5 +200,10 @@ async def prepare_run_event_positions(
                 database, operation, proof, deadline, verify_writer
             ):
                 return
-        except (TimeoutError, NativeReadExpired, NativeReadUnavailable):
+        except (
+            DatabaseWriterRejected,
+            NativeReadExpired,
+            NativeReadUnavailable,
+            TimeoutError,
+        ):
             raise RunEventPositionRejected() from None

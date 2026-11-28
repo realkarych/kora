@@ -103,6 +103,11 @@ SQLITE_FRESH_EMPTY = text("""
     SELECT NOT EXISTS (SELECT 1 FROM main.sqlite_schema)
        AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)
     """)
+POSTGRESQL_NO_POSITIONS = text("""
+    SELECT pg_catalog.to_regclass('run_event_position') IS NULL
+       AND pg_catalog.to_regclass('run_event_position_state') IS NULL
+       AND pg_catalog.to_regclass('run_event_position_transition') IS NULL
+    """)
 
 PREDECESSOR_TABLES = tuple(
     (
@@ -117,7 +122,9 @@ SQLITE_PREDECESSOR_SCHEMA = text("""
     FROM main.sqlite_schema WHERE lower(tbl_name) IN :tables
       AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)
       AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema
-                      WHERE lower(name) = 'custody_frontier')
+                      WHERE lower(name) = 'custody_frontier'
+                      OR :pristine AND lower(name) IN ('run_event_position',
+                          'run_event_position_state', 'run_event_position_transition'))
     ORDER BY type, name COLLATE BINARY LIMIT 57
     """).bindparams(bindparam("tables", expanding=True))
 SQLITE_PREDECESSOR_SIGNATURE = (
@@ -267,10 +274,9 @@ class MaintenanceProof(Evidence):
         SQLiteIdentity | PostgreSQLIdentity, Field(discriminator="backend")
     ]
 
-    def binding(self) -> tuple[str, str]:
-        return self.operation, sha256(
-            self.model_dump_json(exclude={"phase"}).encode()
-        ).hexdigest()
+    def binding(self, profile: MaintenanceProfile) -> tuple[str, str]:
+        stable = (profile.model_dump_json(), self.model_dump_json(exclude={"phase"}))
+        return self.operation, sha256("\0".join(stable).encode()).hexdigest()
 
 
 EvidenceType = TypeVar("EvidenceType", bound=Evidence)
@@ -345,15 +351,16 @@ def event_constraint_order(line: str) -> str:
     return line if line.lstrip().startswith("CONSTRAINT fk_event_") else ""
 
 
-def predecessor_shape(connection: Connection) -> bool:
+def predecessor_shape(connection: Connection, *, pristine: bool = False) -> bool:
     if connection.dialect.name == "postgresql":
         return (
-            postgres_shape_fingerprint(connection, PREDECESSOR_TABLES)
-            == POSTGRESQL_PREDECESSOR_SIGNATURE
-        )
+            not pristine or connection.scalar(POSTGRESQL_NO_POSITIONS) is True
+        ) and postgres_shape_fingerprint(
+            connection, PREDECESSOR_TABLES
+        ) == POSTGRESQL_PREDECESSOR_SIGNATURE
     vectors: list[tuple[object, ...]] = []
     with connection.execute(
-        SQLITE_PREDECESSOR_SCHEMA, {"tables": PREDECESSOR_TABLES}
+        SQLITE_PREDECESSOR_SCHEMA, {"tables": PREDECESSOR_TABLES, "pristine": pristine}
     ) as rows:
         for kind, name, table, ddl in rows:
             if name == "event" and isinstance(ddl, str):
@@ -383,7 +390,10 @@ def protected_open(
     parent: int | None = None,
     flags: int = os.O_RDONLY,
 ) -> tuple[int, os.stat_result]:
-    descriptor = os.open(path, flags | PROTECTED_OPEN, dir_fd=parent)
+    try:
+        descriptor = os.open(path, flags | PROTECTED_OPEN, dir_fd=parent)
+    except ValueError:
+        raise PositionMaintenanceRefused from None
     stack.callback(os.close, descriptor)
     native = os.fstat(descriptor)
     expected_type = stat.S_ISDIR if flags & os.O_DIRECTORY else stat.S_ISREG
@@ -499,7 +509,7 @@ def require_position_release(
             proof.phase != "released"
             or proof.installation != profile.installation
             or profile.successor_uid != os.geteuid()
-            or proof.binding() != binding
+            or proof.binding(profile) != binding
             or proof.successor_artifact != installed_artifact_identity()
             or not isinstance(identity, SQLiteIdentity)
         ):
@@ -511,7 +521,7 @@ def require_position_release(
 def hold_position_control(
     path: Path,
     acl: RequireACL,
-) -> Generator[tuple[MaintenanceProof, Callable[[], None]]]:
+) -> Generator[tuple[MaintenanceProof, tuple[str, str], Callable[[], None]]]:
     with position_control(acl) as (profile, directory), ExitStack() as stack:
         if (
             os.geteuid() != profile.operator_uid
@@ -556,4 +566,4 @@ def hold_position_control(
                     raise PositionMaintenanceRefused
 
         verify()
-        yield proof, verify
+        yield proof, proof.binding(profile), verify
