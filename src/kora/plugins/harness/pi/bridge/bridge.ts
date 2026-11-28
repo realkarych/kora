@@ -17,6 +17,8 @@ import {
 const frameLimit = 64 * 1024;
 const promptLimit = 32 * 1024;
 const responseLimit = 256 * 1024;
+const usageLimit = 1024;
+const maxToken = 2_147_483_647;
 const provider = "anthropic";
 const messagesPath = "/v1/messages?beta=true";
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -43,6 +45,21 @@ type PendingCall = {
 
 type Phase = "init" | "starting" | "credential" | "installing" | "prompt" | "running" | "closed";
 type Failure = "protocol" | "startup" | "credential" | "prompt" | "stopped";
+type UsageStage = "start" | "delta" | "end";
+type UsageFields = Record<string, string | number | boolean | null>;
+
+const tokenFields = [
+  ["input_tokens", "input_tokens"],
+  ["cache_read_input_tokens", "cached_input_tokens"],
+  ["cache_creation_input_tokens", "cache_creation_tokens"],
+  ["output_tokens", "output_tokens"],
+  ["thinking_tokens", "reasoning_tokens"],
+] as const;
+type TokenField = typeof tokenFields[number][1];
+type Counts = Partial<Record<TokenField, number>>;
+const ttlFields = ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] as const;
+const nativeCounts = new Set<string>([...tokenFields.map(([native]) => native), ...ttlFields]);
+const invalidCount = Symbol();
 
 function frameFields(source: Uint8Array): Record<string, string> {
   const text = utf8.decode(source);
@@ -81,8 +98,11 @@ function list(value: unknown): unknown[] {
   return value;
 }
 
-function strictJson(source: string): unknown {
-  const value: unknown = JSON.parse(source);
+function strictJson(source: string, checkCounts = false): unknown {
+  const value: unknown = JSON.parse(source, checkCounts ? (
+    key: string, input: unknown, context?: { source?: string },
+  ) => nativeCounts.has(key) && typeof input === "number"
+    && !/^(0|[1-9][0-9]{0,9})$/.test(context?.source ?? "") ? invalidCount : input : undefined);
   const objects: Set<string>[] = [];
   for (let index = 0; index < source.length; index++) {
     const token = source[index];
@@ -116,6 +136,73 @@ function commandOf(value: unknown): string {
   return command;
 }
 
+function usageObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maxToken;
+}
+
+class UsageWitness {
+  readonly counts: Counts = {};
+  private observedAt: string | null = null;
+  private ttl: readonly [number, number] | undefined;
+  private readonly preceding: Counts;
+  private readonly emit: (fields: UsageFields) => Promise<void>;
+
+  constructor(
+    preceding: Counts,
+    emit: (fields: UsageFields) => Promise<void>,
+  ) {
+    this.preceding = preceding;
+    this.emit = emit;
+  }
+
+  async record(stage: UsageStage, native?: unknown): Promise<void> {
+    const fields = usageObject(native);
+    const details = fields?.output_tokens_details;
+    const outputDetails = usageObject(details);
+    let gap = (native != null && !fields) || (details != null && !outputDetails);
+    let unusableCacheTotal = false;
+    const accepted: Counts = {};
+    for (const [name, target] of tokenFields) {
+      const value = target === "reasoning_tokens" ? outputDetails?.[name] : fields?.[name];
+      if (value == null) continue;
+      if (!tokenCount(value) || value < (this.counts[target] ?? 0)
+        || value + (this.preceding[target] ?? 0) > maxToken
+        || (target === "reasoning_tokens" && value > (this.counts.output_tokens ?? 0))) {
+        gap = true;
+        unusableCacheTotal ||= target === "cache_creation_tokens";
+        continue;
+      }
+      accepted[target] = this.counts[target] = value;
+    }
+    const ttl = unusableCacheTotal ? undefined : this.readTtl(fields?.cache_creation);
+    if (this.ttl && this.ttl[0] + this.ttl[1] !== this.counts.cache_creation_tokens) this.ttl = undefined;
+    gap ||= ttl === false;
+    if (Object.keys(accepted).length || ttl) this.observedAt = new Date().toISOString();
+    await this.emit({
+      stage, gap, observed_at: this.observedAt, ...accepted,
+      ...(ttl ? { cache_5m: ttl[0], cache_1h: ttl[1] } : {}),
+    });
+  }
+
+  private readTtl(native: unknown): readonly [number, number] | false | undefined {
+    if (native == null) return undefined;
+    const fields = usageObject(native);
+    if (!fields) return false;
+    const short = fields[ttlFields[0]];
+    const long = fields[ttlFields[1]];
+    if ((short != null && !tokenCount(short)) || (long != null && !tokenCount(long))) return false;
+    if (short == null || long == null) return undefined;
+    if (short + long !== this.counts.cache_creation_tokens
+      || (this.ttl && (short < this.ttl[0] || long < this.ttl[1]))) return false;
+    return this.ttl = [short, long];
+  }
+}
+
 class MessageWitness {
   private readonly decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   private readonly events = new SseDecoder();
@@ -126,25 +213,28 @@ class MessageWitness {
 
   private readonly model: string;
   private readonly bash: boolean;
+  readonly usage: UsageWitness;
 
-  constructor(model: string, bash: boolean) {
+  constructor(model: string, bash: boolean, usage: UsageWitness) {
     this.model = model;
     this.bash = bash;
+    this.usage = usage;
   }
 
-  push(chunk: Uint8Array): void {
+  async push(chunk: Uint8Array): Promise<void> {
     this.decoder.decode(chunk, { stream: true });
-    for (const event of this.events.push(chunk)) this.accept(event);
+    for (const event of this.events.push(chunk)) await this.accept(event);
   }
 
-  finish(): BashCall | undefined {
+  async finish(): Promise<BashCall | undefined> {
     this.decoder.decode();
     if (this.events.end().length || this.state !== "ended") throw new Error();
+    await this.usage.record("end");
     return this.call;
   }
 
-  private accept(event: ServerSentEvent): void {
-    const data = object(strictJson(event.data));
+  private async accept(event: ServerSentEvent): Promise<void> {
+    const data = object(strictJson(event.data, event.event === "message_start" || event.event === "message_delta"));
     if (event.event !== data.type || this.state === "ended") throw new Error();
     if (data.type === "ping") return;
     if (this.state === "start" && data.type === "message_start") {
@@ -152,6 +242,7 @@ class MessageWitness {
       if (message.model !== this.model || message.role !== "assistant" || message.type !== "message"
         || list(message.content).length || message.stop_reason !== null) throw new Error();
       this.state = "blocks";
+      await this.usage.record("start", message.usage);
     } else if (this.state === "blocks" && data.type === "content_block_start") {
       if (this.open || data.index !== this.nextIndex) throw new Error();
       const block = object(data.content_block);
@@ -182,6 +273,7 @@ class MessageWitness {
         || object(data.delta).stop_reason !== (this.bash ? "tool_use" : "end_turn")
         || Object.hasOwn(data, "input_transformations")) throw new Error();
       this.state = "stop";
+      await this.usage.record("delta", data.usage);
     } else if (this.state === "stop" && data.type === "message_stop") {
       this.state = "ended";
     } else {
@@ -246,6 +338,7 @@ class ModelExchange {
   private used = 0;
   private remaining = responseLimit;
   private initial: unknown[] | undefined;
+  private preceding: Counts = {};
   call: BashCall | undefined;
   result: string | undefined;
   terminal = false;
@@ -256,6 +349,7 @@ class ModelExchange {
   private readonly signal: AbortSignal;
   private readonly cutoff: bigint | undefined;
   private readonly credential: () => string | undefined;
+  private readonly usage: (fields: UsageFields) => Promise<void>;
 
   constructor(
     destination: string,
@@ -264,6 +358,7 @@ class ModelExchange {
     signal: AbortSignal,
     cutoff: bigint | undefined,
     credential: () => string | undefined,
+    usage: (fields: UsageFields) => Promise<void>,
   ) {
     this.destination = destination;
     this.model = model;
@@ -271,6 +366,7 @@ class ModelExchange {
     this.signal = signal;
     this.cutoff = cutoff;
     this.credential = credential;
+    this.usage = usage;
   }
 
   private requireCurrent(signal: AbortSignal): void {
@@ -302,16 +398,22 @@ class ModelExchange {
       signal,
     });
     if (!response.ok || !response.body) throw new Error();
-    const witness = new MessageWitness(this.model, this.bash && first);
+    const responseNumber = this.used;
+    const usage = new UsageWitness(this.preceding, (fields) => {
+      this.requireCurrent(signal);
+      return this.usage({ ...fields, model: this.model, response: responseNumber });
+    });
+    const witness = new MessageWitness(this.model, this.bash && first, usage);
     const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform: (chunk, output) => {
+      transform: async (chunk, output) => {
         this.remaining -= chunk.byteLength;
         if (this.remaining < 0) throw new Error();
-        witness.push(chunk);
+        await witness.push(chunk);
         output.enqueue(chunk);
       },
-      flush: () => {
-        const call = witness.finish();
+      flush: async () => {
+        const call = await witness.finish();
+        if (first) this.preceding = usage.counts;
         if (call) this.call = call;
         else this.terminal = true;
       },
@@ -514,7 +616,10 @@ class Bridge {
       || active.parameters !== tool.parameters || typeof active.execute !== "function"
       || active.execute === execute)) throw new Error();
     const stream = session.agent.streamFunction;
-    const exchange = new ModelExchange(origin + messagesPath, modelId, bash, this.stop.signal, cutoff, () => this.key);
+    const exchange = new ModelExchange(
+      origin + messagesPath, modelId, bash, this.stop.signal, cutoff, () => this.key,
+      (fields) => this.send({ kind: "usage", ...fields }),
+    );
     this.exchange = exchange;
     session.agent.streamFunction = (selected, context, options) => {
       if (this.phase !== "running" || selected.id !== modelId || selected.provider !== provider
@@ -612,9 +717,9 @@ class Bridge {
     this.send({ kind: "failure", code }, 1);
   }
 
-  private send(value: Record<string, string>, exitCode?: number): void {
+  private send(value: UsageFields, exitCode?: number): Promise<void> {
     const frame = JSON.stringify({ ...value, nonce: this.nonce, challenge: this.challenges.at(-1) }) + "\n";
-    if (this.pendingWrite || Buffer.byteLength(frame) > frameLimit) exit(1);
+    if (this.pendingWrite || Buffer.byteLength(frame) > (value.kind === "usage" ? usageLimit : frameLimit)) exit(1);
     this.pendingWrite = new Promise((written) => {
       stdout.write(frame, "utf8", (error) => {
         this.pendingWrite = undefined;
@@ -623,6 +728,7 @@ class Bridge {
         written();
       });
     });
+    return this.pendingWrite;
   }
 }
 

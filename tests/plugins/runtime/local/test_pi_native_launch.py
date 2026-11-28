@@ -26,11 +26,13 @@ from kora.conformance.common import (
     context_for,
     utc_now,
 )
-from kora.ir.json import JsonObject
+from kora.ir.cost import MAX_TOKEN, UsageCoverage, UsageRow
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.observability import Level, LoggingSettings
 from kora.plugins.harness.pi.bridge_protocol import (
     MAX_FRAME_BYTES,
+    MAX_USAGE_BYTES,
     BridgeChannel,
     BridgeRefused,
 )
@@ -126,6 +128,7 @@ class ModelPeer:
         reported_model: str = MODEL,
         reported_stop: str = "end_turn",
         responses: tuple[bytes, ...] = (),
+        response_prefix: bytes = b"",
         key: str = FIXTURE_KEY,
     ) -> None:
         self.hold: bool = hold
@@ -135,10 +138,12 @@ class ModelPeer:
         self.reported_model: str = reported_model
         self.reported_stop: str = reported_stop
         self.responses = responses
+        self.response_prefix = response_prefix
         self.key = key
         self.connections = 0
         self.header_count = 0
         self.received: asyncio.Event = asyncio.Event()
+        self.responding: asyncio.Event = asyncio.Event()
         self.continuing: asyncio.Event = asyncio.Event()
         self.continuation_gate: asyncio.Event | None = None
         self.requests: list[Request] = []
@@ -197,8 +202,10 @@ class ModelPeer:
                 elif self.hold:
                     writer.write(
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                        + self.response_prefix
                     )
                     await writer.drain()
+                    self.responding.set()
                     await reader.read(1)
                 else:
                     comment = b": " + b"x" * 2996 + b"\n\n"
@@ -241,6 +248,7 @@ async def model_peer(
     reported_model: str = MODEL,
     reported_stop: str = "end_turn",
     responses: tuple[bytes, ...] = (),
+    response_prefix: bytes = b"",
     key: str = FIXTURE_KEY,
 ) -> AsyncGenerator[ModelPeer]:
     peer = ModelPeer(
@@ -251,6 +259,7 @@ async def model_peer(
         reported_model=reported_model,
         reported_stop=reported_stop,
         responses=responses,
+        response_prefix=response_prefix,
         key=key,
     )
     server = await asyncio.start_server(peer.accept, "127.0.0.1", 0, limit=16_384)
@@ -422,6 +431,7 @@ class PiGate:
             self.require_final_binding,
             self.shell,
             self.release_revoked if self.shell is not None else None,
+            usage_exit=lambda: self.owner.returncode if self.owner.closed else None,
         )
         return self.channel
 
@@ -607,6 +617,10 @@ class PiGate:
         self.require_binding()
         assert self.channel is not None
         return await self.channel.prompt(text)
+
+    def usage(self) -> tuple[tuple[UsageRow, ...], UsageCoverage]:
+        assert self.channel is not None
+        return self.channel.usage_snapshot()
 
     def stop(self) -> None:
         self.stopped = True
@@ -1229,6 +1243,11 @@ async def test_pi_sdk_refuses_terminal_after_checkout_replacement(
     assert len(peer.requests) == 1
     assert peer.requests[0].authorized
     assert result == 0
+    (row,), usage = gate.usage()
+    assert row.input_tokens == 12
+    assert row.output_tokens == 4
+    assert usage.completeness == "partial"
+    assert usage.observation_gap
     gate.assert_reaped()
 
 
@@ -1488,6 +1507,7 @@ async def test_pi_bridge_interrupts_pending_final_binding(
                 challenge = await control_challenge(peer[0], "prompt")
                 peer[1].write(bridge_reply("terminal", challenge))
                 await peer[1].drain()
+                peer[1].write_eof()
                 await receipt_started.wait()
 
                 if ending == "cancel":
@@ -1653,6 +1673,17 @@ async def test_pi_sdk_refuses_unadmitted_terminal(
     assert result == 1
     assert len(peer.requests) == 1
     gate.assert_reaped()
+    rows, coverage = gate.usage()
+    assert coverage.observation_gap
+    if reported_model != MODEL:
+        assert coverage.completeness == "unavailable"
+        assert coverage.observed_at is None
+        assert not rows
+    else:
+        (row,) = rows
+        assert row.output_tokens == 1
+        assert row.model == MODEL
+        assert coverage.completeness == "partial"
 
 
 @pytest.mark.asyncio
@@ -1982,6 +2013,431 @@ def requested_bash(command: str) -> bytes:
     return tool_stream(MODEL, "bash", {"command": command})
 
 
+def usage_stream(stream: bytes, start: bytes, delta: bytes) -> bytes:
+    first, *blocks, last, stop, ending = stream.split(b"\n\n")
+    return b"\n\n".join(
+        (
+            first.split(b',"usage":')[0] + b',"usage":' + start + b"}}",
+            *blocks,
+            last.split(b',"usage":')[0] + b',"usage":' + delta + b"}",
+            stop,
+            ending,
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bash", [False, True], ids=["one-response", "continued"])
+async def test_pi_usage_preserves_attributed_counts_and_order(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, bash: bool
+) -> None:
+    second = usage_stream(
+        end_stream(MODEL),
+        b'{"input_tokens":0,"cache_creation_input_tokens":7,"output_tokens":4,'
+        b'"cache_creation":{"ephemeral_5m_input_tokens":7,"ephemeral_1h_input_tokens":0}}',
+        b'{"input_tokens":null,"output_tokens":4,"output_tokens_details":{"thinking_tokens":0}}',
+    )
+    first = usage_stream(
+        requested_bash("printf once > effects"),
+        b'{"input_tokens":8,"cache_read_input_tokens":0,"cache_creation_input_tokens":3,'
+        b'"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":2}}',
+        b'{"output_tokens":24,"output_tokens_details":{"thinking_tokens":1}}',
+    )
+    async with model_peer(responses=(first, second) if bash else (second,)) as peer:
+        if bash:
+            peer.continuation_gate = asyncio.Event()
+            async with bash_witness(installation, tmp_path, kora_capture) as owner:
+                gate = owner.gate
+                await gate.start(peer.origin)
+                await gate.key(kora_capture)
+                prompt = asyncio.create_task(gate.prompt(PROMPT))
+                try:
+                    async with asyncio.timeout(5):
+                        await peer.continuing.wait()
+                        (initial,), live = gate.usage()
+                        assert initial.observation_id == f"pi-{gate.nonce}-1-1"
+                        assert initial.observation_sequence == 1
+                        assert initial.input_tokens == 8
+                        assert initial.output_tokens == 24
+                        assert initial.cached_input_tokens == 0
+                        assert "cached_input_tokens" in initial.known_token_fields
+                        assert live.completeness == initial.completeness == "partial"
+                        peer.continuation_gate.set()
+                        assert await prompt == "done"
+                finally:
+                    if not prompt.done():
+                        await cancel_task(prompt)
+                (provisional,), live = gate.usage()
+                assert live.completeness == provisional.completeness == "partial"
+                assert await gate.release(natural=True) == 0
+                assert owner.dispatches == 1
+                assert (gate.checkout.path / "effects").read_text() == "once"
+        else:
+            async with witness(installation, tmp_path) as gate:
+                await gate.start(peer.origin)
+                await gate.key(kora_capture)
+                assert await gate.prompt(PROMPT) == "done"
+                (provisional,), live = gate.usage()
+                assert live.completeness == provisional.completeness == "partial"
+                assert await gate.release(natural=True) == 0
+    gate.assert_reaped()
+    (row,), final = gate.usage()
+    assert gate.usage()[1] is final
+    assert row.completeness == final.completeness == "complete"
+    assert not final.attribution_gap
+    assert not final.observation_gap
+    assert final.observation_sequence != live.observation_sequence
+    assert row.observed_at == live.observed_at == final.observed_at
+    assert row.basis == "price_table"
+    assert row.billing_class == "api_key"
+    assert row.reported_usd is None
+    assert row.model == MODEL
+    assert provisional.observation_id == f"pi-{gate.nonce}-{2 if bash else 1}-1"
+    assert provisional.observation_sequence == (4 if bash else 1)
+    assert row.observation_id == f"pi-{gate.nonce}-{2 if bash else 1}-settled"
+    assert row.observation_sequence == (7 if bash else 6)
+    assert gate.usage()[0] == (row,)
+    assert row.input_tokens == (8 if bash else 0)
+    assert row.output_tokens == (28 if bash else 4)
+    assert row.reasoning_tokens == (1 if bash else 0)
+    assert row.cache_creation_tokens == (10 if bash else 7)
+    assert row.cached_input_tokens == 0
+    assert row.known_token_fields == {
+        "input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "cache_creation_tokens",
+    }
+    assert row.cache_creation_by_ttl == (
+        {"5m": 8, "1h": 2} if bash else {"5m": 7, "1h": 0}
+    )
+    assert len(peer.requests) == (2 if bash else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seen", [False, True], ids=["before-usage", "after-usage"])
+async def test_pi_usage_preserves_partial_and_unavailable_evidence(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, seen: bool
+) -> None:
+    start = end_stream(MODEL).split(b"\n\n", 1)[0] + b"\n\n"
+    async with (
+        model_peer(hold=True, response_prefix=start if seen else b"") as peer,
+        witness(installation, tmp_path) as gate,
+    ):
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+        registration = gate.owner.registration
+        prompt = asyncio.create_task(gate.prompt(PROMPT))
+        try:
+            async with asyncio.timeout(5):
+                await peer.responding.wait()
+                if seen:
+                    await until(lambda: bool(gate.usage()[0]))
+                before, coverage = gate.usage()
+                assert len(before) == int(seen)
+                assert not coverage.observation_gap
+                if seen:
+                    assert before[0].input_tokens == 12
+                    assert before[0].output_tokens == 1
+                    assert before[0].observation_sequence == 0
+                    assert coverage.completeness == "partial"
+                gate.stop()
+                with pytest.raises(BridgeRefused) as stopped:
+                    await prompt
+        finally:
+            if not prompt.done():
+                await cancel_task(prompt)
+        assert stopped.value.code == "closed"
+        assert gate.owner.registration == registration
+        await gate.release(natural=False)
+        gate.assert_reaped()
+        after, dropped = gate.usage()
+        assert before == after
+        assert dropped.observation_gap
+        assert not dropped.attribution_gap
+        assert dropped.observed_at == coverage.observed_at
+        assert dropped.completeness == ("partial" if seen else "unavailable")
+        assert dropped.observation_id is not None
+        assert dropped.observation_sequence != coverage.observation_sequence
+        assert gate.channel is not None
+        with pytest.raises(BridgeRefused):
+            await gate.channel.prompt(PROMPT)
+        assert gate.usage()[1] is dropped
+
+
+def usage_wire(challenge: str, /, **fields: JsonValue) -> bytes:
+    frame: JsonObject = {
+        "kind": "usage",
+        "response": 1,
+        "stage": "start",
+        "model": MODEL,
+        "gap": False,
+        "observed_at": "2026-11-28T10:11:12.123Z",
+        "nonce": NONCE,
+        "challenge": challenge,
+    }
+    return json.dumps(frame | fields, separators=(",", ":")).encode() + b"\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_usage", [False, True])
+async def test_pi_usage_checks_terminal_binding_after_eof(
+    kora_capture: Capture, with_usage: bool
+) -> None:
+    verified = asyncio.Event()
+
+    async def final_binding(_revoked: asyncio.Future[None]) -> None:
+        assert reader.at_eof()
+        verified.set()
+
+    async with prepared_channel(
+        kora_capture, SystemClock(), require_final_binding=final_binding
+    ) as (channel, reader, peer, _):
+        assert isinstance(reader, StdioReader)
+        async with asyncio.TaskGroup() as tasks, asyncio.timeout(5):
+            prompt = tasks.create_task(channel.prompt(PROMPT))
+            challenge = await control_challenge(peer[0], "prompt")
+            usage = (
+                usage_wire(challenge, input_tokens=7)
+                + usage_wire(challenge, stage="delta", output_tokens=4)
+                + usage_wire(challenge, stage="end")
+            )
+            frames = (usage if with_usage else b"") + bridge_reply(
+                "terminal", challenge
+            )
+            expected_bytes = reader.received + len(frames)
+            peer[1].write(frames)
+            await until(lambda: reader.received == expected_bytes)
+            assert not verified.is_set()
+            assert not prompt.done()
+            peer[1].write_eof()
+            assert await prompt == "done"
+            assert verified.is_set()
+            rows, coverage = channel.usage_snapshot()
+            assert len(rows) == int(with_usage)
+            assert coverage.completeness == ("partial" if with_usage else "unavailable")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "model",
+        "response",
+        "nonce",
+        "challenge",
+        "duplicate",
+        "oversized",
+        "closed",
+        "duplicate-terminal",
+        "counts",
+        "empty",
+    ],
+)
+async def test_pi_usage_refuses_unbound_wire_observations(
+    kora_capture: Capture, case: str
+) -> None:
+    async with prepared_channel(kora_capture, SystemClock()) as (channel, _, peer, _):
+        prompt = asyncio.create_task(channel.prompt(PROMPT))
+        async with asyncio.timeout(5):
+            challenge = await control_challenge(peer[0], "prompt")
+            empty = case == "empty"
+            peer[1].write(
+                usage_wire(challenge, observed_at=None)
+                if empty
+                else usage_wire(challenge, input_tokens=7, output_tokens=4)
+            )
+            if case == "closed":
+                peer[1].write_eof()
+            else:
+                updates: dict[str, JsonObject] = {
+                    "model": {"model": "other-model"},
+                    "response": {"response": 2},
+                    "nonce": {"nonce": "f" * 32},
+                    "challenge": {"challenge": "f" * 32},
+                    "duplicate": {"stage": "start", "input_tokens": 200},
+                    "oversized": {"output_tokens": "x" * MAX_USAGE_BYTES},
+                    "counts": {
+                        "input_tokens": 2,
+                        "output_tokens": 4.1,
+                        "reasoning_tokens": True,
+                        "cached_input_tokens": 0,
+                    },
+                    "empty": {"observed_at": None},
+                }
+                fields: JsonObject = {"stage": "delta", "output_tokens": 5}
+                fields.update(updates.get(case, {}))
+                if empty:
+                    del fields["output_tokens"]
+                peer[1].write(usage_wire(challenge, **fields))
+                peer[1].write(
+                    usage_wire(
+                        challenge,
+                        stage="end",
+                        **updates.get("empty", {}) if empty else {},
+                    )
+                )
+                peer[1].write(bridge_reply("terminal", challenge))
+                if case == "duplicate-terminal":
+                    peer[1].write(bridge_reply("terminal", challenge))
+                peer[1].write_eof()
+            if case in ("empty", "counts"):
+                assert await prompt == "done"
+            else:
+                with pytest.raises(BridgeRefused) as refused:
+                    await prompt
+                assert refused.value.code == (
+                    "closed" if case == "closed" else "protocol"
+                )
+        rows, coverage = channel.usage_snapshot()
+        assert coverage.observation_gap
+        assert not coverage.attribution_gap
+        if empty:
+            assert not rows
+            assert coverage.completeness == "unavailable"
+            assert coverage.observed_at is None
+            assert coverage.observation_id is not None
+        else:
+            (row,) = rows
+            assert row.input_tokens == 7
+            assert row.output_tokens == (5 if case == "duplicate-terminal" else 4)
+            assert coverage.completeness == row.completeness == "partial"
+            assert row.known_token_fields == (
+                {"input_tokens", "output_tokens", "cached_input_tokens"}
+                if case == "counts"
+                else {"input_tokens", "output_tokens"}
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_output", [False, True])
+async def test_pi_usage_preserves_revisions_and_refuses_unbound_cache_split(
+    kora_capture: Capture, valid_output: bool
+) -> None:
+    earlier = "2026-11-28T10:11:12.123Z"
+    later = "2026-11-28T10:11:12.456Z"
+    async with prepared_channel(kora_capture, SystemClock()) as (channel, _, peer, _):
+        async with asyncio.TaskGroup() as tasks, asyncio.timeout(5):
+            prompt = tasks.create_task(channel.prompt(PROMPT))
+            challenge = await control_challenge(peer[0], "prompt")
+            peer[1].write(
+                usage_wire(
+                    challenge, input_tokens=7, output_tokens=4, cache_creation_tokens=2
+                )
+            )
+            await until(lambda: bool(channel.usage_snapshot()[0]))
+            (before,), first = channel.usage_snapshot()
+            assert not first.observation_gap
+            assert (
+                before.observed_at.isoformat(timespec="milliseconds").replace(
+                    "+00:00", "Z"
+                )
+                == earlier
+            )
+            peer[1].write(
+                usage_wire(
+                    challenge,
+                    stage="delta",
+                    observed_at=later,
+                    cache_creation_tokens=1,
+                    cache_5m=1,
+                    cache_1h=1,
+                    output_tokens=8 if valid_output else 1,
+                )
+                + usage_wire(
+                    challenge,
+                    stage="end",
+                    observed_at=later if valid_output else earlier,
+                )
+                + bridge_reply("terminal", challenge)
+            )
+            peer[1].write_eof()
+            assert await prompt == "done"
+        (row,), coverage = channel.usage_snapshot()
+        assert row.cache_creation_tokens == 2
+        assert row.cache_creation_by_ttl is None
+        assert row.completeness == coverage.completeness == "partial"
+        assert coverage.observation_gap
+        if valid_output:
+            assert row.output_tokens == 8
+            assert row.observation_sequence > before.observation_sequence
+            assert row.observation_id != before.observation_id
+            assert row.observed_at > before.observed_at
+        else:
+            assert row == before
+        assert coverage.observed_at == row.observed_at
+
+
+@pytest.mark.asyncio
+async def test_pi_usage_refuses_unbound_and_overflowing_observations(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    liable_output = str(MAX_TOKEN - 1).encode()
+    stderr_marker = "pi-usage-stderr-marker"
+    command = f"printf once > effects; printf {stderr_marker} >&2"
+    first = usage_stream(
+        requested_bash(command),
+        b'{"input_tokens":7,"cache_read_input_tokens":1,"cache_creation_input_tokens":2,"output_tokens":1}',
+        b'{"output_tokens":'
+        + liable_output
+        + b',"input_tokens":2,"cache_creation_input_tokens":1,'
+        b'"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":1}}',
+    )
+    second = usage_stream(
+        end_stream(MODEL),
+        b'{"input_tokens":1e0,"cache_read_input_tokens":0,'
+        b'"cache_creation_input_tokens":1.00000000000000001,"output_tokens":2}',
+        b'{"input_tokens":-0,"cache_read_input_tokens":2,"cache_creation_input_tokens":true,'
+        b'"output_tokens":2,"output_tokens_details":{"thinking_tokens":1.0}}',
+    )
+    async with (
+        model_peer(responses=(first, second)) as peer,
+        bash_witness(installation, tmp_path, kora_capture) as qualification,
+    ):
+        gate = qualification.gate
+        peer.continuation_gate = asyncio.Event()
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+        async with asyncio.TaskGroup() as tasks, asyncio.timeout(5):
+            prompt = tasks.create_task(gate.prompt(PROMPT))
+            await peer.continuing.wait()
+            (original,), original_coverage = gate.usage()
+            assert original.cache_creation_tokens == 2
+            assert original.cache_creation_by_ttl is None
+            assert original_coverage.observation_gap
+            peer.continuation_gate.set()
+            assert await prompt == "done"
+        assert await gate.release(natural=True) == 0
+    gate.assert_reaped()
+    (row,), coverage = gate.usage()
+    assert qualification.dispatches == 1
+    assert len(peer.requests) == 2
+    assert row.input_tokens == 7
+    assert row.output_tokens == MAX_TOKEN - 1
+    assert row.cached_input_tokens == 3
+    assert row.cache_creation_tokens == 2
+    assert row.reasoning_tokens == 0
+    assert row.known_token_fields == {"cached_input_tokens"}
+    assert row.observation_sequence == 4
+    assert coverage.completeness == row.completeness == "partial"
+    assert coverage.observation_gap
+    assert not coverage.attribution_gap
+    diagnostics = kora_capture.finish()
+    assert any(
+        record.get("event") == "runtime.local.scoped_shell" for record in diagnostics
+    )
+    encoded = json.dumps(diagnostics)
+    for private in (
+        FIXTURE_KEY,
+        PROMPT,
+        command,
+        stderr_marker,
+        str(gate.checkout.path),
+        "1.00000000000000001",
+    ):
+        assert private not in encoded
+
+
 def leading_block(stream: bytes, block: dict[str, object]) -> bytes:
     first, rest = stream.split(b"\n\n", 1)
     shifted = rest.replace(b'"index":0', b'"index":1')
@@ -2028,7 +2484,9 @@ async def test_pi_bash_executes_exact_approved_call_once(
     )
     response = pad_with_comments(requested_bash(command), MODEL_BYTES // 2)
     terminal = pad_with_comments(
-        end_stream(MODEL).replace(b'"done"', b'"provider-event-marker"'),
+        usage_stream(end_stream(MODEL), b"{}", b"{}").replace(
+            b'"done"', b'"provider-event-marker"'
+        ),
         MODEL_BYTES // 2,
     )
     assert len(response) + len(terminal) == MODEL_BYTES
@@ -2051,12 +2509,21 @@ async def test_pi_bash_executes_exact_approved_call_once(
                 gate.require_binding()
                 assert registration is not None
                 assert gate.owner.registration == registration
+                (first_row,), first_usage = gate.usage()
+                assert not first_usage.observation_gap
             finally:
                 continue_response.set()
         text = pending.result()
         exit_code = await gate.release(natural=True)
 
         assert (text, exit_code) == ("provider-event-marker", 0)
+        (row,), usage = gate.usage()
+        assert row.output_tokens == 24
+        assert row == first_row
+        assert usage.completeness == "partial"
+        assert usage.observation_gap
+        assert usage.observed_at == first_usage.observed_at
+        assert usage.observation_sequence != first_usage.observation_sequence
         gate.assert_reaped()
         assert not witness_.scoped.occupied
         assert (gate.checkout.path / "executions").read_text() == "one\n"
@@ -2783,6 +3250,23 @@ def control_wire(kind: str, nonce: str, **fields: str) -> bytes:
     )
 
 
+async def read_native_bash_request(
+    reader: asyncio.StreamReader, nonce: str, challenge: str
+) -> JsonObject:
+    for stage in ("start", "delta", "end"):
+        frame = decode_strict_json(await reader.readuntil(b"\n"), MAX_USAGE_BYTES, 1)
+        assert isinstance(frame, dict)
+        assert frame["kind"] == "usage"
+        assert frame["nonce"] == nonce
+        assert frame["challenge"] == challenge
+        assert frame["model"] == MODEL
+        assert frame["response"] == 1
+        assert frame["stage"] == stage
+    request = decode_strict_json(await reader.readuntil(b"\n"), MAX_FRAME_BYTES, 1)
+    assert isinstance(request, dict)
+    return request
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wrong_field", ["id", "call", "challenge", "activation"])
 async def test_pi_bash_sdk_refuses_unbound_result(
@@ -2806,10 +3290,7 @@ async def test_pi_bash_sdk_refuses_unbound_result(
             + control_wire("activate", gate.nonce, challenge=challenge)
         )
         async with asyncio.timeout(5):
-            request = decode_strict_json(
-                await reader.readuntil(b"\n"), MAX_FRAME_BYTES, 1
-            )
-        assert isinstance(request, dict)
+            request = await read_native_bash_request(reader, gate.nonce, challenge)
         assert request["kind"] == "bash_call"
         assert request["id"] == BASH_CALL_ID
         assert request["challenge"] == challenge
@@ -2930,6 +3411,7 @@ async def test_pi_bash_requires_current_terminal_authority(
                 else:
                     reader.feed_data(bridge_reply("terminal", observed_challenge))
                 if condition == "revoked-at-consumption":
+                    streams[1].write_eof()
                     await terminal_checked.wait()
                     channel.revoke()
                 resume_terminal.set()
@@ -2966,10 +3448,7 @@ async def test_pi_bash_native_cutoff_refuses_late_continuation(
             + control_wire("activate", gate.nonce, challenge=challenge)
         )
         async with asyncio.timeout(5):
-            request = decode_strict_json(
-                await reader.readuntil(b"\n"), MAX_FRAME_BYTES, 1
-            )
-        assert isinstance(request, dict)
+            request = await read_native_bash_request(reader, gate.nonce, challenge)
         assert request["kind"] == "bash_call"
         assert request["nonce"] == gate.nonce
         assert request["id"] == BASH_CALL_ID
@@ -3044,11 +3523,15 @@ async def test_pi_bash_refuses_input_delivered_with_the_call(
             async with asyncio.timeout(5):
                 pending = asyncio.create_task(channel.prompt(PROMPT))
                 challenge = await control_challenge(socket_peer[0], "prompt")
-                write_peer(socket_peer[1], bash_call_frame(challenge) + b"{")
+                premature = usage_wire(challenge, response=2, input_tokens=10)
+                write_peer(socket_peer[1], bash_call_frame(challenge) + premature)
                 with pytest.raises(BridgeRefused) as refused:
                     await pending
 
         assert refused.value.code == "protocol"
+        rows, usage = channel.usage_snapshot()
+        assert rows == ()
+        assert usage.observation_gap
         assert witness_.policy.requests == []
         assert witness_.dispatches == 0
         assert not (gate.checkout.path / "effects").exists()

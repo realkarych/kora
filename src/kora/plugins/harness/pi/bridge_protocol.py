@@ -7,6 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Final, Literal, Protocol, cast
 
+from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.plugins.harness.pi.shell_call import (
@@ -14,6 +15,7 @@ from kora.plugins.harness.pi.shell_call import (
     PiShellCall,
     ShellCallRefused,
 )
+from kora.plugins.harness.pi.usage import PiUsage
 from kora.protocols.lifetime import new_operation_id
 from kora.protocols.secret_value import SecretValue
 from kora.protocols.time import Clock
@@ -22,6 +24,7 @@ from kora.runner.native_io import observed
 from kora.runner.process_stdio import StdioReader, StdioStreams
 
 MAX_FRAME_BYTES: Final[int] = 65_536
+MAX_USAGE_BYTES: Final[int] = 1_024
 MAX_PROMPT_BYTES: Final[int] = 32_768
 MAX_COMMAND_BYTES: Final[int] = 32_768
 MAX_RESULT_BYTES: Final[int] = 8_192
@@ -54,6 +57,7 @@ class BridgeChannel:
         require_final_binding: Callable[[asyncio.Future[None]], Awaitable[None]],
         shell: PiShellCall | None = None,
         on_revoked: Callable[[], None] | None = None,
+        usage_exit: Callable[[], int | None] | None = None,
     ) -> None:
         if _NONCE.fullmatch(nonce) is None:
             raise BridgeRefused("protocol")
@@ -74,6 +78,9 @@ class BridgeChannel:
         )
         self._shell = shell
         self._on_revoked = on_revoked
+        self._usage_exit = usage_exit
+        self._usage: PiUsage | None = None
+        self._terminal = False
         self._phase: Command | None = "init"
         self._revoked: bool = False
         self._waiting: tuple[int, DescriptorReadiness] | None = None
@@ -87,6 +94,22 @@ class BridgeChannel:
         await self._exchange(
             "init", "ready", "credential", origin=origin, model=model, **profile
         )
+        self._usage = PiUsage(self._nonce, model)
+
+    def usage_snapshot(self) -> tuple[tuple[UsageRow, ...], UsageCoverage]:
+        usage = self._require_usage()
+        exit_status = self._usage_exit_status()
+        if exit_status is not None and exit_status != 0:
+            usage.note_gap()
+        return usage.snapshot(self._terminal and exit_status == 0)
+
+    def _usage_exit_status(self) -> int | None:
+        return self._usage_exit() if self._usage_exit is not None else None
+
+    def _require_usage(self) -> PiUsage:
+        if self._usage is None:
+            raise BridgeRefused("protocol")
+        return self._usage
 
     async def credential(self, key: SecretValue) -> None:
         await self._exchange("credential", "credential_ready", "prompt", key)
@@ -100,6 +123,9 @@ class BridgeChannel:
         if self._revoked:
             return
         self._revoked = True
+        if self._terminal and self._usage_exit_status() != 0:
+            self._terminal = False
+            self._require_usage().note_gap()
         if not self._receipt_revoked.done():
             self._receipt_revoked.set_result(None)
         self._release_waiter()
@@ -128,15 +154,20 @@ class BridgeChannel:
                 fields["key"] = secret.reveal()
             await self._send(kind, **fields)
             await self._send("activate", challenge=challenge)
-            response = (
-                await self._prompt_reply(challenge, self._shell)
-                if kind == "prompt" and self._shell is not None
-                else await self._reply(await self._read(challenge), reply)
-            )
+            if kind == "prompt":
+                response = (
+                    await self._prompt_reply(challenge, self._shell)
+                    if self._shell is not None
+                    else await self._prompt_terminal(await self._read_usage(challenge))
+                )
+            else:
+                response = await self._reply(await self._read(challenge), reply)
             self._phase, complete = following, True
             return response
         finally:
             if not complete:
+                if kind == "prompt":
+                    self._require_usage().note_gap()
                 self.revoke()
 
     def _native_cutoff(self) -> int:
@@ -242,6 +273,21 @@ class BridgeChannel:
             raise BridgeRefused("protocol" if oversized else "closed") from None
         self._remaining()
         frame = decode_strict_json(record, MAX_FRAME_BYTES, 1)
+        if (
+            isinstance(frame, dict)
+            and frame.get("kind") == "usage"
+            and (
+                len(record) > MAX_USAGE_BYTES
+                or (
+                    json.dumps(
+                        frame, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                    + b"\n"
+                )
+                != record
+            )
+        ):
+            raise BridgeRefused("protocol")
         expected = challenge() if callable(challenge) else challenge
         if (
             b"\r" in record
@@ -254,6 +300,36 @@ class BridgeChannel:
         self._read_bytes += len(record)
         return frame
 
+    async def _read_usage(
+        self, challenge: str, first: JsonObject | None = None
+    ) -> JsonObject:
+        usage = self._require_usage()
+        frame = await self._read(challenge) if first is None else first
+        while frame.get("kind") == "usage":
+            self._remaining()
+            if not usage.accept(frame):
+                raise BridgeRefused("protocol")
+            frame = await self._read(challenge)
+        return frame
+
+    async def _prompt_terminal(self, frame: JsonObject) -> str:
+        answer = await self._reply(frame, "terminal")
+        self._require_usage().finish_response()
+        self._terminal = True
+        return answer
+
+    async def _verify_terminal_eof(self) -> None:
+        try:
+            async with asyncio.timeout(self._remaining()):
+                trailing = await self._reader.read(1)
+        except (OSError, TimeoutError) as error:
+            self._remaining()
+            code = "deadline" if isinstance(error, TimeoutError) else "closed"
+            raise BridgeRefused(code) from None
+        self._remaining()
+        if trailing:
+            raise BridgeRefused("protocol")
+
     async def _reply(self, frame: JsonObject, expected: Reply) -> str:
         match frame:
             case {"kind": "failure", "code": str(code)} if (
@@ -264,6 +340,7 @@ class BridgeChannel:
             case {"kind": "terminal", "text": str(text)} if (
                 len(frame) == 2 and expected == "terminal"
             ):
+                await self._verify_terminal_eof()
                 await self._verify_final_binding()
                 return text
             case {"kind": kind} if len(frame) == 1 and kind == expected != "terminal":
@@ -285,7 +362,7 @@ class BridgeChannel:
         self._remaining()
 
     async def _prompt_reply(self, challenge: str, shell: PiShellCall) -> str:
-        frame = await self._read(challenge)
+        frame = await self._read_usage(challenge)
         match frame:
             case {
                 "kind": "bash_call",
@@ -346,6 +423,7 @@ class BridgeChannel:
             )
             terminal_challenge = new_operation_id()
             await self._send("activate", require_current, challenge=terminal_challenge)
+            self._require_usage().advance()
             released = terminal_challenge
 
         work = asyncio.create_task(shell.run(call, self._cutoff_ns, current))
@@ -361,7 +439,9 @@ class BridgeChannel:
             delivery.result()
             frame = await peer
             self._remaining()
-            return await self._reply(frame, "terminal")
+            if released is None:
+                raise BridgeRefused("protocol")
+            return await self._prompt_terminal(await self._read_usage(released, frame))
         except ShellCallRefused:
             raise BridgeRefused("prompt") from None
         finally:
