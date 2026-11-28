@@ -10,10 +10,12 @@ import subprocess
 import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -49,6 +51,9 @@ from tests.db.run_event_position_claim_witness import (
 from tests.support.databases import sqlite_settings
 
 PROCESS_SECONDS = 20
+FIXTURE_SECONDS = 75
+RELEASE_SECONDS = 2
+FIXTURE_DEADLINE: ContextVar[float] = ContextVar("fixture_deadline")
 LATE_EVENT_ID = "0" * 26
 ROLLED_BACK_EVENT_ID = "0" * 25 + "3"
 LIVE_WRITER = """
@@ -94,19 +99,43 @@ record = distribution("kora").read_text("RECORD")
 assert record is not None
 sys.stdout.write(sha256(record.encode()).hexdigest())
 """
-DENY_RELEASE_WRITE = """
+DENY_EVIDENCE_WRITE = """
 import sys
 from pathlib import Path
 
-release = Path(sys.argv[1])
-for candidate in (release, release.with_name("replacement.json")):
+for argument in sys.argv[1:]:
+    protected = Path(argument)
+    replacement = protected.with_name("replacement.json")
     try:
-        with candidate.open("ab"):
+        with protected.open("ab"):
             pass
     except PermissionError:
-        continue
-    raise ValueError("The successor can write operator evidence.")
+        pass
+    else:
+        raise ValueError("The successor can write operator evidence.")
+    try:
+        with replacement.open("xb"):
+            pass
+    except PermissionError:
+        pass
+    else:
+        replacement.unlink()
+        raise ValueError("The successor can create replacement operator evidence.")
+    try:
+        protected.rename(replacement)
+    except PermissionError:
+        pass
+    else:
+        replacement.rename(protected)
+        raise ValueError("The successor can rename operator evidence.")
 """
+
+
+def process_timeout() -> float:
+    remaining = FIXTURE_DEADLINE.get() - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("The installed maintenance fixture reached its deadline.")
+    return min(PROCESS_SECONDS, remaining)
 
 
 @dataclass(frozen=True)
@@ -130,7 +159,7 @@ class InstalledProcess:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
-            timeout=PROCESS_SECONDS,
+            timeout=process_timeout(),
         )
 
     def artifact(self) -> str:
@@ -179,6 +208,17 @@ def write_evidence(path: Path, value: dict[str, object]) -> None:
         os.close(directory)
 
 
+@contextmanager
+def replace_profile(profile: dict[str, object]) -> Generator[None]:
+    saved = PROFILE_PATH.with_name("original-profile.json")
+    PROFILE_PATH.rename(saved)
+    try:
+        write_evidence(PROFILE_PATH, profile)
+        yield
+    finally:
+        saved.replace(PROFILE_PATH)
+
+
 def db_environment(path: Path) -> dict[str, str]:
     return api_environment(str(sqlite_settings(path).url))
 
@@ -213,7 +253,7 @@ def database_files(path: Path) -> tuple[DatabaseFile, ...]:
 def original_owner(
     owner: InstalledProcess, path: Path, earlier_id: str, event_id: str
 ) -> Generator[subprocess.Popen[bytes]]:
-    with subprocess.Popen(
+    process = subprocess.Popen(
         (str(owner.python), "-I", "-c", LIVE_WRITER, event_id, earlier_id),
         env=db_environment(path),
         user=owner.uid,
@@ -222,22 +262,31 @@ def original_owner(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-    ) as process:
+    )
+    try:
         assert process.stdin is not None
         assert process.stdout is not None
+        with selectors.DefaultSelector() as ready:
+            ready.register(process.stdout, selectors.EVENT_READ)
+            assert ready.select(process_timeout())
+            status = process.stdout.readline(16)
+        if status != b"ready\n":
+            _, errors = process.communicate(timeout=process_timeout())
+            raise AssertionError(errors.decode(errors="replace"))
+        yield process
+    finally:
         try:
-            with selectors.DefaultSelector() as ready:
-                ready.register(process.stdout, selectors.EVENT_READ)
-                assert ready.select(PROCESS_SECONDS)
-                status = process.stdout.readline(16)
-            if status != b"ready\n":
-                _, errors = process.communicate(timeout=PROCESS_SECONDS)
-                raise AssertionError(errors.decode(errors="replace"))
-            yield process
-        finally:
             if process.poll() is None:
                 process.terminate()
-                process.communicate(timeout=PROCESS_SECONDS)
+                try:
+                    process.communicate(timeout=RELEASE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate(timeout=RELEASE_SECONDS)
+        finally:
+            for channel in (process.stdin, process.stdout, process.stderr):
+                if channel is not None:
+                    channel.close()
 
 
 async def read_https_events(
@@ -316,6 +365,29 @@ def transfer_directory(directory: Path, path: Path, owner: InstalledProcess) -> 
     path.chmod(0o600)
 
 
+@contextmanager
+def transfer_held_metadata(
+    path: Path, operator: InstalledProcess, original: InstalledProcess
+) -> Generator[tuple[DatabaseFile, ...]]:
+    sidecars = tuple(
+        path.with_name(file.name)
+        for file in database_files(path)
+        if file.name != path.name
+    )
+    try:
+        transfer_directory(path.parent, path, operator)
+        for sidecar in sidecars:
+            os.chown(sidecar, operator.uid, operator.gid)
+        assert path.parent.stat().st_uid == operator.uid
+        held = database_files(path)
+        assert all(file.identity[3] == operator.uid for file in held)
+        yield held
+    finally:
+        for sidecar in sidecars:
+            os.chown(sidecar, original.uid, original.gid)
+        transfer_directory(path.parent, path, original)
+
+
 def restore_binding(image: bytes, history: tuple[RunEvent, ...]) -> dict[str, str]:
     return {
         "verified_image": image.hex(),
@@ -332,24 +404,23 @@ async def assert_incompatible_predecessor_refused(
     prepare: tuple[str, ...],
     proof: dict[str, object],
     old_uid: int,
+    name: str,
+    statement: str,
 ) -> None:
-    alternate = backup.parent.parent / "incompatible"
+    alternate = backup.parent.parent / name
     alternate.mkdir(mode=0o700)
     target = alternate / backup.name
     shutil.copy2(backup, target)
     legacy = Database(sqlite_settings(target))
     try:
         async with legacy.transaction() as connection:
-            (
-                await connection.exec_driver_sql(
-                    "ALTER TABLE run RENAME COLUMN namespace_id TO old_namespace_id"
-                )
-            ).close()
+            (await connection.exec_driver_sql(statement)).close()
     finally:
         await legacy.close()
     before = database_files(target)
+    assert tuple(file.name for file in before) == (target.name,)
     status = target.stat()
-    alternate_proof = control / "incompatible.json"
+    alternate_proof = control / f"{name}.json"
     write_evidence(
         alternate_proof,
         {
@@ -401,18 +472,16 @@ async def managed_transition(
     lock.touch(mode=0o600, exist_ok=False)
     control_stat = control.stat()
     installation = uuid4().hex
-    write_evidence(
-        PROFILE_PATH,
-        {
-            "format": "kora.run-event-maintenance-profile/1",
-            "installation": installation,
-            "control_directory": str(control),
-            "control_device": control_stat.st_dev,
-            "control_inode": control_stat.st_ino,
-            "operator_uid": 0,
-            "successor_uid": successor.uid,
-        },
-    )
+    profile: dict[str, object] = {
+        "format": "kora.run-event-maintenance-profile/1",
+        "installation": installation,
+        "control_directory": str(control),
+        "control_device": control_stat.st_dev,
+        "control_inode": control_stat.st_ino,
+        "operator_uid": 0,
+        "successor_uid": successor.uid,
+    }
+    write_evidence(PROFILE_PATH, profile)
 
     operator = InstalledProcess(successor.python, 0, 0)
     proof_file = control / "hold.json"
@@ -428,7 +497,7 @@ async def managed_transition(
     with original_owner(
         original, database, copied_event, ROLLED_BACK_EVENT_ID
     ) as denied:
-        stdout, stderr = denied.communicate(b"rollback\n", timeout=PROCESS_SECONDS)
+        stdout, stderr = denied.communicate(b"rollback\n", timeout=process_timeout())
         assert denied.returncode == 1, stderr
         assert stdout == b""
     await read_https_events(original, database, existing, credential, tls)
@@ -464,35 +533,35 @@ async def managed_transition(
     )
     premature_command = (*prepare[:-1], str(premature))
     with original_owner(original, database, copied_event, "idle") as idle:
-        opened = database_files(database)
-        require_maintenance(
-            operator.call(premature_command, original_env),
-            "refused",
-            str(database),
-            str(premature),
-        )
-        assert database_files(database) == opened
-        stdout, stderr = idle.communicate(b"commit\n", timeout=PROCESS_SECONDS)
+        with transfer_held_metadata(database, operator, original) as opened:
+            require_maintenance(
+                operator.call(premature_command, original_env),
+                "refused",
+                str(database),
+                str(premature),
+            )
+            assert database_files(database) == opened
+        stdout, stderr = idle.communicate(b"commit\n", timeout=process_timeout())
         assert idle.returncode == 0, stderr
         assert stdout == b""
 
     with original_owner(original, database, copied_event, LATE_EVENT_ID) as writer:
-        held = database_files(database)
-        require_exit(operator.call(upgrade, original_env), 78)
-        require_maintenance(
-            operator.call(prepare, original_env),
-            "refused",
-            str(database),
-            str(proof_file),
-        )
-        require_maintenance(
-            operator.call(premature_command, original_env),
-            "refused",
-            str(database),
-            str(premature),
-        )
-        assert database_files(database) == held
-        stdout, stderr = writer.communicate(b"commit\n", timeout=PROCESS_SECONDS)
+        with transfer_held_metadata(database, operator, original) as held:
+            require_exit(operator.call(upgrade, original_env), 78)
+            require_maintenance(
+                operator.call(prepare, original_env),
+                "refused",
+                str(database),
+                str(proof_file),
+            )
+            require_maintenance(
+                operator.call(premature_command, original_env),
+                "refused",
+                str(database),
+                str(premature),
+            )
+            assert database_files(database) == held
+        stdout, stderr = writer.communicate(b"commit\n", timeout=process_timeout())
         assert writer.returncode == 0, stderr
         assert stdout == b""
 
@@ -520,7 +589,7 @@ async def managed_transition(
         assert forbidden.returncode != 0
         assert forbidden.stdout == b""
         stdout, stderr = retained_owner.communicate(
-            b"commit\n", timeout=PROCESS_SECONDS
+            b"commit\n", timeout=process_timeout()
         )
         assert retained_owner.returncode == 0, stderr
         assert stdout == b""
@@ -545,9 +614,24 @@ async def managed_transition(
         operator.call((*prepare[:-1], str(shared_principal)), original_env), 78
     )
     assert database_files(database) == fenced_files
-    await assert_incompatible_predecessor_refused(
-        control, backup, operator, prepare, proof, original.uid
-    )
+    for name, statement in (
+        (
+            "incompatible",
+            "ALTER TABLE run RENAME COLUMN namespace_id TO old_namespace_id",
+        ),
+        ("position-collision", "CREATE TABLE run_event_position (retained TEXT)"),
+    ):
+        await assert_incompatible_predecessor_refused(
+            control, backup, operator, prepare, proof, original.uid, name, statement
+        )
+    with replace_profile({**profile, "control_directory": str(control) + "\0"}):
+        require_maintenance(
+            operator.call(prepare, original_env),
+            "refused",
+            str(database),
+            str(proof_file),
+        )
+    assert database_files(database) == fenced_files
     for _ in range(2):
         require_maintenance(
             operator.call(prepare, original_env),
@@ -556,6 +640,53 @@ async def managed_transition(
             str(proof_file),
             str(proof["successor_artifact"]),
         )
+
+    held_files = database_files(database)
+    assert tuple(file.name for file in held_files) == (database.name,)
+    assert held_files[0].digest != files[0].digest
+    with lock.open("rb") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert not (control / RELEASE_EVIDENCE).exists()
+        shutil.copyfile(backup, database)
+        restored_files = database_files(database)
+        assert tuple(file.digest for file in restored_files) == (files[0].digest,)
+        assert restored_files[0].identity[:2] == held_files[0].identity[:2]
+        transfer_directory(live, database, original)
+    await replay_installed_claim(
+        original.python, original.uid, original.gid, database, claim
+    )
+    transfer_directory(live, database, operator)
+    require_maintenance(
+        operator.call(prepare, original_env),
+        "prepared",
+        str(database),
+        str(proof_file),
+        str(proof["successor_artifact"]),
+    )
+
+    other_control = root / "other-control"
+    other_control.mkdir(mode=0o755)
+    other_lock = other_control / CONTROL_LOCK
+    other_lock.touch(mode=0o600, exist_ok=False)
+    other_stat = other_control.stat()
+    changed_profile = {
+        **profile,
+        "control_directory": str(other_control),
+        "control_device": other_stat.st_dev,
+        "control_inode": other_stat.st_ino,
+    }
+    other_proof = other_control / proof_file.name
+    write_evidence(other_proof, proof)
+    before_drift = database_files(database)
+    with replace_profile(changed_profile):
+        require_maintenance(
+            operator.call((*prepare[:-1], str(other_proof)), original_env),
+            "refused",
+            str(database),
+            str(other_proof),
+        )
+    assert database_files(database) == before_drift
+
     transfer_directory(live, database, successor)
     port = unused_loopback_port()
     staged_files = database_files(database)
@@ -565,12 +696,28 @@ async def managed_transition(
     assert database_files(database) == staged_files
 
     released = {**proof, "phase": "released"}
+    with other_lock.open("rb") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        write_evidence(other_control / RELEASE_EVIDENCE, released)
+    with replace_profile(changed_profile):
+        foreign = successor.call(
+            ("-m", "kora", "api", "--port", str(port)), original_env
+        )
+        require_exit(foreign, 78)
+        assert refusal_reason(foreign) == refusal_reason(staged)
+        assert database_files(database) == staged_files
     with lock.open("rb") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         write_evidence(control / RELEASE_EVIDENCE, released)
     require_exit(
         successor.call(
-            ("-c", DENY_RELEASE_WRITE, str(control / RELEASE_EVIDENCE)), original_env
+            (
+                "-c",
+                DENY_EVIDENCE_WRITE,
+                str(control / RELEASE_EVIDENCE),
+                str(PROFILE_PATH),
+            ),
+            original_env,
         ),
         0,
     )
@@ -581,6 +728,28 @@ async def managed_transition(
     await replay_installed_claim(
         successor.python, successor.uid, successor.gid, database, claim, positioned=True
     )
+    fresh = await issue_installed_claim(
+        successor.python, successor.uid, successor.gid, database, root, positioned=True
+    )
+    assert fresh.claim.attempt_id != claim.claim.attempt_id
+    positioned = fresh.rows.positions
+    assert positioned is not None
+    assert positioned.high_water == len(positioned.positions)
+    assert tuple(item[0] for item in positioned.positions) == tuple(
+        range(1, positioned.high_water + 1)
+    )
+    assert positioned.positions[-1][1:] == (fresh.rows.claimed["id"], "attempt.claimed")
+
+
+async def run_managed_transition(
+    root: Path, original: InstalledProcess, successor: InstalledProcess
+) -> None:
+    token = FIXTURE_DEADLINE.set(monotonic() + FIXTURE_SECONDS)
+    try:
+        async with asyncio.timeout(FIXTURE_SECONDS):
+            await managed_transition(root, original, successor)
+    finally:
+        FIXTURE_DEADLINE.reset(token)
 
 
 def main(arguments: Sequence[str]) -> None:
@@ -597,7 +766,7 @@ def main(arguments: Sequence[str]) -> None:
         successor = InstalledProcess(
             copy_installation(Path(successor_path), root / "successor"), uid, gid
         )
-        asyncio.run(managed_transition(root, original, successor))
+        asyncio.run(run_managed_transition(root, original, successor))
 
 
 def test_installed_sqlite_managed_transition(

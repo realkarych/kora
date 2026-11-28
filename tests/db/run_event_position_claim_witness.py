@@ -120,16 +120,36 @@ async def issue_installed_claim(
     gid: int,
     path: Path,
     directory: Path,
+    *,
+    positioned: bool = False,
 ) -> InstalledClaimReceipt:
     settings = sqlite_settings(path)
     database = Database(settings)
+    namespace = "positioned-claim" if positioned else NAMESPACE
     try:
-        user = await seed_case(database, NAMESPACE)
+        user = await seed_case(database, namespace)
         namespace_id = user.principal.namespaces[0].namespace_id
-        service = await service_identity(database, namespace_id)
+        service = (
+            await service_identity(
+                database,
+                namespace_id,
+                credential="private-positioned-claim-service",
+                owner="positioned-claim-worker",
+            )
+            if positioned
+            else await service_identity(database, namespace_id)
+        )
     finally:
         await database.close()
     identity = registration(service)
+    if positioned:
+        identity = identity.model_copy(
+            update={
+                "incarnation_id": "incarnation-" + "b" * 64,
+                "execution_domain_id": "domain-" + "b" * 64,
+                "process": identity.process.model_copy(update={"pid": 1235}),
+            }
+        )
     request = WorkerClaimRequest(
         runtime=identity.runtime,
         incarnation_id=identity.incarnation_id,
@@ -145,7 +165,13 @@ async def issue_installed_claim(
         staging = Database(settings)
         try:
             accepted = await stage_root(
-                python, directory, origin, staging, bearer(user), namespace_id
+                python,
+                directory,
+                origin,
+                staging,
+                bearer(user),
+                namespace_id,
+                namespace=namespace,
             )
         finally:
             await staging.close()
@@ -157,7 +183,7 @@ async def issue_installed_claim(
     assert claim.namespace_id == namespace_id
     assert claim.params == PARAMS
     assert claim.deadline.value is not None
-    rows = await claim_rows(path, claim, positioned=False)
+    rows = await claim_rows(path, claim, positioned=positioned)
     return InstalledClaimReceipt(token, worker.worker_id, request, claim, rows)
 
 

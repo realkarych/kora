@@ -292,6 +292,7 @@ async def stage_root(
     namespace_id: str,
     *,
     extended_params: str | None = None,
+    namespace: str = NAMESPACE,
 ) -> AcceptedRun:
     ir = scheduler_claim_ir()
     ir_child(ir, "graph", "nodes", "agent", "config")["harness"] = "claude"
@@ -299,7 +300,7 @@ async def stage_root(
         ir_child(ir, "graph", "params", "properties")["text"] = {"type": "string"}
     file = directory / "installed-worker.ir.json"
     file.write_text(json.dumps(ir))
-    environment = {"KORA_URL": origin, "KORA_TOKEN": token, "KORA_NAMESPACE": NAMESPACE}
+    environment = {"KORA_URL": origin, "KORA_TOKEN": token, "KORA_NAMESPACE": namespace}
     deployed = await installed_cli(
         python, directory, environment, ["deploy", str(file), "--json"]
     )

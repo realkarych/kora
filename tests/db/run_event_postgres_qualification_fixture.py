@@ -2,7 +2,7 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncGenerator, Generator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 
 import pytest
@@ -54,6 +54,7 @@ from tests.support.databases import (
 __all__ = ["evaluator"]
 
 TARGET = "position_managed_fixture"
+UNRELATED_TARGET = "position_unrelated_fixture"
 FRESH_TARGET = "position_fresh_fixture"
 NONEMPTY_TARGET = "position_nonempty_fixture"
 KEEPER = "position_keeper"
@@ -61,6 +62,7 @@ OWNER = "position_owner"
 OLD = "position_old"
 NEXT = "position_next"
 PREPARED = "position_unsettled_original"
+PREPARED_TRANSACTION_SLOTS = 4
 OPERATION = "1" * 32
 PROOF = "2" * 64
 EARLIER = "0" * 25 + "2"
@@ -97,6 +99,9 @@ TARGET_LEASE_COUNT = text("""
 TARGET_SESSION_COUNT = text("""
     SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = :catalog
     """)
+TARGET_PREPARED_COUNT = text("""
+    SELECT count(*) FROM pg_catalog.pg_prepared_xacts WHERE database = :catalog
+    """)
 
 
 @pytest.fixture(scope="module")
@@ -111,7 +116,9 @@ def prepared_postgres_server() -> Generator[PostgresServer]:
         password=password,
         dbname=TEMPLATE_DATABASE,
         driver="asyncpg",
-    ).with_command(["postgres", "-c", "max_prepared_transactions=4"])
+    ).with_command(
+        ["postgres", "-c", f"max_prepared_transactions={PREPARED_TRANSACTION_SLOTS}"]
+    )
     try:
         container.start()
         server = PostgresServer(
@@ -235,12 +242,64 @@ async def target_state(server: PostgresServer) -> tuple[object, object]:
 async def assert_backend_released(server: PostgresServer, catalog: str) -> None:
     async with administration(server) as admin:
         assert await admin.scalar(TARGET_SESSION_COUNT, {"catalog": catalog}) == 0
+        assert await admin.scalar(TARGET_PREPARED_COUNT, {"catalog": catalog}) == 0
         assert (
             await admin.scalar(
                 TARGET_LEASE_COUNT, {"catalog": catalog, "key": MIGRATION_LOCK_ID}
             )
             == 0
         )
+
+
+async def assert_unrelated_inventory(server: PostgresServer, count: int) -> None:
+    async with administration(server) as observer:
+        catalog = {"catalog": UNRELATED_TARGET}
+        assert await observer.scalar(TARGET_SESSION_COUNT, catalog) == count
+        assert await observer.scalar(TARGET_PREPARED_COUNT, catalog) == count
+
+
+@asynccontextmanager
+async def unrelated_postgres_work(
+    server: PostgresServer, count: int
+) -> AsyncGenerator[None]:
+    await server.create_database_in_loop(UNRELATED_TARGET, EMPTY_TEMPLATE)
+    engine = create_async_engine(server.url_for(UNRELATED_TARGET), poolclass=NullPool)
+    prepared: list[str] = []
+    rows = text("SELECT count(*) FROM public.pending_work")
+    try:
+        async with administration(server, UNRELATED_TARGET) as admin:
+            (
+                await admin.exec_driver_sql(
+                    "CREATE TABLE public.pending_work (id integer PRIMARY KEY)"
+                )
+            ).close()
+        async with AsyncExitStack() as active_sessions:
+            for _ in range(count):
+                connection = await active_sessions.enter_async_context(engine.connect())
+                assert await connection.scalar(rows) == 0
+            async with engine.connect() as writer:
+                for index in range(count):
+                    statement = text("INSERT INTO public.pending_work VALUES (:id)")
+                    (await writer.execute(statement, {"id": index})).close()
+                    name = f"position_unrelated_{index}"
+                    (
+                        await writer.exec_driver_sql(f"PREPARE TRANSACTION '{name}'")
+                    ).close()
+                    prepared.append(name)
+                    await writer.rollback()
+            await assert_unrelated_inventory(server, count)
+            yield
+            await assert_unrelated_inventory(server, count)
+    finally:
+        try:
+            await engine.dispose()
+            async with administration(server, UNRELATED_TARGET) as admin:
+                for name in prepared:
+                    (await admin.exec_driver_sql(f"ROLLBACK PREPARED '{name}'")).close()
+                assert await admin.scalar(rows) == 0
+            await assert_backend_released(server, UNRELATED_TARGET)
+        finally:
+            await server.drop_database_in_loop(UNRELATED_TARGET)
 
 
 async def claim_receipt_rows(
@@ -379,7 +438,14 @@ async def test_managed_postgres_waits_for_original_work_and_resumes_native_posit
                 await prepare_schema(database, foreign)
             assert await target_state(server) == (PREDECESSOR_REVISION, False)
 
-            report = await prepare_schema(database, installation.identity)
+            async with unrelated_postgres_work(server, 1):
+                async with database.migration_connection() as connection:
+                    await connection.run_sync(
+                        require_postgresql_fence, installation.identity, inventory=True
+                    )
+                assert await target_state(server) == (PREDECESSOR_REVISION, False)
+            async with unrelated_postgres_work(server, PREPARED_TRANSACTION_SLOTS):
+                report = await prepare_schema(database, installation.identity)
             assert (report.from_revision, report.to_revision, report.steps) == (
                 PREDECESSOR_REVISION,
                 POSITION_REVISION,
