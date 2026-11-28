@@ -350,7 +350,10 @@ async def read_bound_port(process: asyncio.subprocess.Process) -> tuple[int, byt
                             "The installed API reported an invalid port."
                         )
                     return port, bytes(received)
-    raise AssertionError("The installed API did not report its listener.")
+    raise AssertionError(
+        "The installed API did not report its listener.\n"
+        f"Final startup diagnostics {bytes(received[-4096:])!r}"
+    )
 
 
 async def terminate_installed_api(

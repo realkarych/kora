@@ -181,6 +181,10 @@ class InstalledProcess:
     uid: int
     gid: int
 
+    @property
+    def installation_directory(self) -> Path:
+        return self.python.parent.parent
+
     def command(self, *arguments: str) -> tuple[str, ...]:
         return (str(self.python), "-I", "-m", "kora", *arguments)
 
@@ -189,6 +193,7 @@ class InstalledProcess:
     ) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             (str(self.python), "-I", *arguments),
+            cwd=self.installation_directory,
             env=environment,
             user=self.uid,
             group=self.gid,
@@ -207,7 +212,7 @@ class InstalledProcess:
 
     def require_installation(self, base: Path) -> None:
         result = self.call(
-            ("-c", INSTALLATION_PATHS, str(base), str(self.python.parent.parent)),
+            ("-c", INSTALLATION_PATHS, str(base), str(self.installation_directory)),
             api_environment(None),
         )
         assert require_exit(result, 0) == b""
@@ -365,6 +370,7 @@ async def interrupt_installed_preparation(
         str(PREPARATION_PROBE),
         cut,
         *prepare[2:],
+        cwd=operator.installation_directory,
         env=db_environment(path),
         user=operator.uid,
         group=operator.gid,
@@ -471,6 +477,7 @@ def original_owner(
 ) -> Generator[subprocess.Popen[bytes]]:
     process = subprocess.Popen(
         (str(owner.python), "-I", "-c", LIVE_WRITER, event_id, earlier_id),
+        cwd=owner.installation_directory,
         env=db_environment(path),
         user=owner.uid,
         group=owner.gid,
@@ -521,6 +528,7 @@ async def read_https_events(
     profile = https_environment(material, port)
     process = await asyncio.create_subprocess_exec(
         *owner.command("api", "--port", str(port)),
+        cwd=owner.installation_directory,
         env={**db_environment(path), **profile},
         user=owner.uid,
         group=owner.gid,

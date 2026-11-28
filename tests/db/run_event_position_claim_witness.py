@@ -57,6 +57,7 @@ async def installed_worker(
         "api",
         "--port",
         "0",
+        cwd=python.parent.parent,
         env=api_environment(str(sqlite_settings(path).url)) | ENABLED,
         user=uid if separate_principal else None,
         group=gid if separate_principal else None,
