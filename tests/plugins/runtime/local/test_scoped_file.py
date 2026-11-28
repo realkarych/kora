@@ -856,6 +856,34 @@ REAL_ROLE_WITNESS = """
 import errno
 import os
 import sys
+standard_fds = {0, 1, 2}
+exact = 0
+missing_standard = 1
+foreign = 2
+unavailable = 4
+def descriptor_class() -> int:
+    seen: set[int] = set()
+    try:
+        with os.scandir('/dev/fd') as entries:
+            for index, entry in enumerate(entries):
+                if index == 32:
+                    return unavailable
+                seen.add(int(entry.name))
+    except (OSError, ValueError):
+        return unavailable
+    held: set[int] = set()
+    for fd in seen:
+        try:
+            os.fstat(fd)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                return unavailable
+        else:
+            held.add(fd)
+    missing = missing_standard if not standard_fds <= held else exact
+    extra = foreign if held - standard_fds else exact
+    return missing | extra
+before_import = descriptor_class()
 from kora.plugins.runtime.local.file_role import main
 def require(condition: bool, exit_status: int) -> None:
     if not condition:
@@ -868,20 +896,10 @@ require(provided <= set(os.environ) <= provided | implicit, 81)
 require(os.environ['PATH'] == '/usr/bin:/bin', 82)
 require(os.environ['PWD'] == os.getcwd(), 83)
 require(os.environ['KORA_ATTEMPT_TOKEN'] == 'read-private-recovery-marker', 84)
-held = set()
-try:
-    names = os.listdir('/dev/fd')
-except OSError:
-    raise SystemExit(85) from None
-for name in names:
-    fd = int(name)
-    try:
-        os.fstat(fd)
-    except OSError as error:
-        require(error.errno == errno.EBADF, 86)
-    else:
-        held.add(fd)
-require(held == {0, 1, 2}, 87)
+after_import = descriptor_class()
+require(after_import != unavailable, 94)
+if after_import != exact:
+    raise SystemExit(100 + 3 * before_import + after_import - missing_standard)
 require(os.fstat(0) == os.fstat(1), 88)
 observed = []
 def audit(event, values):
