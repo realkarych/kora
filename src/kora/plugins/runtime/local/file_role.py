@@ -5,14 +5,16 @@ import sys
 from collections.abc import Callable
 
 from kora.plugins.runtime.local.bound_checkout import BoundCheckoutError
+from kora.plugins.runtime.local.file_mutation import mutate, read_body
 from kora.plugins.runtime.local.file_role_protocol import (
     MAX_CUTOFF,
-    READ_BYTES,
     Commit,
     Done,
+    EditAction,
     Frame,
     Prepare,
     Prepared,
+    ReadAction,
     ReadSize,
     Refused,
     RoleReady,
@@ -23,6 +25,9 @@ from kora.plugins.runtime.local.file_role_protocol import (
     send,
 )
 from kora.plugins.runtime.local.workspace_target import (
+    AbsentMutationProof,
+    ExistingMutationProof,
+    TargetAccess,
     WorkspaceTarget,
     WorkspaceTargetError,
     workspace_cwd,
@@ -30,23 +35,6 @@ from kora.plugins.runtime.local.workspace_target import (
 from kora.protocols.time import SystemClock
 from kora.runner.channels import BoundedChannel, ChannelError, ChannelFailure
 from kora.runner.filesystem import FilesystemError
-
-
-def read_file(fd: int, check: Callable[[], None]) -> bytearray | Refused:
-    body = bytearray()
-    for _ in range(16):
-        check()
-        chunk = os.pread(fd, min(1024, READ_BYTES + 1 - len(body)), len(body))
-        if not chunk:
-            try:
-                body.decode("utf-8")
-            except UnicodeDecodeError:
-                return Refused(code="encoding")
-            return body
-        body.extend(chunk)
-        if len(body) > READ_BYTES:
-            break
-    return Refused(code="overflow")
 
 
 async def exchange(
@@ -60,25 +48,41 @@ async def exchange(
     prepare, _ = await receive(channel, cutoff, Frame.PREPARE, Prepare)
     if prepare.ready != ready or prepare.cutoff != cutoff:
         raise ChannelError(ChannelFailure.MALFORMED)
-    action = digest(record_bytes(prepare.action))
+    action = prepare.action
     outcome: TargetReady | Refused
     try:
-        outcome = TargetReady(target=target.prepare(prepare.action.path))
+        if isinstance(action, ReadAction):
+            outcome = TargetReady(target=target.prepare(action.path))
+        else:
+            access = (
+                TargetAccess.EDIT
+                if isinstance(action, EditAction)
+                else TargetAccess.WRITE
+            )
+            outcome = TargetReady(target=target.prepare_mutation(action.path, access))
     except WorkspaceTargetError:
         outcome = Refused(code="path")
     prepared = await send(
         channel,
         cutoff,
         Frame.PREPARED,
-        Prepared(call=prepare.call, action=action, outcome=outcome),
+        Prepared(
+            call=prepare.call, action=digest(record_bytes(action)), outcome=outcome
+        ),
     )
     if isinstance(outcome, Refused):
         return
     commit, _ = await receive(channel, cutoff, Frame.COMMIT, Commit)
     if commit.call != prepare.call or commit.prepared != prepared:
         raise ChannelError(ChannelFailure.MALFORMED)
+    if not isinstance(action, ReadAction):
+        if not isinstance(outcome.target, (ExistingMutationProof, AbsentMutationProof)):
+            raise ChannelError(ChannelFailure.MALFORMED)
+        receipt = mutate(target, outcome.target, action, check)
+        await send(channel, cutoff, Frame.DONE, Done(commit=commit, outcome=receipt))
+        return
     try:
-        body = read_file(target.revalidate(), check)
+        body = read_body(target.revalidate(), check)
     except (WorkspaceTargetError, OSError):
         body = Refused(code="stale")
     check()

@@ -34,12 +34,20 @@ from kora.plugins.runtime.local.file_role_protocol import (
     Commit,
     Correlation,
     Done,
+    EditAction,
+    EditRefused,
+    FileAction,
     Frame,
+    MutationAction,
+    MutationSize,
+    MutationTerminal,
     Prepare,
     Prepared,
     ReadAction,
+    ReadSize,
     Refused,
     RoleReady,
+    WriteAction,
     digest,
     receive,
     record_bytes,
@@ -47,6 +55,9 @@ from kora.plugins.runtime.local.file_role_protocol import (
 )
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.runtime.local.workspace_target import (
+    AbsentMutationProof,
+    ExistingMutationProof,
+    MutationTargetProof,
     PhysicalFileKey,
     WorkspaceTargetError,
     WorkspaceTargetProof,
@@ -86,11 +97,12 @@ SCOPED_FILE = CATALOG.register(
         "runtime.local.scoped_file",
         COMPONENT,
         Level.INFO,
-        "the attempt runner handled a scoped Read",
+        "the attempt runner handled a scoped file operation",
         {
             "outcome": FieldKind.STRING,
             "issued": FieldKind.BOOLEAN,
             "released": FieldKind.BOOLEAN,
+            "effect": FieldKind.STRING,
         },
     )
 )
@@ -117,13 +129,16 @@ class ReadProof(StrEnum):
 
 
 @dataclass(frozen=True, repr=False, slots=True, eq=False)
-class NativeReadCall:
+class NativeFileCall:
     _claimed: bool = field(default=False, init=False)
 
     def claim(self) -> None:
         if self._claimed:
             raise ScopedReadError(ReadFailure.REJECTED)
         object.__setattr__(self, "_claimed", True)
+
+
+NativeReadCall = NativeFileCall
 
 
 @dataclass(frozen=True, repr=False, slots=True, eq=False)
@@ -148,8 +163,116 @@ class PreparedRead:
     target: WorkspaceTargetProof
 
 
-class OwnedRead:
-    def __init__(self, call: ReadCall, generation: int) -> None:
+class MutationAuthority:
+    def __init__(self) -> None:
+        self._bound = False
+        self._revoked = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._fence: Callable[[], None] | None = None
+
+    @property
+    def current(self) -> bool:
+        return not self._revoked
+
+    def bind(self, fence: Callable[[], None]) -> Callable[[], None]:
+        if self._bound or self._revoked:
+            raise ScopedReadError(ReadFailure.REJECTED)
+        self._loop = asyncio.get_running_loop()
+        self._bound = True
+        self._fence = fence
+        return self._unbind
+
+    def _unbind(self) -> None:
+        self._fence = None
+        self._loop = None
+
+    def revoke(self) -> None:
+        fence = self._fence
+        if fence is not None and asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("mutation authority belongs to the runner event loop")
+        self._revoked = True
+        self._unbind()
+        if fence is not None:
+            fence()
+
+
+@dataclass(frozen=True, repr=False, slots=True, eq=False)
+class MutationCall:
+    attempt: object
+    session: object
+    native_call: NativeFileCall
+    action: MutationAction
+    cutoff_ns: int
+    authority: MutationAuthority
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class MutationAdmission:
+    call: MutationCall
+    proof: ReadProof | MutationTargetProof | None
+
+
+class MutationEffect(StrEnum):
+    UNISSUED = "unissued"
+    UNKNOWN = "unknown"
+    REFUSED = "refused"
+    APPLIED = "applied"
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class MutationObservation:
+    issued: bool
+    effect: MutationEffect
+    size: int | None
+    released: bool
+    delivered: bool
+    failure: ReadFailure | None
+
+
+@dataclass(frozen=True, repr=False, slots=True, eq=False)
+class MutationHandle:
+    observe: Callable[[], MutationObservation]
+
+
+@dataclass(repr=False, slots=True)
+class _MutationState:
+    issued: bool = False
+    released: bool = False
+    delivered: bool = False
+    receipt: MutationTerminal | None = None
+    failure: ReadFailure | None = None
+
+    def observe(self) -> MutationObservation:
+        receipt = self.receipt
+        if isinstance(receipt, MutationSize):
+            effect = MutationEffect.APPLIED
+        elif receipt is not None:
+            effect = MutationEffect.REFUSED
+        else:
+            effect = MutationEffect.UNKNOWN if self.issued else MutationEffect.UNISSUED
+        return MutationObservation(
+            self.issued,
+            effect,
+            receipt.size if isinstance(receipt, MutationSize) else None,
+            self.released,
+            self.delivered,
+            self.failure,
+        )
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class PreparedMutation:
+    handle: MutationHandle
+    target: MutationTargetProof
+
+
+class OwnedFile:
+    def __init__(
+        self,
+        call: ReadCall | MutationCall,
+        generation: int,
+        observe_failure: Callable[["OwnedFile"], None],
+    ) -> None:
         loop = asyncio.get_running_loop()
         self.call = call
         self.correlation = Correlation(
@@ -157,10 +280,15 @@ class OwnedRead:
             generation=generation,
             nonce=new_operation_id(),
         )
-        self.handle = object()
+        self.mutation = _MutationState() if isinstance(call, MutationCall) else None
+        self.handle = (
+            object() if self.mutation is None else MutationHandle(self.mutation.observe)
+        )
         self.stopped = asyncio.Event()
         self.ready: Future[None] = loop.create_future()
-        self.prepared: Future[tuple[PreparedRead, str] | None] = loop.create_future()
+        self.prepared: Future[tuple[PreparedRead | PreparedMutation, str] | None] = (
+            loop.create_future()
+        )
         self.admitted: Future[str] = loop.create_future()
         self.commit: Commit | None = None
         self.issued = False
@@ -172,12 +300,30 @@ class OwnedRead:
         self.native_unresolved = False
         self.waiter: asyncio.Task[object] | None = None
         self.cancellations = 0
-        self.task: asyncio.Task[str | None] | None = None
+        self.task: asyncio.Task[str | MutationTerminal | None] | None = None
         self.retry: asyncio.Task[bool] | None = None
+        self._unbind_authority = (
+            call.authority.bind(lambda: observe_failure(self))
+            if isinstance(call, MutationCall)
+            else None
+        )
+
+    def current(self) -> bool:
+        if isinstance(self.call, MutationCall):
+            return self.call.authority.current
+        return self.call.current()
+
+    def mark_released(self) -> None:
+        if self.mutation is not None:
+            self.mutation.released = True
+        if self._unbind_authority is not None:
+            self._unbind_authority()
 
     def stop(self, failure: ReadFailure) -> None:
         if self.failure is None:
             self.failure = failure
+            if self.mutation is not None:
+                self.mutation.failure = failure
             self.stopped.set()
             if self.gate is not None:
                 try:
@@ -187,6 +333,8 @@ class OwnedRead:
 
     def mark_issued(self) -> None:
         self.issued = True
+        if self.mutation is not None:
+            self.mutation.issued = True
 
     def first_terminal_byte(self) -> None:
         if not self.issued:
@@ -217,7 +365,7 @@ class ScopedFile:
         self._reaper = reaper
         self._identities = identities
         self._generation = 0
-        self._active: OwnedRead | None = None
+        self._active: OwnedFile | None = None
         diagnostics = current_diagnostics()
         self._log = diagnostics.logger(COMPONENT) if diagnostics is not None else None
 
@@ -230,6 +378,20 @@ class ScopedFile:
             self._active.stop(ReadFailure.STOPPED)
 
     async def prepare(self, call: ReadCall) -> PreparedRead:
+        prepared = await self._prepare(call)
+        if not isinstance(prepared, PreparedRead):
+            raise ScopedReadError(ReadFailure.REJECTED)
+        return prepared
+
+    async def prepare_mutation(self, call: MutationCall) -> PreparedMutation:
+        prepared = await self._prepare(call)
+        if not isinstance(prepared, PreparedMutation):
+            raise ScopedReadError(ReadFailure.REJECTED)
+        return prepared
+
+    async def _prepare(
+        self, call: ReadCall | MutationCall
+    ) -> PreparedRead | PreparedMutation:
         if self._active is not None:
             raise ScopedReadError(ReadFailure.BUSY)
         if call.attempt is not self._attempt or call.session is not self._session:
@@ -241,17 +403,37 @@ class ScopedFile:
             raise ScopedReadError(ReadFailure.REJECTED) from None
         call.native_call.claim()
         self._generation += 1
-        owned = OwnedRead(call, self._generation)
+        owned = OwnedFile(call, self._generation, self._observe_failure)
         self._active = owned
         owned.task = asyncio.create_task(self._run(owned))
         result = await self._wait(owned, owned.prepared)
         return result[0]
 
     async def complete(self, handle: object, admission: ReadAdmission) -> str:
+        owned, task = self._admit(handle, admission)
+        body = await self._wait(owned, task)
+        if not isinstance(body, str):
+            raise ScopedReadError(ReadFailure.LOST)
+        return body
+
+    async def complete_mutation(
+        self, handle: MutationHandle, admission: MutationAdmission
+    ) -> MutationObservation:
+        owned, task = self._admit(handle, admission)
+        try:
+            await self._wait(owned, task)
+        except ScopedReadError as error:
+            owned.stop(error.reason)
+        return handle.observe()
+
+    def _admit(
+        self, handle: object, admission: ReadAdmission | MutationAdmission
+    ) -> tuple[OwnedFile, asyncio.Task[str | MutationTerminal | None]]:
         owned = self._active
         if (
             owned is None
             or handle is not owned.handle
+            or isinstance(admission, MutationAdmission) != (owned.mutation is not None)
             or owned.completing
             or owned.task is None
             or not owned.prepared.done()
@@ -270,9 +452,9 @@ class ScopedFile:
             owned.stop(ReadFailure.REJECTED)
         else:
             owned.admitted.set_result(prepared[1])
-        return await self._wait(owned, owned.task)
+        return owned, owned.task
 
-    async def _wait(self, owned: OwnedRead, result: Future[Result | None]) -> Result:
+    async def _wait(self, owned: OwnedFile, result: Future[Result | None]) -> Result:
         owned.waiter = asyncio.current_task()
         owned.cancellations = 0 if owned.waiter is None else owned.waiter.cancelling()
         accepted = False
@@ -289,6 +471,8 @@ class ScopedFile:
         finally:
             owned.waiter = None
             if owned.handoff and result is owned.task:
+                if owned.mutation is not None:
+                    owned.mutation.delivered = accepted
                 self._report(owned, True, delivered=accepted)
 
     async def settle(self, cutoff: int) -> bool:
@@ -317,19 +501,19 @@ class ScopedFile:
             return False
         return retry.result() and self._clock.monotonic_ns() < cutoff
 
-    def _check(self, owned: OwnedRead) -> None:
+    def _check(self, owned: OwnedFile) -> None:
         self._observe_failure(owned)
         if owned.failure is not None:
             raise ScopedReadError(owned.failure)
 
-    def _observe_failure(self, owned: OwnedRead) -> None:
+    def _observe_failure(self, owned: OwnedFile) -> None:
         if owned.failure is not None:
             return
         waiter = owned.waiter
         if waiter is not None and waiter.cancelling() > owned.cancellations:
             owned.stop(ReadFailure.STOPPED)
         elif self._clock.monotonic_ns() < owned.call.cutoff_ns and (
-            self._secrets.released or not owned.call.current()
+            self._secrets.released or not owned.current()
         ):
             owned.stop(ReadFailure.LOST)
         elif waiter is not None and waiter.cancelling() > owned.cancellations:
@@ -340,11 +524,11 @@ class ScopedFile:
     def _verify(self, cutoff: int) -> None:
         self._checkout.verify(self._checkout.path, cutoff, self._clock)
 
-    def _check_path(self, action: ReadAction) -> None:
+    def _check_path(self, action: FileAction) -> None:
         if any(secret in action.path for secret in self._secrets.result_spellings()):
             raise ScopedReadError(ReadFailure.REJECTED)
 
-    def _launch(self, owned: OwnedRead, cutoff: int) -> GatedProcess:
+    def _launch(self, owned: OwnedFile, cutoff: int) -> GatedProcess:
         environment = candidate_environment(
             cwd=self._checkout.path,
             attempt_token=self._attempt_token,
@@ -380,12 +564,12 @@ class ScopedFile:
 
     async def _read(
         self,
-        owned: OwnedRead,
+        owned: OwnedFile,
         gate: GatedProcess,
         registration: ProcessRegistration,
         channel: BoundedChannel,
         prepare: Prepare,
-    ) -> bytes | None:
+    ) -> bytes | MutationTerminal | None:
         cutoff = owned.call.cutoff_ns
         try:
             ready, _ = await receive(channel, cutoff, Frame.READY, RoleReady)
@@ -405,19 +589,62 @@ class ScopedFile:
                 raise ChannelError(ChannelFailure.MALFORMED)
             if isinstance(prepared.outcome, Refused):
                 await channel.expect_eof(cutoff)
+                if owned.mutation is not None:
+                    await self._settled_exit(gate, cutoff)
                 raise ScopedReadError(ReadFailure.REFUSED)
             self._check(owned)
-            owned.prepared.set_result(
-                (PreparedRead(owned.handle, prepared.outcome.target), digest(payload))
-            )
+            proof = prepared.outcome.target
+            confirmed: PreparedRead | PreparedMutation
+            if owned.mutation is None:
+                if not isinstance(proof, WorkspaceTargetProof) or isinstance(
+                    proof, ExistingMutationProof
+                ):
+                    raise ChannelError(ChannelFailure.MALFORMED)
+                confirmed = PreparedRead(owned.handle, proof)
+            else:
+                if not isinstance(
+                    proof, (ExistingMutationProof, AbsentMutationProof)
+                ) or (
+                    isinstance(proof, AbsentMutationProof)
+                    and (
+                        isinstance(prepare.action, EditAction)
+                        or proof.resolved.rsplit("/", 1)[-1] != proof.leaf
+                    )
+                ):
+                    raise ChannelError(ChannelFailure.MALFORMED)
+                if proof.lexical != prepare.action.path.removeprefix(
+                    str(self._checkout.path) + "/"
+                ):
+                    raise ChannelError(ChannelFailure.MALFORMED)
+                if not isinstance(owned.handle, MutationHandle):
+                    raise ChannelError(ChannelFailure.MALFORMED)
+                confirmed = PreparedMutation(owned.handle, proof)
+            owned.prepared.set_result((confirmed, digest(payload)))
             done, _ = await receive(
                 channel, cutoff, Frame.DONE, Done, received=owned.first_terminal_byte
             )
             if done.commit != owned.commit:
                 raise ChannelError(ChannelFailure.MALFORMED)
+            if owned.mutation is not None:
+                receipt = done.outcome
+                if isinstance(receipt, ReadSize):
+                    raise ChannelError(ChannelFailure.MALFORMED)
+                if isinstance(prepare.action, WriteAction) and (
+                    isinstance(receipt, EditRefused)
+                    or (
+                        isinstance(receipt, MutationSize)
+                        and receipt.size != len(prepare.action.content.encode("utf-8"))
+                    )
+                ):
+                    raise ChannelError(ChannelFailure.MALFORMED)
+                owned.mutation.receipt = receipt
+                await channel.expect_eof(cutoff)
+                return receipt
             if isinstance(done.outcome, Refused):
                 await channel.expect_eof(cutoff)
                 raise ScopedReadError(ReadFailure.REFUSED)
+            if not isinstance(done.outcome, ReadSize):
+                raise ChannelError(ChannelFailure.MALFORMED)
             length = done.outcome.size
             _, body = await channel.read_typed_frame(cutoff, {Frame.READ_BODY: length})
             if len(body) != length:
@@ -428,7 +655,9 @@ class ScopedFile:
             self._fail(owned, error)
             return None
 
-    async def _execute(self, owned: OwnedRead, native: NativeExecutor) -> str:
+    async def _execute(
+        self, owned: OwnedFile, native: NativeExecutor
+    ) -> str | MutationTerminal:
         self._check(owned)
         cutoff = owned.call.cutoff_ns
         child_cutoff = mapped_deadline_ns(cutoff, self._clock)
@@ -495,11 +724,10 @@ class ScopedFile:
         finally:
             reader.cancel()
             await observed(reader)
-        await gate.settle(cutoff)
-        await gate.drain(cutoff)
-        if gate.release(cutoff) != 0 or gate.gate_close_failed:
-            raise ScopedReadError(ReadFailure.LOST)
+        await self._settled_exit(gate, cutoff)
         self._check(owned)
+        if not isinstance(body, bytes):
+            return body
         body.decode("utf-8")
         masked = bytearray()
 
@@ -513,7 +741,13 @@ class ScopedFile:
             masker.feed(body)
         return masked.decode("utf-8")
 
-    def _fail(self, owned: OwnedRead, error: BaseException) -> None:
+    async def _settled_exit(self, gate: GatedProcess, cutoff: int) -> None:
+        await gate.settle(cutoff)
+        await gate.drain(cutoff)
+        if gate.release(cutoff) != 0 or gate.gate_close_failed:
+            raise ScopedReadError(ReadFailure.LOST)
+
+    def _fail(self, owned: OwnedFile, error: BaseException) -> None:
         if isinstance(error, ScopedReadError):
             owned.stop(error.reason)
         elif (
@@ -526,12 +760,12 @@ class ScopedFile:
         else:
             owned.stop(ReadFailure.LOST)
 
-    async def _run(self, owned: OwnedRead) -> str | None:
+    async def _run(self, owned: OwnedFile) -> str | MutationTerminal | None:
         native = NativeExecutor(1, 1)
         job = asyncio.create_task(self._execute(owned, native))
         stop = asyncio.create_task(owned.stopped.wait())
         expiry = asyncio.create_task(self._clock.sleep_until(owned.call.cutoff_ns))
-        result: str | None = None
+        result: str | MutationTerminal | None = None
         try:
             await asyncio.wait((job, stop, expiry), return_when=asyncio.FIRST_COMPLETED)
             if expiry.done():
@@ -565,6 +799,7 @@ class ScopedFile:
             if result is not None:
                 self._observe_failure(owned)
             if closed:
+                owned.mark_released()
                 self._active = None
             if not owned.prepared.done():
                 owned.prepared.set_result(None)
@@ -574,25 +809,34 @@ class ScopedFile:
         return result if owned.handoff else None
 
     def _report(
-        self, owned: OwnedRead, released: bool, *, delivered: bool = False
+        self, owned: OwnedFile, released: bool, *, delivered: bool = False
     ) -> None:
         if self._log is not None:
             failure = ReadFailure.LOST if released else ReadFailure.UNRESOLVED
+            outcome = "settled" if delivered else owned.failure or failure
+            effect: dict[str, str] = {}
+            if owned.mutation is not None:
+                observed = owned.mutation.observe()
+                effect["effect"] = observed.effect
+                if delivered and observed.effect is MutationEffect.REFUSED:
+                    outcome = ReadFailure.REFUSED
             self._log.emit_at(
-                Level.INFO if delivered else Level.WARNING,
+                Level.INFO if outcome == "settled" else Level.WARNING,
                 SCOPED_FILE,
-                outcome="settled" if delivered else owned.failure or failure,
+                outcome=outcome,
                 issued=owned.issued,
                 released=released,
+                **effect,
             )
 
-    async def _retry(self, owned: OwnedRead) -> bool:
+    async def _retry(self, owned: OwnedFile) -> bool:
         if not await self._close(owned):
             return False
+        owned.mark_released()
         self._active = None
         return True
 
-    async def _close(self, owned: OwnedRead) -> bool:
+    async def _close(self, owned: OwnedFile) -> bool:
         gate = owned.gate
         if gate is None or gate.closed:
             return gate is None or not gate.gate_close_failed

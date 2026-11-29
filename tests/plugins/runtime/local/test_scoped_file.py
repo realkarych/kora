@@ -27,6 +27,7 @@ from kora.plugins.runtime.local.file_role_protocol import (
     Correlation,
     Done,
     Frame,
+    MutationTerminal,
     Prepare,
     Prepared,
     ReadAction,
@@ -41,7 +42,7 @@ from kora.plugins.runtime.local.file_role_protocol import (
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.runtime.local.scoped_file import (
     NativeReadCall,
-    OwnedRead,
+    OwnedFile,
     ReadAdmission,
     ReadCall,
     ReadFailure,
@@ -166,27 +167,29 @@ class WitnessRead(ScopedFile):
         if self.barrier is not None:
             self.barrier.verified()
 
-    def observe_operation(self) -> OwnedRead | None:
+    def observe_operation(self) -> OwnedFile | None:
         return self._active
 
-    async def _execute(self, owned: OwnedRead, native: NativeExecutor) -> str:
+    async def _execute(
+        self, owned: OwnedFile, native: NativeExecutor
+    ) -> str | MutationTerminal:
         result = await super()._execute(owned, native)
         self.executed.set()
         return result
 
     async def _read(
         self,
-        owned: OwnedRead,
+        owned: OwnedFile,
         gate: GatedProcess,
         registration: ProcessRegistration,
         channel: BoundedChannel,
         prepare: Prepare,
-    ) -> bytes | None:
+    ) -> bytes | MutationTerminal | None:
         if self.substitute_registration:
             registration = registration.model_copy()
         return await super()._read(owned, gate, registration, channel, prepare)
 
-    def _launch(self, owned: OwnedRead, cutoff: int) -> GatedProcess:
+    def _launch(self, owned: OwnedFile, cutoff: int) -> GatedProcess:
         if self.peer:
             gate = start_gated(
                 role_launch(self.checkout.path, self.peer, cutoff),
@@ -1870,11 +1873,13 @@ async def test_scoped_read_records_one_terminal_outcome_at_handoff(
                 prepared.handle, ReadAdmission(call, ReadProof.INDEPENDENT)
             )
         )
-        settlement: asyncio.Future[tuple[str | None, bool]] = (
+        settlement: asyncio.Future[tuple[str | MutationTerminal | None, bool]] = (
             asyncio.get_running_loop().create_future()
         )
 
-        def after_cleanup(finished: asyncio.Future[str | None]) -> None:
+        def after_cleanup(
+            finished: asyncio.Future[str | MutationTerminal | None],
+        ) -> None:
             cancellation_recorded = handed.cancel() if cancel_at_handoff else False
             settlement.set_result((finished.result(), cancellation_recorded))
 
