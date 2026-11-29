@@ -90,7 +90,6 @@ from kora.db.run_event_maintenance_admission import (
     PositionMaintenanceRefused,
     earlier_position_target,
     position_migration_authority,
-    sqlite_sidecars,
     sqlite_snapshot,
 )
 from kora.db.transactions import (
@@ -871,14 +870,13 @@ def open_sqlite_file(
             custody=custody is not None,
             snapshot="exclusive" if exclusive else None,
         )
-        if exclusive and (
-            sqlite_sidecars(path)
-            or not sqlite_snapshot(
-                path,
-                admit,
-                lambda native: bool(native.scalar(SQLITE_FRESH_EMPTY)),
-                owner=connection,
-            )
+        if exclusive and not sqlite_snapshot(
+            path,
+            admit,
+            lambda native, _descriptor, _sidecars: bool(
+                native.scalar(SQLITE_FRESH_EMPTY)
+            ),
+            owner=connection,
         ):
             raise PositionMaintenanceRefused
         if reserved and connection.reused_main():

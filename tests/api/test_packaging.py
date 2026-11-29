@@ -2138,6 +2138,7 @@ async def test_installed_api_waits_for_refused_prebind_probe_retirement(
     path = alias / f"{PRIVATE_MARKER}.sqlite"
     settings = copy_sqlite_template(sqlite_template, path)
     assert settings.sqlite_path == path
+    original = path.read_bytes()
     fixture = Path(__file__).with_name("serving_lifecycle_child.py")
     release_read, release_write = os.pipe()
     observed: list[dict[object, object]] = []
@@ -2194,6 +2195,8 @@ async def test_installed_api_waits_for_refused_prebind_probe_retirement(
     )
     assert PRIVATE_MARKER not in str(observed)
     assert PRIVATE_MARKER.encode() not in trailing
+    assert path.read_bytes() == original
+    assert set(database_directory.iterdir()) == {path.resolve()}
 
 
 @pytest.mark.asyncio

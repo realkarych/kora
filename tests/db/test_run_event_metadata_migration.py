@@ -1,11 +1,15 @@
 import asyncio
+import fcntl
+import os
+import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 from typing import cast
 
 import pytest
 from alembic import command
-from sqlalchemy import inspect, select, text
+from sqlalchemy import Connection, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.claim_source_values import ClaimSourcesRejected
@@ -146,18 +150,149 @@ def sqlite_images(path: Path) -> dict[str, tuple[bytes, int, int, int, int]]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refuse", [False, True])
 async def test_ownerless_probe_retains_scope_until_incumbent_releases(
-    tmp_path: Path,
+    tmp_path: Path, refuse: bool
 ) -> None:
     path = tmp_path.resolve() / "original.db"
     await upgrade_database(parse_database_url(f"sqlite+aiosqlite:///{path}"))
     admit = sqlite_main_admit(path)
+    admissions: list[tuple[int, int]] = []
+
+    def observe(descriptor: int, empty: int) -> bool:
+        admissions.append((descriptor, empty))
+        return not refuse and admit(descriptor, empty)
+
+    def revision(
+        connection: Connection, _descriptor: int, _sidecars: bool
+    ) -> str | None:
+        return current_revision(connection)
+
     with closing(NativeConnection()) as incumbent:
         incumbent.open(path, False, 0, admit, snapshot="exclusive")
         with pytest.raises(PositionMaintenanceRefused):
-            sqlite_snapshot(path, admit, current_revision)
+            sqlite_snapshot(path, observe, revision)
+        assert len(admissions) == 1
         assert not NativeRetirement.drain(path)
     assert NativeRetirement.drain(path)
+    assert sqlite_snapshot(path, admit, revision) is not None
+    assert NativeRetirement.drain(path)
+
+
+@pytest.mark.parametrize("checkpointed_wal", [False, True])
+def test_classified_snapshot_selects_immutable_without_creating_shm(
+    tmp_path: Path, checkpointed_wal: bool
+) -> None:
+    path = tmp_path.resolve() / "original.db"
+    wal = path.with_name(path.name + "-wal")
+    wal_image = b""
+    with closing(sqlite3.connect(path)) as writer:
+        if checkpointed_wal:
+            assert writer.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        writer.execute("CREATE TABLE witness(value INTEGER)").close()
+        writer.execute("INSERT INTO witness VALUES (7)").close()
+        writer.commit()
+        if checkpointed_wal:
+            wal_image = wal.read_bytes()
+            assert wal_image
+            checkpoint = writer.execute("PRAGMA wal_checkpoint(FULL)").fetchone()
+            assert checkpoint is not None
+            busy, frames, copied = checkpoint
+            assert busy == 0
+            assert frames == copied
+            assert frames > 0
+    assert set(sqlite_images(path)) == {path.name}
+    if checkpointed_wal:
+        wal.write_bytes(wal_image)
+        wal.chmod(0o600)
+    expected = sqlite_images(path)
+    admit = sqlite_main_admit(path)
+    access: list[int] = []
+    inspected: list[bool] = []
+
+    def observe(descriptor: int, empty: int) -> bool:
+        access.append(fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE)
+        assert not path.with_name(path.name + "-shm").exists()
+        return admit(descriptor, empty)
+
+    def value(connection: Connection, descriptor: int, sidecars: bool) -> object:
+        assert fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+        inspected.append(sidecars)
+        assert not path.with_name(path.name + "-shm").exists()
+        return connection.scalar(text("SELECT value FROM witness"))
+
+    assert sqlite_snapshot(path, observe, value, inspect_live=value) == 7
+    assert access == [os.O_RDONLY, os.O_RDWR, os.O_RDONLY]
+    assert inspected == [checkpointed_wal]
+    assert sqlite_images(path) == expected
+    assert NativeRetirement.drain(path)
+
+
+HOLD_ORDINARY_WAL_WRITER = """
+import sqlite3
+import sys
+from contextlib import closing
+
+with closing(sqlite3.connect(sys.argv[1])) as writer:
+    assert writer.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    writer.execute("CREATE TABLE witness(value INTEGER)")
+    writer.execute("INSERT INTO witness VALUES (17)")
+    writer.commit()
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute("INSERT INTO witness VALUES (23)")
+    print("writer held", flush=True)
+    assert sys.stdin.buffer.read(1) == b"r"
+    writer.rollback()
+"""
+
+
+@pytest.mark.asyncio
+async def test_classified_live_snapshot_reuses_reader_with_a_healthy_wal_writer(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path.resolve() / "original.db"
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-c",
+        HOLD_ORDINARY_WAL_WRITER,
+        str(path),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    assert child.stdout is not None
+    try:
+        async with asyncio.timeout(10):
+            assert await child.stdout.readline() == b"writer held\n"
+            expected = sqlite_images(path)
+            assert set(expected) == {path.name, path.name + "-wal", path.name + "-shm"}
+            admit = sqlite_main_admit(path)
+            opened: list[int] = []
+
+            def observe(descriptor: int, empty: int) -> bool:
+                opened.append(descriptor)
+                return admit(descriptor, empty)
+
+            def values(
+                connection: Connection, descriptor: int, sidecars: bool
+            ) -> list[object]:
+                assert sidecars
+                assert opened == [descriptor]
+                with connection.execute(text("SELECT value FROM witness")) as rows:
+                    return list(rows.scalars())
+
+            assert sqlite_snapshot(path, observe, values) == [17]
+            assert NativeRetirement.drain(path)
+            assert child.returncode is None
+            assert sqlite_images(path) == expected
+            stdout, stderr = await child.communicate(b"r")
+            assert (child.returncode, stdout, stderr) == (0, b"", b"")
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
 
 
 @pytest.mark.asyncio

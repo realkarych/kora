@@ -50,8 +50,17 @@ def events(result: ProcessResult) -> list[str]:
     return [str(record["event"]) for record in records(result)]
 
 
-def test_db_upgrade_succeeds_and_reruns_as_a_no_op(tmp_path: Path) -> None:
+@pytest.mark.parametrize("initial", ["missing", "empty-file", "empty-catalog"])
+def test_db_upgrade_succeeds_and_reruns_as_a_no_op(
+    tmp_path: Path, initial: str
+) -> None:
     path = tmp_path / "kora.db"
+    if initial == "empty-file":
+        path.touch(mode=0o600)
+    if initial == "empty-catalog":
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute("VACUUM").close()
+        path.chmod(0o600)
     environment = {"KORA_DATABASE_URL": sqlite_url(path)}
 
     first = upgrade(environment)

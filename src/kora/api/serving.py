@@ -702,14 +702,10 @@ def sqlite_serving_admit(
 ) -> maintenance.Admission:
     path = settings.sqlite_path.absolute()
     original = maintenance.sqlite_main_admit(path)
-    descriptor = -1
 
-    def capture(native: int, empty: int) -> bool:
-        nonlocal descriptor
-        descriptor = native
-        return original(native, empty)
-
-    def inspect(connection: Connection) -> maintenance.Admission:
+    def inspect(
+        connection: Connection, descriptor: int, _sidecars: bool
+    ) -> maintenance.Admission:
         if not is_current_revision(connection):
             raise RunEventPositionRejected
         state = admitted_position_state(connection)
@@ -726,7 +722,7 @@ def sqlite_serving_admit(
             raise RunEventPositionRejected
         return admit
 
-    return maintenance.sqlite_snapshot(path, capture, inspect)
+    return maintenance.sqlite_snapshot(path, original, inspect)
 
 
 async def serve_on_loop(

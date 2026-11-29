@@ -305,16 +305,41 @@ def sqlite_main_admit(path: Path) -> Admission:
 def sqlite_snapshot(
     path: Path,
     admit: Admission,
-    inspect: Callable[[Connection], Observation],
+    inspect: Callable[[Connection, int, bool], Observation],
     *,
     owner: NativeConnection | None = None,
-    inspect_live: Callable[[Connection], Observation] | None = None,
+    inspect_live: Callable[[Connection, int, bool], Observation] | None = None,
 ) -> Observation:
     resources: list[NativeConnection] = []
     try:
         canonical = path.resolve(strict=True)
-        with ExitStack() as stack:
+        descriptor = -1
+        sidecars: dict[str, os.stat_result] = {}
+
+        def capture(opened: int, empty: int) -> bool:
+            nonlocal descriptor
+            if not admit(opened, empty):
+                return False
+            descriptor = opened
+            return True
+
+        def inventory(opened: int, empty: int) -> bool:
+            nonlocal sidecars
+            if not capture(opened, empty):
+                return False
             sidecars = sqlite_sidecars(canonical)
+            return owner is None or not sidecars
+
+        with ExitStack() as stack:
+            native = stack.enter_context(closing(NativeConnection()))
+            resources.append(native)
+            native.open(
+                canonical,
+                True,
+                0,
+                inventory,
+                snapshot="live" if owner is None else "immutable",
+            )
             wal = sidecars.get("-wal") if len(sidecars) == 1 else None
             checkpointed = (
                 inspect_live is not None
@@ -322,24 +347,25 @@ def sqlite_snapshot(
                 and (wal.st_mode, wal.st_uid, wal.st_nlink)
                 == (stat.S_IFREG | 0o600, os.geteuid(), 1)
             )
-            immutable = owner is not None or not sidecars or checkpointed
-            if owner is None and immutable:
+            if owner is None and (not sidecars or checkpointed):
+                native.close()
+                if not native.settled():
+                    raise PositionMaintenanceRefused
                 guard = stack.enter_context(closing(NativeConnection()))
                 resources.append(guard)
                 guard.open(canonical, False, 0, admit, snapshot="exclusive")
                 if sqlite_sidecars(canonical) != sidecars:
                     raise PositionMaintenanceRefused
-            native = stack.enter_context(closing(NativeConnection()))
-            resources.append(native)
-            native.open(
-                canonical, True, 0, admit, snapshot="immutable" if immutable else "live"
-            )
+                native = stack.enter_context(closing(NativeConnection()))
+                resources.append(native)
+                native.open(canonical, True, 0, capture, snapshot="immutable")
             engine = create_engine(
                 "sqlite://", creator=lambda: native, poolclass=NullPool
             )
             with engine.connect() as connection:
                 connection.execute(text("BEGIN")).close()
-                return ((inspect_live or inspect) if sidecars else inspect)(connection)
+                read = (inspect_live or inspect) if sidecars else inspect
+                return read(connection, descriptor, bool(sidecars))
     except (OSError, NativeSQLiteError, SQLAlchemyError):
         raise PositionMaintenanceRefused from None
     finally:

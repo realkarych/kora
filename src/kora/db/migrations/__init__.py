@@ -30,7 +30,6 @@ from kora.db.run_event_maintenance_admission import (
     PositionMaintenanceRefused,
     earlier_position_target,
     sqlite_main_admit,
-    sqlite_sidecars,
     sqlite_snapshot,
 )
 from kora.db.run_event_position_v1 import POSITION_REVISION
@@ -103,13 +102,14 @@ def sqlite_preflight(path: Path) -> Admission | MigrationReport | None:
     try:
         canonical = path.resolve(strict=True)
         admit = sqlite_main_admit(canonical)
-        live = bool(sqlite_sidecars(canonical))
 
-        def inspect(connection: Connection) -> Admission | MigrationReport:
+        def inspect(
+            connection: Connection, _descriptor: int, has_sidecars: bool
+        ) -> Admission | MigrationReport:
             revision = current_revision(connection)
             if revision == POSITION_REVISION and prepared_position_catalog(connection):
                 return MigrationReport("sqlite", revision, POSITION_REVISION, 0)
-            if not live and connection.scalar(SQLITE_FRESH_EMPTY) in (True, 1):
+            if not has_sidecars and connection.scalar(SQLITE_FRESH_EMPTY) in (True, 1):
                 return admit
             raise PositionMaintenanceRefused
 

@@ -226,8 +226,10 @@ async def prepare_position_maintenance(
                 observed = maintenance.sqlite_snapshot(
                     path,
                     admit,
-                    inspect,
-                    inspect_live=lambda native: inspect(native, POSITION_REVISION),
+                    lambda native, _descriptor, _sidecars: inspect(native),
+                    inspect_live=lambda native, _descriptor, _sidecars: inspect(
+                        native, POSITION_REVISION
+                    ),
                 )
             async with database.migration_connection(sqlite_admit=admit) as connection:
                 await connection.run_sync(require_role, inventory=True)
