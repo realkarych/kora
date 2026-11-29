@@ -47,6 +47,7 @@ class PolicyPathEvidence:
 
 PolicyFileEvidence = PolicyPathEvidence | Literal["by_name"]
 PolicyFileObserver = Callable[[object, PolicyFileEvidence], None]
+FileStopBinding = Callable[[Callable[[], None]], Callable[[], None]]
 
 
 @dataclass(frozen=True)

@@ -106,14 +106,19 @@ def lexical(path: str) -> str:
 
 
 def inspected(
-    path: str, fuel: Fuel, components: int, *, checked: bool = False
+    path: str,
+    fuel: Fuel,
+    components: int,
+    *,
+    checked: bool = False,
+    directory: int | None = None,
 ) -> os.stat_result | None:
     fuel.charge(SYSTEM_CALL_CHARGE + COMPONENT_CHARGE * components)
     refused = False
     missing = False
     result: os.stat_result | None = None
     try:
-        result = os.lstat(path)
+        result = os.lstat(path, dir_fd=directory)
     except OSError as error:
         missing = error.errno == errno.ENOENT if checked else error.errno in MISSING
         refused = not missing
@@ -144,6 +149,29 @@ class Resolution:
 
 def physical_key(status: os.stat_result) -> PhysicalPolicyKey:
     return status.st_dev, status.st_ino, status.st_uid
+
+
+def checked_absence(
+    directory: str, leaf: str, expected: os.stat_result, fuel: Fuel, components: int
+) -> os.stat_result:
+    fuel.charge(3 * (SYSTEM_CALL_CHARGE + COMPONENT_CHARGE * components))
+    try:
+        fd = os.open(
+            directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        try:
+            actual = os.fstat(fd)
+            if (
+                physical_key(actual) != physical_key(expected)
+                or inspected(leaf, fuel, components, checked=True, directory=fd)
+                is not None
+            ):
+                raise ArgumentInvalid
+            return actual
+        finally:
+            os.close(fd)
+    except OSError:
+        raise ArgumentInvalid from None
 
 
 def same_link(before: os.stat_result, after: os.stat_result | None) -> bool:
@@ -194,9 +222,12 @@ def resolved(
             raise ArgumentInvalid
         status = inspected(candidate, fuel, len(parts) + 1, checked=checked)
         if status is None:
-            if checked and (pending or followed_leaf or final is None):
-                raise ArgumentInvalid
-            parent = final
+            if checked:
+                if pending or followed_leaf or final is None:
+                    raise ArgumentInvalid
+                parent = checked_absence(
+                    "/" + "/".join(parts), part, final, fuel, len(parts) + 1
+                )
             missing = True
             final = None
             parts.append(part)

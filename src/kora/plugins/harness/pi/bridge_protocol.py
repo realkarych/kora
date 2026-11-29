@@ -49,6 +49,21 @@ class BridgeRefused(ValueError):
         super().__init__("pi_bridge_refused")
 
 
+class FileHistory:
+    def __init__(self, prompt: str) -> None:
+        self._entries: list[bytes] = []
+        self._remaining = MAX_HISTORY_BYTES - 1
+        self.retain({"prompt": prompt})
+
+    def retain(self, value: JsonObject) -> None:
+        entry = canonical_bytes(value)
+        size = len(entry) + 1
+        if size > self._remaining:
+            raise BridgeRefused("protocol")
+        self._entries.append(entry)
+        self._remaining -= size
+
+
 class BridgeChannel:
     def __init__(
         self,
@@ -87,6 +102,7 @@ class BridgeChannel:
         self._shell = shell
         self._files = files
         self._on_revoked = on_revoked
+        self._file_stop: Callable[[], None] | None = None
         self._usage_exit = usage_exit
         self._usage: PiUsage | None = None
         self._terminal = False
@@ -134,6 +150,8 @@ class BridgeChannel:
         if self._revoked:
             return
         self._revoked = True
+        if self._file_stop is not None:
+            self._file_stop()
         if self._terminal and self._usage_exit_status() != 0:
             self._terminal = False
             self._require_usage().note_gap()
@@ -143,6 +161,17 @@ class BridgeChannel:
         self._writer.transport.abort()
         if self._on_revoked is not None:
             self._on_revoked()
+
+    def _bind_file_stop(self, stop: Callable[[], None]) -> Callable[[], None]:
+        self._remaining()
+        if self._file_stop is not None:
+            raise BridgeRefused("protocol")
+        self._file_stop = stop
+
+        def release() -> None:
+            self._file_stop = None
+
+        return release
 
     async def _exchange(
         self,
@@ -408,17 +437,7 @@ class BridgeChannel:
         return await self._prompt_terminal(await self._read_usage(selected, frame))
 
     async def _file_reply(self, challenge: str, files: PiFileCalls, prompt: str) -> str:
-        history = [canonical_bytes({"prompt": prompt})]
-        used = len(history[0]) + 2
-
-        def retain(value: JsonObject) -> None:
-            nonlocal used
-            entry = canonical_bytes(value)
-            if used + len(entry) + 1 > MAX_HISTORY_BYTES:
-                raise BridgeRefused("protocol")
-            history.append(entry)
-            used += len(entry) + 1
-
+        history = FileHistory(prompt)
         ids: set[str] = set()
         operations = {challenge, self._nonce}
         frame = await self._read(challenge)
@@ -446,13 +465,15 @@ class BridgeChannel:
             ids.add(id_)
             operations.add(operation)
 
-            retain(frame)
+            history.retain(frame)
 
             async def run(
                 current: Callable[[], bool], original: FileRequest = call
             ) -> str:
-                result = await files.run(original, self._cutoff_ns, current)
-                retain({"id": original.id, **result})
+                result = await files.run(
+                    original, self._cutoff_ns, current, self._bind_file_stop
+                )
+                history.retain({"id": original.id, **result})
                 return canonical_bytes(result).decode()
 
             challenge, frame = await self._tool_exchange(

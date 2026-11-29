@@ -27,14 +27,18 @@ from kora.conformance.common import (
     utc_now,
 )
 from kora.ir.cost import MAX_TOKEN, UsageCoverage, UsageRow
+from kora.ir.globs import Fuel
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.vcs_ref_json import decode_strict_json
+from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.observability import Level, LoggingSettings
 from kora.plugins.harness.pi.bridge_protocol import (
     MAX_FRAME_BYTES,
+    MAX_HISTORY_BYTES,
+    MAX_PROMPT_BYTES,
     MAX_USAGE_BYTES,
     BridgeChannel,
     BridgeRefused,
+    FileHistory,
 )
 from kora.plugins.harness.pi.file_call import FileOperation, PiFileCalls
 from kora.plugins.harness.pi.installation import (
@@ -48,13 +52,17 @@ from kora.plugins.harness.pi.shell_call import (
     ShellCallRefused,
 )
 from kora.plugins.policy.allow_deny import AllowDenyPolicy
+from kora.plugins.policy.allow_deny.arguments import (
+    ArgumentInvalid,
+    checked_absence,
+    same_link,
+)
 from kora.plugins.runtime.local.bound_checkout import (
     BoundCheckout,
     BoundCheckoutError,
     CheckoutFailure,
 )
 from kora.plugins.runtime.local.reaper import AdoptedReaper
-from kora.plugins.runtime.local.scoped_file import ScopedFile
 from kora.plugins.runtime.local.scoped_shell import (
     BASH_PATH,
     OUTPUT_BYTES,
@@ -63,6 +71,7 @@ from kora.plugins.runtime.local.scoped_shell import (
     ScopedShellError,
 )
 from kora.protocols.common import (
+    FileStopBinding,
     PolicyFileEvidence,
     PolicyPathEvidence,
     ProtocolContext,
@@ -101,6 +110,12 @@ from tests.plugins.harness.claude.scripted_model import end_stream, sse, tool_st
 from tests.plugins.harness.codex.selected_gated_stdio import native_environment
 from tests.plugins.policy.policy_support import layers, policy, workspace
 from tests.plugins.runtime.local.frames_support import StepClock
+from tests.plugins.runtime.local.test_scoped_file import (
+    ReceiptReaper,
+    VerifyBarrier,
+    WitnessRead,
+)
+from tests.plugins.runtime.local.test_scoped_file_mutation import HOLD_REVALIDATION
 from tests.plugins.runtime.local.test_scoped_shell import (
     DESCENDANT,
     assert_gone,
@@ -142,7 +157,9 @@ class ModelPeer:
         responses: tuple[bytes, ...] = (),
         response_prefix: bytes = b"",
         key: str = FIXTURE_KEY,
+        interrupted: bool = False,
     ) -> None:
+        self.interrupted = interrupted
         self.hold: bool = hold
         self.redirect: str | None = redirect
         self.padding_records: int = padding_records
@@ -233,7 +250,8 @@ class ModelPeer:
                         body = self.responses[response_index]
                     headers_out = (
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
-                        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                        f"Content-Length: {len(body) + int(self.interrupted)}\r\n"
+                        "Connection: close\r\n\r\n"
                     )
                     writer.write(headers_out.encode() + body)
                 await writer.drain()
@@ -265,6 +283,7 @@ async def model_peer(
     responses: tuple[bytes, ...] = (),
     response_prefix: bytes = b"",
     key: str = FIXTURE_KEY,
+    interrupted: bool = False,
 ) -> AsyncGenerator[ModelPeer]:
     peer = ModelPeer(
         hold=hold,
@@ -276,6 +295,7 @@ async def model_peer(
         responses=responses,
         response_prefix=response_prefix,
         key=key,
+        interrupted=interrupted,
     )
     server = await asyncio.start_server(peer.accept, "127.0.0.1", 0, limit=16_384)
     assert server.sockets
@@ -3698,23 +3718,30 @@ async def files_witness(
     *,
     protected: tuple[str, ...] = (),
     observer: ObservedBashPolicy | None = None,
-) -> AsyncGenerator[tuple[PiGate, ScopedFile, ObservedBashPolicy]]:
-    reaper = AdoptedReaper(grace_ns=0, interval=0.02)
+    clock: Clock | None = None,
+    barrier: VerifyBarrier | None = None,
+    role: tuple[str, ...] = (),
+) -> AsyncGenerator[tuple[PiGate, WitnessRead, ObservedBashPolicy]]:
+    reaper = ReceiptReaper()
     with subreaper():
         reaper.start()
         try:
-            async with witness(installation, directory, reaper=reaper) as gate:
+            async with witness(
+                installation, directory, clock=clock, reaper=reaper
+            ) as gate:
                 selected = observer or ObservedBashPolicy()
-                scoped = ScopedFile(
+                scoped = WitnessRead(
                     gate.checkout,
                     attempt=object(),
                     session=object(),
-                    attempt_token=capture.scope.admit(
-                        "pi-qualification-attempt-marker"
-                    ),
-                    secrets=capture.scope,
+                    diagnostics=capture,
                     clock=gate.clock,
                     reaper=reaper,
+                    barrier=barrier,
+                    identities=None,
+                    peer=role,
+                    block_term=False,
+                    substitute_registration=False,
                 )
                 gate.files = PiFileCalls(
                     selected,
@@ -3728,6 +3755,8 @@ async def files_witness(
                 try:
                     yield gate, scoped, selected
                 finally:
+                    if barrier is not None:
+                        barrier.proceed.set()
                     assert await scoped.settle(
                         gate.clock.monotonic_ns() + PROCESS_CLEANUP_NS
                     )
@@ -3865,15 +3894,27 @@ async def test_pi_files_use_real_policy_for_read_edit_and_creation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "blocked", ["lexical", "resolved", "protected-lexical", "protected-resolved"]
+    "blocked",
+    ["lexical", "resolved", "protected-lexical", "protected-resolved", "node"],
 )
 async def test_pi_files_deliver_fixed_denial_and_require_new_policy_decision(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture, blocked: str
 ) -> None:
-    subject = "alias.txt" if blocked.endswith("lexical") else "private.txt"
+    subject = (
+        "alias.txt"
+        if blocked.endswith("lexical") or blocked == "node"
+        else "private.txt"
+    )
     protected = (subject,) if blocked.startswith("protected-") else ()
     denied = () if protected else (f"Write({subject})",)
-    chosen = layers(namespace=policy(deny=denied), node=policy(allow=("Write",)))
+    chosen = (
+        layers(
+            namespace=policy(allow=("Write",)),
+            node=policy(allow=("Write",), deny=denied),
+        )
+        if blocked == "node"
+        else layers(namespace=policy(deny=denied), node=policy(allow=("Write",)))
+    )
     responses = (
         tool_stream(MODEL, "write", {"path": "alias.txt", "content": "denied change"}),
         tool_stream(
@@ -3912,6 +3953,8 @@ async def test_pi_files_deliver_fixed_denial_and_require_new_policy_decision(
             False,
             True,
         ]
+        if blocked == "node":
+            assert observed_policy.decisions[0].reason == "node.deny.0"
         assert len(peer.requests) == 3
         assert tool_result(peer.requests[1]) == {
             "type": "tool_result",
@@ -4066,7 +4109,7 @@ async def test_pi_file_owner_refuses_nonmatching_prepared_proof(
         )
 
         with pytest.raises(PolicyFileRefused):
-            await dispatch(proof, gate.cutoff_ns, lambda: True)
+            await dispatch(proof, gate.cutoff_ns, lambda: True, None)
 
         assert original.read_text() == "keep original"
         assert other.read_text() == "keep unrelated"
@@ -4149,9 +4192,12 @@ async def test_pi_files_preserve_settled_effect_when_reply_is_lost(
             dispatch = scoped.stage_policy_file(name, path, action)
 
             async def hold_reply(
-                evidence: PolicyFileEvidence, cutoff: int, current: Callable[[], bool]
+                evidence: PolicyFileEvidence,
+                cutoff: int,
+                current: Callable[[], bool],
+                bind_stop: FileStopBinding | None,
             ) -> str:
-                result = await dispatch(evidence, cutoff, current)
+                result = await dispatch(evidence, cutoff, current, bind_stop)
                 effect.set()
                 await hold.wait()
                 return result
@@ -4202,9 +4248,9 @@ async def test_pi_file_owner_consumes_staged_action_once(
         action: JsonObject = {"path": target, "content": "accepted once"}
         dispatch = scoped.stage_policy_file("write", target, action)
 
-        result = await dispatch("by_name", gate.cutoff_ns, lambda: True)
+        result = await dispatch("by_name", gate.cutoff_ns, lambda: True, None)
         with pytest.raises(PolicyFileRefused):
-            await dispatch("by_name", gate.cutoff_ns, lambda: True)
+            await dispatch("by_name", gate.cutoff_ns, lambda: True, None)
 
         assert result == "File operation applied."
         assert (gate.checkout.path / target).read_text() == "accepted once"
@@ -4216,3 +4262,320 @@ async def test_pi_file_owner_consumes_staged_action_once(
             )
             == 1
         )
+
+
+def test_pi_policy_absence_requires_the_observed_physical_parent(
+    tmp_path: Path,
+) -> None:
+    selected = tmp_path / "selected"
+    other = tmp_path / "other"
+    selected.mkdir()
+    other.mkdir()
+    expected = selected.stat()
+    (selected / "occupied.txt").write_text("original")
+    budget = Fuel(1_000_000)
+    descriptors = gate_descriptors()
+
+    absent = checked_absence(str(selected), "new.txt", expected, budget, 2)
+    with pytest.raises(ArgumentInvalid):
+        checked_absence(str(other), "new.txt", expected, budget, 2)
+    with pytest.raises(ArgumentInvalid):
+        checked_absence(str(selected), "occupied.txt", expected, budget, 2)
+
+    assert (absent.st_dev, absent.st_ino) == (expected.st_dev, expected.st_ino)
+    assert not (selected / "new.txt").exists()
+    assert not (other / "new.txt").exists()
+    assert (selected / "occupied.txt").read_text() == "original"
+
+    assert gate_descriptors() == descriptors
+
+
+def test_pi_policy_refuses_inconsistent_link_observations(tmp_path: Path) -> None:
+    for name in ("first", "second"):
+        (tmp_path / name).symlink_to("fixture.txt")
+    first = (tmp_path / "first").lstat()
+    second = (tmp_path / "second").lstat()
+
+    equal = same_link(first, (tmp_path / "first").lstat())
+    different = same_link(first, second)
+
+    assert equal
+    assert not different
+    assert not same_link(first, None)
+
+
+def test_pi_file_history_checks_encoded_bytes_and_preserves_capacity() -> None:
+    path = "/" + "/".join(["\\" * 203] * 20) + "/file.txt"
+    action = canonical_bytes({"path": path}).decode()
+    values: list[JsonObject] = []
+    for index in range(3):
+        id_ = f"toolu_scripted_{index}"
+        values.extend(
+            (
+                {
+                    "kind": "file_call",
+                    "id": id_,
+                    "name": "read",
+                    "call": f"{index:032x}",
+                    "action": action,
+                },
+                {"id": id_, "text": "\x01" * 8191 + "a", "isError": False},
+            )
+        )
+    room = MAX_HISTORY_BYTES - len(canonical_bytes({"prompt": ""})) - 2
+    room -= sum(len(canonical_bytes(value)) + 1 for value in values)
+    prompt = "\\" * (room // 2) + "a" * (room % 2)
+    assert 0 < len(prompt.encode()) <= MAX_PROMPT_BYTES
+    wire = canonical_bytes({"kind": "prompt", "nonce": NONCE, "text": prompt})
+    assert len(wire) + 1 <= MAX_FRAME_BYTES
+    history = FileHistory(prompt)
+
+    for value in values[:-1]:
+        history.retain(value)
+    with pytest.raises(BridgeRefused):
+        history.retain({**values[-1], "text": "\x01" * 8192})
+    history.retain(values[-1])
+    with pytest.raises(BridgeRefused):
+        history.retain({})
+
+
+@pytest.mark.asyncio
+async def test_pi_files_refuse_real_policy_evidence_for_another_static_parent(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    chosen = layers(node=policy(allow=("Write",)))
+    responses = (
+        tool_stream(MODEL, "write", {"path": "file.txt", "content": "discard"}),
+    )
+    async with (
+        files_witness(installation, tmp_path, kora_capture, chosen) as (
+            gate,
+            owner,
+            observed,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+        unrelated = gate.checkout.path / "unrelated"
+        unrelated.mkdir()
+        gate.files = PiFileCalls(
+            observed,
+            context_for(kora_capture),
+            chosen,
+            (),
+            workspace(unrelated),
+            "graph.node",
+            owner.stage_policy_file,
+        )
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        with pytest.raises(BridgeRefused):
+            await gate.prompt(PROMPT)
+        await gate.release(natural=False)
+
+        assert observed.decisions == [PolicyDecision(True, "allowed")]
+        assert len(peer.requests) == 1
+        assert not (unrelated / "file.txt").exists()
+        assert not (gate.checkout.path / "file.txt").exists()
+        assert not owner.occupied
+        gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+async def test_pi_files_require_complete_provider_response_before_dispatch(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    responses = (tool_stream(MODEL, "read", {"path": "fixture.txt"}),)
+    async with (
+        files_witness(installation, tmp_path, kora_capture, layers()) as (
+            gate,
+            owner,
+            observed,
+        ),
+        model_peer(responses=responses, interrupted=True) as peer,
+    ):
+        target = gate.checkout.path / "fixture.txt"
+        target.write_text("original")
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        with pytest.raises(BridgeRefused):
+            await gate.prompt(PROMPT)
+        await gate.release(natural=False)
+
+        assert observed.requests == []
+        assert owner.gates == []
+        assert len(peer.requests) == 1
+        assert target.read_text() == "original"
+        gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["prepared", "terminal", "registered"])
+async def test_pi_file_stop_and_prepare_keep_original_ownership(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, boundary: str
+) -> None:
+    barrier = (
+        None
+        if boundary == "terminal"
+        else VerifyBarrier(2 if boundary == "prepared" else 1)
+    )
+    role = ("-c", HOLD_REVALIDATION) if boundary == "terminal" else ()
+    value = "owned-fixture-late-credential"
+    responses = (tool_stream(MODEL, "write", {"path": "file.txt", "content": value}),)
+    async with (
+        files_witness(
+            installation, tmp_path, kora_capture, layers(), barrier=barrier, role=role
+        ) as (gate, owner, observed),
+        model_peer(responses=responses) as peer,
+    ):
+        target = gate.checkout.path / "file.txt"
+        target.write_text("original")
+        hold = gate.checkout.path / "held-revalidation"
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        pending = asyncio.create_task(gate.prompt(PROMPT))
+        try:
+            async with asyncio.timeout(5):
+                if barrier is None:
+                    await until(hold.exists)
+                else:
+                    await barrier.passed.wait()
+            assert owner.occupied
+            if boundary == "registered":
+                kora_capture.scope.admit(value)
+            elif boundary == "terminal":
+                pending.cancel()
+            else:
+                active = owner.observe_operation()
+                assert active is not None
+                gate.stop()
+                assert active.stopped.is_set()
+                assert not active.issued
+        finally:
+            if barrier is not None:
+                barrier.proceed.set()
+        with pytest.raises(
+            asyncio.CancelledError if boundary == "terminal" else BridgeRefused
+        ):
+            await pending
+        assert await owner.settle(gate.clock.monotonic_ns() + PROCESS_CLEANUP_NS)
+        await gate.release(natural=False)
+
+        assert target.read_text() == "original"
+        assert observed.decisions == [PolicyDecision(True, "allowed")]
+        assert len(peer.requests) == 1
+        assert not owner.occupied
+        (child,) = owner.gates
+        assert child.closed
+        gate.assert_reaped()
+        diagnostics = kora_capture.finish()
+        (record,) = [
+            row
+            for row in diagnostics
+            if row.get("event") == "runtime.local.scoped_file"
+        ]
+        assert record["issued"] is (boundary == "terminal")
+        assert record["effect"] == ("unknown" if boundary == "terminal" else "unissued")
+        assert record["outcome"] == ("rejected" if boundary == "registered" else "lost")
+        assert record["released"] is True
+        assert value not in repr(diagnostics)
+
+
+class LateReadPolicy(ObservedBashPolicy):
+    def __init__(self, release: asyncio.Event, clock: ReceiptWaitClock) -> None:
+        super().__init__(release)
+        self.clock = clock
+
+    async def decide(
+        self,
+        request: ToolCallRequest,
+        layers: PolicyLayers,
+        protected_paths: tuple[str, ...],
+        ctx: ProtocolContext,
+    ) -> PolicyDecision:
+        decision = await super().decide(request, layers, protected_paths, ctx)
+        self.clock.expire()
+        return decision
+
+
+class StaleReadPolicy(ObservedBashPolicy):
+    def __init__(self, release: asyncio.Event) -> None:
+        super().__init__()
+        self.stale_entered = asyncio.Event()
+        self.stale_release = release
+        self.previous: ProtocolContext | None = None
+
+    async def decide(
+        self,
+        request: ToolCallRequest,
+        layers: PolicyLayers,
+        protected_paths: tuple[str, ...],
+        ctx: ProtocolContext,
+    ) -> PolicyDecision:
+        previous, self.previous = self.previous, ctx
+        if previous is not None:
+            self.stale_entered.set()
+            await self.stale_release.wait()
+        return await super().decide(request, layers, protected_paths, previous or ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt", ["late", "stale"])
+async def test_pi_files_refuse_late_or_stale_allow_for_read(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, receipt: str
+) -> None:
+    clock = ReceiptWaitClock()
+    release = asyncio.Event()
+    observer = (
+        LateReadPolicy(release, clock)
+        if receipt == "late"
+        else StaleReadPolicy(release)
+    )
+    entered = (
+        observer.stale_entered
+        if isinstance(observer, StaleReadPolicy)
+        else observer.entered
+    )
+    steps = 1 if receipt == "late" else 2
+    responses = tuple(
+        tool_stream(MODEL, "read", {"path": "file.txt"}, index)
+        for index in range(steps)
+    )
+    async with (
+        files_witness(
+            installation,
+            tmp_path,
+            kora_capture,
+            layers(),
+            observer=observer,
+            clock=clock,
+        ) as (gate, owner, observed),
+        model_peer(responses=responses) as peer,
+    ):
+        clock.observe(gate.cutoff_ns)
+        target = gate.checkout.path / "file.txt"
+        target.write_text("original")
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        async def run_prompt() -> None:
+            with pytest.raises(BridgeRefused) as refused:
+                await gate.prompt(PROMPT)
+            if receipt == "late":
+                assert refused.value.code == "deadline"
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(run_prompt())
+            async with asyncio.timeout(5):
+                await entered.wait()
+            release.set()
+        await gate.release(natural=False)
+
+        assert observed.decisions == [PolicyDecision(True, "allowed")] * steps
+        assert len(peer.requests) == steps
+        assert len(owner.gates) == steps - 1
+        assert target.read_text() == "original"
+        assert not owner.occupied
+        gate.assert_reaped()

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from kora.ir.json import JsonObject
-from kora.protocols.common import PolicyFileEvidence, ProtocolContext
+from kora.protocols.common import FileStopBinding, PolicyFileEvidence, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.policy import (
     Policy,
@@ -16,7 +16,10 @@ from kora.protocols.vcs import WorkspaceRef
 from kora.runner.agent import BoundPolicy
 from kora.runner.calls import PolicyCallFailed
 
-FileOperation = Callable[[PolicyFileEvidence, int, Callable[[], bool]], Awaitable[str]]
+FileOperation = Callable[
+    [PolicyFileEvidence, int, Callable[[], bool], FileStopBinding | None],
+    Awaitable[str],
+]
 FileStage = Callable[[PolicyFileTool, str, JsonObject], FileOperation]
 _SDK_SPACES: Final = dict.fromkeys(
     map(
@@ -54,7 +57,11 @@ class PiFileCalls:
         self._stage = stage
 
     async def run(
-        self, call: FileRequest, cutoff_ns: int, current: Callable[[], bool]
+        self,
+        call: FileRequest,
+        cutoff_ns: int,
+        current: Callable[[], bool],
+        bind_stop: FileStopBinding,
     ) -> JsonObject:
         path = call.action.get("path")
         if not current() or not isinstance(path, str):
@@ -82,7 +89,7 @@ class PiFileCalls:
             raise PolicyFileRefused()
         if evidence is None:
             return {"text": "File tool denied by policy.", "isError": True}
-        text = await dispatch(evidence, cutoff_ns, current)
+        text = await dispatch(evidence, cutoff_ns, current, bind_stop)
         if not current() or len(text.encode()) > _RESULT_BYTES:
             raise PolicyFileRefused()
         return {"text": text, "isError": False}
