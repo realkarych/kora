@@ -267,7 +267,12 @@ class PreparedMutation:
 
 
 class OwnedFile:
-    def __init__(self, call: ReadCall | MutationCall, generation: int) -> None:
+    def __init__(
+        self,
+        call: ReadCall | MutationCall,
+        generation: int,
+        observe_failure: Callable[["OwnedFile"], None],
+    ) -> None:
         loop = asyncio.get_running_loop()
         self.call = call
         self.correlation = Correlation(
@@ -298,7 +303,7 @@ class OwnedFile:
         self.task: asyncio.Task[str | MutationTerminal | None] | None = None
         self.retry: asyncio.Task[bool] | None = None
         self._unbind_authority = (
-            call.authority.bind(lambda: self.stop(ReadFailure.LOST))
+            call.authority.bind(lambda: observe_failure(self))
             if isinstance(call, MutationCall)
             else None
         )
@@ -398,7 +403,7 @@ class ScopedFile:
             raise ScopedReadError(ReadFailure.REJECTED) from None
         call.native_call.claim()
         self._generation += 1
-        owned = OwnedFile(call, self._generation)
+        owned = OwnedFile(call, self._generation, self._observe_failure)
         self._active = owned
         owned.task = asyncio.create_task(self._run(owned))
         result = await self._wait(owned, owned.prepared)

@@ -1036,18 +1036,27 @@ raise SystemExit(main())
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cause",
+    [
+        pytest.param(ReadFailure.LOST, id="revocation"),
+        pytest.param(ReadFailure.STOPPED, id="prior-cancellation"),
+        pytest.param(ReadFailure.EXPIRED, id="prior-cutoff"),
+    ],
+)
 async def test_scoped_write_revokes_issued_authority_during_installed_revalidation(
-    tmp_path: Path, mutation_diagnostics: Capture
+    tmp_path: Path, mutation_diagnostics: Capture, cause: ReadFailure
 ) -> None:
     root = checkout_path(tmp_path.resolve())
     leaf = root / "target"
     leaf.write_bytes(ORIGINAL)
     physical = native_file_key(leaf)
     held = root / "held-revalidation"
+    clock = StepClock()
     before = gate_descriptors()
 
     async with read_fixture(
-        root, mutation_diagnostics, peer=("-c", HOLD_REVALIDATION)
+        root, mutation_diagnostics, clock=clock, peer=("-c", HOLD_REVALIDATION)
     ) as active:
         request = call(active, WriteAction(path=leaf.name, content=PRIVATE_BODY))
         checked = await active.owner.prepare_mutation(request)
@@ -1068,12 +1077,24 @@ async def test_scoped_write_revokes_issued_authority_during_installed_revalidati
             channel = framed(gate)
             assert checked.handle.observe().issued
             assert not channel.closed
+            if cause is ReadFailure.STOPPED:
+                assert completing.cancel()
+            elif cause is ReadFailure.EXPIRED:
+                clock.advance(request.cutoff_ns - clock.monotonic_ns())
+                assert clock.monotonic_ns() == request.cutoff_ns
             request.authority.revoke()
+            assert checked.handle.observe().failure is cause
             assert channel.closed
             assert not completing.done()
         finally:
             os.kill(pid, signal.SIGCONT)
-        result = await completing
+        if cause is ReadFailure.STOPPED:
+            with pytest.raises(asyncio.CancelledError):
+                await completing
+            assert await active.owner.settle(cutoff(clock))
+            result = checked.handle.observe()
+        else:
+            result = await completing
         with pytest.raises(ScopedReadError) as refused:
             await active.owner.prepare_mutation(
                 replace(request, native_call=NativeFileCall())
@@ -1082,7 +1103,7 @@ async def test_scoped_write_revokes_issued_authority_during_installed_revalidati
         busy = active.owner.occupied
 
     assert result == MutationObservation(
-        True, MutationEffect.UNKNOWN, None, True, False, ReadFailure.LOST
+        True, MutationEffect.UNKNOWN, None, True, False, cause
     )
     assert refused.value.reason is ReadFailure.REJECTED
     assert status == 72
