@@ -117,7 +117,7 @@ async def ensure_empty_price_default(
     locks: TransitionLocks,
     revision: PriceRevision,
     at: datetime,
-) -> PriceRevision:
+) -> bool:
     locks.require_connection(connection)
     locks.require(None, price_scopes(None))
     if (
@@ -129,5 +129,6 @@ async def ensure_empty_price_default(
     existing = await read_latest_price(connection, None, EARLIEST_PRICE_TIME)
     if existing is not None:
         record_price_prepared("baseline_retained")
-        return existing
-    return await import_price_revision(connection, locks, revision, at)
+        return False
+    await import_price_revision(connection, locks, revision, at)
+    return True

@@ -50,11 +50,17 @@ SQLITE_EVENT_SCHEMA = text("""
         SELECT 1 FROM main.sqlite_schema
         WHERE type = 'index' AND tbl_name = 'event' AND name = :index_name
           AND sql = :definition
-    ) AND NOT EXISTS (
+    ) AND (:ordinary = 0 OR NOT EXISTS (
         SELECT 1 FROM main.sqlite_schema WHERE name = 'custody_frontier' COLLATE NOCASE
-    )
-    """).bindparams(index_name=SQLITE_EVENT_PAGE_INDEX, definition=SQLITE_EVENT_DDL)
+    ))
+    """).bindparams(
+    index_name=SQLITE_EVENT_PAGE_INDEX, definition=SQLITE_EVENT_DDL, ordinary=1
+)
 
 
 async def sqlite_run_event_page_available(connection: AsyncConnection) -> bool:
     return bool(await connection.scalar(SQLITE_EVENT_SCHEMA))
+
+
+async def sqlite_run_event_index_present(connection: AsyncConnection) -> bool:
+    return bool(await connection.scalar(SQLITE_EVENT_SCHEMA, {"ordinary": 0}))

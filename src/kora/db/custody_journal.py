@@ -390,12 +390,16 @@ class IsolatedParticipantGrant:
     participant: CustodyParticipantRegistration
     gate: CustodyGate = CustodyGate.OPEN
 
-    def confirmed(self, frontier: CustodyFrontier) -> "IsolatedParticipantGrant":
+    def confirmed(
+        self, frontier: CustodyFrontier, *, allocated: int | None = None
+    ) -> "IsolatedParticipantGrant":
         return replace(
             self,
             authority={
                 **self.authority,
-                "allocated_commit": frontier.sequence,
+                "allocated_commit": frontier.sequence
+                if allocated is None
+                else allocated,
                 "confirmed_generation": frontier.generation,
                 "confirmed_commit": frontier.sequence,
                 "confirmed_token": frontier.token,
@@ -852,6 +856,11 @@ class CustodyJournalTransaction:
             or self.read(PARTICIPANT, grant.participant.slot) != participant
             or self.read(ISOLATED_PROVISIONING) is not None
         ):
+            raise CustodyUnavailable
+
+    def require_isolated_admission(self, grant: IsolatedParticipantGrant) -> None:
+        self._require_active_grant(grant)
+        if grant.gate is not CustodyGate.OPEN or self.read(PENDING) is not None:
             raise CustodyUnavailable
 
     def advance_isolated_gates(
@@ -1405,9 +1414,13 @@ class CustodyJournalLease:
             completion_owner=self._original_owner,
         )
         active = self._active_grant
-        if active is not None and finished.phase is CustodyCommitPhase.COMMITTED:
-            self._active_grant = active.confirmed(finished.frontier)
-            if finished.issuer_kind is CustodyIssuerKind.RECOVERY:
+        if active is not None:
+            committed = finished.phase is CustodyCommitPhase.COMMITTED
+            self._active_grant = active.confirmed(
+                finished.frontier if committed else finished.previous,
+                allocated=finished.frontier.sequence,
+            )
+            if committed and finished.issuer_kind is CustodyIssuerKind.RECOVERY:
                 self._isolated_closure = finished
         self._prepared = None
         self._original = None
@@ -1695,6 +1708,16 @@ class CustodyJournalLease:
 
         self._active_owner()
         self._active_grant = await self._run(register)
+        return self._active_grant
+
+    async def require_isolated_admission(self) -> None:
+        grant = self.active_grant()
+        await self._run_transaction(lambda tx: tx.require_isolated_admission(grant))
+
+    def active_grant(self) -> IsolatedParticipantGrant:
+        if self._active_owner is None or self._active_grant is None:
+            raise CustodyUnavailable
+        self._active_owner()
         return self._active_grant
 
     async def advance_isolated_gates(

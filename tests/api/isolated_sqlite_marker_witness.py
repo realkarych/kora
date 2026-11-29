@@ -37,6 +37,7 @@ from kora.standalone.custody import (
     ParticipantCut,
     isolated_marker_owner_retained,
 )
+from scripts.ci.isolated_sqlite_binding import PRIVATE_MIGRATIONS
 from tests.api.guarded_sqlite_prebind_child import (
     API_UID,
     BINDING_LIMIT,
@@ -76,9 +77,11 @@ FRONTIER_UNKNOWN = frozenset(
         WitnessCase.FRONTIER_READBACK_UNKNOWN,
     }
 )
-PARTICIPANT_CASES = frozenset(
-    {WitnessCase.PARTICIPANT, WitnessCase.PARTICIPANT_WITHDRAWN}
-)
+STARTUP_CASES = frozenset({WitnessCase.NATIVE_STARTUP, WitnessCase.STARTUP_UNCERTAIN})
+PARTICIPANT_CASES = STARTUP_CASES | {
+    WitnessCase.PARTICIPANT,
+    WitnessCase.PARTICIPANT_WITHDRAWN,
+}
 FRONTIER_CASES = (
     FRONTIER_UNKNOWN
     | PARTICIPANT_CASES
@@ -161,6 +164,14 @@ def schema_canceller() -> Callable[[str], None]:
 
 
 @dataclass(frozen=True)
+class NativeStartupTerminal:
+    attempt: CustodySQLiteConnection
+    transaction: str
+    thread: Thread
+    held: tuple[FileIdentity, ...]
+
+
+@dataclass(frozen=True)
 class ObservedSchemaMain(ObservedMetadataMain):
     trace: Callable[[str], None] | None
     case: WitnessCase
@@ -172,6 +183,9 @@ class ObservedSchemaMain(ObservedMetadataMain):
         default_factory=list[CustodySQLiteConnection], init=False
     )
     active_commits: list[Thread] = field(default_factory=list[Thread], init=False)
+    startup_terminals: list[NativeStartupTerminal] = field(
+        default_factory=list[NativeStartupTerminal], init=False
+    )
 
     def open_private_checkout(
         self,
@@ -196,13 +210,29 @@ class ObservedSchemaMain(ObservedMetadataMain):
         if active:
             self.active_modes.append(readonly)
         native.set_trace_callback(
-            self.record_active_statement if active else self.record_first_statement
+            (lambda statement: self.record_active_statement(attempt, statement))
+            if active
+            else self.record_first_statement
         )
         return native
 
-    def record_active_statement(self, statement: str) -> None:
+    def record_active_statement(
+        self, attempt: CustodySQLiteConnection, statement: str
+    ) -> None:
         if statement == "COMMIT":
             self.active_commits.append(current_thread())
+        if self.case in STARTUP_CASES and statement in {"COMMIT", "ROLLBACK"}:
+            paths = (
+                self.path,
+                self.path.with_name("main.db-wal"),
+                self.path.with_name("main.db-shm"),
+            )
+            identities = tuple(native_identity(path) for path in paths)
+            assert all(held_main_descriptors(item) for item in identities)
+            assert mapped(identities[-1])
+            self.startup_terminals.append(
+                NativeStartupTerminal(attempt, statement, current_thread(), identities)
+            )
 
     def record_first_statement(self, statement: str) -> None:
         if statement.startswith("RELEASE custody_inner_"):
@@ -456,7 +486,7 @@ def observe_schema(
         barrier(b"FIRST_CANCEL_DELIVERED")
 
     return IsolatedSchema(
-        Path(__file__).with_name("isolated_sqlite_migrations"),
+        PRIVATE_MIGRATIONS,
         checkpoint_done,
         metadata_retired,
         journal_dispatch,
