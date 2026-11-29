@@ -4016,6 +4016,48 @@ async def test_pi_files_refuse_invalid_actions_before_continuation(
         assert FIXTURE_KEY not in diagnostics
 
 
+@pytest.mark.asyncio
+async def test_pi_files_refuse_a_dangling_link_under_a_write_path_rule(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    chosen = layers(node=policy(allow=("Write(fixture-*.txt)",)))
+    responses = (
+        tool_stream(MODEL, "write", {"path": "fixture-link.txt", "content": "discard"}),
+    )
+    async with (
+        files_witness(installation, tmp_path, kora_capture, chosen) as (
+            gate,
+            owner,
+            observed,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+        link = gate.checkout.path / "fixture-link.txt"
+        target = gate.checkout.path / "fixture-destination.txt"
+        link.symlink_to(target.name)
+        original = FixtureFiles(gate.checkout.path)
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        with pytest.raises(BridgeRefused):
+            await gate.prompt(PROMPT)
+        await gate.release(natural=False)
+
+        assert [request.arguments for request in observed.requests] == [
+            {"file_path": link.name}
+        ]
+        assert observed.decisions == [PolicyDecision(False, "argument_invalid")]
+        assert owner.gates == []
+        assert not owner.occupied
+        assert len(peer.requests) == 1
+        assert link.readlink() == Path(target.name)
+        assert not target.exists()
+        original.assert_unchanged()
+        gate.assert_reaped()
+
+    assert not (tmp_path / "role").exists()
+
+
 class MissingFileReceiptPolicy(ObservedBashPolicy):
     async def decide(
         self,
