@@ -1,13 +1,22 @@
 import hashlib
 from collections.abc import Callable
 from enum import IntEnum
-from typing import Annotated, Literal, TypeVar
+from typing import Annotated, Literal, TypeVar, cast
 
-from pydantic import Field, StrictInt, StrictStr, StringConstraints, ValidationError
+from pydantic import (
+    Field,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 
 from kora.ir.scalars import Digest
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.plugins.runtime.local.workspace_target import (
+    FILE_BYTES,
+    MutationTargetProof,
     WorkspaceRootProof,
     WorkspaceTargetProof,
 )
@@ -15,7 +24,8 @@ from kora.protocols.boundary import BoundaryModel
 from kora.protocols.lifetime_records import Generation, OperationId, Uint64
 from kora.runner.channels import BoundedChannel, ChannelError, ChannelFailure, SendGuard
 
-READ_BYTES = 8192
+READ_BYTES = FILE_BYTES
+MAX_REPLACEMENTS = 16
 MAX_CUTOFF = 2**64 - 1
 ROLE_MODULE = "kora.plugins.runtime.local.file_role"
 Name = Annotated[StrictStr, StringConstraints(min_length=1, max_length=5121)]
@@ -51,6 +61,74 @@ class ReadAction(BoundaryModel):
     path: Name
 
 
+def _utf8(value: str) -> bytes:
+    if len(value) > FILE_BYTES or "\0" in value:
+        raise ValueError("invalid file text")
+    encoded = value.encode("utf-8")
+    if len(encoded) > FILE_BYTES:
+        raise ValueError("invalid file text")
+    return encoded
+
+
+def normalize_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class Replacement(BoundaryModel):
+    oldText: Annotated[StrictStr, Field(min_length=1, max_length=FILE_BYTES)]
+    newText: Annotated[StrictStr, Field(max_length=FILE_BYTES)]
+
+
+class EditAction(BoundaryModel):
+    kind: Literal["edit"] = "edit"
+    path: Name
+    edits: Annotated[
+        tuple[Replacement, ...], Field(min_length=1, max_length=MAX_REPLACEMENTS)
+    ]
+
+    @field_validator("edits", mode="before")
+    @classmethod
+    def _ordered_replacements(cls, value: object) -> object:
+        if type(value) not in (list, tuple):
+            raise ValueError("invalid edit replacements")
+        ordered = cast("list[object] | tuple[object, ...]", value)
+        if not 1 <= len(ordered) <= MAX_REPLACEMENTS:
+            raise ValueError("invalid edit replacements")
+        return ordered
+
+    @field_validator("edits")
+    @classmethod
+    def _canonical(cls, edits: tuple[Replacement, ...]) -> tuple[Replacement, ...]:
+        total = sum(
+            len(_utf8(edit.oldText)) + len(_utf8(edit.newText)) for edit in edits
+        )
+        if total > FILE_BYTES:
+            raise ValueError("invalid edit size")
+        return tuple(
+            Replacement(
+                oldText=normalize_lines(edit.oldText),
+                newText=normalize_lines(edit.newText),
+            )
+            for edit in edits
+        )
+
+
+class WriteAction(BoundaryModel):
+    kind: Literal["write"] = "write"
+    path: Name
+    content: Annotated[StrictStr, Field(max_length=FILE_BYTES)]
+
+    @field_validator("content")
+    @classmethod
+    def _bounded_text(cls, text: str) -> str:
+        _utf8(text)
+        return text
+
+
+MutationAction = Annotated[EditAction | WriteAction, Field(discriminator="kind")]
+FileAction = ReadAction | MutationAction
+
+
 class Correlation(BoundaryModel):
     operation: OperationId
     generation: Generation
@@ -60,13 +138,13 @@ class Correlation(BoundaryModel):
 class Prepare(BoundaryModel):
     call: Correlation
     ready: RoleReady
-    action: ReadAction
+    action: FileAction
     cutoff: Uint64
 
 
 class TargetReady(BoundaryModel):
     kind: Literal["prepared"] = "prepared"
-    target: WorkspaceTargetProof
+    target: WorkspaceTargetProof | MutationTargetProof
 
 
 class Refused(BoundaryModel):
@@ -91,9 +169,21 @@ class ReadSize(BoundaryModel):
     size: Annotated[StrictInt, Field(ge=0, le=READ_BYTES)]
 
 
+class MutationSize(BoundaryModel):
+    kind: Literal["written"] = "written"
+    size: Annotated[StrictInt, Field(ge=0, le=FILE_BYTES)]
+
+
+class EditRefused(BoundaryModel):
+    kind: Literal["edit_refused"] = "edit_refused"
+
+
+MutationTerminal = MutationSize | Refused | EditRefused
+
+
 class Done(BoundaryModel):
     commit: Commit
-    outcome: Annotated[ReadSize | Refused, Field(discriminator="kind")]
+    outcome: Annotated[ReadSize | MutationTerminal, Field(discriminator="kind")]
 
 
 def digest(payload: bytes) -> str:
