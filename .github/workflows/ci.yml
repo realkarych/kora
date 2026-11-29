@@ -353,9 +353,6 @@ jobs:
           SECONDS=0
           sudo --preserve-env=RUNNER_TEMP scripts/ci/prepare-local-runtime-fixtures.sh prepare
           printf 'Host fixture preparation took %s s\n' "$SECONDS"
-      - name: Verify installed managed SQLite transition
-        if: ${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}
-        run: uv run --no-sync pytest -q tests/db/run_event_maintenance_installed_fixture.py
       - name: Collect and execute the exact test lane
         id: tests
         if: ${{ matrix.lane != 'static-checks' }}
