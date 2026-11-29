@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Final, Self, cast
 
@@ -21,6 +22,19 @@ from kora.protocols.vcs import PathText
 
 SDK_VERSION: Final[str] = "0.2.168"
 CLI_VERSION: Final[str] = "2.1.301"
+PUBLISHER_MODEL: Final[str] = "claude-opus-5-5"
+PUBLISHER_TOOL: Final[str] = "Write"
+
+
+class ClaudeRole(Enum):
+    STANDARD = "standard"
+    LOCAL_GIT_PUBLISHER = "local_git_publisher"
+
+
+def configuration_refused() -> KoraProtocolError:
+    return KoraProtocolError(
+        "config_error", "the Claude session configuration is unsupported", False, {}
+    )
 
 
 def absolute_path(value: str) -> str:

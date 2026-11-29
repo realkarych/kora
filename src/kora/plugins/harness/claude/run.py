@@ -9,21 +9,17 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
 )
-from pydantic import ValidationError
 
 from kora.plugins.harness.claude.configuration import (
     CLI_VERSION,
     ClaudeEnvironmentConfiguration,
+    ClaudeRole,
 )
 from kora.plugins.harness.claude.events import ClaudeEvents
-from kora.plugins.harness.claude.options import (
-    ClaudeSessionOptions,
-    agent_options,
-    configuration_refused,
-)
+from kora.plugins.harness.claude.options import agent_options, checked_session_options
 from kora.plugins.harness.claude.policy import PolicyBridge
 from kora.plugins.harness.claude.sdk import feed
-from kora.plugins.harness.claude.trust import surface_cause
+from kora.plugins.harness.claude.trust import publisher_surface_cause, surface_cause
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import (
@@ -76,26 +72,40 @@ class ClaudeSession:
         sink: EventSink,
         policy: PolicyClient,
         killed: asyncio.Event,
+        *,
+        role: ClaudeRole = ClaudeRole.STANDARD,
     ) -> None:
         self.scope = scope
         self.ctx = ctx
         self.events = events
         self.sink = sink
         self.killed = killed
+        self.role = role
         self.stopped = asyncio.Event()
         self.cause: RunnerCause | None = None
         self.connecting = False
         self.surface_checked = False
         self.surface_refused = False
+        self.callback_closed = False
         self.bridge = PolicyBridge(
-            scope, policy, sink, events, self.stop, self.refusing, self.checked
+            scope,
+            policy,
+            sink,
+            events,
+            self.stop,
+            self.refusing,
+            self.checked,
+            role=role,
         )
         self.reader: asyncio.Task[bool] | None = None
         self.interrupt: asyncio.Task[None] | None = None
         self.escalation: asyncio.Task[None] | None = None
 
     def refusing(self) -> bool:
-        return self.surface_refused
+        return self.surface_refused or (
+            self.role is ClaudeRole.LOCAL_GIT_PUBLISHER
+            and (self.callback_closed or self.startup_stop() is not None)
+        )
 
     def checked(self) -> bool:
         return self.surface_checked
@@ -135,18 +145,46 @@ class ClaudeSession:
         self.killed.set()
 
     async def read(self, client: ClaudeSDKClient) -> bool:
-        async for message in client.receive_messages():
-            feed(self.events, message)
-            if isinstance(message, SystemMessage) and message.subtype == "init":
-                self.observe_surface(message.data)
-            cause = self.sink.enforcement().cause
-            if cause is not None:
-                self.stop(cause)
-            if self.events.bypass_confirmed:
-                self.stop("policy_bypass")
-            if isinstance(message, ResultMessage):
-                return True
-        return False
+        publisher = self.role is ClaudeRole.LOCAL_GIT_PUBLISHER
+        try:
+            async for message in client.receive_messages():
+                init = (
+                    message
+                    if isinstance(message, SystemMessage) and message.subtype == "init"
+                    else None
+                )
+                if publisher and init is not None:
+                    surface = publisher_surface_cause(init.data)
+                    if surface is not None:
+                        self.stop(surface)
+                        continue
+                if isinstance(message, ResultMessage):
+                    self.callback_closed = True
+                    if (
+                        publisher
+                        and not self.surface_checked
+                        and message.subtype == "success"
+                        and message.is_error is False
+                    ):
+                        self.startup_stop()
+                        self.stop("config_check_failed")
+                        return True
+                feed(self.events, message)
+                if init is not None:
+                    if publisher:
+                        self.surface_checked = True
+                    else:
+                        self.observe_surface(init.data)
+                cause = self.sink.enforcement().cause
+                if cause is not None:
+                    self.stop(cause)
+                if self.events.bypass_confirmed:
+                    self.stop("policy_bypass")
+                if isinstance(message, ResultMessage):
+                    return True
+            return False
+        finally:
+            self.callback_closed = True
 
     async def run(
         self,
@@ -154,12 +192,9 @@ class ClaudeSession:
         launches: LaunchContext,
         environment: ClaudeEnvironmentConfiguration,
     ) -> RunnerOutcome:
-        if spec.files:
-            raise configuration_refused()
-        try:
-            options = ClaudeSessionOptions.model_validate(spec.options)
-        except ValidationError:
-            raise configuration_refused() from None
+        options = checked_session_options(
+            spec, output_format=self.scope.output_format, role=self.role
+        )
         if (cause := self.startup_stop()) is not None:
             return RunnerOutcome(cause, "none", None, None)
         try:
@@ -185,6 +220,7 @@ class ClaudeSession:
                 cli_path=launch.cli_path,
                 inputs=inputs,
                 hook=self.bridge.hook,
+                role=self.role,
             )
         )
         exchange = asyncio.create_task(self.exchange(client, launch, spec.prompt))
@@ -205,6 +241,7 @@ class ClaudeSession:
             else:
                 cause, termination = exchange.result()
         finally:
+            self.callback_closed = True
             cleanup = asyncio.create_task(
                 self.teardown(client, launch, (exchange, external, killed))
             )
@@ -282,7 +319,17 @@ class ClaudeSession:
                     self.start_interrupt(client)
                     waiting.discard(internal)
                 if self.reader in done:
-                    if self.reader.result():
+                    try:
+                        terminal = self.reader.result()
+                    except KoraProtocolError:
+                        preserved = self.cause
+                        if (
+                            self.role is not ClaudeRole.LOCAL_GIT_PUBLISHER
+                            or preserved is None
+                        ):
+                            raise
+                        return preserved, "interrupted"
+                    if terminal:
                         return (
                             (self.cause, "interrupted")
                             if self.cause is not None

@@ -1,13 +1,17 @@
 import json
 import shlex
+import sys
 from pathlib import Path
+from platform import machine
 from typing import Final, cast, get_args
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import utc_now
 from kora.observability import LoggingSettings
+from kora.plugins.harness.claude.configuration import PUBLISHER_MODEL
 from kora.plugins.harness.claude.options import ClaudeSessionOptions
 from kora.plugins.harness.claude.session import COMPONENT
 from kora.protocols.time import SystemClock
@@ -433,6 +437,110 @@ def test_required_policy_is_enforced_or_rejected(
         else:
             assert editable_text.read_text() == CHANGED
             assert notebook_source(editable_notebook) == CHANGED_SOURCE
+
+
+if sys.platform == "linux" and machine() == "x86_64":
+    from jsonschema.protocols import Validator
+
+    @pytest.mark.parametrize("outside_offer", [False, True])
+    def test_publisher_native_exact_offer_and_write(
+        tmp_path: Path, outside_offer: bool
+    ) -> None:
+        workspace, account, markers = prepare_scenario(tmp_path)
+        target = workspace / "demo.txt"
+        other = workspace / "other.txt"
+        other.write_text(SEEDED)
+        arguments: dict[str, str] = {"file_path": str(target), "content": SCRIPTED}
+        calls: list[tuple[str, dict[str, object]]] = [("Write", dict(arguments))]
+        if outside_offer:
+            calls.append(
+                (
+                    "Edit",
+                    {
+                        "file_path": str(other),
+                        "old_string": SEEDED,
+                        "new_string": SCRIPTED,
+                    },
+                )
+            )
+
+        report = run_scenario(
+            tmp_path,
+            workspace,
+            account,
+            markers,
+            calls,
+            policy="allow_deny",
+            layers={"namespace": {"deny": ["Bash"]}},
+            publisher=True,
+        )
+
+        assert_no_outbound(report)
+        assert report["original_resources_closed"] is True
+        publisher_requests = report["publisher_requests"]
+        assert type(publisher_requests) is int
+        assert publisher_requests >= 2
+        assert report["unauthorized_requests"] == 0
+        init = mapping(report["init"])
+        assert init is not None
+        assert init["model"] == PUBLISHER_MODEL
+        assert init["permissionMode"] == "dontAsk"
+        assert init["tools"] == ["Write"]
+        assert init["mcp_servers"] == []
+        first = mapping(report["first_offer"])
+        assert first is not None
+        assert first["model"] == PUBLISHER_MODEL
+        assert first["mcp_servers"] in (None, [])
+        tools = objects(first["tools"])
+        assert tools is not None
+        assert len(tools) == 1
+        offered = mapping(tools[0])
+        assert offered is not None
+        assert offered["name"] == "Write"
+        assert offered.get("type") in (None, "custom")
+        schema = mapping(offered["input_schema"])
+        assert schema is not None
+        assert schema.get("type") == "object"
+        properties = mapping(schema.get("properties"))
+        assert properties is not None
+        required = objects(schema.get("required"))
+        assert required is not None
+        validator = cast("Validator", Draft202012Validator(schema))
+        validator.validate(arguments)
+        for field in ("file_path", "content"):
+            assert field in required
+            property_schema = mapping(properties.get(field))
+            assert property_schema is not None
+            assert property_schema.get("type") == "string"
+            missing = dict(arguments)
+            del missing[field]
+            assert not validator.is_valid(missing)
+            assert not validator.is_valid(arguments | {field: 17})
+        claims = objects(report["decisions"])
+        assert claims is not None
+        assert len(claims) == 1
+        assert_call(report, "toolu_scripted_0", "Write", allowed=True)
+        requests = objects(report["server_tool_requests"])
+        assert requests
+        assert all(request == [] for request in requests)
+        responses = objects(report["tool_responses"])
+        assert responses
+        assert responses[0] == "Write"
+        if outside_offer:
+            assert "Edit" in responses
+            denied = [
+                item
+                for item in entries(report, "publisher_results")
+                if item.get("tool_use_id") == "toolu_scripted_1"
+            ]
+            assert denied
+            for item in denied:
+                assert item.get("is_error") is True
+                assert "No such tool available: Edit" in json.dumps(item["content"])
+        assert target.read_bytes() == SCRIPTED.encode()
+        assert other.read_bytes() == SEEDED.encode()
+        if not outside_offer:
+            assert report["cause"] == "completed"
 
 
 @pytest.mark.parametrize("mode", ["bypass", "dont_ask"])
