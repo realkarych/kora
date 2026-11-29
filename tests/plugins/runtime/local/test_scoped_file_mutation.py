@@ -1,5 +1,6 @@
 import asyncio
 import os
+import signal
 import sys
 import tempfile
 from collections.abc import Generator
@@ -35,6 +36,7 @@ from kora.plugins.runtime.local.file_role_protocol import (
 )
 from kora.plugins.runtime.local.scoped_file import (
     MutationAdmission,
+    MutationAuthority,
     MutationCall,
     MutationEffect,
     MutationObservation,
@@ -58,6 +60,7 @@ from tests.plugins.runtime.local.frames_support import StepClock, frame
 from tests.plugins.runtime.local.test_scoped_file import (
     MARKER,
     WINDOW_NS,
+    ObservedIdentity,
     ReadFixture,
     VerifyBarrier,
     assert_reaped,
@@ -106,7 +109,7 @@ def call(active: ReadFixture, action: MutationAction) -> MutationCall:
         NativeFileCall(),
         action,
         cutoff(active.clock),
-        lambda: True,
+        MutationAuthority(),
     )
 
 
@@ -297,7 +300,14 @@ async def test_scoped_write_overwrites_original_descriptor_without_reading_text(
         result = await active.owner.complete_mutation(
             checked.handle, MutationAdmission(request, ReadProof.INDEPENDENT)
         )
-        status = assert_reaped(active.owner.gates[-1], active.reaper)
+        (gate,) = active.owner.gates
+        with pytest.raises(ScopedReadError) as spent:
+            await active.owner.prepare_mutation(
+                replace(request, native_call=NativeFileCall())
+            )
+        assert spent.value.reason is ReadFailure.REJECTED
+        assert active.owner.gates == [gate]
+        status = assert_reaped(gate, active.reaper)
 
     assert checked.target == ExistingMutationProof(
         lexical=leaf.name, resolved=leaf.name, key=physical
@@ -504,20 +514,33 @@ async def test_scoped_write_refuses_change_after_preparation(
             active, WriteAction(path="directory/target", content=PRIVATE_BODY)
         )
         checked = await active.owner.prepare_mutation(request)
+        retained_parent, retained_leaf = parent, leaf
         match case:
             case "replace":
-                leaf.rename(leaf.with_name("original"))
+                retained_leaf = leaf.with_name("original")
+                leaf.rename(retained_leaf)
                 leaf.write_bytes(ORIGINAL)
             case "modified":
                 leaf.write_bytes(ORIGINAL + b" changed")
             case "hard-link":
-                os.link(leaf, leaf.with_name("alias"))
+                retained_leaf = leaf.with_name("alias")
+                os.link(leaf, retained_leaf)
             case "occupied":
                 leaf.write_bytes(ORIGINAL)
             case "parent":
-                parent.rename(parent.with_name("original"))
+                retained_parent = parent.with_name("original")
+                parent.rename(retained_parent)
+                retained_leaf = retained_parent / leaf.name
                 parent.mkdir()
-        expected = leaf.read_bytes() if leaf.exists() else None
+        parents = (parent, retained_parent)
+        leaves = (leaf, retained_leaf)
+        expected_parents = tuple(
+            (native_file_key(path), set(native_names(path))) for path in parents
+        )
+        expected_leaves = tuple(
+            (native_file_key(path), path.read_bytes()) if path.exists() else None
+            for path in leaves
+        )
         result = await active.owner.complete_mutation(
             checked.handle, MutationAdmission(request, checked.target)
         )
@@ -525,7 +548,13 @@ async def test_scoped_write_refuses_change_after_preparation(
 
     assert result == SETTLED_REFUSAL
     assert status == 0
-    assert (leaf.read_bytes() if leaf.exists() else None) == expected
+    assert expected_parents == tuple(
+        (native_file_key(path), set(native_names(path))) for path in parents
+    )
+    assert expected_leaves == tuple(
+        (native_file_key(path), path.read_bytes()) if path.exists() else None
+        for path in leaves
+    )
 
 
 @pytest.mark.asyncio
@@ -608,9 +637,11 @@ async def test_scoped_write_preserves_unknown_after_native_partial_effect_and_re
         result = await active.owner.complete_mutation(
             checked.handle, MutationAdmission(request, ReadProof.INDEPENDENT)
         )
+        (gate,) = active.owner.gates
         with pytest.raises(ScopedReadError) as retry:
             await active.owner.prepare_mutation(request)
-        status = assert_reaped(active.owner.gates[-1], active.reaper)
+        assert active.owner.gates == [gate]
+        status = assert_reaped(gate, active.reaper)
 
     assert result == MutationObservation(
         True, MutationEffect.UNKNOWN, None, True, False, ReadFailure.LOST
@@ -729,7 +760,13 @@ async def test_scoped_write_validates_receipt_independently_of_delivery_and_rele
         result = await active.owner.complete_mutation(
             checked.handle, MutationAdmission(request, ReadProof.INDEPENDENT)
         )
-        status = assert_reaped(active.owner.gates[-1], active.reaper)
+        (gate,) = active.owner.gates
+        if case == "missing":
+            with pytest.raises(ScopedReadError) as retry:
+                await active.owner.prepare_mutation(request)
+            assert retry.value.reason is ReadFailure.REJECTED
+            assert active.owner.gates == [gate]
+        status = assert_reaped(gate, active.reaper)
     after = gate_descriptors()
     records = mutation_diagnostics.finish()
 
@@ -932,9 +969,14 @@ async def test_scoped_write_does_not_mark_incomplete_commit_as_issued(
                         buffered = saturate(channel)
             return True
 
+        class CommitAuthority(MutationAuthority):
+            @property
+            def current(self) -> bool:
+                return current() and super().current
+
         request = replace(
             call(active, WriteAction(path=leaf.name, content=PRIVATE_BODY)),
-            current=current,
+            authority=CommitAuthority(),
         )
         checked = await active.owner.prepare_mutation(request)
         gate = active.owner.gates[-1]
@@ -961,3 +1003,158 @@ async def test_scoped_write_does_not_mark_incomplete_commit_as_issued(
     assert status != 0
     assert channel.closed
     assert leaf.read_bytes() == ORIGINAL
+
+
+HOLD_REVALIDATION = """
+import os
+import signal
+import sys
+from pathlib import Path
+
+from kora.plugins.runtime.local.file_role import main
+
+root = os.stat(".")
+visits = 0
+
+def audited_walk(event, args):
+    global visits
+    if event != "os.scandir" or not isinstance(args[0], int):
+        return
+    directory = os.fstat(args[0])
+    if (directory.st_dev, directory.st_ino) != (root.st_dev, root.st_ino):
+        return
+    visits += 1
+    if visits == 2:
+        Path("held-revalidation").touch()
+        signal.raise_signal(signal.SIGSTOP)
+
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+sys.addaudithook(audited_walk)
+sys.argv = ["file_role", sys.argv[-1]]
+raise SystemExit(main())
+"""
+
+
+@pytest.mark.asyncio
+async def test_scoped_write_revokes_issued_authority_during_installed_revalidation(
+    tmp_path: Path, mutation_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    leaf = root / "target"
+    leaf.write_bytes(ORIGINAL)
+    physical = native_file_key(leaf)
+    held = root / "held-revalidation"
+    before = gate_descriptors()
+
+    async with read_fixture(
+        root, mutation_diagnostics, peer=("-c", HOLD_REVALIDATION)
+    ) as active:
+        request = call(active, WriteAction(path=leaf.name, content=PRIVATE_BODY))
+        checked = await active.owner.prepare_mutation(request)
+        (gate,) = active.owner.gates
+        registration = gate.registration
+        assert registration is not None
+        pid = registration.process.pid
+        completing = asyncio.create_task(
+            active.owner.complete_mutation(
+                checked.handle, MutationAdmission(request, ReadProof.INDEPENDENT)
+            )
+        )
+        await until(held.exists)
+        try:
+            stopped, status = await asyncio.to_thread(os.waitpid, pid, os.WUNTRACED)
+            assert stopped == pid
+            assert os.WIFSTOPPED(status)
+            channel = framed(gate)
+            assert checked.handle.observe().issued
+            assert not channel.closed
+            request.authority.revoke()
+            assert channel.closed
+            assert not completing.done()
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        result = await completing
+        with pytest.raises(ScopedReadError) as refused:
+            await active.owner.prepare_mutation(
+                replace(request, native_call=NativeFileCall())
+            )
+        status = assert_reaped(gate, active.reaper)
+        busy = active.owner.occupied
+
+    assert result == MutationObservation(
+        True, MutationEffect.UNKNOWN, None, True, False, ReadFailure.LOST
+    )
+    assert refused.value.reason is ReadFailure.REJECTED
+    assert status == 72
+    assert not busy
+    assert active.owner.gates == [gate]
+    assert native_file_key(leaf) == physical
+    assert leaf.read_bytes() == ORIGINAL
+    assert gate_descriptors() == before
+
+
+@pytest.mark.asyncio
+async def test_scoped_write_returns_verified_effect_with_original_cleanup_unresolved(
+    tmp_path: Path, mutation_diagnostics: Capture
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    leaf = root / "target"
+    leaf.write_bytes(ORIGINAL)
+    physical = native_file_key(leaf)
+    expected = PRIVATE_BODY.encode()
+    identities = ObservedIdentity()
+    before = gate_descriptors()
+
+    async with read_fixture(
+        root,
+        mutation_diagnostics,
+        identities=identities,
+        peer=("-c", MUTATION_PEER, "hold", SENTINEL, STDERR),
+    ) as active:
+        request = call(active, WriteAction(path=leaf.name, content=PRIVATE_BODY))
+        checked = await active.owner.prepare_mutation(request)
+        (gate,) = active.owner.gates
+        registration = gate.registration
+        assert registration is not None
+        pid = registration.process.pid
+        completing = asyncio.create_task(
+            active.owner.complete_mutation(
+                checked.handle, MutationAdmission(request, ReadProof.INDEPENDENT)
+            )
+        )
+        await until(lambda: checked.handle.observe().effect is MutationEffect.APPLIED)
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            stopped, status = await asyncio.to_thread(os.waitpid, pid, os.WUNTRACED)
+            assert stopped == pid
+            assert os.WIFSTOPPED(status)
+            identities.pin(registration)
+            identities.mode = "mismatch"
+            request.authority.revoke()
+            result = await completing
+            held = active.owner.observe_operation()
+            assert held is not None
+            assert held.gate is gate
+            assert active.owner.occupied
+            assert not gate.closed
+            assert gate.returncode is None
+            with pytest.raises(ScopedReadError) as busy:
+                await active.owner.prepare(active.call(leaf.name))
+            assert leaf.read_bytes() == expected
+        finally:
+            identities.mode = "native"
+            os.kill(pid, signal.SIGCONT)
+        closed = await active.owner.settle(cutoff(active.clock))
+        assert_reaped(gate, active.reaper)
+
+    assert result == MutationObservation(
+        True, MutationEffect.APPLIED, len(expected), False, False, ReadFailure.LOST
+    )
+    assert busy.value.reason is ReadFailure.BUSY
+    assert closed
+    assert checked.handle.observe() == replace(result, released=True)
+    assert active.owner.gates == [gate]
+    assert active.reaper.receipts == [pid]
+    assert native_file_key(leaf) == physical
+    assert leaf.read_bytes() == expected
+    assert gate_descriptors() == before

@@ -163,6 +163,39 @@ class PreparedRead:
     target: WorkspaceTargetProof
 
 
+class MutationAuthority:
+    def __init__(self) -> None:
+        self._bound = False
+        self._revoked = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._fence: Callable[[], None] | None = None
+
+    @property
+    def current(self) -> bool:
+        return not self._revoked
+
+    def bind(self, fence: Callable[[], None]) -> Callable[[], None]:
+        if self._bound or self._revoked:
+            raise ScopedReadError(ReadFailure.REJECTED)
+        self._loop = asyncio.get_running_loop()
+        self._bound = True
+        self._fence = fence
+        return self._unbind
+
+    def _unbind(self) -> None:
+        self._fence = None
+        self._loop = None
+
+    def revoke(self) -> None:
+        fence = self._fence
+        if fence is not None and asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("mutation authority belongs to the runner event loop")
+        self._revoked = True
+        self._unbind()
+        if fence is not None:
+            fence()
+
+
 @dataclass(frozen=True, repr=False, slots=True, eq=False)
 class MutationCall:
     attempt: object
@@ -170,7 +203,7 @@ class MutationCall:
     native_call: NativeFileCall
     action: MutationAction
     cutoff_ns: int
-    current: Callable[[], bool]
+    authority: MutationAuthority
 
 
 @dataclass(frozen=True, repr=False, slots=True)
@@ -264,6 +297,22 @@ class OwnedFile:
         self.cancellations = 0
         self.task: asyncio.Task[str | MutationTerminal | None] | None = None
         self.retry: asyncio.Task[bool] | None = None
+        self._unbind_authority = (
+            call.authority.bind(lambda: self.stop(ReadFailure.LOST))
+            if isinstance(call, MutationCall)
+            else None
+        )
+
+    def current(self) -> bool:
+        if isinstance(self.call, MutationCall):
+            return self.call.authority.current
+        return self.call.current()
+
+    def mark_released(self) -> None:
+        if self.mutation is not None:
+            self.mutation.released = True
+        if self._unbind_authority is not None:
+            self._unbind_authority()
 
     def stop(self, failure: ReadFailure) -> None:
         if self.failure is None:
@@ -459,7 +508,7 @@ class ScopedFile:
         if waiter is not None and waiter.cancelling() > owned.cancellations:
             owned.stop(ReadFailure.STOPPED)
         elif self._clock.monotonic_ns() < owned.call.cutoff_ns and (
-            self._secrets.released or not owned.call.current()
+            self._secrets.released or not owned.current()
         ):
             owned.stop(ReadFailure.LOST)
         elif waiter is not None and waiter.cancelling() > owned.cancellations:
@@ -745,9 +794,8 @@ class ScopedFile:
             if result is not None:
                 self._observe_failure(owned)
             if closed:
+                owned.mark_released()
                 self._active = None
-                if owned.mutation is not None:
-                    owned.mutation.released = True
             if not owned.prepared.done():
                 owned.prepared.set_result(None)
             owned.handoff = closed and owned.failure is None and result is not None
@@ -779,9 +827,8 @@ class ScopedFile:
     async def _retry(self, owned: OwnedFile) -> bool:
         if not await self._close(owned):
             return False
+        owned.mark_released()
         self._active = None
-        if owned.mutation is not None:
-            owned.mutation.released = True
         return True
 
     async def _close(self, owned: OwnedFile) -> bool:
