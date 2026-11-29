@@ -4187,3 +4187,32 @@ async def test_pi_files_preserve_settled_effect_when_reply_is_lost(
         assert len(peer.requests) == 1
         assert not scoped.occupied
         gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+async def test_pi_file_owner_consumes_staged_action_once(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with files_witness(installation, tmp_path, kora_capture, layers()) as (
+        gate,
+        scoped,
+        _,
+    ):
+        target = "owned.txt"
+        action: JsonObject = {"path": target, "content": "accepted once"}
+        dispatch = scoped.stage_policy_file("write", target, action)
+
+        result = await dispatch("by_name", gate.cutoff_ns, lambda: True)
+        with pytest.raises(PolicyFileRefused):
+            await dispatch("by_name", gate.cutoff_ns, lambda: True)
+
+        assert result == "File operation applied."
+        assert (gate.checkout.path / target).read_text() == "accepted once"
+        assert not scoped.occupied
+        assert (
+            sum(
+                record.get("event") == "runtime.local.scoped_file"
+                for record in kora_capture.finish()
+            )
+            == 1
+        )

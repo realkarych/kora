@@ -446,10 +446,11 @@ class ScopedFile:
         except (ScopedReadError, SecretAdmissionError):
             raise PolicyFileRefused() from None
 
+        native = NativeFileCall()
+
         async def execute(
             evidence: PolicyFileEvidence, cutoff: int, current: Callable[[], bool]
         ) -> str:
-            native = NativeFileCall()
             try:
                 require_credential_free()
                 if isinstance(action, ReadAction):
