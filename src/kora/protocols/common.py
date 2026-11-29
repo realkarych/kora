@@ -1,6 +1,6 @@
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field, replace
+from typing import Literal, Protocol
 
 from pydantic import PlainValidator
 from pydantic_core import PydanticCustomError
@@ -34,6 +34,21 @@ def is_optional_identifier(value: object) -> bool:
     return value is None or is_identifier(value)
 
 
+PhysicalPolicyKey = tuple[int, int, int]
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class PolicyPathEvidence:
+    lexical: str
+    resolved: str
+    key: PhysicalPolicyKey
+    absent_leaf: str | None
+
+
+PolicyFileEvidence = PolicyPathEvidence | Literal["by_name"]
+PolicyFileObserver = Callable[[object, PolicyFileEvidence], None]
+
+
 @dataclass(frozen=True)
 class ProtocolContext:
     namespace_id: str
@@ -46,6 +61,14 @@ class ProtocolContext:
     deadline: ExecutionDeadline | None
     clock: Clock
     activity: ActivityReporter
+    file_policy_observer: PolicyFileObserver | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def with_file_policy(self, observer: PolicyFileObserver) -> "ProtocolContext":
+        context = replace(self)
+        object.__setattr__(context, "file_policy_observer", observer)
+        return context
 
     def __post_init__(self) -> None:
         if not is_identifier(self.namespace_id):

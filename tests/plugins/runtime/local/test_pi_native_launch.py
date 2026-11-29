@@ -36,6 +36,7 @@ from kora.plugins.harness.pi.bridge_protocol import (
     BridgeChannel,
     BridgeRefused,
 )
+from kora.plugins.harness.pi.file_call import FileOperation, PiFileCalls
 from kora.plugins.harness.pi.installation import (
     InstallationRefused,
     PiInstallation,
@@ -53,6 +54,7 @@ from kora.plugins.runtime.local.bound_checkout import (
     CheckoutFailure,
 )
 from kora.plugins.runtime.local.reaper import AdoptedReaper
+from kora.plugins.runtime.local.scoped_file import ScopedFile
 from kora.plugins.runtime.local.scoped_shell import (
     BASH_PATH,
     OUTPUT_BYTES,
@@ -60,7 +62,11 @@ from kora.plugins.runtime.local.scoped_shell import (
     ScopedShellAdmission,
     ScopedShellError,
 )
-from kora.protocols.common import ProtocolContext
+from kora.protocols.common import (
+    PolicyFileEvidence,
+    PolicyPathEvidence,
+    ProtocolContext,
+)
 from kora.protocols.lifetime import (
     EnvironmentVariable,
     OperationId,
@@ -70,7 +76,13 @@ from kora.protocols.lifetime import (
     ProcessRegistration,
     new_operation_id,
 )
-from kora.protocols.policy import PolicyDecision, PolicyLayers, ToolCallRequest
+from kora.protocols.policy import (
+    PolicyDecision,
+    PolicyFileRefused,
+    PolicyFileTool,
+    PolicyLayers,
+    ToolCallRequest,
+)
 from kora.protocols.time import Clock, SystemClock
 from kora.runner.channels import ChannelError, ChannelFailure, cancel_task, wait_future
 from kora.runner.child_wait import (
@@ -154,7 +166,10 @@ class ModelPeer:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         self.connections += 1
-        if len(self.tasks) >= 2:
+        if (
+            len(self.tasks) >= max(2, len(self.responses))
+            or sum(not task.done() for task in self.tasks) >= 2
+        ):
             writer.close()
             return
         self.tasks.add(asyncio.create_task(self.serve(reader, writer)))
@@ -395,6 +410,7 @@ class PiGate:
             wait_owner=reaper,
         )
         self.shell: PiShellCall | None = None
+        self.files: PiFileCalls | None = None
         self.channel: BridgeChannel | None = None
         self.streams: StdioStreams
         self.pid: int
@@ -430,8 +446,11 @@ class PiGate:
             self.recheck_installation,
             self.require_final_binding,
             self.shell,
-            self.release_revoked if self.shell is not None else None,
+            self.release_revoked
+            if self.shell is not None or self.files is not None
+            else None,
             usage_exit=lambda: self.owner.returncode if self.owner.closed else None,
+            files=self.files,
         )
         return self.channel
 
@@ -3668,3 +3687,503 @@ async def test_pi_gated_stdio_observes_eof_with_unconsumed_input() -> None:
         finally:
             await owner.settle(clock.monotonic_ns() + SECOND, clock)
     assert owner.closed
+
+
+@asynccontextmanager
+async def files_witness(
+    installation: PiInstallation,
+    directory: Path,
+    capture: Capture,
+    chosen: PolicyLayers,
+    *,
+    protected: tuple[str, ...] = (),
+    observer: ObservedBashPolicy | None = None,
+) -> AsyncGenerator[tuple[PiGate, ScopedFile, ObservedBashPolicy]]:
+    reaper = AdoptedReaper(grace_ns=0, interval=0.02)
+    with subreaper():
+        reaper.start()
+        try:
+            async with witness(installation, directory, reaper=reaper) as gate:
+                selected = observer or ObservedBashPolicy()
+                scoped = ScopedFile(
+                    gate.checkout,
+                    attempt=object(),
+                    session=object(),
+                    attempt_token=capture.scope.admit(
+                        "pi-qualification-attempt-marker"
+                    ),
+                    secrets=capture.scope,
+                    clock=gate.clock,
+                    reaper=reaper,
+                )
+                gate.files = PiFileCalls(
+                    selected,
+                    context_for(capture),
+                    chosen,
+                    protected,
+                    workspace(gate.checkout.path),
+                    "graph.node",
+                    scoped.stage_policy_file,
+                )
+                try:
+                    yield gate, scoped, selected
+                finally:
+                    assert await scoped.settle(
+                        gate.clock.monotonic_ns() + PROCESS_CLEANUP_NS
+                    )
+        finally:
+            await reaper.stop()
+
+
+def tool_result(request: Request) -> JsonObject:
+    messages = request.document["messages"]
+    assert isinstance(messages, list)
+    user = messages[-1]
+    assert isinstance(user, dict)
+    content = user["content"]
+    assert isinstance(content, list)
+    assert len(content) == 1
+    assert isinstance(content[0], dict)
+    return content[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checked", [False, True])
+async def test_pi_files_use_real_policy_for_read_edit_and_creation(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, checked: bool
+) -> None:
+    chosen = (
+        layers(
+            namespace=policy(allow=("Read", "Edit(input file)", "Write(new file)")),
+            node=policy(allow=("Read", "Edit(input file)", "Write(new file)")),
+        )
+        if checked
+        else layers()
+    )
+    responses = (
+        tool_stream(MODEL, "read", {"path": "@input\u2009file"}),
+        tool_stream(
+            MODEL,
+            "edit",
+            {
+                "path": "input file",
+                "edits": [{"oldText": "before", "newText": "after"}],
+            },
+            1,
+        ),
+        tool_stream(MODEL, "write", {"path": "new file", "content": "created"}, 2),
+        end_stream(MODEL),
+    )
+    async with (
+        files_witness(installation, tmp_path, kora_capture, chosen) as (
+            gate,
+            scoped,
+            observed_policy,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+        input_file = gate.checkout.path / "input file"
+        marker = "pi-read-masked-fixture-credential"
+        kora_capture.scope.admit(marker)
+        input_file.write_text(f"before\n{marker}\n")
+        created = gate.checkout.path / "new file"
+
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+        try:
+            answer = await gate.prompt(PROMPT)
+        except BridgeRefused as error:
+            raise AssertionError(
+                (error.code, len(peer.requests), len(observed_policy.requests))
+            ) from error
+        result = await gate.release(natural=True)
+
+        assert (answer, result) == ("done", 0)
+        gate.assert_reaped()
+        assert not scoped.occupied
+        assert input_file.read_text() == f"after\n{marker}\n"
+        assert created.read_text() == "created"
+        assert [request.tool for request in observed_policy.requests] == [
+            "Read",
+            "Edit",
+            "Write",
+        ]
+        assert [request.arguments for request in observed_policy.requests] == [
+            {"file_path": "input file"},
+            {"file_path": "input file"},
+            {"file_path": "new file"},
+        ]
+        assert observed_policy.decisions == [PolicyDecision(True, "allowed")] * 3
+        assert len(peer.requests) == 4
+        assert all(request.authorized for request in peer.requests)
+        tools = peer.requests[0].document["tools"]
+        assert isinstance(tools, list)
+        assert [tool["name"] for tool in tools if isinstance(tool, dict)] == [
+            "read",
+            "edit",
+            "write",
+        ]
+        assert [tool_result(request) for request in peer.requests[1:]] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "toolu_scripted_0",
+                "content": "before\n[redacted]\n",
+                "is_error": False,
+            },
+            {
+                "type": "tool_result",
+                "tool_use_id": "toolu_scripted_1",
+                "content": "File operation applied.",
+                "is_error": False,
+            },
+            {
+                "type": "tool_result",
+                "tool_use_id": "toolu_scripted_2",
+                "content": "File operation applied.",
+                "is_error": False,
+            },
+        ]
+        diagnostics = kora_capture.finish()
+        assert (
+            sum(
+                record.get("event") == "runtime.local.scoped_file"
+                for record in diagnostics
+            )
+            == 3
+        )
+        for private in (
+            marker,
+            FIXTURE_KEY,
+            "input file",
+            "new file",
+            "before",
+            "after",
+            "created",
+        ):
+            assert private not in repr(diagnostics)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blocked", ["lexical", "resolved", "protected-lexical", "protected-resolved"]
+)
+async def test_pi_files_deliver_fixed_denial_and_require_new_policy_decision(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, blocked: str
+) -> None:
+    subject = "alias.txt" if blocked.endswith("lexical") else "private.txt"
+    protected = (subject,) if blocked.startswith("protected-") else ()
+    denied = () if protected else (f"Write({subject})",)
+    chosen = layers(namespace=policy(deny=denied), node=policy(allow=("Write",)))
+    responses = (
+        tool_stream(MODEL, "write", {"path": "alias.txt", "content": "denied change"}),
+        tool_stream(
+            MODEL, "write", {"path": "public.txt", "content": "accepted change"}, 1
+        ),
+        end_stream(MODEL),
+    )
+    async with (
+        files_witness(
+            installation, tmp_path, kora_capture, chosen, protected=protected
+        ) as (gate, scoped, observed_policy),
+        model_peer(responses=responses) as peer,
+    ):
+        private = gate.checkout.path / "private.txt"
+        private.write_text("keep original")
+        alias = gate.checkout.path / "alias.txt"
+        alias.symlink_to(private.name)
+
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+        try:
+            answer = await gate.prompt(PROMPT)
+        except BridgeRefused as error:
+            raise AssertionError(
+                (error.code, len(peer.requests), len(observed_policy.requests))
+            ) from error
+        result = await gate.release(natural=True)
+
+        assert (answer, result) == ("done", 0)
+        assert not scoped.occupied
+        gate.assert_reaped()
+        assert private.read_text() == "keep original"
+        assert alias.readlink() == Path(private.name)
+        assert (gate.checkout.path / "public.txt").read_text() == "accepted change"
+        assert [decision.allow for decision in observed_policy.decisions] == [
+            False,
+            True,
+        ]
+        assert len(peer.requests) == 3
+        assert tool_result(peer.requests[1]) == {
+            "type": "tool_result",
+            "tool_use_id": "toolu_scripted_0",
+            "content": "File tool denied by policy.",
+            "is_error": True,
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind",
+    ["tilde", "escape", "unsupported", "hard-link", "credential", "missing-parent"],
+)
+async def test_pi_files_refuse_invalid_actions_before_continuation(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, kind: str
+) -> None:
+    name, content = {
+        "tilde": ("~/input.txt", "replacement"),
+        "escape": ("../input.txt", "replacement"),
+        "unsupported": ("directory", "replacement"),
+        "hard-link": ("hard-link.txt", "replacement"),
+        "credential": ("input.txt", "encode-qualified-registered-secret"),
+        "missing-parent": ("missing/input.txt", "replacement"),
+    }[kind]
+    kora_capture.scope.admit("encode-qualified-registered-secret")
+    chosen = layers(node=policy(allow=("Write",)))
+    responses = (tool_stream(MODEL, "write", {"path": name, "content": content}),)
+    async with (
+        files_witness(installation, tmp_path, kora_capture, chosen) as (
+            gate,
+            scoped,
+            observed_policy,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+        original = gate.checkout.path / "input.txt"
+        original.write_text("keep original")
+        (gate.checkout.path / "directory").mkdir()
+        if kind == "hard-link":
+            os.link(original, gate.checkout.path / "hard-link.txt")
+        original_inventory = frozenset(gate.checkout.path.iterdir())
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        with pytest.raises(BridgeRefused):
+            await gate.prompt(PROMPT)
+        await gate.release(natural=False)
+
+        gate.assert_reaped()
+        assert not scoped.occupied
+        assert len(peer.requests) == 1
+        assert original.read_text() == "keep original"
+        assert frozenset(gate.checkout.path.iterdir()) == original_inventory
+        if kind in ("tilde", "escape", "credential"):
+            assert observed_policy.requests == []
+        diagnostics = repr(kora_capture.finish())
+        assert "encode-qualified-registered-secret" not in diagnostics
+        assert FIXTURE_KEY not in diagnostics
+
+
+class MissingFileReceiptPolicy(ObservedBashPolicy):
+    async def decide(
+        self,
+        request: ToolCallRequest,
+        layers: PolicyLayers,
+        protected_paths: tuple[str, ...],
+        ctx: ProtocolContext,
+    ) -> PolicyDecision:
+        self.requests.append(request)
+        return PolicyDecision(allow=True, reason="allowed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [True, False])
+async def test_pi_files_refuse_missing_or_cancelled_decision(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, missing: bool
+) -> None:
+    policy_wait = asyncio.Event()
+    observer = (
+        MissingFileReceiptPolicy() if missing else ObservedBashPolicy(policy_wait)
+    )
+    responses = (
+        tool_stream(MODEL, "write", {"path": "untouched.txt", "content": "staged"}),
+    )
+    async with (
+        files_witness(
+            installation, tmp_path, kora_capture, layers(), observer=observer
+        ) as (gate, scoped, observed_policy),
+        model_peer(responses=responses) as peer,
+    ):
+        destination = gate.checkout.path / "untouched.txt"
+        destination.write_text("original")
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        async with asyncio.TaskGroup() as tasks:
+
+            async def refused_prompt() -> None:
+                with pytest.raises(BridgeRefused):
+                    await gate.prompt(PROMPT)
+
+            tasks.create_task(refused_prompt())
+            if not missing:
+                async with asyncio.timeout(5):
+                    await observed_policy.entered.wait()
+                gate.stop()
+        await gate.release(natural=False)
+
+        assert len(observed_policy.requests) == 1
+        assert observed_policy.cancelled.is_set() is not missing
+        assert destination.read_text() == "original"
+        assert len(peer.requests) == 1
+        assert not scoped.occupied
+        gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", ["spelling", "existing-key", "parent-key"])
+async def test_pi_file_owner_refuses_nonmatching_prepared_proof(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, mismatch: str
+) -> None:
+    async with files_witness(installation, tmp_path, kora_capture, layers()) as (
+        gate,
+        scoped,
+        _,
+    ):
+        own = gate.checkout.path / "work"
+        unrelated = gate.checkout.path / "unrelated"
+        own.mkdir()
+        unrelated.mkdir()
+        original = own / "original.txt"
+        original.write_text("keep original")
+        other = unrelated / "original.txt"
+        other.write_text("keep unrelated")
+        absent = mismatch == "parent-key"
+        target = "work/fresh.txt" if absent else "work/original.txt"
+        observed = {
+            "spelling": original,
+            "existing-key": other,
+            "parent-key": unrelated,
+        }[mismatch].stat()
+        spelling = "work/another.txt" if mismatch == "spelling" else target
+        proof = PolicyPathEvidence(
+            target,
+            spelling,
+            (observed.st_dev, observed.st_ino, observed.st_uid),
+            "fresh.txt" if absent else None,
+        )
+        dispatch = scoped.stage_policy_file(
+            "write", target, {"path": target, "content": "discard"}
+        )
+
+        with pytest.raises(PolicyFileRefused):
+            await dispatch(proof, gate.cutoff_ns, lambda: True)
+
+        assert original.read_text() == "keep original"
+        assert other.read_text() == "keep unrelated"
+        assert not (own / "fresh.txt").exists()
+        assert not (unrelated / "fresh.txt").exists()
+        assert not (own / "another.txt").exists()
+        assert not scoped.occupied
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bound", ["call-count", "request-body", "response-total", "terminal-model"]
+)
+async def test_pi_files_stop_at_exchange_bounds(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, bound: str
+) -> None:
+    first = tool_stream(MODEL, "read", {"path": "bounded.txt"})
+    responses = {
+        "call-count": tuple(
+            tool_stream(MODEL, "read", {"path": "bounded.txt"}, n) for n in range(4)
+        ),
+        "request-body": (
+            leading_block(first, {"type": "text", "text": "x" * 254_500}),
+        ),
+        "response-total": (pad_with_comments(first, MODEL_BYTES), end_stream(MODEL)),
+        "terminal-model": (first, end_stream("claude-sonnet-other")),
+    }[bound]
+    assert all(len(response) <= MODEL_BYTES for response in responses)
+    async with (
+        files_witness(installation, tmp_path, kora_capture, layers()) as (
+            gate,
+            scoped,
+            checked,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+        body = "a" * 8192
+        fixture = gate.checkout.path / "bounded.txt"
+        fixture.write_text(body)
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        with pytest.raises(BridgeRefused):
+            await gate.prompt(PROMPT)
+        await gate.release(natural=False)
+
+        requests, decisions = {
+            "call-count": (4, 3),
+            "request-body": (1, 1),
+            "response-total": (2, 1),
+            "terminal-model": (2, 1),
+        }[bound]
+        assert peer.header_count == requests
+        assert len(checked.decisions) == decisions
+        assert fixture.read_text() == body
+        assert not scoped.occupied
+        gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+async def test_pi_files_preserve_settled_effect_when_reply_is_lost(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    effect = asyncio.Event()
+    hold = asyncio.Event()
+    chosen = layers()
+    responses = (
+        tool_stream(MODEL, "write", {"path": "saved.txt", "content": "saved once"}),
+    )
+    async with (
+        files_witness(installation, tmp_path, kora_capture, chosen) as (
+            gate,
+            scoped,
+            checked,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+
+        def stage(name: PolicyFileTool, path: str, action: JsonObject) -> FileOperation:
+            dispatch = scoped.stage_policy_file(name, path, action)
+
+            async def hold_reply(
+                evidence: PolicyFileEvidence, cutoff: int, current: Callable[[], bool]
+            ) -> str:
+                result = await dispatch(evidence, cutoff, current)
+                effect.set()
+                await hold.wait()
+                return result
+
+            return hold_reply
+
+        gate.files = PiFileCalls(
+            checked,
+            context_for(kora_capture),
+            chosen,
+            (),
+            workspace(gate.checkout.path),
+            "graph.node",
+            stage,
+        )
+        destination = gate.checkout.path / "saved.txt"
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+
+        async def refused_prompt() -> None:
+            with pytest.raises(BridgeRefused):
+                await gate.prompt(PROMPT)
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(refused_prompt())
+            async with asyncio.timeout(5):
+                await effect.wait()
+            gate.stop()
+        await gate.release(natural=False)
+
+        assert destination.read_text() == "saved once"
+        assert len(checked.decisions) == 1
+        assert len(peer.requests) == 1
+        assert not scoped.occupied
+        gate.assert_reaped()

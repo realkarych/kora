@@ -35,10 +35,39 @@ const bashParameters = {
   additionalProperties: false,
 };
 
-type BashCall = { id: string; command: string };
+const fileNames = ["read", "edit", "write"] as const;
+type FileName = typeof fileNames[number];
+type ToolName = FileName | "bash";
+type Profile = "text" | "bash" | "files";
+type ToolCall = { id: string; name: ToolName; input: Record<string, unknown> };
+type ToolResult = { text: string; isError: boolean };
+const fileCalls = 3;
+const denied = "File tool denied by policy.";
+const stringType = { type: "string" };
+function parameters(properties: Record<string, unknown>) {
+  return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
+}
+const replacement = parameters({ oldText: stringType, newText: stringType });
+const descriptions = {
+  bash: bashDescription,
+  read: "Read a checked workspace file.",
+  edit: "Replace exact text in a checked workspace file.",
+  write: "Write a checked workspace file.",
+};
+const schemas = {
+  bash: bashParameters,
+  read: parameters({ path: stringType }),
+  edit: parameters({ path: stringType, edits: { type: "array", items: replacement } }),
+  write: parameters({ path: stringType, content: stringType }),
+};
+
+function namesFor(profile: Profile): readonly ToolName[] {
+  return profile === "files" ? fileNames : profile === "bash" ? ["bash"] : [];
+}
 type PendingCall = {
   id: string;
   challenge: string;
+  kind: "bash_result" | "file_result";
   resolve: (text: string) => void;
   reject: () => void;
 };
@@ -136,6 +165,40 @@ function commandOf(value: unknown): string {
   return command;
 }
 
+function checkedString(value: unknown, maximum: number): value is string {
+  return typeof value === "string" && value.isWellFormed() && !value.includes("\0")
+    && Buffer.byteLength(value) <= maximum;
+}
+
+function inputOf(name: ToolName, value: unknown): Record<string, unknown> {
+  if (name === "bash") return { command: commandOf(value) };
+  const fields = object(value);
+  if (Object.keys(fields).length !== schemas[name].required.length
+    || !checkedString(fields.path, 5121) || !fields.path.length) throw new Error();
+  if (name === "write" && !checkedString(fields.content, shellResultLimit)) throw new Error();
+  if (name === "edit") {
+    const edits = list(fields.edits);
+    if (!edits.length || edits.length > 16) throw new Error();
+    let bytes = 0;
+    for (const entry of edits) {
+      const { oldText, newText, ...extra } = object(entry);
+      if (Object.keys(extra).length || !checkedString(oldText, shellResultLimit) || !oldText.length
+        || !checkedString(newText, shellResultLimit)) throw new Error();
+      bytes += Buffer.byteLength(oldText) + Buffer.byteLength(newText);
+    }
+    if (bytes > shellResultLimit) throw new Error();
+  }
+  return fields;
+}
+
+function resultOf(source: string): ToolResult {
+  const { text, isError, ...extra } = object(strictJson(source));
+  if (Object.keys(extra).length || typeof text !== "string" || !text.isWellFormed()
+    || Buffer.byteLength(text) > shellResultLimit || typeof isError !== "boolean"
+    || (isError && text !== denied)) throw new Error();
+  return { text, isError };
+}
+
 function usageObject(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -208,33 +271,45 @@ class MessageWitness {
   private readonly events = new SseDecoder();
   private state: "start" | "blocks" | "stop" | "ended" = "start";
   private nextIndex = 0;
-  private open: { type: string; input?: { id: string; parts: string[]; bytes: number } } | undefined;
-  private call: BashCall | undefined;
+  private open: {
+    type: string;
+    input?: { id: string; name: ToolName; parts: string[]; bytes: number };
+    parts?: string[];
+    signature?: string[];
+  } | undefined;
+  private call: ToolCall | undefined;
+  readonly blocks: Record<string, unknown>[] = [];
+  readonly texts: string[] = [];
 
-  private readonly model: string;
-  private readonly bash: boolean;
-  readonly usage: UsageWitness;
-
-  constructor(model: string, bash: boolean, usage: UsageWitness) {
+  constructor(
+    model: string, profile: Profile, names: readonly ToolName[], usage: UsageWitness | undefined,
+  ) {
     this.model = model;
-    this.bash = bash;
+    this.profile = profile;
+    this.names = names;
     this.usage = usage;
   }
+
+  private readonly model: string;
+  private readonly profile: Profile;
+  private readonly names: readonly ToolName[];
+  private readonly usage: UsageWitness | undefined;
 
   async push(chunk: Uint8Array): Promise<void> {
     this.decoder.decode(chunk, { stream: true });
     for (const event of this.events.push(chunk)) await this.accept(event);
   }
 
-  async finish(): Promise<BashCall | undefined> {
+  async finish(): Promise<ToolCall | undefined> {
     this.decoder.decode();
     if (this.events.end().length || this.state !== "ended") throw new Error();
-    await this.usage.record("end");
+    await this.usage?.record("end");
     return this.call;
   }
 
   private async accept(event: ServerSentEvent): Promise<void> {
-    const data = object(strictJson(event.data, event.event === "message_start" || event.event === "message_delta"));
+    const countFields = this.usage !== undefined && (event.event === "message_start" || event.event === "message_delta");
+    const data = object(strictJson(event.data, countFields));
     if (event.event !== data.type || this.state === "ended") throw new Error();
     if (data.type === "ping") return;
     if (this.state === "start" && data.type === "message_start") {
@@ -242,20 +317,25 @@ class MessageWitness {
       if (message.model !== this.model || message.role !== "assistant" || message.type !== "message"
         || list(message.content).length || message.stop_reason !== null) throw new Error();
       this.state = "blocks";
-      await this.usage.record("start", message.usage);
+      await this.usage?.record("start", message.usage);
     } else if (this.state === "blocks" && data.type === "content_block_start") {
       if (this.open || data.index !== this.nextIndex) throw new Error();
       const block = object(data.content_block);
       if (block.type === "tool_use") {
-        if (!this.bash || this.call || block.name !== "bash" || typeof block.id !== "string"
+        const name = this.names.find((name) => name === block.name);
+        if (!name || this.call || typeof block.id !== "string"
           || !callId.test(block.id) || Object.keys(object(block.input)).length) throw new Error();
-        this.open = { type: block.type, input: { id: block.id, parts: [], bytes: 0 } };
+        this.open = { type: block.type, input: { id: block.id, name, parts: [], bytes: 0 } };
       } else {
         const text = block.type === "text" && typeof block.text === "string";
         const thinking = block.type === "thinking" && typeof block.thinking === "string"
           && (!Object.hasOwn(block, "signature") || typeof block.signature === "string");
         if ((!text && !thinking) || typeof block.type !== "string") throw new Error();
         this.open = { type: block.type };
+        if (this.profile === "files") {
+          this.open.parts = [String(text ? block.text : block.thinking)];
+          this.open.signature = [String(block.signature ?? "")];
+        }
       }
     } else if (this.state === "blocks" && data.type === "content_block_delta") {
       if (!this.open || data.index !== this.nextIndex) throw new Error();
@@ -263,17 +343,28 @@ class MessageWitness {
     } else if (this.state === "blocks" && data.type === "content_block_stop") {
       if (!this.open || data.index !== this.nextIndex) throw new Error();
       if (this.open.input) {
-        const { id, parts } = this.open.input;
-        this.call = { id, command: commandOf(strictJson(parts.join(""))) };
+        const { id, name, parts } = this.open.input;
+        this.call = { id, name, input: inputOf(name, strictJson(parts.join(""))) };
+        if (this.profile === "files") this.blocks.push({ type: "tool_use", ...this.call });
+      } else if (this.open.parts) {
+        const text = this.open.parts.join("");
+        const signature = this.open.signature?.join("") ?? "";
+        if (!text.isWellFormed() || !signature.isWellFormed()) throw new Error();
+        if (this.open.type === "text") this.texts.push(text);
+        if (this.open.type === "thinking" && signature.trim()) {
+          this.blocks.push({ type: "thinking", thinking: text, signature });
+        } else if (text.trim()) {
+          this.blocks.push({ type: "text", text });
+        }
       }
       this.open = undefined;
       this.nextIndex++;
     } else if (this.state === "blocks" && data.type === "message_delta") {
-      if (this.open || !this.nextIndex || this.bash !== (this.call !== undefined)
-        || object(data.delta).stop_reason !== (this.bash ? "tool_use" : "end_turn")
+      if (this.open || !this.nextIndex || (this.profile === "bash" && this.names.length !== Number(!!this.call))
+        || object(data.delta).stop_reason !== (this.call ? "tool_use" : "end_turn")
         || Object.hasOwn(data, "input_transformations")) throw new Error();
       this.state = "stop";
-      await this.usage.record("delta", data.usage);
+      await this.usage?.record("delta", data.usage);
     } else if (this.state === "stop" && data.type === "message_stop") {
       this.state = "ended";
     } else {
@@ -288,9 +379,13 @@ class MessageWitness {
       open.input.bytes += Buffer.byteLength(delta.partial_json);
       if (open.input.bytes > commandLimit) throw new Error();
       open.input.parts.push(delta.partial_json);
-    } else if (!(open.type === "text" && delta.type === "text_delta" && typeof delta.text === "string")
-      && !(open.type === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string")
-      && !(open.type === "thinking" && delta.type === "signature_delta" && typeof delta.signature === "string")) {
+    } else if (open.type === "text" && delta.type === "text_delta" && typeof delta.text === "string") {
+      open.parts?.push(delta.text);
+    } else if (open.type === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+      open.parts?.push(delta.thinking);
+    } else if (open.type === "thinking" && delta.type === "signature_delta" && typeof delta.signature === "string") {
+      open.signature?.push(delta.signature);
+    } else {
       throw new Error();
     }
   }
@@ -337,15 +432,19 @@ function requireCredentialFree(root: unknown, key: string): void {
 class ModelExchange {
   private used = 0;
   private remaining = responseLimit;
-  private initial: unknown[] | undefined;
+  private history: unknown[] | undefined;
   private preceding: Counts = {};
-  call: BashCall | undefined;
-  result: string | undefined;
+  private readonly seen = new Set<string>();
+  private assistant: unknown[] = [];
+  call: ToolCall | undefined;
+  result: ToolResult | undefined;
   terminal = false;
+  terminalText: string | undefined;
+  prompt: string | undefined;
 
   private readonly destination: string;
   private readonly model: string;
-  private readonly bash: boolean;
+  private readonly profile: Profile;
   private readonly signal: AbortSignal;
   private readonly cutoff: bigint | undefined;
   private readonly credential: () => string | undefined;
@@ -354,7 +453,7 @@ class ModelExchange {
   constructor(
     destination: string,
     model: string,
-    bash: boolean,
+    profile: Profile,
     signal: AbortSignal,
     cutoff: bigint | undefined,
     credential: () => string | undefined,
@@ -362,7 +461,7 @@ class ModelExchange {
   ) {
     this.destination = destination;
     this.model = model;
-    this.bash = bash;
+    this.profile = profile;
     this.signal = signal;
     this.cutoff = cutoff;
     this.credential = credential;
@@ -379,7 +478,7 @@ class ModelExchange {
     const request = new Request(input, init);
     const first = this.used === 0;
     if (request.url !== this.destination || request.method !== "POST"
-      || (!first && (this.used !== 1 || !this.bash || !this.call || this.result === undefined))) throw new Error();
+      || (!first && (!this.call || !this.result || this.terminal))) throw new Error();
     this.used++;
     const signal = AbortSignal.any([request.signal, this.signal]);
     const bytes = await boundedBody(request, signal);
@@ -389,6 +488,7 @@ class ModelExchange {
     const body = object(strictJson(source));
     requireCredentialFree(body, key);
     this.requireRequest(body, first);
+    this.call = this.result = undefined;
     this.requireCurrent(signal);
     const response = await fetch(request.url, {
       method: request.method,
@@ -399,11 +499,13 @@ class ModelExchange {
     });
     if (!response.ok || !response.body) throw new Error();
     const responseNumber = this.used;
-    const usage = new UsageWitness(this.preceding, (fields) => {
+    const usage = this.profile === "files" ? undefined : new UsageWitness(this.preceding, (fields) => {
       this.requireCurrent(signal);
       return this.usage({ ...fields, model: this.model, response: responseNumber });
     });
-    const witness = new MessageWitness(this.model, this.bash && first, usage);
+    const names = this.profile === "files" && responseNumber <= fileCalls
+      || this.profile === "bash" && first ? namesFor(this.profile) : [];
+    const witness = new MessageWitness(this.model, this.profile, names, usage);
     const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform: async (chunk, output) => {
         this.remaining -= chunk.byteLength;
@@ -413,9 +515,16 @@ class ModelExchange {
       },
       flush: async () => {
         const call = await witness.finish();
-        if (first) this.preceding = usage.counts;
-        if (call) this.call = call;
-        else this.terminal = true;
+        if (first && usage) this.preceding = usage.counts;
+        if (call) {
+          if (this.seen.has(call.id)) throw new Error();
+          this.seen.add(call.id);
+          this.call = call;
+          this.assistant = witness.blocks;
+        } else {
+          this.terminal = true;
+          if (this.profile === "files") this.terminalText = witness.texts.join("");
+        }
       },
     }));
     return new Response(stream, {
@@ -427,34 +536,40 @@ class ModelExchange {
 
   private requireRequest(body: Record<string, unknown>, first: boolean): void {
     const tools = list(body.tools ?? []);
+    const names = namesFor(this.profile);
     if (body.model !== this.model || body.stream !== true || Object.hasOwn(body, "fallbacks")
-      || tools.length !== Number(this.bash)) throw new Error();
-    if (this.bash) {
-      const tool = object(tools[0]);
-      if (tool.name !== "bash" || tool.description !== bashDescription
-        || !isDeepStrictEqual(tool.input_schema, bashParameters)
+      || tools.length !== names.length) throw new Error();
+    for (const [index, name] of names.entries()) {
+      const tool = object(tools[index]);
+      if (tool.name !== name || tool.description !== descriptions[name]
+        || !isDeepStrictEqual(tool.input_schema, schemas[name])
         || (Object.hasOwn(tool, "eager_input_streaming") && tool.eager_input_streaming !== true)
         || Object.keys(tool).some((key) => !["name", "description", "input_schema", "eager_input_streaming"].includes(key))) throw new Error();
     }
     const history = list(body.messages);
     if (first) {
-      if (history.length !== 1 || object(history[0]).role !== "user") throw new Error();
-      this.initial = history;
+      if (history.length !== 1 || object(history[0]).role !== "user"
+        || (this.profile === "files" && !isDeepStrictEqual(history[0], {
+          role: "user", content: [{ type: "text", text: this.prompt }],
+        }))) throw new Error();
+      this.history = history;
       return;
     }
-    if (!this.initial || history.length !== 3 || !isDeepStrictEqual(history.slice(0, 1), this.initial)) throw new Error();
-    const assistant = object(history[1]);
-    const user = object(history[2]);
+    const preceding = this.history?.length ?? 0;
+    if (!preceding || history.length !== preceding + 2
+      || !isDeepStrictEqual(history.slice(0, preceding), this.history)) throw new Error();
+    const assistant = object(history[preceding]);
+    const user = object(history[preceding + 1]);
     if (assistant.role !== "assistant" || user.role !== "user") throw new Error();
     const blocks = list(assistant.content).map(object);
     const toolsUsed = blocks.filter((block) => block.type === "tool_use");
     if (toolsUsed.length !== 1 || blocks.some((block) => !["tool_use", "text", "thinking"].includes(String(block.type)))
-      || !isDeepStrictEqual(toolsUsed[0], {
-        type: "tool_use", id: this.call?.id, name: "bash", input: { command: this.call?.command },
-      })
+      || !isDeepStrictEqual(toolsUsed[0], { type: "tool_use", ...this.call })
+      || (this.profile === "files" && !isDeepStrictEqual(blocks, this.assistant))
       || !isDeepStrictEqual(user.content, [{
-        type: "tool_result", tool_use_id: this.call?.id, content: this.result, is_error: false,
+        type: "tool_result", tool_use_id: this.call?.id, content: this.result?.text, is_error: this.result?.isError,
       }])) throw new Error();
+    this.history = history;
   }
 }
 
@@ -473,7 +588,6 @@ class Bridge {
   private key: string | undefined;
   private exchange: ModelExchange | undefined;
   private pendingCall: PendingCall | undefined;
-  private called = false;
 
   run(): void {
     process.on("uncaughtException", () => exit(1));
@@ -516,10 +630,11 @@ class Bridge {
     const { kind, nonce, challenge, origin, model, key, text, id, call, result, profile, cutoff } = fields;
     const count = Object.keys(fields).length;
     if (!nonce || !exchangeId.test(nonce) || (this.nonce !== undefined && nonce !== this.nonce)) throw new Error();
-    if (!this.staged && kind === "bash_result" && this.phase === "running" && count === 6
-      && this.pendingCall && call === this.pendingCall.challenge && id === this.pendingCall.id
+    if (!this.staged && this.phase === "running" && count === 6
+      && this.pendingCall && kind === this.pendingCall.kind
+      && call === this.pendingCall.challenge && id === this.pendingCall.id
       && challenge === this.challenges.at(-1) && result !== undefined
-      && Buffer.byteLength(result) <= shellResultLimit) {
+      && (kind === "file_result" || Buffer.byteLength(result) <= shellResultLimit)) {
       const pending = this.pendingCall;
       this.stage("running", async () => pending.resolve(result), "prompt");
       return;
@@ -538,13 +653,13 @@ class Bridge {
     if (this.staged) throw new Error();
     if (this.phase === "init" && kind === "init"
       && (count === 4 && profile === undefined && cutoff === undefined
-        || count === 6 && profile === "bash" && cutoff !== undefined && cutoffText.test(cutoff))
+        || count === 6 && (profile === "bash" || profile === "files") && cutoff !== undefined && cutoffText.test(cutoff))
       && origin && model && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)
       && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model)) {
       this.nonce = nonce;
       const deadline = cutoff === undefined ? undefined : BigInt(cutoff);
       if (deadline !== undefined && deadline > (1n << 63n) - 1n) throw new Error();
-      this.stage("starting", () => this.start(origin, model, deadline), "startup");
+      this.stage("starting", () => this.start(origin, model, profile === "bash" || profile === "files" ? profile : "text", deadline), "startup");
     } else if (this.phase === "credential" && kind === "credential" && count === 3 && key !== undefined) {
       this.stage("installing", () => this.installCredential(key), "credential");
     } else if (this.phase === "prompt" && kind === "prompt" && count === 3 && text !== undefined) {
@@ -561,8 +676,7 @@ class Bridge {
     };
   }
 
-  private async start(origin: string, modelId: string, cutoff: bigint | undefined): Promise<void> {
-    const bash = cutoff !== undefined;
+  private async start(origin: string, modelId: string, profile: Profile, cutoff: bigint | undefined): Promise<void> {
     const models = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),
       modelsPath: null,
@@ -574,13 +688,16 @@ class Bridge {
     if (model?.api !== "anthropic-messages" || model.provider !== provider || model.id !== modelId) throw new Error();
 
     const workspace = cwd();
-    const execute = async (id: string, args: unknown, signal?: AbortSignal) => {
-      const text = await this.bash(id, commandOf(args), signal);
-      return { content: [{ type: "text" as const, text }], details: undefined };
-    };
-    const tool = defineTool({
-      name: "bash", label: "Bash", description: bashDescription, parameters: bashParameters,
-      constrainedSampling: false, execute,
+    const names = [...namesFor(profile)];
+    const definitions = names.map((name) => {
+      const execute = async (id: string, args: unknown, signal?: AbortSignal) => {
+        const result = await this.tool(id, name, inputOf(name, args), signal);
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined, isError: result.isError };
+      };
+      return { execute, tool: defineTool({
+        name, label: name === "bash" ? "Bash" : name, description: descriptions[name], parameters: schemas[name],
+        constrainedSampling: false, execute,
+      }) };
     });
     const { session } = await createAgentSession({
       cwd: workspace,
@@ -589,8 +706,8 @@ class Bridge {
       model: { ...model, baseUrl: origin },
       thinkingLevel: "off",
       noTools: "all",
-      tools: bash ? ["bash"] : [],
-      customTools: bash ? [tool] : [],
+      tools: names,
+      customTools: definitions.map(({ tool }) => tool),
       resourceLoader: emptyResources(),
       sessionManager: SessionManager.inMemory(workspace),
       settingsManager: SettingsManager.inMemory({
@@ -602,28 +719,34 @@ class Bridge {
     });
     this.session = session;
     this.stop.signal.throwIfAborted();
-    const names = bash ? ["bash"] : [];
     const all = session.getAllTools();
-    const active = session.agent.state.tools[0];
-    const registered = all[0];
+    const active = session.agent.state.tools;
     if (!isDeepStrictEqual(session.getActiveToolNames(), names)
       || !isDeepStrictEqual(session.getCallableToolNames(), names)
-      || all.length !== names.length) throw new Error();
-    if (bash && (session.getToolDefinition("bash") !== tool || tool.execute !== execute
-      || registered?.name !== "bash" || registered.parameters !== tool.parameters
-      || registered.sourceInfo?.source !== "sdk" || registered.sourceInfo.path !== "<sdk:bash>"
-      || registered.exposure !== "direct" || active?.name !== "bash"
-      || active.parameters !== tool.parameters || typeof active.execute !== "function"
-      || active.execute === execute)) throw new Error();
+      || !isDeepStrictEqual(all.map(({ name }) => name).sort(), [...names].sort())
+      || !isDeepStrictEqual(active.map(({ name }) => name), names)) throw new Error();
+    for (const [index, { tool, execute }] of definitions.entries()) {
+      const registered = all.find(({ name }) => name === tool.name);
+      const wrapper = active[index];
+      if (!registered || !wrapper || session.getToolDefinition(tool.name) !== tool || tool.execute !== execute
+        || registered.parameters !== tool.parameters || registered.sourceInfo?.source !== "sdk"
+        || registered.sourceInfo.path !== `<sdk:${tool.name}>` || registered.exposure !== "direct"
+        || wrapper.parameters !== tool.parameters || typeof wrapper.execute !== "function"
+        || wrapper.execute === execute) throw new Error();
+    }
+    const wrappers = active.map((tool) => tool.execute);
     const stream = session.agent.streamFunction;
     const exchange = new ModelExchange(
-      origin + messagesPath, modelId, bash, this.stop.signal, cutoff, () => this.key,
+      origin + messagesPath, modelId, profile, this.stop.signal, cutoff, () => this.key,
       (fields) => this.send({ kind: "usage", ...fields }),
     );
     this.exchange = exchange;
     session.agent.streamFunction = (selected, context, options) => {
+      const current = session.agent.state.tools;
       if (this.phase !== "running" || selected.id !== modelId || selected.provider !== provider
-        || selected.api !== "anthropic-messages" || selected.baseUrl !== origin) throw new Error();
+        || selected.api !== "anthropic-messages" || selected.baseUrl !== origin
+        || (profile === "files" && (current.length !== names.length
+          || current.some(({ name, execute }, index) => name !== names[index] || execute !== wrappers[index])))) throw new Error();
       return stream(selected, context, {
         ...options,
         fetch: exchange.fetch,
@@ -649,26 +772,30 @@ class Bridge {
     this.send({ kind: "credential_ready" });
   }
 
-  private async bash(id: string, command: string, signal?: AbortSignal): Promise<string> {
+  private async tool(id: string, name: ToolName, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     signal?.throwIfAborted();
     this.stop.signal.throwIfAborted();
     const exchange = this.exchange;
-    if (this.phase !== "running" || this.called || !exchange || exchange.call?.id !== id
-      || exchange.call.command !== command || !this.key || command.includes(this.key)) throw new Error();
-    this.called = true;
+    if (this.phase !== "running" || this.pendingCall || !exchange || exchange.result
+      || !isDeepStrictEqual(exchange.call, { id, name, input }) || !this.key) throw new Error();
+    requireCredentialFree(input, this.key);
     const challenge = randomBytes(16).toString("hex");
-    if (this.challenges.includes(challenge)) throw new Error();
+    if (this.challenges.includes(challenge) || challenge === this.nonce) throw new Error();
+    const bash = name === "bash";
     const reply = new Promise<string>((resolve, reject) => {
-      this.pendingCall = { id, challenge, resolve, reject: () => reject(new Error()) };
+      this.pendingCall = { id, challenge, kind: bash ? "bash_result" : "file_result", resolve, reject: () => reject(new Error()) };
     });
     const stopped = () => this.fail("stopped");
     signal?.addEventListener("abort", stopped, { once: true });
-    this.send({ kind: "bash_call", id, call: challenge, command });
+    this.send(bash
+      ? { kind: "bash_call", id, call: challenge, command: commandOf(input) }
+      : { kind: "file_call", id, call: challenge, name, action: JSON.stringify(input) });
     try {
-      const result = await reply;
+      const value = await reply;
       signal?.throwIfAborted();
       this.stop.signal.throwIfAborted();
-      if (result.includes(this.key)) throw new Error();
+      const result = bash ? { text: value, isError: false } : resultOf(value);
+      if (result.text.includes(this.key)) throw new Error();
       exchange.result = result;
       return result;
     } finally {
@@ -681,9 +808,10 @@ class Bridge {
     await this.pendingWrite;
     this.stop.signal.throwIfAborted();
     const session = this.session;
-    if (!session || !text.length || Buffer.byteLength(text) > promptLimit
+    if (!session || !this.exchange || !text.length || Buffer.byteLength(text) > promptLimit
       || !this.key || text.includes(this.key)) throw new Error();
 
+    this.exchange.prompt = text;
     await session.prompt(text, { expandPromptTemplates: false });
     if (this.phase !== "running") return;
     const message = session.messages.at(-1);
@@ -694,7 +822,8 @@ class Bridge {
     const segments = message.content.flatMap((part) => part.type === "text" ? [part.text] : []);
     if (segments.some((segment) => typeof segment !== "string" || !segment.isWellFormed())) throw new Error();
     const answer = segments.join("");
-    if (!answer.length || answer.includes(this.key)) throw new Error();
+    if (!answer.length || answer.includes(this.key)
+      || (this.exchange.terminalText !== undefined && answer !== this.exchange.terminalText)) throw new Error();
     session.dispose();
     this.phase = "closed";
     this.send({ kind: "terminal", text: answer }, 0);
