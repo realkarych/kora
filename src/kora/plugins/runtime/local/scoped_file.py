@@ -133,7 +133,7 @@ class ReadProof(StrEnum):
 
 @dataclass(frozen=True, repr=False, slots=True, eq=False)
 class NativeFileCall:
-    check_credential_contents: bool = False
+    credential_fields: tuple[str, ...] = ()
     _claimed: bool = field(default=False, init=False)
 
     def claim(self) -> None:
@@ -428,14 +428,18 @@ class ScopedFile:
             }[name].model_validate(fields)
             if "kind" in fields:
                 raise PolicyFileRefused()
-            spellings = self._secrets.result_spellings()
-            if any(
-                secret in value
-                for value in file_strings(arguments)
-                for secret in spellings
-            ):
-                raise PolicyFileRefused()
-            self._check_action(action, contents=True)
+            values = set(file_strings(arguments))
+            if isinstance(action, WriteAction):
+                values.add(action.content)
+            elif isinstance(action, EditAction):
+                values.update(
+                    text
+                    for edit in action.edits
+                    for text in (edit.oldText, edit.newText)
+                )
+            values.discard(action.path)
+            native = NativeFileCall(credential_fields=tuple(values))
+            self._check_action(action, native)
         except (
             ScopedReadError,
             SecretAdmissionError,
@@ -443,8 +447,6 @@ class ScopedFile:
             ValidationError,
         ):
             raise PolicyFileRefused() from None
-
-        native = NativeFileCall(check_credential_contents=True)
 
         async def execute(
             evidence: PolicyFileEvidence,
@@ -511,9 +513,7 @@ class ScopedFile:
             raise ScopedReadError(ReadFailure.REJECTED)
         try:
             validate_workspace_path(call.action.path, str(self._checkout.path))
-            self._check_action(
-                call.action, contents=call.native_call.check_credential_contents
-            )
+            self._check_action(call.action, call.native_call)
         except (WorkspaceTargetError, SecretAdmissionError):
             raise ScopedReadError(ReadFailure.REJECTED) from None
         call.native_call.claim()
@@ -639,16 +639,13 @@ class ScopedFile:
     def _verify(self, cutoff: int) -> None:
         self._checkout.verify(self._checkout.path, cutoff, self._clock)
 
-    def _check_action(self, action: FileAction, *, contents: bool) -> None:
-        values = (action.path,)
-        if contents and isinstance(action, WriteAction):
-            values += (action.content,)
-        elif contents and isinstance(action, EditAction):
-            values += tuple(
-                text for edit in action.edits for text in (edit.oldText, edit.newText)
-            )
+    def _check_action(self, action: FileAction, native: NativeFileCall) -> None:
         spellings = self._secrets.result_spellings()
-        if any(secret in value for value in values for secret in spellings):
+        if any(
+            secret in value
+            for value in (action.path, *native.credential_fields)
+            for secret in spellings
+        ):
             raise ScopedReadError(ReadFailure.REJECTED)
 
     def _launch(self, owned: OwnedFile, cutoff: int) -> GatedProcess:
@@ -818,10 +815,7 @@ class ScopedFile:
 
         @contextmanager
         def prepare_guard() -> Generator[bool]:
-            self._check_action(
-                prepare.action,
-                contents=owned.call.native_call.check_credential_contents,
-            )
+            self._check_action(prepare.action, owned.call.native_call)
             with guard() as allowed:
                 yield allowed
 
