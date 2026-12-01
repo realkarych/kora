@@ -2,7 +2,9 @@ import asyncio
 import json
 import os
 import signal
+import sqlite3
 import subprocess
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -629,6 +631,25 @@ async def test_installed_scheduler_stop_waits_for_native_settlement(
     assert restarted["attempt_dispatcher"] == []
 
 
+def damage_attempt_storage(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as metadata:
+        page_size: object = metadata.execute("PRAGMA page_size").fetchone()[0]
+        root_pages: list[object] = [
+            row[0]
+            for row in metadata.execute(
+                "SELECT rootpage FROM sqlite_schema "
+                "WHERE tbl_name = 'attempt' AND rootpage > 1"
+            )
+        ]
+    assert isinstance(page_size, int)
+    assert root_pages
+    with path.open("r+b") as image:
+        for page in root_pages:
+            assert isinstance(page, int)
+            image.seek((page - 1) * page_size)
+            image.write(b"\0")
+
+
 @pytest.mark.asyncio
 async def test_installed_scheduler_refuses_startup_when_recovery_source_is_unreadable(
     serving_installation: Path, tmp_path: Path, sqlite_template: Path
@@ -646,15 +667,10 @@ async def test_installed_scheduler_refuses_startup_when_recovery_source_is_unrea
         pending = await start_rows(database)
     finally:
         await database.close()
-    damaged = copy_sqlite_template(settings.sqlite_path, tmp_path / "unreadable.sqlite")
-    database = Database(damaged)
-    try:
-        async with database.transaction() as writer:
-            await writer.exec_driver_sql(
-                "ALTER TABLE attempt RENAME TO private_scheduler_recovery_attempt"
-            )
-    finally:
-        await database.close()
+    damaged = copy_sqlite_template(
+        settings.sqlite_path, tmp_path / "private_scheduler_recovery_attempt.sqlite"
+    )
+    damage_attempt_storage(damaged.sqlite_path)
     port = available_port()
 
     result = await asyncio.to_thread(
@@ -677,9 +693,11 @@ async def test_installed_scheduler_refuses_startup_when_recovery_source_is_unrea
     assert result.returncode == 70, result.stderr
     assert refusal_reason(result) == "startup_failed"
     assert b"engine.claim_expiry_recovery.finished" in result.stderr
+    assert b"api.serving_bound" not in result.stderr
     assert SCHEDULER_LIFECYCLE.encode() not in result.stderr
     assert b"OperationalError" not in result.stderr
     assert b"no such table" not in result.stderr
+    assert b"database disk image is malformed" not in result.stderr
     assert b"private_scheduler_recovery_attempt" not in result.stderr
     assert persisted == pending
 

@@ -7,7 +7,7 @@ KORA_HEADROOM_WARNING_SECONDS=450
 admit_lane() {
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
     ubuntu-24.04:general-[1-9]|ubuntu-24.04:general-1[0-9]|ubuntu-24.04:general-2[0-3]|ubuntu-24.04:storage|ubuntu-24.04:local-runtime|ubuntu-24.04:local-runtime-launch) ;;
-    macos-15:general-[1-9]|macos-15:general-1[0-9]|macos-15:general-2[0-3]|macos-15:storage|macos-15:local-runtime|macos-15:local-runtime-launch) ;;
+    macos-15:general-[1-9]|macos-15:general-1[0-9]|macos-15:general-2[0-3]|macos-15:storage|macos-15:local-runtime|macos-15:local-runtime-launch|macos-15:managed-sqlite) ;;
     *) exit 1 ;;
   esac
 }
@@ -147,7 +147,7 @@ run_lane() {
   read -r -a KORA_SCAFFOLD_ARGUMENTS <<< "$KORA_PYTEST_ARGUMENTS"
   lane_selection
   case "$KORA_SCAFFOLD_LANE" in
-    storage|local-runtime|local-runtime-launch) run_special_lane ;;
+    storage|local-runtime|local-runtime-launch|managed-sqlite) run_special_lane ;;
     *) run_general_lane ;;
   esac
   printf '%s\n' "$KORA_EXIT" > "$KORA_SCAFFOLD_DIRECTORY/tests.exit"

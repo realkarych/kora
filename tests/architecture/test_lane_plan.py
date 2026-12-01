@@ -23,7 +23,10 @@ from scripts.ci.lane_plan import (
     table_text,
 )
 from tests.measurements.storage_evidence_common import EvidenceFailure
-from tests.scaffold_evidence import validated_collection
+from tests.scaffold_evidence import (
+    validate_managed_sqlite_timing_lane,
+    validated_collection,
+)
 
 REVISION = "c" * 40
 
@@ -410,7 +413,10 @@ def test_refresh_records_milliseconds_and_tests_per_module(
     (storage / "junit.xml").write_text(junit_text({"tests.plugins.storage.x": 9.0}))
 
     table = recorded_table(
-        tmp_path, validated_collection, frozenset({"ubuntu-24.04-3.11.17"})
+        tmp_path,
+        validated_collection,
+        frozenset({"ubuntu-24.04-3.11.17"}),
+        validate_managed_sqlite_timing_lane,
     )
 
     assert table == Table(
@@ -481,5 +487,8 @@ def test_refresh_refuses_artifacts_outside_one_green_complete_run(
 
     with pytest.raises(failure, match=match):
         recorded_table(
-            tmp_path, validated_collection, frozenset({"ubuntu-24.04-3.11.17"})
+            tmp_path,
+            validated_collection,
+            frozenset({"ubuntu-24.04-3.11.17"}),
+            validate_managed_sqlite_timing_lane,
         )

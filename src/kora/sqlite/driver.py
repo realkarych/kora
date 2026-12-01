@@ -18,7 +18,7 @@ from sqlite3 import SQLITE_LOCKED as SQLITE_LOCKED
 from sqlite3 import Error as Error
 from sqlite3 import NotSupportedError, OperationalError, ProgrammingError
 from threading import Lock
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 from weakref import WeakSet
 
 Parameters: TypeAlias = Sequence[object] | Mapping[str, object]
@@ -75,10 +75,16 @@ class Connection:
         custody: bool = False,
         authority_journal: bool = False,
         _marker: IsolatedMarker | None = None,
+        snapshot: Literal["immutable", "live", "exclusive"] | None = None,
     ) -> None:
+        selected = str(path)
+        uri = snapshot in ("immutable", "live")
+        if uri:
+            options = "immutable=1" if snapshot == "immutable" else "readonly_shm=1"
+            selected = f"{path.as_uri()}?mode=ro&{options}"
         self.native.open(
             self.handle,
-            str(path),
+            selected,
             readonly,
             timeout_ms,
             admit,
@@ -90,6 +96,8 @@ class Connection:
             custody,
             authority_journal,
             0 if _marker is None else int(_marker),
+            uri,
+            snapshot == "exclusive",
         )
         self._opened = True
 
@@ -105,6 +113,10 @@ class Connection:
 
     def commit_isolated_frontier(self) -> None:
         self.native.commit_migration(self.handle)
+
+    @property
+    def isolated_migration_active(self) -> bool:
+        return self._opened and self._migrating and self.in_transaction
 
     def checkpoint_isolated_migration(self, committed: bool) -> None:
         self.native.checkpoint_migration(self.handle, committed)

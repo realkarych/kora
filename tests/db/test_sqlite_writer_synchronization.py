@@ -29,6 +29,7 @@ from tests.api.guarded_sqlite_prebind_child import (
 from tests.db.closing import (
     CONDITION_DEADLINE_SECONDS,
     ConnectionLedger,
+    admitted_migration_checkout,
     sqlite_companions,
     sqlite_contender,
     until,
@@ -121,7 +122,7 @@ async def test_sqlite_full_sync_initializes_first_and_replacement_writer(
             restored_rollback_journal = native.execute(
                 "PRAGMA main.journal_mode=DELETE"
             ).fetchone()
-        async with database.migration_connection() as writer:
+        async with admitted_migration_checkout(database) as writer:
             replacement = await writer_settings(writer)
     finally:
         await database.close()
