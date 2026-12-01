@@ -184,14 +184,6 @@ FLIPPED = {
     "push": "pull_request",
 }
 UNGATED_STEPS = {
-    "ci.yml:scaffold-tests:pi_sdk_stage": (
-        "prepares a Pi SDK installation required by the local runtime test; "
-        "its failure fails the lane job itself"
-    ),
-    "ci.yml:scaffold-tests-macos:pi_sdk_stage": (
-        "prepares a Pi SDK installation required by the local runtime test; "
-        "its failure fails the lane job itself"
-    ),
     "ci.yml:scaffold-tests:unit_collisions": (
         "precedes Linux host fixture preparation; its failure fails the lane job itself"
     ),
@@ -623,6 +615,8 @@ def unguarded_required_statuses(workflows: Workflows) -> list[str]:
 
 def passing_value(expression: object) -> str:
     inner = str(expression).removeprefix("${{").removesuffix("}}").strip()
+    if inner == "skipped":
+        return inner
     if "==" in inner or "!=" in inner:
         return "false"
     if inner.endswith((".result", ".outcome")):
@@ -1711,10 +1705,7 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
 def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
     workflows = repository_workflows()
     jobs = dict(jobs_of(workflows))
-    lane_by_job = {
-        "ci.yml:scaffold-tests": "local-runtime-launch",
-        "ci.yml:scaffold-tests-macos": "local-runtime-pi",
-    }
+    launcher_jobs = {"ci.yml:scaffold-tests", "ci.yml:scaffold-tests-macos"}
     stage_command = "bash scripts/ci/setup_pi_sdk_witness.sh"
 
     staged_steps = [
@@ -1724,7 +1715,7 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
         if step.get("id") == "pi_sdk_stage" or step.get("run") == stage_command
     ]
 
-    assert {location for location, _, _ in staged_steps} == set(lane_by_job)
+    assert {location for location, _, _ in staged_steps} == launcher_jobs
     assert len(staged_steps) == 2
     for location, index, step in staged_steps:
         test_index = next(
@@ -1736,7 +1727,10 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
         assert step == {
             "name": "Stage the locked Pi SDK witness",
             "id": "pi_sdk_stage",
-            "if": f"${{{{ matrix.lane == '{lane_by_job[location]}' }}}}",
+            "if": (
+                "${{ matrix.lane == 'local-runtime-launch-1' "
+                "|| matrix.lane == 'local-runtime-launch-2' }}"
+            ),
             "run": stage_command,
         }
 
@@ -1936,8 +1930,8 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
             "${{ matrix.lane == 'local-runtime' "
-            "|| matrix.lane == 'local-runtime-launch' "
-            "|| matrix.lane == 'local-runtime-pi' }}"
+            "|| matrix.lane == 'local-runtime-launch-1' "
+            "|| matrix.lane == 'local-runtime-launch-2' }}"
         )
         assert str(xcode["run"]).splitlines() == [
             "sudo xcode-select --switch /Applications/Xcode_26.3.app",
