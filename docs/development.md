@@ -1,6 +1,6 @@
 # Development
 
-Under [issue #2065](https://github.com/realkarych/kora/issues/2065), each Scaffold environment runs both native launcher jobs described below. This replaces the Linux launcher job and the separate macOS launcher and Pi jobs under #2063. The ten-minute job deadlines, the limit of two concurrent macOS jobs and the protected Scaffold status names remain in force.
+Under [issue #2065](https://github.com/realkarych/kora/issues/2065), each Scaffold environment runs both native launcher jobs described below. This replaces the Linux launcher job and the separate macOS launcher and Pi jobs under #2063. The ten-minute job deadlines, the limit of two concurrent macOS jobs and the protected Scaffold status names remain in force. The project owner reviewed this wording line by line on 2026-12-01.
 
 On 2026-12-01, the project owner approved the Scaffold placement change under [issue #2063](https://github.com/realkarych/kora/issues/2063). The Ubuntu static-check jobs run their required offline distribution builds. The macOS LocalRuntime job retains its build after fixture teardown. At that point the macOS Scaffold join required separate native launch and Pi receipts in addition to the storage and ordinary LocalRuntime receipts and successful static checks. This updates the Linux build placement under #1033 and the macOS receipt list under #1972. The project owner [reviewed this wording line by line](https://github.com/realkarych/kora/issues/2063#issuecomment-7308613721) on 2026-12-01.
 
