@@ -313,7 +313,8 @@ async def commit_private_metadata(
 ) -> CustodyPendingCommit | PrivateWriteOutcome:
     driver, attempt = isolated_driver(main, root, require_live)
     checkout = LocalSQLiteCheckout()
-    journal.own_sqlite_checkout(checkout)
+    checkout_owner = (driver, checkout)
+    journal.own_sqlite_checkout(checkout_owner)
     retired = False
     original: OriginalCustodyTransaction | None = None
     decision: PrivateWriteOutcome | None = None
@@ -416,7 +417,7 @@ async def commit_private_metadata(
             if original is None or original.outcome is not CustodyNativeOutcome.ABORTED:
                 raise CustodyUnavailable
             await journal.require_isolated_admission()
-        journal.release_sqlite_checkout(checkout)
+        journal.release_sqlite_checkout(checkout_owner)
     if original is None or original.outcome is not CustodyNativeOutcome.COMMITTED:
         raise CustodyUnavailable
     return pending
