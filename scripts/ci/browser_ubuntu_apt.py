@@ -185,6 +185,9 @@ def rewrite_sources(contents: bytes, signer: Path, mirrors: Path) -> bytes:
                 raise AptRefused("Ubuntu source stanza differs from the Noble profile.")
             suites.update(stanza_suites)
             stanza.clear()
+            if not output[-1].endswith(b"\n"):
+                output.append(b"\n")
+            output.append(b"Targets: Packages\n")
         if line != b"\n" and not line.startswith(b"#"):
             field = DEB822_FIELD.fullmatch(line)
             if field is None:

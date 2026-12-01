@@ -22,6 +22,31 @@ APT_PACKAGE = "kora-browser-apt-witness"
 APT_PACKAGE_INDEX = "dists/noble/main/binary-amd64/Packages"
 APT_RELEASE = "dists/noble/InRelease"
 APT_ENV = {"LANG": "C.UTF-8", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
+APT_DESCRIPTION = "inert browser APT acquisition witness"
+APT_DESCRIPTION_MD5 = hashlib.md5(
+    f"{APT_DESCRIPTION}\n".encode("ascii"), usedforsecurity=False
+).hexdigest()
+NOBLE_SOURCE = (
+    b"Types: deb\n"
+    b"URIs: mirror+file:/etc/apt/apt-mirrors.txt\n"
+    b"Suites: noble noble-updates noble-backports\n"
+    b"Components: main universe restricted multiverse\n"
+    b"Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\n"
+    b"Types: deb\n"
+    b"URIs: mirror+file:/etc/apt/apt-mirrors.txt\n"
+    b"Suites: noble-security\n"
+    b"Components: main universe restricted multiverse\n"
+    b"Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg"
+)
+APT_AUXILIARY_INDEXES = {
+    "dists/noble/main/i18n/Translation-en": (
+        f"Package: {APT_PACKAGE}\nDescription-md5: {APT_DESCRIPTION_MD5}\n"
+        f"Description-en: {APT_DESCRIPTION}\n\n"
+    ).encode("ascii"),
+    "dists/noble/main/cnf/Commands-amd64": (
+        f"Package: {APT_PACKAGE}\nComponent: main\nCommands: kora-witness\n\n"
+    ).encode("ascii"),
+}
 
 
 class RefusedAdmission(StrEnum):
@@ -508,7 +533,7 @@ async def inert_archive(directory: Path, version: str) -> tuple[str, bytes, byte
     metadata = (
         f"Package: {APT_PACKAGE}\nVersion: {version}\nArchitecture: all\n"
         "Maintainer: kora witness <witness@example.invalid>\n"
-        "Description: inert browser APT acquisition witness\n"
+        f"Description: {APT_DESCRIPTION}\n"
     )
     (control / "control").write_text(metadata, encoding="ascii")
     filename = f"{APT_PACKAGE}_{version}_all.deb"
@@ -517,7 +542,8 @@ async def inert_archive(directory: Path, version: str) -> tuple[str, bytes, byte
     )
     archive = (directory / filename).read_bytes()
     index = (
-        f"{metadata}Filename: {filename}\nSize: {len(archive)}\n"
+        f"{metadata}Description-md5: {APT_DESCRIPTION_MD5}\n"
+        f"Filename: {filename}\nSize: {len(archive)}\n"
         f"SHA256: {hashlib.sha256(archive).hexdigest()}\n\n"
     ).encode("ascii")
     return filename, archive, index
@@ -527,12 +553,19 @@ async def sign_release(
     directory: Path, signing: Sequence[str], index: bytes, valid_until: datetime
 ) -> bytes:
     release = directory / "Release"
+    index_hashes = "".join(
+        f" {hashlib.sha256(contents).hexdigest()} {len(contents)} "
+        f"{name.removeprefix('dists/noble/')}\n"
+        for name, contents in {
+            APT_PACKAGE_INDEX: index,
+            **APT_AUXILIARY_INDEXES,
+        }.items()
+    )
     release.write_text(
         "Suite: noble\nCodename: noble\nArchitectures: amd64\nComponents: main\n"
         f"Date: {format_datetime(datetime.now(UTC) - timedelta(hours=2))}\n"
         f"Valid-Until: {format_datetime(valid_until)}\n"
-        f"SHA256:\n {hashlib.sha256(index).hexdigest()} {len(index)}"
-        " main/binary-amd64/Packages\n",
+        f"SHA256:\n{index_hashes}",
         encoding="ascii",
     )
     signed = directory / "InRelease"
@@ -552,6 +585,38 @@ def source_entry(address: str, mirror: str, signer: Path) -> str:
     return f"deb [signed-by={signer}] {address}/{mirror} noble main\n"
 
 
+def check_source_rewrite(signer: Path, mirrors: Path) -> tuple[bytes, bytes]:
+    from scripts.ci.browser_ubuntu_apt import (
+        MIRRORS,
+        SIGNER,
+        AptRefused,
+        rewrite_sources,
+    )
+
+    unfiltered = NOBLE_SOURCE.replace(os.fsencode(SIGNER), os.fsencode(signer)).replace(
+        os.fsencode(MIRRORS), os.fsencode(mirrors)
+    )
+    private = rewrite_sources(NOBLE_SOURCE, signer, mirrors)
+    assert (
+        private
+        == b"\n\n".join(
+            stanza + b"\nTargets: Packages" for stanza in unfiltered.split(b"\n\n")
+        )
+        + b"\n"
+    )
+    for field in (b"Targets", b"Targets-Add", b"Targets-Remove"):
+        try:
+            rewrite_sources(
+                NOBLE_SOURCE + b"\n" + field + b": Packages", signer, mirrors
+            )
+        except AptRefused as refusal:
+            outcome = str(refusal)
+        else:
+            raise AssertionError("A runner-provided index target was admitted.")
+        assert outcome == "Ubuntu source stanza differs from the Noble profile."
+    return unfiltered + b"\n", private
+
+
 def apt_environment(directory: Path, source: Path, parts: Path) -> dict[str, str]:
     marker = shlex.quote(str(directory / "update-hook"))
     configuration = (
@@ -559,7 +624,11 @@ def apt_environment(directory: Path, source: Path, parts: Path) -> dict[str, str
         f'Dir::Etc::sourcelist "{source}";\n'
         f'Dir::Cache::pkgcache "{directory / "pkg.bin"}";\n'
         f'Dir::Cache::srcpkgcache "{directory / "srcpkg.bin"}";\n'
-        'Acquire::Languages "none";\nAcquire::Retries "0";\n'
+        'Acquire::Languages "en";\nAcquire::Retries "0";\n'
+        "Acquire::IndexTargets::deb::CNF::MetaKey "
+        '"$(COMPONENT)/cnf/Commands-$(NATIVE_ARCHITECTURE)";\n'
+        'Acquire::IndexTargets::deb::CNF::ShortDescription "Commands";\n'
+        'Acquire::IndexTargets::deb::CNF::DefaultEnabled "true";\n'
         'Acquire::http::Timeout "2";\nDebug::NoLocking "true";\n'
         f'APT::Update::Post-Invoke:: "/usr/bin/touch {marker}";\n'
     )
@@ -600,6 +669,45 @@ async def check_native_profile(
     assert outcome.startswith("Effective apt-get inputs differ")
 
 
+async def check_native_index_targets(
+    directory: Path,
+    signer: Path,
+    environment: dict[str, str],
+    selectors: dict[str, str],
+) -> None:
+    from scripts.ci.browser_ubuntu_apt import apt_options
+
+    mirrors = directory / "mirrors.txt"
+    mirrors.write_text("https://archive.ubuntu.com/ubuntu\n", encoding="ascii")
+    unfiltered, private = check_source_rewrite(signer, mirrors)
+    targets: list[set[bytes]] = []
+    for name, contents in (("unfiltered", unfiltered), ("private", private)):
+        source = directory / f"{name}-targets.sources"
+        source.write_bytes(contents)
+        output = await native_success(
+            directory,
+            environment,
+            "/usr/bin/apt-get",
+            *apt_options({**selectors, "Dir::Etc::sourcelist": str(source)}),
+            "indextargets",
+            "--no-release-info",
+            "--format",
+            "$(CREATED_BY) $(RELEASE) $(METAKEY)",
+        )
+        targets.append(set(output.splitlines()))
+    unfiltered_targets, private_targets = targets
+    assert any(target.startswith(b"Translations ") for target in unfiltered_targets)
+    assert any(target.startswith(b"CNF ") for target in unfiltered_targets)
+    assert private_targets == {
+        target for target in unfiltered_targets if target.startswith(b"Packages ")
+    }
+    assert {
+        f"Packages {suite} {component}/binary-amd64/Packages".encode("ascii")
+        for suite in ("noble", "noble-updates", "noble-backports", "noble-security")
+        for component in ("main", "universe", "restricted", "multiverse")
+    } <= private_targets
+
+
 async def apt_source_selection(directory: Path, signing: Sequence[str]) -> None:
     signer = directory / "signer.gpg"
     await native_success(
@@ -610,6 +718,12 @@ async def apt_source_selection(directory: Path, signing: Sequence[str]) -> None:
         filename, archive, index = await inert_archive(directory, version)
         files[f"/{prefix}/{filename}"] = archive
         files[f"/{prefix}/{APT_PACKAGE_INDEX}"] = index
+        files.update(
+            {
+                f"/{prefix}/{name}": index
+                for name, index in APT_AUXILIARY_INDEXES.items()
+            }
+        )
         files[f"/{prefix}/{APT_RELEASE}"] = await sign_release(
             directory, signing, index, datetime.now(UTC) + timedelta(days=1)
         )
@@ -645,22 +759,27 @@ async def apt_source_selection(directory: Path, signing: Sequence[str]) -> None:
     async with server:
         port = int(server.sockets[0].getsockname()[1])
         address = f"http://127.0.0.1:{port}"
-        source = directory / "admitted.list"
-        source.write_text(source_entry(address, "admitted", signer), encoding="ascii")
+        source = directory / "admitted.sources"
+        source.write_text(
+            f"Types: deb\nURIs: {address}/admitted\nSuites: noble\nComponents: main\n"
+            f"Signed-By: {signer}\nTargets: Packages\n",
+            encoding="ascii",
+        )
         ambient = directory / "ambient.list"
         ambient.write_text(
-            source.read_text(encoding="ascii")
+            source_entry(address, "admitted", signer)
             + source_entry(address, "unrelated", signer),
             encoding="ascii",
         )
         await apt_cache_and_failures(
-            directory, signing, source, ambient, files, requests, unavailable
+            directory, signing, signer, source, ambient, files, requests, unavailable
         )
 
 
 async def apt_cache_and_failures(
     directory: Path,
     signing: Sequence[str],
+    signer: Path,
     source: Path,
     ambient: Path,
     files: dict[str, bytes],
@@ -690,6 +809,7 @@ async def apt_cache_and_failures(
     await native_success(
         directory, environment, "/usr/bin/apt-get", *apt_options(shared), "update"
     )
+    assert {f"/admitted/{index}" for index in APT_AUXILIARY_INDEXES} <= set(requests)
     await native_success(
         directory, environment, "/usr/bin/apt-cache", *apt_options(shared), "gencaches"
     )
@@ -719,6 +839,7 @@ async def apt_cache_and_failures(
 
     private_selectors = apt_selectors(source, parts, private_lists, private)
     options = apt_options(private_selectors)
+    await check_native_index_targets(directory, signer, environment, private_selectors)
     await check_native_profile(directory, ambient, private_selectors)
     requests.clear()
     expected_archive = files[f"/admitted/{APT_PACKAGE}_1.0_all.deb"]
@@ -757,6 +878,9 @@ async def apt_cache_and_failures(
     } == warm_lists
     assert f"/admitted/{ambient_archive.name}" in requests
     assert not any(request.startswith("/unrelated/") for request in requests)
+    assert not {f"/admitted/{index}" for index in APT_AUXILIARY_INDEXES}.intersection(
+        requests
+    )
 
     rejected = directory / "rejected"
     rejected.mkdir()
@@ -768,6 +892,24 @@ async def apt_cache_and_failures(
     assert code == 100, errors
     assert b"403" in errors
     unavailable.remove("admitted")
+
+    packages = f"/admitted/{APT_PACKAGE_INDEX}"
+    index = files.pop(packages)
+    requests.clear()
+    code, errors = await native_command(
+        directory, environment, "/usr/bin/apt-get", *options, "update"
+    )
+    assert code == 100, errors
+    assert b"404" in errors, errors
+    assert packages in requests
+
+    files[packages] = b"X" + index[1:]
+    code, errors = await native_command(
+        directory, environment, "/usr/bin/apt-get", *options, "update"
+    )
+    assert code == 100, errors
+    assert b"Hash Sum mismatch" in errors, errors
+    files[packages] = index
 
     files[f"/admitted/{APT_RELEASE}"] = files[f"/admitted/{APT_RELEASE}"].replace(
         b"Codename: noble", b"Codename: other"
