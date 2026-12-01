@@ -128,6 +128,12 @@ STATIC_CHECK_JOBS = frozenset(
 )
 STATIC_CHECK_STEP = "static_checks"
 STATIC_CHECK_EXCLUSION = "${{ matrix.lane != 'static-checks' }}"
+OFFLINE_DISTRIBUTION_COMMAND = (
+    "KORA_BUILD_OFFLINE=1 uv build --offline \\",
+    '  --python "$PWD/.venv/bin/python" \\',
+    '  --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \\',
+    "  --require-hashes --clear",
+)
 DEADLINE_MARGIN_SECONDS = 120.0
 INVOCATION_ALLOWANCE_SECONDS = 5.0
 STOP_DEADLINE_SECONDS = 10.0
@@ -1289,8 +1295,11 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
     ]
     prepare = step_running(steps, f"{PNPM_SETUP} prepare")
     check_cache = step_running(steps, f"{PNPM_SETUP} check-cache")
+    dependencies = step_running(steps, "scaffold_lane.sh dependencies")
     frozen = step_running(steps, "pnpm --dir web install --frozen-lockfile")
-    build = step_running(steps, "KORA_BUILD_OFFLINE=1 uv build --offline")
+    build = step_running(steps, "uv build")
+    vite = step_running(steps, "pnpm --dir web run build")
+    sync = step_running(steps, "uv sync --locked --no-build")
 
     assert [
         location
@@ -1298,7 +1307,12 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
         if any(PNPM_SETUP in str(step.get("run", "")) for step in step_list(job))
     ] == ["ci.yml:scaffold-tests"]
     assert "pnpm/action-setup" not in {action_of(step) for step in steps}
-    assert node < prepare < cache < check_cache < frozen < build
+    assert node < prepare < cache < check_cache < dependencies < frozen < build
+    assert build < vite < sync
+    assert steps[vite]["id"] == STATIC_CHECK_STEP
+    assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [
+        "distributions"
+    ]
     assert all(
         "if" not in steps[index] for index in (node, prepare, cache, check_cache)
     )
@@ -1308,8 +1322,25 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
         "cache": "pnpm",
         "cache-dependency-path": "web/pnpm-lock.yaml",
     }
-    for index in (check_cache, build):
-        assert f"{PNPM_SETUP} check-selection" in str(steps[index]["run"])
+    assert f"{PNPM_SETUP} check-selection" in str(steps[check_cache]["run"])
+    assert str(steps[build]["run"]).splitlines() == [
+        f"bash {PNPM_SETUP} check-selection",
+        *OFFLINE_DISTRIBUTION_COMMAND,
+    ]
+
+
+def test_macos_scaffold_builds_offline_after_local_runtime_teardown() -> None:
+    workflows = repository_workflows()
+    steps = step_list(job_of(workflows, "ci.yml", "scaffold-tests-macos"))
+    teardown = step_running(steps, "prepare-local-runtime-fixtures.sh teardown")
+    build = step_running(steps, "uv build")
+    sync = step_running(steps, "uv sync --locked --no-build")
+
+    assert teardown < build < sync
+    assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [
+        "distributions"
+    ]
+    assert tuple(str(steps[build]["run"]).splitlines()) == OFFLINE_DISTRIBUTION_COMMAND
 
 
 def steps_before_static_checks(job: dict[str, object]) -> list[dict[str, object]]:
