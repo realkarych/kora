@@ -5,9 +5,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/scheduled_lanes.sh"
 KORA_HEADROOM_WARNING_SECONDS=450
 
 admit_lane() {
-  case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    ubuntu-24.04:general-[1-9]|ubuntu-24.04:general-1[0-9]|ubuntu-24.04:general-2[0-3]|ubuntu-24.04:storage|ubuntu-24.04:local-runtime|ubuntu-24.04:local-runtime-launch) ;;
-    macos-15:general-[1-9]|macos-15:general-1[0-9]|macos-15:general-2[0-3]|macos-15:storage|macos-15:local-runtime|macos-15:local-runtime-launch|macos-15:local-runtime-pi) ;;
+  case "$KORA_SCAFFOLD_OS" in
+    ubuntu-24.04|macos-15) ;;
+    *) exit 1 ;;
+  esac
+  case "$KORA_SCAFFOLD_LANE" in
+    general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime|local-runtime-launch-[12]) ;;
     *) exit 1 ;;
   esac
 }
@@ -74,7 +77,7 @@ plan_lanes() {
 lane_selection() {
   KORA_SCAFFOLD_SELECTION=()
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    *:local-runtime|*:local-runtime-launch|macos-15:local-runtime-pi) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
+    *:local-runtime|*:local-runtime-launch-[12]) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
     macos-15:storage)
       for path in "${KORA_SCHEDULED_MACOS_STORAGE_MODULES[@]}"; do
         KORA_SCAFFOLD_SELECTION+=("--ignore=$path")
@@ -112,15 +115,22 @@ run_general_lane() {
 }
 
 run_special_lane() {
+  local selection
+  local test_arguments=("${KORA_SCAFFOLD_ARGUMENTS[@]}")
   KORA_TEST_LAUNCH=()
   case "$KORA_SCAFFOLD_LANE" in
-    local-runtime|local-runtime-launch|local-runtime-pi) KORA_TEST_LAUNCH=(bash scripts/ci/run-local-runtime-tests.sh) ;;
+    local-runtime|local-runtime-launch-[12]) KORA_TEST_LAUNCH=(bash scripts/ci/run-local-runtime-tests.sh) ;;
   esac
-  if test "$KORA_SCAFFOLD_LANE" = local-runtime-launch; then
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[12] ]]; then
+    test "${#test_arguments[@]}" -eq 1
+    test "${test_arguments[0]}" = @selection.txt
     collect_tests "$KORA_SCAFFOLD_DIRECTORY/complete" "${KORA_TEST_LAUNCH[@]}" \
       uv run --no-sync pytest --collect-only -q "${KORA_SCAFFOLD_SELECTION[@]}" tests/plugins/runtime/local
+    selection="$(uv run --no-sync python -m tests.scaffold_evidence select-launch \
+      "$KORA_SCAFFOLD_DIRECTORY/complete.txt" "$KORA_SCAFFOLD_LANE" "$RUNNER_TEMP")"
+    test_arguments=("@$selection")
   fi
-  if "${KORA_TEST_LAUNCH[@]}" uv run --no-sync pytest -q "${KORA_SCAFFOLD_SELECTION[@]}" "${KORA_SCAFFOLD_ARGUMENTS[@]}" --junitxml="$KORA_SCAFFOLD_DIRECTORY/junit.xml" > "$KORA_SCAFFOLD_DIRECTORY/tests.stdout" 2> "$KORA_SCAFFOLD_DIRECTORY/tests.stderr"; then
+  if "${KORA_TEST_LAUNCH[@]}" uv run --no-sync pytest -q "${KORA_SCAFFOLD_SELECTION[@]}" "${test_arguments[@]}" --junitxml="$KORA_SCAFFOLD_DIRECTORY/junit.xml" > "$KORA_SCAFFOLD_DIRECTORY/tests.stdout" 2> "$KORA_SCAFFOLD_DIRECTORY/tests.stderr"; then
     KORA_EXIT=0
   else
     KORA_EXIT="$?"
@@ -147,7 +157,7 @@ run_lane() {
   read -r -a KORA_SCAFFOLD_ARGUMENTS <<< "$KORA_PYTEST_ARGUMENTS"
   lane_selection
   case "$KORA_SCAFFOLD_LANE" in
-    storage|local-runtime|local-runtime-launch|local-runtime-pi) run_special_lane ;;
+    storage|local-runtime|local-runtime-launch-[12]) run_special_lane ;;
     *) run_general_lane ;;
   esac
   printf '%s\n' "$KORA_EXIT" > "$KORA_SCAFFOLD_DIRECTORY/tests.exit"

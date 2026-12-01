@@ -24,9 +24,12 @@ require_scaffold_lane() {
   test "$FINAL_SYNC_OUTCOME" = success
   test "$WORKFLOW_CANCELLED" = false
   case "$KORA_SCAFFOLD_OS" in
-    ubuntu-24.04) test "$KORA_SCAFFOLD_LANE" != local-runtime-pi ;;
-    macos-15) ;;
+    ubuntu-24.04|macos-15) ;;
     *) exit 1 ;;
+  esac
+  case "$KORA_SCAFFOLD_LANE" in
+    local-runtime-launch-[12]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
+    *) test "$PI_SDK_STAGE_OUTCOME" = skipped ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
     ubuntu-24.04:static-checks|macos-15:local-runtime)
@@ -35,7 +38,7 @@ require_scaffold_lane() {
     *) test "$DISTRIBUTIONS_OUTCOME" = skipped ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
-    general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime-launch|local-runtime-pi)
+    general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime-launch-[12])
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
