@@ -429,15 +429,37 @@ def test_refresh_records_milliseconds_and_tests_per_module(
 
 
 @pytest.mark.parametrize(
-    ("system", "outcome", "failure"),
+    ("lane", "system", "outcome", "receipt_attempt", "failure"),
     [
-        ("macos-15", "0", None),
-        ("macos-15", "1", "one green complete master run"),
-        ("ubuntu-24.04", "0", "unexpected lane for its platform"),
+        ("local-runtime-launch", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-launch-1", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-launch-2", "ubuntu-24.04", "0", "2", None),
+        (
+            "local-runtime-launch-2",
+            "macos-15",
+            "1",
+            "2",
+            "one green complete master run",
+        ),
+        ("local-runtime-pi", "macos-15", "0", "2", None),
+        ("local-runtime-pi", "macos-15", "1", "2", "one green complete master run"),
+        ("local-runtime-pi", "macos-15", "0", "1", "one green complete master run"),
+        (
+            "local-runtime-pi",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
     ],
 )
-def test_timing_refresh_excludes_only_successful_macos_pi_work(
-    tmp_path: Path, system: str, outcome: str, failure: str | None
+def test_timing_refresh_validates_and_excludes_current_and_archived_launcher_work(
+    tmp_path: Path,
+    lane: str,
+    system: str,
+    outcome: str,
+    receipt_attempt: str,
+    failure: str | None,
 ) -> None:
     recorded_lane(
         tmp_path,
@@ -447,11 +469,11 @@ def test_timing_refresh_excludes_only_successful_macos_pi_work(
         attempt="2",
         system="macos-15",
     )
-    pi = timing_lane_directory(tmp_path, "local-runtime-pi", "2", system=system)
-    pi.mkdir()
-    write_receipt(pi, attempt="2")
-    (pi / "tests.exit").write_text(f"{outcome}\n")
-    (pi / "junit.xml").write_text(
+    launcher = timing_lane_directory(tmp_path, lane, "2", system=system)
+    launcher.mkdir()
+    write_receipt(launcher, attempt=receipt_attempt)
+    (launcher / "tests.exit").write_text(f"{outcome}\n")
+    (launcher / "junit.xml").write_text(
         junit_text(
             {"tests.plugins.runtime.local.test_pi_native_launch.test_value": 390.0}
         )

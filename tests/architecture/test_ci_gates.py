@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.lane_plan import MAXIMUM_LANES
+from scripts.ci.lane_plan import LOCAL_RUNTIME_LAUNCH_LANES, MAXIMUM_LANES
 from tests.support.workflows import table, workflow_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +26,7 @@ COMPLETION_FIELDS = (
     "UPLOAD_OUTCOME",
     "DISTRIBUTIONS_OUTCOME",
     "FINAL_SYNC_OUTCOME",
+    "PI_SDK_STAGE_OUTCOME",
 )
 WITHOUT_FIXTURES = {"PREPARATION_OUTCOME": "skipped", "TEARDOWN_OUTCOME": "skipped"}
 WITHOUT_STATIC_CHECKS = {"STATIC_OUTCOME": "skipped"}
@@ -41,15 +42,11 @@ LANE_OUTCOMES = {
     f"general-{MAXIMUM_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
-    "local-runtime-launch": TESTS_ONLY,
-    "local-runtime-pi": TESTS_ONLY,
+    **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, TESTS_ONLY),
     "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
 }
 PLATFORM_LANES = tuple(
-    (platform, lane)
-    for platform in (LINUX, MACOS)
-    for lane in LANE_OUTCOMES
-    if (platform, lane) != (LINUX, "local-runtime-pi")
+    (platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES
 )
 DISTRIBUTION_LANES = {(LINUX, "static-checks"), (MACOS, "local-runtime")}
 UNPLANNED_LANES = (
@@ -60,6 +57,9 @@ UNPLANNED_LANES = (
     "conformance",
     "static",
     "static-checks-1",
+    "local-runtime-launch",
+    "local-runtime-pi",
+    "local-runtime-launch-3",
 )
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
@@ -203,6 +203,9 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **LANE_OUTCOMES[lane],
         "DISTRIBUTIONS_OUTCOME": build,
+        "PI_SDK_STAGE_OUTCOME": (
+            "success" if lane in LOCAL_RUNTIME_LAUNCH_LANES else "skipped"
+        ),
         "WORKFLOW_CANCELLED": "false",
     }
 
@@ -231,16 +234,11 @@ def lane_completion_cases() -> dict[str, GateCase]:
             lane,
             {**expected_lane_outcomes(LINUX, "general-1")},
         )
-    cases["linux-pi-profile"] = (
-        LINUX,
-        "local-runtime-pi",
-        {**expected_lane_outcomes(MACOS, "local-runtime-pi")},
-    )
     for platform in ("unknown", "", None):
         cases[f"unplanned-{platform}-platform"] = (
             platform,
-            "local-runtime-pi",
-            {**expected_lane_outcomes(MACOS, "local-runtime-pi")},
+            LOCAL_RUNTIME_LAUNCH_LANES[1],
+            {**expected_lane_outcomes(MACOS, LOCAL_RUNTIME_LAUNCH_LANES[1])},
         )
     return cases
 
