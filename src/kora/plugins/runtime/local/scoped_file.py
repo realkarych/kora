@@ -3,7 +3,7 @@ import os
 import signal
 import sys
 from asyncio import Future
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -11,6 +11,7 @@ from typing import TypeVar
 
 from pydantic import ValidationError
 
+from kora.ir.json import JsonObject, JsonValue
 from kora.observability import (
     CATALOG,
     EventSpec,
@@ -64,6 +65,7 @@ from kora.plugins.runtime.local.workspace_target import (
     checkout_root_proof,
     validate_workspace_path,
 )
+from kora.protocols.common import FileStopBinding, PolicyFileEvidence
 from kora.protocols.lifetime import (
     EnvironmentVariable,
     ProcessDomain,
@@ -72,6 +74,7 @@ from kora.protocols.lifetime import (
     ProcessRegistration,
     new_operation_id,
 )
+from kora.protocols.policy import PolicyFileRefused, PolicyFileTool
 from kora.protocols.secret_value import SecretRevealRefused, SecretScope, SecretValue
 from kora.protocols.time import Clock
 from kora.runner.channels import (
@@ -130,6 +133,7 @@ class ReadProof(StrEnum):
 
 @dataclass(frozen=True, repr=False, slots=True, eq=False)
 class NativeFileCall:
+    credential_fields: tuple[str, ...] = ()
     _claimed: bool = field(default=False, init=False)
 
     def claim(self) -> None:
@@ -164,7 +168,8 @@ class PreparedRead:
 
 
 class MutationAuthority:
-    def __init__(self) -> None:
+    def __init__(self, current: Callable[[], bool] | None = None) -> None:
+        self._current = current
         self._bound = False
         self._revoked = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -172,7 +177,7 @@ class MutationAuthority:
 
     @property
     def current(self) -> bool:
-        return not self._revoked
+        return not self._revoked and (self._current is None or self._current())
 
     def bind(self, fence: Callable[[], None]) -> Callable[[], None]:
         if self._bound or self._revoked:
@@ -341,6 +346,36 @@ class OwnedFile:
             raise ChannelError(ChannelFailure.MALFORMED)
 
 
+def file_strings(value: JsonValue) -> Generator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for field in value.values():
+            yield from file_strings(field)
+    elif isinstance(value, list):
+        for element in value:
+            yield from file_strings(element)
+
+
+def checked_mutation_proof(
+    evidence: PolicyFileEvidence,
+) -> ReadProof | MutationTargetProof:
+    if evidence == "by_name":
+        return ReadProof.INDEPENDENT
+    device, inode, owner = evidence.key
+    key = PhysicalFileKey(device=device, inode=inode, owner_uid=owner)
+    if evidence.absent_leaf is None:
+        return ExistingMutationProof(
+            lexical=evidence.lexical, resolved=evidence.resolved, key=key
+        )
+    return AbsentMutationProof(
+        lexical=evidence.lexical,
+        resolved=evidence.resolved,
+        parent=key,
+        leaf=evidence.absent_leaf,
+    )
+
+
 class ScopedFile:
     def __init__(
         self,
@@ -377,6 +412,86 @@ class ScopedFile:
         if self._active is not None:
             self._active.stop(ReadFailure.STOPPED)
 
+    def stage_policy_file(
+        self, name: PolicyFileTool, path: str, arguments: JsonObject
+    ) -> Callable[
+        [PolicyFileEvidence, int, Callable[[], bool], FileStopBinding | None],
+        Awaitable[str],
+    ]:
+        fields = {**arguments, "path": path}
+        try:
+            validate_workspace_path(path, str(self._checkout.path))
+            action: FileAction = {
+                "read": ReadAction,
+                "edit": EditAction,
+                "write": WriteAction,
+            }[name].model_validate(fields)
+            if "kind" in fields:
+                raise PolicyFileRefused()
+            values = set(file_strings(arguments))
+            if isinstance(action, WriteAction):
+                values.add(action.content)
+            elif isinstance(action, EditAction):
+                values.update(
+                    text
+                    for edit in action.edits
+                    for text in (edit.oldText, edit.newText)
+                )
+            values.discard(action.path)
+            native = NativeFileCall(credential_fields=tuple(values))
+            self._check_action(action, native)
+        except (
+            ScopedReadError,
+            SecretAdmissionError,
+            WorkspaceTargetError,
+            ValidationError,
+        ):
+            raise PolicyFileRefused() from None
+
+        async def execute(
+            evidence: PolicyFileEvidence,
+            cutoff: int,
+            current: Callable[[], bool],
+            bind_stop: FileStopBinding | None,
+        ) -> str:
+            try:
+                if isinstance(action, ReadAction):
+                    if evidence != "by_name":
+                        raise PolicyFileRefused()
+                    read = ReadCall(
+                        self._attempt, self._session, native, action, cutoff, current
+                    )
+                    prepared = await self.prepare(read)
+                    return await self.complete(
+                        prepared.handle, ReadAdmission(read, prepared.target)
+                    )
+                proof = checked_mutation_proof(evidence)
+                authority = MutationAuthority(current)
+                unbind = bind_stop(authority.revoke) if bind_stop is not None else None
+                try:
+                    mutation = MutationCall(
+                        self._attempt, self._session, native, action, cutoff, authority
+                    )
+                    changed = await self.prepare_mutation(mutation)
+                    observed = await self.complete_mutation(
+                        changed.handle, MutationAdmission(mutation, proof)
+                    )
+                finally:
+                    if unbind is not None:
+                        unbind()
+                    authority.revoke()
+                if (
+                    observed.effect is not MutationEffect.APPLIED
+                    or not observed.delivered
+                    or not observed.released
+                ):
+                    raise PolicyFileRefused()
+                return "File operation applied."
+            except (ScopedReadError, SecretAdmissionError, ValidationError):
+                raise PolicyFileRefused() from None
+
+        return execute
+
     async def prepare(self, call: ReadCall) -> PreparedRead:
         prepared = await self._prepare(call)
         if not isinstance(prepared, PreparedRead):
@@ -398,7 +513,7 @@ class ScopedFile:
             raise ScopedReadError(ReadFailure.REJECTED)
         try:
             validate_workspace_path(call.action.path, str(self._checkout.path))
-            self._check_path(call.action)
+            self._check_action(call.action, call.native_call)
         except (WorkspaceTargetError, SecretAdmissionError):
             raise ScopedReadError(ReadFailure.REJECTED) from None
         call.native_call.claim()
@@ -524,8 +639,13 @@ class ScopedFile:
     def _verify(self, cutoff: int) -> None:
         self._checkout.verify(self._checkout.path, cutoff, self._clock)
 
-    def _check_path(self, action: FileAction) -> None:
-        if any(secret in action.path for secret in self._secrets.result_spellings()):
+    def _check_action(self, action: FileAction, native: NativeFileCall) -> None:
+        spellings = self._secrets.result_spellings()
+        if any(
+            secret in value
+            for value in (action.path, *native.credential_fields)
+            for secret in spellings
+        ):
             raise ScopedReadError(ReadFailure.REJECTED)
 
     def _launch(self, owned: OwnedFile, cutoff: int) -> GatedProcess:
@@ -695,7 +815,7 @@ class ScopedFile:
 
         @contextmanager
         def prepare_guard() -> Generator[bool]:
-            self._check_path(prepare.action)
+            self._check_action(prepare.action, owned.call.native_call)
             with guard() as allowed:
                 yield allowed
 
