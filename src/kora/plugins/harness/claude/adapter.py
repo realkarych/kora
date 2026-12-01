@@ -9,6 +9,8 @@ from kora.observability.redaction import SecretRegistry
 from kora.plugins.harness.claude.configuration import (
     CLI_VERSION,
     ClaudeEnvironmentConfiguration,
+    ClaudeRole,
+    configuration_refused,
 )
 from kora.plugins.harness.claude.deployment import CONFIG_SCHEMA
 from kora.plugins.harness.claude.events import ClaudeEvents, TextOutcome
@@ -81,11 +83,16 @@ class ClaudeHarness:
         ctx: ProtocolContext,
         registry: SecretRegistry,
         environment: ClaudeEnvironmentConfiguration,
+        *,
+        role: ClaudeRole = ClaudeRole.STANDARD,
     ) -> None:
+        if type(role) is not ClaudeRole:
+            raise configuration_refused()
         self.scope = scope
         self.ctx = ctx
         self.registry = registry
         self.environment = environment
+        self._role: Final = role
         self.killed = asyncio.Event()
 
     def capabilities(self) -> HarnessCapabilities:
@@ -121,7 +128,7 @@ class ClaudeHarness:
     ) -> SessionSpec:
         from kora.plugins.harness.claude.options import session_options
 
-        options = session_options(config, inputs.limits)
+        options = session_options(config, inputs.limits, role=self._role)
         return SessionSpec.model_validate(
             {
                 "harness": self.name,
@@ -158,7 +165,9 @@ class ClaudeHarness:
             observed_at=self.ctx.clock.now,
         )
         summary = ClaudeSummary(spec.harness, events)
-        session = ClaudeSession(self.scope, self.ctx, events, sink, policy, self.killed)
+        session = ClaudeSession(
+            self.scope, self.ctx, events, sink, policy, self.killed, role=self._role
+        )
         outcome = await session.run(spec, launches, self.environment)
         self.ctx.logger.emit(SESSION_FINISHED, outcome=outcome.cause)
         return self.finalise(summary, outcome)

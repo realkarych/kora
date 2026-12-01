@@ -8,6 +8,12 @@ from opentelemetry.context import Context, attach, detach
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kora.api.live_response import (
+    LiveResponse,
+    LiveResponseInterrupted,
+    LiveResponseRefusal,
+    original_live_response,
+)
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -72,6 +78,12 @@ class Exchange:
     admit_claim: Callable[[], None] | None = None
     authorize_run_events: Callable[[], Awaitable[Response | None]] | None = None
     response_policy: tuple[tuple[bytes, bytes], ...] = ()
+    acquire_live_response: Callable[[], LiveResponse] | None = None
+
+    def open_live_response(self) -> LiveResponse:
+        if self.acquire_live_response is None:
+            raise LiveResponseInterrupted(LiveResponseRefusal.UNAVAILABLE)
+        return self.acquire_live_response()
 
     def failure(self, error: Exception) -> None:
         if not self.failed:
@@ -153,8 +165,11 @@ class ApiExchange:
                 )
                 CURRENT.set(exchange)
                 head = method_of(scope) == "HEAD"
+                owner = None if head else original_live_response(scope, send)
 
-                async def canonical_send(message: Message) -> None:
+                async def canonical_send(
+                    message: Message, *, deadline: float | None = None
+                ) -> None:
                     status: int | None = None
                     if message["type"] == "http.response.start":
                         value: object = message.get("status")
@@ -167,11 +182,36 @@ class ApiExchange:
                                 message, identity, head, exchange.response_policy
                             ),
                         }
-                    elif message["type"] == "http.response.body" and head:
-                        message = {**message, "body": b""}
+                    elif message["type"] == "http.response.body":
+                        if owner is not None:
+                            if deadline is not None:
+                                await owner.write_record(message, deadline)
+                                return
+                            await owner.send_ordinary_body(message)
+                            return
+                        if head:
+                            message = {**message, "body": b""}
                     await send(message)
                     if status is not None:
                         exchange.status = status
+
+                if owner is not None:
+
+                    async def send_record(record: bytes, *, deadline: float) -> None:
+                        await canonical_send(
+                            {
+                                "type": "http.response.body",
+                                "body": record,
+                                "more_body": True,
+                            },
+                            deadline=deadline,
+                        )
+
+                    def open_live_response() -> LiveResponse:
+                        owner.open()
+                        return LiveResponse(send_record, owner.wait_interrupted)
+
+                    exchange.acquire_live_response = open_live_response
 
                 try:
                     projected: Scope = {
@@ -179,6 +219,7 @@ class ApiExchange:
                     }
                     await self.application(projected, receive, canonical_send)
                 finally:
+                    exchange.acquire_live_response = None
                     exchange.logger.emit(
                         COMPLETED,
                         route=exchange.route,

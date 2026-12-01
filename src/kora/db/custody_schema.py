@@ -408,6 +408,36 @@ RELATIONS: Final[tuple[CustodyRelation, ...]] = (
 ISOLATED_AUTHORITY_VERSION: Final = 1073741826
 ISOLATED_FRONTIER_VERSION: Final = 1073741825
 ISOLATED_FRONTIER_REVISION: Final = "isolated_sqlite_frontier_v1"
+ISOLATED_PARTICIPANT_REVISION: Final = "isolated_sqlite_participant_v1"
+
+CONTENT_ISSUER: Final = CustodyRelation(
+    "content_issuer",
+    (
+        CustodyColumn(
+            "issuer_id",
+            "text",
+            "length(CAST(issuer_id AS BLOB)) = 26 "
+            "AND instr(issuer_id, char(0)) = 0 "
+            "AND issuer_id GLOB '[0-7]*' "
+            "AND issuer_id NOT GLOB '*[^0123456789ABCDEFGHJKMNPQRSTVWXYZ]*'",
+        ),
+        VERSION,
+        binary("journal_id", 16, nonzero=True),
+        binary("metadata_id", 16, nonzero=True),
+        integer("generation"),
+        integer("issuer_sequence"),
+        *process(),
+        ascii_text("store_id"),
+        integer("allocated_receiver", minimum=0, maximum=0),
+        integer("allocated_invocation", minimum=0, maximum=0),
+        CustodyColumn("receiver_sequence", "integer", "0", True),
+        CustodyColumn("receiver_state", "text", "0", True),
+        enumeration("state", ("open", "closing", "closed")),
+        integer("closure_revision", null=True),
+    ),
+    ("(state = 'closed') = (closure_revision IS NOT NULL)",),
+    key="issuer_id",
+)
 
 
 def isolated_relation(relation: CustodyRelation) -> CustodyRelation:
