@@ -4,7 +4,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.tables import worker, worker_incarnation
+from kora.db.tables import worker, worker_execution_domain, worker_incarnation
 from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, SQLITE
 
@@ -45,6 +45,38 @@ async def registered_incarnation(
         ).where(
             worker_incarnation.c.worker_id == name,
             worker_incarnation.c.incarnation_id == incarnation,
+        )
+    )
+    return result.mappings().one_or_none()
+
+
+async def current_registration(
+    connection: AsyncConnection,
+    name: str,
+    token: str,
+    runtime: str,
+    domain: str,
+    incarnation: str,
+) -> RowMapping | None:
+    result = await connection.execute(
+        select(worker_incarnation.c.request_digest, worker_incarnation.c.registered_at)
+        .select_from(
+            worker.join(
+                worker_execution_domain,
+                worker_execution_domain.c.execution_domain_id
+                == worker.c.execution_domain_id,
+            ).join(worker_incarnation, worker_incarnation.c.worker_id == worker.c.id)
+        )
+        .where(
+            worker.c.id == name,
+            worker.c.token_id == token,
+            worker.c.runtime == runtime,
+            worker.c.execution_domain_id == domain,
+            worker.c.incarnation_id == incarnation,
+            worker_execution_domain.c.runtime == runtime,
+            worker_execution_domain.c.worker_id == name,
+            worker_incarnation.c.incarnation_id == incarnation,
+            worker_incarnation.c.execution_domain_id == domain,
         )
     )
     return result.mappings().one_or_none()

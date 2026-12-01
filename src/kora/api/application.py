@@ -10,12 +10,13 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from kora.api.authentication import authenticate_route
+from kora.api.authentication import authenticate_route, request_info
 from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_deployment_route import deployment_handler
 from kora.api.graph_services import GraphServices
+from kora.api.private_registration import PRIVATE_EXCHANGE, PrivateRegistration
 from kora.api.responses import (
     error_response,
     framework_error,
@@ -58,6 +59,12 @@ class Health(BaseModel):
     status: Literal["ok"]
 
 
+def registration_forbidden(request_id: str, method: str) -> Response:
+    return error_response(
+        definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id), method=method
+    )
+
+
 class ClaimWorkSlot:
     def __init__(self) -> None:
         self._occupied: bool = False
@@ -88,6 +95,7 @@ class ApiDispatch:
         authenticator: Authenticator,
         clock: Clock,
         worker_history: WorkerHistoryRoute | None = None,
+        private_registration: PrivateRegistration | None = None,
         claim_slot: ClaimWorkSlot | None = None,
         console: ConsoleRoutes | None = None,
     ) -> None:
@@ -96,6 +104,7 @@ class ApiDispatch:
         self.authenticator = authenticator
         self.clock = clock
         self.worker_history = worker_history
+        self.private_registration = private_registration
         self.claim_slot = claim_slot
         self.console = console
 
@@ -121,6 +130,18 @@ class ApiDispatch:
         if matched is not None:
             exchange.route = matched.name.value
         method = method_of(scope)
+        private = PRIVATE_EXCHANGE.get()
+        registration = (
+            self.private_registration
+            if matched is not None
+            and matched.name is RouteName.WORKERS
+            and method == "POST"
+            else None
+        )
+        if registration is not (private.owner if private is not None else None):
+            refusal = registration_forbidden(exchange.request_id, method)
+            await refusal(scope, receive, send)
+            return
         if matched is not None and matched.name in PROTECTED_ROUTES:
             authority = await authenticate_route(
                 Request(scope),
@@ -136,7 +157,8 @@ class ApiDispatch:
                     RouteName.USAGE,
                 )
                 else "user",
-                current_authority=matched.name
+                current_authority=private is not None
+                or matched.name
                 in (
                     RouteName.WORKER_CLAIMS,
                     RouteName.RUN_EVENTS,
@@ -147,6 +169,12 @@ class ApiDispatch:
                 await error_response(authority, method=method)(scope, receive, send)
                 return
             exchange.principal = authority
+            if private is not None:
+                if not private.authorize(authority, request_info(Request(scope), True)):
+                    refusal = registration_forbidden(exchange.request_id, method)
+                    await refusal(scope, receive, send)
+                    return
+                await private.owner.phase("body")
         code: ApiErrorCode | None = None
         if method not in RECOGNIZED_METHODS:
             code = ApiErrorCode.METHOD_NOT_IMPLEMENTED
@@ -226,6 +254,23 @@ def create_application(
     single_claim: bool = False,
     console: ConsoleRoutes | None = None,
 ) -> ApiExchange:
+    private = worker_registration.private if worker_registration is not None else None
+    if private is not None and any(
+        value is not None
+        for value in (
+            deployment,
+            worker_claims,
+            worker_history,
+            worker_usage,
+            worker_heartbeat,
+            admission_initialization,
+            console,
+        )
+    ):
+        raise ValueError(
+            "private registration cannot share worker or deployment activation"
+        )
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         if admission_initialization is not None:
@@ -433,6 +478,7 @@ def create_application(
         clock=clock,
         worker_history=worker_history,
         claim_slot=ClaimWorkSlot() if single_claim else None,
+        private_registration=private,
         console=console,
     )
     return ApiExchange(framework, diagnostics, request_id)
