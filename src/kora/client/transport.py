@@ -36,7 +36,7 @@ from kora.client.errors import (
     Outcome,
 )
 from kora.client.history_admission import HistoryAdmission
-from kora.client.network import DirectTransport
+from kora.client.network import DirectTransport, UnixDestination
 from kora.ir.cost import UsageCoverage
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import (
@@ -293,7 +293,10 @@ class Exchange:
 
     async def observe(self, event: str, values: dict[str, object]) -> None:
         match event:
-            case "connection.connect_tcp.complete" if not self.tls:
+            case (
+                "connection.connect_tcp.complete"
+                | "connection.connect_unix_socket.complete"
+            ) if not self.tls:
                 self.handoff.shield = True
             case "connection.start_tls.complete":
                 self.handoff.shield = True
@@ -321,6 +324,7 @@ class KoraClient:
         proxy: str | None = None,
         diagnostics: ProcessDiagnostics | None = None,
         asgi_app: ASGIApp | None = None,
+        _unix: UnixDestination | None = None,
     ) -> None:
         if proxy is not None:
             raise ClientError(Failure.PROXY_POLICY, Outcome.NOT_SENT)
@@ -340,11 +344,23 @@ class KoraClient:
             origin != "http://127.0.0.1" or ca_bundle is not None
         ):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
-        self._transport = (
-            DirectTransport(verified_context(ca_bundle), max_connections)
-            if asgi_app is None
-            else InProcessTransport(asgi_app, max_connections)
-        )
+        if _unix is not None:
+            if (
+                origin != "http://127.0.0.1"
+                or asgi_app is not None
+                or ca_bundle is not None
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+            self._transport: DirectTransport | InProcessTransport = DirectTransport(
+                None, 1, _unix
+            )
+        else:
+            self._transport = (
+                DirectTransport(verified_context(ca_bundle), max_connections)
+                if asgi_app is None
+                else InProcessTransport(asgi_app, max_connections)
+            )
+        self._private = _unix is not None
         self._active: dict[asyncio.Task[object], CancelScope] = {}
         self._history_admission = HistoryAdmission(max_connections)
         self._closing: asyncio.Task[None] | None = None
@@ -557,6 +573,10 @@ class KoraClient:
     ) -> T:
         if self._closing is not None:
             raise RuntimeError("The API client is closed.")
+        if self._private and self._active:
+            refused = ClientError(Failure.POOL, Outcome.NOT_SENT)
+            self._report("client_error", refused.correlation, refused.code)
+            raise refused
         if (
             not path.startswith("/")
             or path.startswith("//")

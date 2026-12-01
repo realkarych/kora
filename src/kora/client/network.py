@@ -2,14 +2,15 @@ import asyncio
 import select
 import socket
 import ssl
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import ExitStack
+from dataclasses import dataclass
 
 import httpcore
 import httpx
-from anyio import BrokenResourceError, EndOfStream
+from anyio import BrokenResourceError, CancelScope, EndOfStream
 from anyio.abc import ByteStream
-from anyio.lowlevel import checkpoint
+from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 from anyio.streams.tls import TLSStream
 
 
@@ -91,7 +92,54 @@ class DirectStream(httpcore.AsyncNetworkStream):
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class UnixDestination:
+    path: str
+    check_path: Callable[[], None]
+    stamp: Callable[[], int]
+    attest: Callable[[socket.socket, int], Awaitable[None]]
+
+
 class DirectBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self, unix: UnixDestination | None = None) -> None:
+        self._unix = unix
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> DirectStream:
+        destination = self._unix
+        if (
+            destination is None
+            or path != destination.path
+            or timeout is not None
+            or socket_options
+        ):
+            raise httpcore.ConnectError("The private destination is unavailable.")
+        try:
+            destination.check_path()
+            with ExitStack() as ownership:
+                connection = ownership.enter_context(
+                    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                )
+                connection.setblocking(False)
+                stamp = destination.stamp()
+                await asyncio.get_running_loop().sock_connect(connection, path)
+                await checkpoint_if_cancelled()
+                with CancelScope(shield=True):
+                    await destination.attest(connection, stamp)
+                await checkpoint_if_cancelled()
+                destination.check_path()
+                stream = DirectStream(connection)
+                ownership.pop_all()
+                return stream
+        except OSError:
+            raise httpcore.ConnectError(
+                "The private connection failed verification."
+            ) from None
+
     async def connect_tcp(
         self,
         host: str,
@@ -100,6 +148,10 @@ class DirectBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> DirectStream:
+        if self._unix is not None:
+            raise httpcore.ConnectError(
+                "The private destination requires a Unix connection."
+            )
         if timeout is not None or local_address is not None or socket_options:
             raise RuntimeError(
                 "The client requires direct TCP and one request deadline."
@@ -155,12 +207,18 @@ class ResponseStream(httpx.AsyncByteStream):
 
 
 class DirectTransport(httpx.AsyncBaseTransport):
-    def __init__(self, tls: ssl.SSLContext, max_connections: int) -> None:
+    def __init__(
+        self,
+        tls: ssl.SSLContext | None,
+        max_connections: int,
+        unix: UnixDestination | None = None,
+    ) -> None:
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=tls,
             max_connections=max_connections,
-            max_keepalive_connections=max_connections,
-            network_backend=DirectBackend(),
+            max_keepalive_connections=max_connections if unix is None else 0,
+            uds=None if unix is None else unix.path,
+            network_backend=DirectBackend(unix),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:

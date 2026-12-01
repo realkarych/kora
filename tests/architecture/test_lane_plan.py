@@ -366,11 +366,13 @@ def write_receipt(
     )
 
 
-def timing_lane_directory(root: Path, lane: str, attempt: str | None) -> Path:
+def timing_lane_directory(
+    root: Path, lane: str, attempt: str | None, *, system: str = "ubuntu-24.04"
+) -> Path:
     prefix = (
         "scaffold-tests" if attempt is None else f"scaffold-tests-attempt-{attempt}"
     )
-    return root / f"{prefix}-ubuntu-24.04-3.11.17-{lane}"
+    return root / f"{prefix}-{system}-3.11.17-{lane}"
 
 
 def recorded_lane(
@@ -381,8 +383,9 @@ def recorded_lane(
     run: str = "77",
     *,
     attempt: str | None = None,
+    system: str = "ubuntu-24.04",
 ) -> Path:
-    directory = timing_lane_directory(root, lane, attempt)
+    directory = timing_lane_directory(root, lane, attempt, system=system)
     directory.mkdir()
     write_receipt(directory, run, attempt=attempt or "1")
     (directory / "child-1.exit").write_text("0\n")
@@ -423,6 +426,47 @@ def test_refresh_records_milliseconds_and_tests_per_module(
             }
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("system", "outcome", "failure"),
+    [
+        ("macos-15", "0", None),
+        ("macos-15", "1", "one green complete master run"),
+        ("ubuntu-24.04", "0", "unexpected lane for its platform"),
+    ],
+)
+def test_timing_refresh_excludes_only_successful_macos_pi_work(
+    tmp_path: Path, system: str, outcome: str, failure: str | None
+) -> None:
+    recorded_lane(
+        tmp_path,
+        "general-1",
+        module_nodes("tests/test_a.py", 2),
+        0.25,
+        attempt="2",
+        system="macos-15",
+    )
+    pi = timing_lane_directory(tmp_path, "local-runtime-pi", "2", system=system)
+    pi.mkdir()
+    write_receipt(pi, attempt="2")
+    (pi / "tests.exit").write_text(f"{outcome}\n")
+    (pi / "junit.xml").write_text(
+        junit_text(
+            {"tests.plugins.runtime.local.test_pi_native_launch.test_value": 390.0}
+        )
+    )
+    environments = frozenset({"macos-15-3.11.17"})
+
+    if failure:
+        with pytest.raises(PlanFailure, match=failure):
+            recorded_table(tmp_path, validated_collection, environments)
+    else:
+        result = recorded_table(tmp_path, validated_collection, environments)
+
+        assert result == Table(
+            "77", REVISION, {"macos-15-3.11.17": {"tests/test_a.py": Record(500, 2)}}
+        )
 
 
 GREEN_COMPLETE_RUN = "one green complete master run"
