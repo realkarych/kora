@@ -13,7 +13,7 @@ from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability import CATALOG, ComponentLogger, EventSpec, FieldKind, Level
 from kora.observability.redaction import SecretRegistry
-from kora.protocols.common import BoundaryModel, ProtocolContext
+from kora.protocols.common import BoundaryModel, PolicyFileEvidence, ProtocolContext
 from kora.protocols.deadlines import (
     NANOSECONDS_PER_SECOND,
     ExecutionDeadline,
@@ -32,7 +32,13 @@ from kora.protocols.harness import (
     SessionSpec,
 )
 from kora.protocols.identity_records import MAX_COUNT
-from kora.protocols.policy import Policy, PolicyDecision, PolicyLayers, ToolCallRequest
+from kora.protocols.policy import (
+    Policy,
+    PolicyDecision,
+    PolicyFileReceipt,
+    PolicyLayers,
+    ToolCallRequest,
+)
 from kora.protocols.runtime import (
     SessionFailedObservation,
     SessionObservation,
@@ -182,6 +188,32 @@ class BoundPolicy:
         protected_paths: tuple[str, ...],
     ) -> PolicyDecision:
         return await self._policy.decide(request, layers, protected_paths, self._ctx)
+
+    async def decide_file(
+        self,
+        request: ToolCallRequest,
+        layers: PolicyLayers,
+        protected_paths: tuple[str, ...],
+    ) -> tuple[PolicyDecision, PolicyFileEvidence | None]:
+        receipt = PolicyFileReceipt(request)
+        try:
+            decision = await self._policy.decide(
+                request,
+                layers,
+                protected_paths,
+                self._ctx.with_file_policy(receipt.observe),
+            )
+        finally:
+            available, evidence = receipt.consume()
+        if (
+            not available
+            or type(decision) is not PolicyDecision
+            or decision.allow != (evidence is not None)
+        ):
+            raise KoraProtocolError(
+                "policy_file_evidence", "the file policy evidence is invalid", False, {}
+            )
+        return decision, evidence
 
 
 class RefusingLaunches:
