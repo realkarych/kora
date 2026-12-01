@@ -7,9 +7,15 @@ from pydantic import MISSING, Field, StrictInt, ValidationError
 
 from kora.ir.config import NodeLimits
 from kora.ir.json import JsonObject, JsonObjectField
+from kora.plugins.harness.claude.configuration import (
+    CLI_VERSION,
+    PUBLISHER_MODEL,
+    PUBLISHER_TOOL,
+    ClaudeRole,
+    configuration_refused,
+)
 from kora.protocols.common import BoundaryModel
-from kora.protocols.errors import KoraProtocolError
-from kora.protocols.harness import LaunchInputs
+from kora.protocols.harness import LaunchInputs, SessionSpec
 from kora.runner.calls import TRACKING_CEILING
 
 
@@ -21,7 +27,9 @@ class ClaudeSessionOptions(BoundaryModel):
     output_schema: JsonObjectField | None = None
 
 
-def session_options(config: JsonObject, limits: NodeLimits) -> ClaudeSessionOptions:
+def session_options(
+    config: JsonObject, limits: NodeLimits, *, role: ClaudeRole = ClaudeRole.STANDARD
+) -> ClaudeSessionOptions:
     ignored = {
         "harness",
         "prompt",
@@ -39,9 +47,18 @@ def session_options(config: JsonObject, limits: NodeLimits) -> ClaudeSessionOpti
         or config.keys() - ignored - supported - {"trust_repo_config"}
     ):
         raise configuration_refused()
+    selected = {key: value for key, value in config.items() if key in supported}
+    if role is ClaudeRole.LOCAL_GIT_PUBLISHER:
+        if (
+            "model" in selected
+            or "output_schema" in selected
+            or selected.get("permission_mode", "dont_ask") != "dont_ask"
+        ):
+            raise configuration_refused()
+        selected["model"] = PUBLISHER_MODEL
     try:
         return ClaudeSessionOptions.model_validate(
-            {key: value for key, value in config.items() if key in supported}
+            selected
             | {
                 "max_turns": TRACKING_CEILING
                 if limits.max_events is MISSING
@@ -52,10 +69,26 @@ def session_options(config: JsonObject, limits: NodeLimits) -> ClaudeSessionOpti
         raise configuration_refused() from None
 
 
-def configuration_refused() -> KoraProtocolError:
-    return KoraProtocolError(
-        "config_error", "the Claude session configuration is unsupported", False, {}
-    )
+def checked_session_options(
+    spec: SessionSpec, *, output_format: bool, role: ClaudeRole
+) -> ClaudeSessionOptions:
+    if spec.files:
+        raise configuration_refused()
+    try:
+        options = ClaudeSessionOptions.model_validate(spec.options)
+    except ValidationError:
+        raise configuration_refused() from None
+    if role is ClaudeRole.LOCAL_GIT_PUBLISHER and (
+        spec.harness != "claude"
+        or spec.adapter_version != CLI_VERSION
+        or spec.resume_handle is not None
+        or options.model != PUBLISHER_MODEL
+        or options.permission_mode != "dont_ask"
+        or options.output_schema is not None
+        or output_format
+    ):
+        raise configuration_refused()
+    return options
 
 
 def discard_stderr(_line: str) -> None:
@@ -68,6 +101,7 @@ def agent_options(
     cli_path: Path,
     inputs: LaunchInputs,
     hook: HookCallback,
+    role: ClaudeRole = ClaudeRole.STANDARD,
 ) -> ClaudeAgentOptions:
     modes: dict[str, PermissionMode] = {
         "plan": "plan",
@@ -81,6 +115,8 @@ def agent_options(
     return ClaudeAgentOptions(
         setting_sources=[],
         strict_mcp_config=True,
+        mcp_servers={},
+        tools=[PUBLISHER_TOOL] if role is ClaudeRole.LOCAL_GIT_PUBLISHER else None,
         system_prompt=preset,
         permission_mode=modes[options.permission_mode],
         include_partial_messages=True,

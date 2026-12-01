@@ -18,7 +18,7 @@ RUNTIME = Path("/var/lib/kora-browser-apt")
 SOURCE = Path("/etc/apt/sources.list.d/ubuntu.sources")
 SIGNER = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
 MIRRORS = Path("/etc/apt/apt-mirrors.txt")
-MIRROR = b"https://archive.ubuntu.com/ubuntu\n"
+MIRROR = b"https://azure.archive.ubuntu.com/ubuntu\n"
 SIGNER_SIZE = 3607
 SIGNER_DIGEST = "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
 SOURCE_LIMIT = 16 * 1024
@@ -185,6 +185,9 @@ def rewrite_sources(contents: bytes, signer: Path, mirrors: Path) -> bytes:
                 raise AptRefused("Ubuntu source stanza differs from the Noble profile.")
             suites.update(stanza_suites)
             stanza.clear()
+            if not output[-1].endswith(b"\n"):
+                output.append(b"\n")
+            output.append(b"Targets: Packages\n")
         if line != b"\n" and not line.startswith(b"#"):
             field = DEB822_FIELD.fullmatch(line)
             if field is None:

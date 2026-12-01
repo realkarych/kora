@@ -5,6 +5,7 @@ from typing import cast
 from claude_agent_sdk.types import HookContext, HookInput, SyncHookJSONOutput
 
 from kora.ir.json import JsonObject
+from kora.plugins.harness.claude.configuration import PUBLISHER_TOOL, ClaudeRole
 from kora.plugins.harness.claude.denials import bounded_identifier
 from kora.plugins.harness.claude.events import ClaudeEvents
 from kora.protocols.errors import KoraProtocolError
@@ -36,6 +37,8 @@ class PolicyBridge:
         stop: Callable[[RunnerCause], None],
         refusing: Callable[[], bool] = lambda: False,
         checked: Callable[[], bool] = lambda: True,
+        *,
+        role: ClaudeRole = ClaudeRole.STANDARD,
     ) -> None:
         self.scope = scope
         self.policy = policy
@@ -44,6 +47,7 @@ class PolicyBridge:
         self.stop = stop
         self.refusing = refusing
         self.checked = checked
+        self.role = role
         self.active: set[asyncio.Task[object]] = set()
 
     async def hook(
@@ -112,11 +116,21 @@ class PolicyBridge:
             return self.fail(hook_input, tool_use_id)
         scope = self.scope
         tool = hook_input["tool_name"]
+        publisher = self.role is ClaudeRole.LOCAL_GIT_PUBLISHER
+        if publisher and (
+            tool != PUBLISHER_TOOL
+            or "agent_id" in hook_input
+            or "agent_type" in hook_input
+        ):
+            return self.fail(hook_input, tool_use_id)
         agent = cast("object", hook_input.get("agent_id"))
         if agent is not None and not isinstance(agent, str):
             self.stop("policy_error")
             return False
         self.events.flush()
+        if publisher and self.refusing():
+            self.events.decided(tool_use_id, False)
+            return False
         try:
             request = ToolCallRequest(
                 harness=scope.harness,
@@ -198,4 +212,7 @@ class PolicyBridge:
         cause = self.sink.enforcement().cause
         if cause is not None:
             self.stop(cause)
+        if publisher and verdict.allow and self.refusing():
+            self.events.decided(tool_use_id, False)
+            return False
         return verdict.allow
