@@ -2,7 +2,9 @@ import asyncio
 import fcntl
 import hashlib
 import json
+import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -44,14 +46,20 @@ from kora.plugins.harness.pi.file_call import FileOperation, PiFileCalls
 from kora.plugins.harness.pi.installation import (
     InstallationRefused,
     PiInstallation,
+    verify_mcp_witness_installation,
     verify_pi_installation,
+)
+from kora.plugins.harness.pi.mcp_witness_call import (
+    MCP_WITNESS_TOOL,
+    POLICY_DENIED,
+    PiMcpWitnessCall,
 )
 from kora.plugins.harness.pi.shell_call import (
     BashRequest,
     PiShellCall,
     ShellCallRefused,
 )
-from kora.plugins.policy.allow_deny import AllowDenyPolicy
+from kora.plugins.policy.allow_deny import AllowDenyPolicy, McpWitnessPolicy
 from kora.plugins.policy.allow_deny.arguments import (
     ArgumentInvalid,
     checked_absence,
@@ -76,6 +84,7 @@ from kora.protocols.common import (
     PolicyPathEvidence,
     ProtocolContext,
 )
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import (
     EnvironmentVariable,
     OperationId,
@@ -86,6 +95,7 @@ from kora.protocols.lifetime import (
     new_operation_id,
 )
 from kora.protocols.policy import (
+    PolicyClient,
     PolicyDecision,
     PolicyFileRefused,
     PolicyFileTool,
@@ -93,6 +103,8 @@ from kora.protocols.policy import (
     ToolCallRequest,
 )
 from kora.protocols.time import Clock, SystemClock
+from kora.runner.agent import BoundPolicy
+from kora.runner.calls import CallScope
 from kora.runner.channels import ChannelError, ChannelFailure, cancel_task, wait_future
 from kora.runner.child_wait import (
     ChildWatch,
@@ -110,6 +122,14 @@ from tests.plugins.harness.claude.scripted_model import end_stream, sse, tool_st
 from tests.plugins.harness.codex.selected_gated_stdio import native_environment
 from tests.plugins.policy.policy_support import layers, policy, workspace
 from tests.plugins.runtime.local.frames_support import StepClock
+from tests.plugins.runtime.local.mcp_witness_peer import (
+    DESCRIPTION,
+    MALFORMED,
+    MODE,
+    RESULT,
+    STDERR,
+)
+from tests.plugins.runtime.local.pi_mcp_witness import McpWitnessPeer
 from tests.plugins.runtime.local.test_scoped_file import (
     ReceiptReaper,
     VerifyBarrier,
@@ -175,6 +195,7 @@ class ModelPeer:
         self.responding: asyncio.Event = asyncio.Event()
         self.continuing: asyncio.Event = asyncio.Event()
         self.continuation_gate: asyncio.Event | None = None
+        self.observe_request: Callable[[int], None] | None = None
         self.requests: list[Request] = []
         self.tasks: set[asyncio.Task[None]] = set()
         self.origin: str = ""
@@ -217,6 +238,8 @@ class ModelPeer:
                 self.requests.append(
                     Request(headers[0], fields.get("x-api-key") == self.key, document)
                 )
+                if self.observe_request is not None:
+                    self.observe_request(response_index)
                 self.received.set()
                 if response_index == 1:
                     self.continuing.set()
@@ -328,6 +351,20 @@ def installation(stage_path: Path) -> PiInstallation:
     return verify_pi_installation(stage_path, clock.monotonic_ns() + 15 * SECOND, clock)
 
 
+@pytest.fixture(scope="module")
+def mcp_witness_installation(stage_path: Path) -> PiInstallation:
+    digest = os.environ["KORA_PI_MCP_WITNESS_MANIFEST_SHA256"]
+    if stage_path.name != "ordinary" or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise InstallationRefused()
+    clock = SystemClock()
+    return verify_mcp_witness_installation(
+        stage_path.parent / "mcp-witness",
+        digest,
+        clock.monotonic_ns() + 15 * SECOND,
+        clock,
+    )
+
+
 @pytest.fixture
 def copied_stage(stage_path: Path, tmp_path: Path) -> Generator[Path]:
     with TemporaryDirectory(dir=tmp_path.resolve()) as directory:
@@ -431,6 +468,8 @@ class PiGate:
         )
         self.shell: PiShellCall | None = None
         self.files: PiFileCalls | None = None
+        self.mcp_call: PiMcpWitnessCall | None = None
+        self.channel_type: type[BridgeChannel] = BridgeChannel
         self.channel: BridgeChannel | None = None
         self.streams: StdioStreams
         self.pid: int
@@ -457,7 +496,7 @@ class PiGate:
         self.checkout.verify(self.checkout.path, self.cutoff_ns, self.clock)
         await self.owner.acknowledge()
         self.streams = self.owner.borrow_stdio()
-        self.channel = BridgeChannel(
+        self.channel = self.channel_type(
             self.streams,
             self.nonce,
             self.cutoff_ns,
@@ -467,10 +506,13 @@ class PiGate:
             self.require_final_binding,
             self.shell,
             self.release_revoked
-            if self.shell is not None or self.files is not None
+            if self.shell is not None
+            or self.files is not None
+            or self.mcp_call is not None
             else None,
             usage_exit=lambda: self.owner.returncode if self.owner.closed else None,
             files=self.files,
+            mcp_witness=self.mcp_call,
         )
         return self.channel
 
@@ -4737,4 +4779,553 @@ async def test_pi_files_refuse_late_or_stale_allow_for_read(
         assert len(owner.gates) == steps - 1
         assert target.read_text() == "original"
         assert not owner.occupied
+        gate.assert_reaped()
+
+
+class SettledMcpBridge(BridgeChannel):
+    observe: Callable[[str], None] | None = None
+    _sending_result: bool = False
+
+    async def _send(
+        self,
+        kind: str,
+        require_current: Callable[[], None] | None = None,
+        /,
+        **fields: str,
+    ) -> None:
+        if kind == "mcp_result":
+            self._sending_result = True
+        if (
+            self._sending_result
+            and require_current is not None
+            and self.observe is not None
+        ):
+            observe = self.observe
+
+            def guarded() -> None:
+                require_current()
+                observe(kind)
+
+            await super()._send(kind, guarded, **fields)
+        else:
+            await super()._send(kind, require_current, **fields)
+        if kind == "activate":
+            self._sending_result = False
+
+
+@dataclass(frozen=True)
+class McpQualification:
+    gate: PiGate
+    peer: McpWitnessPeer
+    scope: CallScope
+    decisions: list[tuple[ToolCallRequest, BoundPolicy]]
+
+    def assert_exact_decision(self) -> ToolCallRequest:
+        assert len(self.decisions) == 1
+        request, _ = self.decisions[0]
+        assert request == ToolCallRequest(
+            harness="pi",
+            tool=MCP_WITNESS_TOOL,
+            tool_use_id=BASH_CALL_ID,
+            agent_id=None,
+            arguments={},
+            workspace=self.scope.workspace,
+            node_path=self.scope.node_path,
+        )
+        return request
+
+
+@asynccontextmanager
+async def mcp_witness(
+    selected: PiInstallation,
+    directory: Path,
+    capture: Capture,
+    mode: MODE = "allow",
+    *,
+    deny: bool = False,
+    hold_write: bool = False,
+) -> AsyncGenerator[McpQualification]:
+    async with witness(selected, directory) as gate:
+        peer = McpWitnessPeer(
+            selected,
+            directory.resolve() / "mcp-role",
+            gate.clock,
+            mode,
+            hold_write=hold_write,
+        )
+        chosen = layers(
+            namespace=policy(deny=(MCP_WITNESS_TOOL,) if deny else ()),
+            node=policy(allow=(MCP_WITNESS_TOOL,)),
+        )
+        scope = CallScope(
+            "pi",
+            workspace(gate.checkout.path),
+            "graph.node",
+            chosen,
+            ("protected/**",),
+            False,
+        )
+        requests: list[tuple[ToolCallRequest, BoundPolicy]] = []
+
+        def bound(request: ToolCallRequest) -> PolicyClient:
+            provider = BoundPolicy(McpWitnessPolicy(request), context_for(capture))
+            requests.append((request, provider))
+            return provider
+
+        gate.mcp_call = PiMcpWitnessCall(scope, bound, peer.dispatch, gate.clock)
+        gate.channel_type = SettledMcpBridge
+        yield McpQualification(gate, peer, scope, requests)
+
+
+def mcp_responses() -> tuple[bytes, ...]:
+    return (tool_stream(MODEL, MCP_WITNESS_TOOL, {}), end_stream(MODEL, 1))
+
+
+def assert_mcp_diagnostics(
+    capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+    gate: PiGate,
+    events: tuple[str, ...],
+) -> None:
+    records = capture.finish()
+    log = tuple(
+        record.get("event")
+        for record in records
+        if str(record.get("event")).startswith("policy.allow_deny.")
+    )
+    assert log == events
+    diagnostics = repr(records) + capture.reader.data.decode() + caplog.text
+    for excluded in (
+        FIXTURE_KEY,
+        AMBIENT,
+        PROMPT,
+        str(gate.checkout.path),
+        BASH_CALL_ID,
+        MCP_WITNESS_TOOL,
+        RESULT,
+        STDERR,
+        MALFORMED.decode().strip(),
+        "pi-mcp-workspace-canary",
+        "SCEDX",
+        "jsonrpc",
+        "message_start",
+        "ValidationError",
+        "CONNECTION_CLOSED",
+    ):
+        assert excluded not in diagnostics
+
+
+@pytest.mark.asyncio
+async def test_pi_mcp_witness_allows_once(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="mcp")
+    async with (
+        mcp_witness(mcp_witness_installation, tmp_path, kora_capture, "hold") as run,
+        model_peer(responses=mcp_responses()) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        (gate.checkout.path / "fixture").write_text("pi-mcp-workspace-canary")
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        assert isinstance(gate.channel, SettledMcpBridge)
+        release_at: list[tuple[str, bool]] = []
+
+        def at_boundary(where: str) -> None:
+            release_at.append((where, peer.settled))
+            if peer.settled:
+                peer.assert_reaped()
+
+        def at_request(index: int) -> None:
+            if index != 0:
+                at_boundary("provider")
+
+        gate.channel.observe = at_boundary
+        model.observe_request = at_request
+        async with asyncio.TaskGroup() as tasks:
+            reply = tasks.create_task(gate.prompt(PROMPT))
+            async with asyncio.timeout(5):
+                await peer.result_observed.wait()
+                await peer.exit_held.wait()
+            assert peer.process is not None
+            assert peer.process.returncode is None
+            assert peer.receipt == b"SCED"
+            assert not peer.settled
+            assert release_at == []
+            assert len(model.requests) == 1
+            assert not reply.done()
+            peer.release_barrier()
+
+        assert reply.result() == "done"
+        assert release_at == [
+            ("mcp_result", True),
+            ("activate", True),
+            ("provider", True),
+        ]
+        assert peer.stdin is not None
+        assert peer.stdin.written == [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+            "tools/call",
+        ]
+        assert peer.receipt == b"SCEDX"
+        assert len(model.requests) == 2
+        for request in model.requests:
+            assert request.authorized
+            tools = request.document["tools"]
+            assert isinstance(tools, list)
+            assert len(tools) == 1
+            tool = tools[0]
+            assert isinstance(tool, dict)
+            assert tool["name"] == MCP_WITNESS_TOOL
+            assert tool["description"] == DESCRIPTION
+            assert tool["input_schema"] == {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            }
+        assert tool_result(model.requests[1]) == {
+            "type": "tool_result",
+            "tool_use_id": BASH_CALL_ID,
+            "content": RESULT,
+            "is_error": False,
+        }
+        request = run.assert_exact_decision()
+        provider = run.decisions[0][1]
+        with pytest.raises(KoraProtocolError) as refused:
+            await provider.decide(request, run.scope.layers, run.scope.protected_paths)
+        assert refused.value.code == "policy_harness_unsupported"
+        assert await gate.release(natural=True) == 0
+        gate.assert_reaped()
+        assert_mcp_diagnostics(
+            kora_capture,
+            caplog,
+            gate,
+            ("policy.allow_deny.allowed", "policy.allow_deny.refused"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_pi_mcp_witness_denial_prevents_call(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with (
+        mcp_witness(mcp_witness_installation, tmp_path, kora_capture, deny=True) as run,
+        model_peer(responses=mcp_responses()) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        assert await gate.prompt(PROMPT) == "done"
+        assert len(model.requests) == 2
+        assert tool_result(model.requests[1]) == {
+            "type": "tool_result",
+            "tool_use_id": BASH_CALL_ID,
+            "content": POLICY_DENIED,
+            "is_error": True,
+        }
+        run.assert_exact_decision()
+        assert peer.process is None
+        assert peer.stdin is None
+        assert peer.receipt == b""
+        assert await gate.release(natural=True) == 0
+        gate.assert_reaped()
+        assert_mcp_diagnostics(
+            kora_capture, caplog, gate, ("policy.allow_deny.denied",)
+        )
+        assert "namespace.deny.0" in repr(kora_capture.finish())
+
+
+async def stopped_mcp_prompt(gate: PiGate) -> None:
+    with pytest.raises(BridgeRefused) as refused:
+        await gate.prompt(PROMPT)
+    assert refused.value.code in ("closed", "stopped")
+
+
+@pytest.mark.asyncio
+async def test_pi_mcp_witness_cancellation_prevents_dispatch(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with (
+        mcp_witness(
+            mcp_witness_installation, tmp_path, kora_capture, hold_write=True
+        ) as run,
+        model_peer(responses=mcp_responses()) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(stopped_mcp_prompt(gate))
+            async with asyncio.timeout(5):
+                await peer.call_boundary.wait()
+            assert peer.initialized
+            assert peer.listed
+            assert peer.process is not None
+            assert peer.process.returncode is None
+            gate.stop()
+            peer.resume_write()
+        peer.assert_reaped()
+        assert peer.stdin is not None
+        assert peer.stdin.written == [
+            "initialize",
+            "notifications/initialized",
+            "tools/list",
+        ]
+        assert peer.receipt == b"SX"
+        assert not peer.handler_entered.is_set()
+        assert not peer.result_observed.is_set()
+        assert len(model.requests) == 1
+        await gate.release(natural=False)
+        gate.assert_reaped()
+        run.assert_exact_decision()
+        assert_mcp_diagnostics(
+            kora_capture, caplog, gate, ("policy.allow_deny.allowed",)
+        )
+
+
+@pytest.mark.asyncio
+async def test_pi_mcp_witness_lost_result_never_repeats(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with (
+        mcp_witness(mcp_witness_installation, tmp_path, kora_capture, "lost") as run,
+        model_peer(responses=mcp_responses()) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(stopped_mcp_prompt(gate))
+            async with asyncio.timeout(5):
+                await peer.handler_entered.wait()
+            assert not peer.result_observed.is_set()
+            gate.stop()
+        peer.assert_reaped()
+        assert peer.stdin is not None
+        assert peer.stdin.written.count("tools/call") == 1
+        assert peer.receipt in (b"SCE", b"SCEX")
+        assert not peer.result_observed.is_set()
+        assert len(model.requests) == 1
+        await gate.release(natural=False)
+        gate.assert_reaped()
+        run.assert_exact_decision()
+        assert_mcp_diagnostics(
+            kora_capture, caplog, gate, ("policy.allow_deny.allowed",)
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "premature", [False, True], ids=["mcp-error", "early-terminal"]
+)
+async def test_pi_mcp_witness_refuses_false_success(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+    premature: bool,
+) -> None:
+    responses = (end_stream(MODEL),) if premature else mcp_responses()
+    async with (
+        mcp_witness(mcp_witness_installation, tmp_path, kora_capture, "error") as run,
+        model_peer(responses=responses) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        with pytest.raises(BridgeRefused, match=r"^pi_bridge_refused$") as refused:
+            await gate.prompt(PROMPT)
+        assert refused.value.code == "prompt"
+        assert len(model.requests) == 1
+        assert not peer.result_observed.is_set()
+        await gate.release(natural=False)
+        gate.assert_reaped()
+        if premature:
+            assert peer.process is None
+            assert peer.receipt == b""
+            assert run.decisions == []
+        else:
+            assert peer.error_result
+            assert peer.receipt == b"SCEX"
+            assert peer.stdin is not None
+            assert peer.stdin.written.count("tools/call") == 1
+            peer.assert_reaped()
+            run.assert_exact_decision()
+        assert_mcp_diagnostics(
+            kora_capture,
+            caplog,
+            gate,
+            () if premature else ("policy.allow_deny.allowed",),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["oversized", "malformed"])
+async def test_pi_mcp_witness_refuses_invalid_stdio(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+    mode: MODE,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="mcp")
+    async with (
+        mcp_witness(mcp_witness_installation, tmp_path, kora_capture, mode) as run,
+        model_peer(responses=mcp_responses()) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        with pytest.raises(BridgeRefused, match=r"^pi_bridge_refused$") as refused:
+            await gate.prompt(PROMPT)
+        assert refused.value.code == "prompt"
+        assert gate.clock.monotonic_ns() < gate.cutoff_ns
+        assert peer.initialized
+        assert peer.invalid_stdio
+        assert not peer.listed
+        assert not peer.result_observed.is_set()
+        assert peer.receipt == b"SX"
+        assert len(model.requests) == 1
+        peer.assert_reaped()
+        await gate.release(natural=False)
+        gate.assert_reaped()
+        assert_mcp_diagnostics(
+            kora_capture, caplog, gate, ("policy.allow_deny.allowed",)
+        )
+
+
+@pytest.mark.asyncio
+async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
+    installation: PiInstallation,
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+) -> None:
+    clock = SystemClock()
+    cutoff = clock.monotonic_ns() + 15 * SECOND
+    selected = mcp_witness_installation
+    digest = selected.witness_digest
+    assert digest is not None
+    with pytest.raises(InstallationRefused, match=r"^pi_installation_refused$"):
+        verify_pi_installation(selected.root, cutoff, clock)
+    ordinary_digest = hashlib.sha256(
+        (installation.root / "manifest.json").read_bytes()
+    ).hexdigest()
+    with pytest.raises(InstallationRefused, match=r"^pi_installation_refused$"):
+        verify_mcp_witness_installation(
+            installation.root, ordinary_digest, cutoff, clock
+        )
+    with pytest.raises(InstallationRefused, match=r"^pi_installation_refused$"):
+        verify_mcp_witness_installation(selected.root, "0" * 64, cutoff, clock)
+
+    async with (
+        model_peer() as model,
+        witness(installation, tmp_path / "regular") as gate,
+    ):
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        assert await gate.prompt(PROMPT) == "done"
+        assert len(model.requests) == 1
+        assert model.requests[0].document.get("tools", []) == []
+        assert await gate.release(natural=True) == 0
+        gate.assert_reaped()
+        request = ToolCallRequest(
+            "pi",
+            MCP_WITNESS_TOOL,
+            BASH_CALL_ID,
+            None,
+            {},
+            workspace(gate.checkout.path),
+            "graph.node",
+        )
+        with pytest.raises(KoraProtocolError) as refused:
+            await BoundPolicy(AllowDenyPolicy(), context_for(kora_capture)).decide(
+                request, layers(), ()
+            )
+        assert refused.value.code == "policy_harness_unsupported"
+
+    async with (
+        model_peer() as model,
+        witness(installation, tmp_path / "refused") as gate,
+    ):
+        await gate.connect()
+        reader, writer = gate.streams
+        challenge = new_operation_id()
+        write_peer(
+            writer,
+            control_wire(
+                "init",
+                gate.nonce,
+                origin=model.origin,
+                model=MODEL,
+                profile="mcp-witness",
+                cutoff=str((1 << 63) - 1),
+            ),
+        )
+        write_peer(writer, control_wire("activate", gate.nonce, challenge=challenge))
+        async with asyncio.timeout(5):
+            reply = await reader.readuntil(b"\n")
+        assert decode_strict_json(reply, MAX_FRAME_BYTES, 1) == {
+            "nonce": gate.nonce,
+            "challenge": challenge,
+            "kind": "failure",
+            "code": "startup",
+        }
+        assert not model.requests
+        assert model.connections == 0
+        assert await gate.release(natural=True) == 1
+        gate.assert_reaped()
+
+    changed = shutil.copytree(selected.root, tmp_path / "mcp-witness")
+    original = verify_mcp_witness_installation(
+        changed, digest, clock.monotonic_ns() + 15 * SECOND, clock
+    )
+    respond = asyncio.Event()
+    async with (
+        model_peer(responses=mcp_responses(), response_gate=respond) as model,
+        mcp_witness(original, tmp_path / "changed", kora_capture) as run,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+
+        async def refused_mismatch() -> None:
+            with pytest.raises(BridgeRefused, match=r"^pi_bridge_refused$") as failure:
+                await gate.prompt(PROMPT)
+            assert failure.value.code == "prompt"
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(refused_mismatch())
+            try:
+                async with asyncio.timeout(5):
+                    await model.received.wait()
+                fixed_peer = changed / "installed/fixture/mcp_witness_peer.py"
+                with fixed_peer.open("ab") as stream:
+                    stream.write(b"\n")
+            finally:
+                respond.set()
+        run.assert_exact_decision()
+        assert len(model.requests) == 1
+        assert peer.process is None
+        assert peer.receipt == b""
+        assert peer.stdin is not None
+        assert peer.stdin.written == []
+        assert peer.stdin.descriptor is None
+        await gate.release(natural=False)
         gate.assert_reaped()

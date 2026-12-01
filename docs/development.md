@@ -379,19 +379,28 @@ The first sync installs the locked dependencies without the project; the editabl
 
 ### Local Pi SDK launch qualification
 
-Both native launcher lanes in each environment stage the Pi SDK witness before collecting or running tests. `Changed test repetition` prepares the same setup when the witness module changes. The setup uses the committed Pi lockfile and verified Node and pnpm archives. The frozen installs ignore enclosing pnpm workspaces. It builds the bridge and produces an inventory of the installed files in a private temporary directory. The installation stays separate from the candidate checkout. Dependency acquisition and TypeScript checks finish before the witness. The test uses a scripted loopback model. [Staging script](../scripts/ci/setup_pi_sdk_witness.sh) · [Pi lockfile](../src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml)
+Both native launcher lanes in each environment stage the Pi SDK witness before collecting or running tests. `Changed test repetition` uses the same setup when the Pi launch test module changes. The setup uses the committed Pi lockfile and verified Node and pnpm archives. The frozen installs ignore enclosing pnpm workspaces. The setup builds the bridge once and writes two sibling installations in a private temporary directory outside the checkout. Each installation has its own inventory. The setup passes the ordinary stage path and the SHA-256 of the MCP witness inventory to the test job through `GITHUB_ENV`. The Linux test wrapper forwards both values. The MCP witness verifies the inventory against that supplied digest before launching Pi. The tests use a scripted loopback model, and the MCP case also starts its fixed local stdio peer. [Staging script](../scripts/ci/setup_pi_sdk_witness.sh) · [Pi lockfile](../src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml)
 
 Stage and run the witness from the repository root after setting up the project's Python environment.
 
 ```sh
-RUNNER_TEMP="$(mktemp -d)"
-export RUNNER_TEMP
-KORA_PI_SDK_STAGE="$(bash scripts/ci/setup_pi_sdk_witness.sh)"
-export KORA_PI_SDK_STAGE
-uv run --no-sync pytest -q tests/plugins/runtime/local/test_pi_native_launch.py
+(
+  set -eu
+  umask 077
+  RUNNER_TEMP="$(mktemp -d)"
+  export RUNNER_TEMP
+  trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
+  pi_setup_env="$(mktemp "$RUNNER_TEMP/pi-setup-env.XXXXXXXX")"
+  KORA_PI_SDK_STAGE="$(GITHUB_ENV="$pi_setup_env" bash scripts/ci/setup_pi_sdk_witness.sh)"
+  KORA_PI_MCP_WITNESS_MANIFEST_SHA256="$(
+    sed -n 's/^KORA_PI_MCP_WITNESS_MANIFEST_SHA256=//p' "$pi_setup_env"
+  )"
+  export KORA_PI_SDK_STAGE KORA_PI_MCP_WITNESS_MANIFEST_SHA256
+  uv run --no-sync pytest -q tests/plugins/runtime/local/test_pi_native_launch.py
+)
 ```
 
-The [approved plan](https://github.com/realkarych/kora/issues/1933#issuecomment-7205411939) records the acquisition and verification scope.
+The [launch plan](https://github.com/realkarych/kora/issues/1933#issuecomment-7205411939) and [MCP witness plan](https://github.com/realkarych/kora/issues/2033#issuecomment-7305297521) record the acquisition and verification scope.
 
 ### Local SQLite HTTPS
 

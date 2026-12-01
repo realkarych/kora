@@ -15,5 +15,5 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true
   },
-  "files": ["bridge.ts"]
+  "files": ["bridge.ts", "standard_entry.ts", "mcp_witness_entry.ts"]
 }
