@@ -18,6 +18,7 @@ from tests.plugins.harness.claude.scripted_model import (
     KEY,
     ScriptedState,
     objects,
+    publisher_message,
     serve,
     stop_server,
 )
@@ -50,6 +51,92 @@ def test_scripted_messages_counts_a_refusal_before_a_successful_request() -> Non
     assert bodies == ["{}", "{}"]
     assert clients == ["127.0.0.1", "127.0.0.1"]
     assert unauthorized == 1
+
+
+def test_first_messages_witness_uses_headers_before_bodies() -> None:
+    state = ScriptedState([])
+    server, thread, _ = serve(state)
+    late = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    early = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    wrong = b'{"model":"wrong-first","stream":true}'
+    matching = b'{"model":"expected-later","stream":true}'
+
+    try:
+        assert count_tokens(early, KEY) == 200
+        late.connect()
+        early.putrequest("POST", "/v1/messages?beta=true")
+        early.putheader("x-api-key", KEY)
+        early.putheader("content-length", str(len(wrong)))
+        early.endheaders()
+        with state.lock:
+            assert state.lock.wait_for(lambda: len(state.messages_bodies) == 1, 5)
+            assert state.messages_bodies == [None]
+        late.request("POST", "/v1/messages", matching, {"x-api-key": KEY})
+        with late.getresponse() as response:
+            assert response.status == 200
+            response.read()
+        early.send(wrong)
+        with early.getresponse() as response:
+            assert response.status == 200
+            response.read()
+        server.wait_for_request_closure()
+        with state.lock:
+            assert state.messages_bodies == [wrong.decode(), matching.decode()]
+            assert state.bodies == ["{}", matching.decode(), wrong.decode()]
+    finally:
+        late.close()
+        early.close()
+        stop_server(server, thread)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"tools": [{"name": "mcp__local__tool", "input_schema": {"type": "object"}}]},
+        {"mcp_servers": [{"type": "url", "name": "local"}]},
+        {"tools": [{"type": "web_search_20250305", "name": "web_search"}]},
+        {"tools": ["unknown"]},
+        {"tools": [{"name": "Write"}]},
+        {
+            "tools": [
+                {"name": "Write", "type": None, "input_schema": {"type": "object"}}
+            ]
+        },
+        {
+            "messages": [
+                {"content": [{"type": "server_tool_use", "name": "web_search"}]}
+            ]
+        },
+        {"messages": [{"content": [{"type": "mcp_tool_result"}]}]},
+        {
+            "messages": [
+                {
+                    "content": [
+                        {"type": "tool_use", "id": "w", "name": "mcp__local__tool"}
+                    ]
+                }
+            ]
+        },
+        {
+            "messages": [
+                {"content": [{"type": "tool_result", "tool_use_id": "unknown"}]}
+            ]
+        },
+    ],
+)
+def test_publisher_fixture_refuses_other_offers_and_dispatches(
+    change: dict[str, object],
+) -> None:
+    document: dict[str, object] = {
+        "tools": [{"name": "Write", "input_schema": {}}],
+        "messages": [
+            {"content": [{"type": "tool_use", "id": "w", "name": "Write"}]},
+            {"content": [{"type": "tool_result", "tool_use_id": "w", "content": "ok"}]},
+        ],
+    }
+    publisher_message(document, {"w": "Write"})
+    with pytest.raises(AssertionError):
+        publisher_message(document | change, {"w": "Write"})
 
 
 @pytest.mark.parametrize("body_prefix", [b"", b"\xc3"])

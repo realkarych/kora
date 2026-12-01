@@ -49,6 +49,7 @@ def run_scenario(
     subagent_calls: list[tuple[str, dict[str, object]]] | None = None,
     layers: dict[str, object] | None = None,
     protected_paths: tuple[str, ...] = (),
+    publisher: bool = False,
 ) -> dict[str, object]:
     config = root / "scenario.json"
     report = root / "result.json"
@@ -67,6 +68,7 @@ def run_scenario(
                 "subagent_calls": subagent_calls or [],
                 "layers": layers or {},
                 "protected_paths": protected_paths,
+                "publisher": publisher,
             }
         )
     )

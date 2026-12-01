@@ -15,7 +15,10 @@ from kora.conformance.harness import kora_harness_host as kora_harness_host
 from kora.ir import ToolPolicy
 from kora.observability.redaction import SecretRegistry
 from kora.plugins.harness.claude.adapter import ClaudeHarness
-from kora.plugins.harness.claude.configuration import ClaudeEnvironmentConfiguration
+from kora.plugins.harness.claude.configuration import (
+    ClaudeEnvironmentConfiguration,
+    ClaudeRole,
+)
 from kora.protocols.common import ProtocolContext
 from kora.protocols.policy import PolicyLayers
 from kora.protocols.vcs import WorkspaceRef
@@ -43,6 +46,7 @@ def make_adapter(
     binding: str = "claude-test",
     layers: PolicyLayers = EMPTY_LAYERS,
     protected_paths: tuple[str, ...] = (),
+    role: ClaudeRole = ClaudeRole.STANDARD,
 ) -> ClaudeHarness:
     scope = CallScope(
         "claude",
@@ -69,6 +73,7 @@ def make_adapter(
             max_retries=max_retries,
             cli_telemetry=False,
         ),
+        role=role,
     )
 
 
