@@ -332,7 +332,7 @@ def verify_native_startup(
             def withdraw_checkout() -> None:
                 require_settled_at(backing, journal, 2)
                 for suffix in ("-wal", "-shm"):
-                    assert backing.with_name(backing.name + suffix).is_file()
+                    assert main.with_name(main.name + suffix).is_file()
                 check_guards(journal, acquired=False)
                 assert process.poll() is None
                 owned.scope.close()
