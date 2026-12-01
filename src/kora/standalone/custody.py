@@ -9,6 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TypeVar
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -436,7 +437,7 @@ def projected_issuer(grant: IsolatedParticipantGrant, store_id: str) -> NativeRo
     }
 
 
-PRIVATE_FRONTIER_SQL = (
+PRIVATE_FRONTIER_QUERY = text(
     "SELECT format_version, metadata_id, journal_id, generation, "
     "commit_sequence, token FROM main.custody_frontier WHERE singleton = 1"
 )
@@ -472,7 +473,7 @@ def require_private_snapshot(
         )
         try:
             attempt.execute("BEGIN").close()
-            with closing(attempt.execute(PRIVATE_FRONTIER_SQL)) as cursor:
+            with closing(attempt.execute(PRIVATE_FRONTIER_QUERY.text)) as cursor:
                 if cursor.fetchone() != private_frontier_values(authority, frontier):
                     raise CustodyUnavailable
             if projection is not None:
@@ -775,7 +776,7 @@ class IsolatedStartupOperations:
                     await driver.custody_worker(
                         lambda: attempt.set_length_limit(16_384)
                     )
-                    rows = await connection.exec_driver_sql(PRIVATE_FRONTIER_SQL)
+                    rows = await connection.execute(PRIVATE_FRONTIER_QUERY)
                     if rows.first() != private_frontier_values(
                         self.grant.authority, self.frontier
                     ):
@@ -794,8 +795,8 @@ class IsolatedStartupOperations:
 
     async def prebind(self) -> bool:
         async def ready(connection: AsyncConnection) -> bool:
-            versions = await connection.exec_driver_sql(
-                "SELECT version_num FROM main.alembic_version LIMIT 2"
+            versions = await connection.execute(
+                text("SELECT version_num FROM main.alembic_version LIMIT 2")
             )
             return versions.all() == [(ISOLATED_PARTICIPANT_REVISION,)] and (
                 await sqlite_run_event_index_present(connection)

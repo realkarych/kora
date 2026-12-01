@@ -608,7 +608,7 @@ class IsolatedMetadataMain:
                     raise CustodyUnavailable
                 await connection.begin()
                 if readonly:
-                    await connection.exec_driver_sql("BEGIN")
+                    await connection.execute(text("BEGIN"))
                 yield connection
         finally:
             await engine.dispose()
