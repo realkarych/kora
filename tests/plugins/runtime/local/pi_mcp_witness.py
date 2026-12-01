@@ -17,7 +17,8 @@ from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 from pydantic import ValidationError
 
-from kora.ir.vcs_ref_json import decode_strict_json
+from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.harness.pi.installation import PiInstallation
 from kora.plugins.harness.pi.mcp_witness_call import MCP_WITNESS_TOOL, McpWitnessRefused
 from kora.protocols.common import FileStopBinding
@@ -65,12 +66,14 @@ def parse_mcp_response(
     result = raw["result"]
     if not isinstance(result, dict):
         raise McpWitnessRefused()
-    if method == "tools/list" and result != {
-        "tools": [
-            definition().model_dump(mode="json", by_alias=True, exclude_unset=True)
-        ]
-    }:
-        raise McpWitnessRefused()
+    if method == "tools/list":
+        expected: JsonObject = {
+            "tools": [
+                definition().model_dump(mode="json", by_alias=True, exclude_unset=True)
+            ]
+        }
+        if canonical_bytes(result) != canonical_bytes(expected):
+            raise McpWitnessRefused()
     if method == "tools/call":
         error = result.get("isError")
         if type(error) is not bool or result != _probe_result(error).model_dump(

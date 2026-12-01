@@ -5290,6 +5290,36 @@ def test_pi_mcp_witness_refuses_extra_response_fields(outside_result: bool) -> N
         parse_mcp_response(canonical_bytes(frame) + b"\n", 2, "tools/call")
 
 
+def test_pi_mcp_witness_requires_boolean_in_listed_schema() -> None:
+    schema: JsonObject = {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": False,
+    }
+    frame: JsonObject = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {
+                    "name": MCP_WITNESS_TOOL,
+                    "description": DESCRIPTION,
+                    "inputSchema": schema,
+                }
+            ]
+        },
+    }
+    parsed = parse_mcp_response(canonical_bytes(frame) + b"\n", 1, "tools/list")
+    assert (
+        parsed.message.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        == frame
+    )
+    schema["additionalProperties"] = 0
+    with pytest.raises(McpWitnessRefused, match=r"^pi_mcp_witness_refused$"):
+        parse_mcp_response(canonical_bytes(frame) + b"\n", 1, "tools/list")
+
+
 @pytest.mark.asyncio
 async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
     installation: PiInstallation,
@@ -5372,40 +5402,44 @@ async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
         assert await gate.release(natural=True) == 1
         gate.assert_reaped()
 
-    changed = shutil.copytree(selected.root, tmp_path / "mcp-witness")
-    original = verify_mcp_witness_installation(
-        changed, digest, clock.monotonic_ns() + 15 * SECOND, clock
-    )
-    respond = asyncio.Event()
-    async with (
-        model_peer(responses=mcp_responses(), response_gate=respond) as model,
-        mcp_witness(original, tmp_path / "changed", kora_capture) as run,
-    ):
-        gate, peer = run.gate, run.peer
-        await gate.start(model.origin)
-        await gate.key(kora_capture)
+    with TemporaryDirectory(dir=tmp_path.resolve()) as directory:
+        changed = shutil.copytree(selected.root, Path(directory) / "mcp-witness")
+        original = verify_mcp_witness_installation(
+            changed, digest, clock.monotonic_ns() + 15 * SECOND, clock
+        )
+        respond = asyncio.Event()
+        async with (
+            model_peer(responses=mcp_responses(), response_gate=respond) as model,
+            mcp_witness(original, tmp_path / "changed", kora_capture) as run,
+        ):
+            gate, peer = run.gate, run.peer
+            await gate.start(model.origin)
+            await gate.key(kora_capture)
 
-        async def refused_mismatch() -> None:
-            with pytest.raises(BridgeRefused, match=r"^pi_bridge_refused$") as failure:
-                await gate.prompt(PROMPT)
-            assert failure.value.code == "prompt"
+            async def refused_mismatch() -> None:
+                with pytest.raises(
+                    BridgeRefused, match=r"^pi_bridge_refused$"
+                ) as failure:
+                    await gate.prompt(PROMPT)
+                assert failure.value.code == "prompt"
 
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(refused_mismatch())
-            try:
-                async with asyncio.timeout(5):
-                    await model.received.wait()
-                fixed_peer = changed / "installed/fixture/mcp_witness_peer.py"
-                with fixed_peer.open("ab") as stream:
-                    stream.write(b"\n")
-            finally:
-                respond.set()
-        run.assert_exact_decision()
-        assert len(model.requests) == 1
-        assert peer.process is None
-        assert peer.receipt == b""
-        assert peer.stdin is not None
-        assert peer.stdin.written == []
-        assert peer.stdin.descriptor is None
-        await gate.release(natural=False)
-        gate.assert_reaped()
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(refused_mismatch())
+                try:
+                    async with asyncio.timeout(5):
+                        await model.received.wait()
+                    fixed_peer = changed / "installed/fixture/mcp_witness_peer.py"
+                    with fixed_peer.open("ab") as stream:
+                        stream.write(b"\n")
+                finally:
+                    respond.set()
+            run.assert_exact_decision()
+            assert len(model.requests) == 1
+            assert peer.process is None
+            assert peer.receipt == b""
+            assert peer.stdin is not None
+            assert peer.stdin.written == []
+            assert peer.stdin.descriptor is None
+            await gate.release(natural=False)
+            gate.assert_reaped()
+    assert not changed.exists()
