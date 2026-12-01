@@ -21,7 +21,49 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
-from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationError
+from scripts.ci.isolated_sqlite_binding import (
+    API_UID as API_UID,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    BINDING_LIMIT as BINDING_LIMIT,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    BindingRejected,
+    LaunchScope,
+    mount_entries,
+    process_start,
+    require,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    FileIdentity as FileIdentity,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    LaunchBinding as LaunchBinding,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    WitnessScopeClosed as WitnessScopeClosed,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    boot_identity as boot_identity,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    consume_binding as original_binding,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    identity as identity,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    mount_namespace as mount_namespace,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    native_identity as native_identity,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    owned_mounts as owned_mounts,
+)
+from scripts.ci.isolated_sqlite_binding import (
+    protected_directories as protected_directories,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.engine.interfaces import DBAPIConnection
@@ -30,19 +72,14 @@ if TYPE_CHECKING:
 
     from kora.db.connection import Database
 
-API_UID: int = 65532
 OTHER_UID: int = 65533
-BINDING_LIMIT: int = 2048
 WITNESS_TIMEOUT: float = 20.0
-CAPABILITY_FIELDS: tuple[str, ...] = ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")
 WITNESS_MODULE: str = "tests.api.guarded_sqlite_prebind_child"
 OWNED_GUEST_RELEASE: str = "6.8.0-147-generic"
 FILESYSTEM_BYTES: int = 32 * 1024 * 1024
 SCHEMA_READ: str = (
     "SELECT version_num FROM alembic_version WHERE kora_prebind_witness_barrier()"
 )
-
-FileIdentity = tuple[int, int]
 
 
 class WitnessCase(StrEnum):
@@ -58,6 +95,9 @@ class WitnessCase(StrEnum):
     MIGRATION_JOURNAL_UNKNOWN = "migration_journal_unknown"
     MIGRATION_JOURNAL_WITHDRAWN = "migration_journal_withdrawn"
     PARTICIPANT = "participant"
+    NATIVE_STARTUP = "native_startup"
+    STARTUP_UNCERTAIN = "startup_uncertain"
+    STARTUP_CHECKOUT_WITHDRAWN = "startup_checkout_withdrawn"
     PARTICIPANT_WITHDRAWN = "participant_withdrawn"
     FRONTIER = "frontier"
     FRONTIER_ABORT = "frontier_abort"
@@ -72,135 +112,14 @@ class WitnessCase(StrEnum):
     MISSING_FILE = "missing_file"
 
 
-class WitnessScopeClosed(RuntimeError):
-    pass
-
-
 class StartupBindingRejected(WitnessScopeClosed):
     def __init__(self, case: WitnessCase) -> None:
         self.case = case
         super().__init__("the original private startup binding was refused")
 
 
-def require(observed: bool, reason: str) -> None:
-    if not observed:
-        raise WitnessScopeClosed(reason)
-
-
-def identity(info: os.stat_result) -> FileIdentity:
-    return info.st_dev, info.st_ino
-
-
-def native_identity(path: Path) -> FileIdentity:
-    return identity(path.lstat())
-
-
-def process_start(process: int) -> int:
-    return int(Path(f"/proc/{process}/stat").read_text().rsplit(")", 1)[1].split()[19])
-
-
-def mount_namespace() -> int:
-    return Path("/proc/self/ns/mnt").stat().st_ino
-
-
-def boot_identity() -> str:
-    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-
-
-def process_status(process: int | str) -> dict[str, str]:
-    return dict(
-        line.split(":", 1)
-        for line in Path(f"/proc/{process}/status").read_text().splitlines()
-    )
-
-
-def mount_entries() -> list[list[str]]:
-    return [
-        line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()
-    ]
-
-
-def owned_mounts(domain: Path, main: Path) -> tuple[int, int]:
-    mounts = mount_entries()
-    roots = [row for row in mounts if row[4] == str(domain)]
-    targets = [row for row in mounts if row[4] == str(main)]
-    require(len(roots) == len(targets) == 1, "the protected mounts are unavailable")
-    root, target = roots[0], targets[0]
-    require(
-        root[0] != target[0]
-        and root[2] == target[2]
-        and root[3] == "/"
-        and target[3] == "/backing/main.db"
-        and {row[0] for row in mounts if row[2] == root[2]} == {root[0], target[0]}
-        and all(
-            row[6:8] == ["-", "ext4"] and "rw" in row[5].split(",")
-            for row in (root, target)
-        ),
-        "the private ext4 file binding changed",
-    )
-    return int(root[0]), int(target[0])
-
-
-class LaunchBinding(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    launcher: PositiveInt
-    launcher_start: PositiveInt
-    boot: str
-    namespace: PositiveInt
-    mounts: tuple[int, int]
-    directory: str
-    ancestors: tuple[FileIdentity, ...]
-    main: FileIdentity
-
-
-def protected_directories(domain: Path) -> tuple[Path, ...]:
-    return (
-        *reversed(domain.parents),
-        domain,
-        domain / "backing",
-        domain / "service",
-        domain / "service" / "api",
-    )
-
-
-def assert_child_credentials() -> None:
-    fields = process_status("self")
-    require(
-        sys.platform == "linux"
-        and os.getuid() == os.geteuid() == API_UID
-        and os.getgid() == os.getegid() == API_UID
-        and not os.getgroups()
-        and all(int(fields[key].strip(), 16) == 0 for key in CAPABILITY_FIELDS)
-        and fields["NoNewPrivs"].strip() == "1"
-        and {name for _, name in socket.if_nameindex()} == {"lo"},
-        "the checked child lacks the disposable guest identity",
-    )
-
-
 @dataclass(frozen=True)
-class ProtectedRead:
-    binding: LaunchBinding
-    domain: Path
-    main: Path
-    parent_fd: int
-    lifetime_fd: int
-
-    def require_launcher(self) -> None:
-        poll = select.poll()
-        poll.register(self.parent_fd, select.POLLIN)
-        poll.register(self.lifetime_fd, select.POLLIN)
-        expected = self.binding
-        require(
-            not poll.poll(0)
-            and os.getppid() == expected.launcher
-            and process_start(expected.launcher) == expected.launcher_start
-            and process_status(expected.launcher)["Uid"].split() == ["0"] * 4
-            and boot_identity() == expected.boot
-            and mount_namespace() == expected.namespace,
-            "the original SQLite read scope was withdrawn",
-        )
-
+class ProtectedRead(LaunchScope):
     def require_live(self) -> None:
         self.require_launcher()
         expected = self.binding
@@ -231,40 +150,22 @@ class ProtectedRead:
 def consume_binding(
     supplied_fd: int, lifetime_fd: int, case: WitnessCase
 ) -> Generator[ProtectedRead, None, None]:
-    with os.fdopen(supplied_fd, "rb") as source:
-        data = source.read(BINDING_LIMIT + 1)
-    if not data:
-        raise StartupBindingRejected(WitnessCase.ABSENT)
-    require(
-        len(data) <= BINDING_LIMIT,
-        "the private SQLite startup binding is unavailable",
-    )
     try:
-        binding = LaunchBinding.model_validate_json(data)
-    except ValidationError as error:
-        raise WitnessScopeClosed(
-            "the private SQLite startup binding is invalid"
-        ) from error
-    assert_child_credentials()
-    if binding.launcher != os.getppid():
-        raise StartupBindingRejected(WitnessCase.FOREIGN)
-    domain = Path(binding.directory)
-    require(
-        domain.is_absolute() and ".." not in domain.parts,
-        "the protected SQLite directory is inexact",
-    )
-    main = domain / "service" / "api" / "main.db"
-    if case is WitnessCase.MISSING_FILE:
-        main = main.with_name("missing.db")
-    os.set_inheritable(lifetime_fd, False)
-    if sys.platform == "linux":
-        parent_fd = os.pidfd_open(binding.launcher)
-        try:
-            yield ProtectedRead(binding, domain, main, parent_fd, lifetime_fd)
-        finally:
-            os.close(parent_fd)
-    else:
-        raise WitnessScopeClosed("the protected read requires Linux")
+        with original_binding(supplied_fd, lifetime_fd) as launch:
+            main = (
+                launch.main.with_name("missing.db")
+                if case is WitnessCase.MISSING_FILE
+                else launch.main
+            )
+            yield ProtectedRead(
+                launch.binding,
+                launch.domain,
+                main,
+                launch.parent_fd,
+                launch.lifetime_fd,
+            )
+    except BindingRejected as error:
+        raise StartupBindingRejected(WitnessCase(error.reason.value)) from None
 
 
 def held_main_descriptors(main: FileIdentity) -> tuple[int, ...]:

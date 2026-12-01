@@ -5,22 +5,27 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from typing import Protocol
+from typing import Literal, Protocol
 
 from sqlalchemy import Table, func, insert, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db import BOOTSTRAP_COMPLETED, DB_COMPONENT, DB_LOGGER_NAME
-from kora.db.connection import Database, Dialect
-from kora.db.identifiers import IdentifierGenerator
+from kora.db.connection import (
+    CustodyUnavailable,
+    Database,
+    Dialect,
+    PrivateWriteOutcome,
+)
+from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.db.native_values import NAMESPACE_POLICY_NATIVE_LIMIT, native_value_bound
 from kora.db.tables import api_token, bootstrap_initialization, namespace
 from kora.db.types import JsonObject
 from kora.observability import current_diagnostics
 
 CREDENTIAL: re.Pattern[str] = re.compile(r"[A-Za-z0-9._~+/-]+=*", re.ASCII)
-DEFAULT_NAMESPACE: str = "default"
+DEFAULT_NAMESPACE: Literal["default"] = "default"
 DEFAULT_POLICY: JsonObject = {"concurrency": {"max_pending_runs": 1000}}
 Clock = Callable[[], datetime]
 Randomness = Callable[[int], bytes]
@@ -53,6 +58,15 @@ class IssuedBootstrap:
     cli_credential: str
     mcp_credential: str
     at: datetime
+
+
+@dataclass(frozen=True)
+class BootstrapMarker:
+    namespace_id: str
+    name: str
+    owner: str
+    cli_token_id: str
+    mcp_token_id: str
 
 
 @dataclass(frozen=True)
@@ -129,11 +143,29 @@ async def initialize(
 ) -> BootstrapResult:
     if await marker_present(database):
         return finish(BootstrapOutcome.ALREADY_INITIALIZED)
-    issued = issue_bootstrap(clock, randomness, credentials)
+    return await apply_bootstrap(
+        database, issue_bootstrap(clock, randomness, credentials)
+    )
+
+
+async def apply_bootstrap(
+    database: Database, issued: IssuedBootstrap
+) -> BootstrapResult:
     try:
-        created = await database.run(
-            lambda connection: persist_bootstrap(connection, database.dialect, issued)
-        )
+        private = database.private_operations
+        if private is None:
+            created = await database.run(
+                lambda connection: persist_bootstrap(
+                    connection, database.dialect, issued
+                )
+            )
+        else:
+            outcome = await private.persist_bootstrap(issued)
+            if outcome is PrivateWriteOutcome.CONSTRAINT:
+                if await private.bootstrap_marker() is not None:
+                    return finish(BootstrapOutcome.ALREADY_INITIALIZED)
+                raise CustodyUnavailable
+            created = outcome is None
     except BootstrapRefused:
         return finish(BootstrapOutcome.REFUSED)
     except IntegrityError:
@@ -148,14 +180,17 @@ async def initialize(
 
 
 async def persist_bootstrap(
-    connection: AsyncConnection, dialect: Dialect, issued: IssuedBootstrap
+    connection: AsyncConnection,
+    dialect: Dialect,
+    issued: IssuedBootstrap,
+    name: Literal["default", "example"] = DEFAULT_NAMESPACE,
 ) -> bool:
     await lock_registry(connection, dialect)
     if await marker_loaded(connection):
         return False
     if await registry_occupied(connection):
         raise BootstrapRefused()
-    await insert_namespace(connection, issued)
+    await insert_namespace(connection, issued, name)
     await insert_token(
         connection,
         issued.cli_token_id,
@@ -212,6 +247,9 @@ def finish(
 
 
 async def marker_present(database: Database) -> bool:
+    private = database.private_operations
+    if private is not None:
+        return await private.bootstrap_marker() is not None
     async with database.read_transaction() as connection:
         return await marker_loaded(connection)
 
@@ -219,6 +257,37 @@ async def marker_present(database: Database) -> bool:
 async def marker_loaded(connection: AsyncConnection) -> bool:
     found = await connection.scalar(select(bootstrap_initialization.c.singleton))
     return found is not None
+
+
+async def read_bootstrap_marker(connection: AsyncConnection) -> BootstrapMarker | None:
+    marker = bootstrap_initialization.c
+    actual = namespace.c
+    found = (
+        await connection.execute(
+            select(
+                marker.namespace_id,
+                actual.name,
+                marker.owner,
+                marker.cli_token_id,
+                marker.mcp_token_id,
+            )
+            .select_from(
+                bootstrap_initialization.outerjoin(
+                    namespace, marker.namespace_id == actual.id
+                )
+            )
+            .where(marker.singleton == 1)
+        )
+    ).one_or_none()
+    if found is None:
+        return None
+    identifier, name, owner, cli, mcp = found
+    if name != "example" or not all(
+        isinstance(value, str) and is_identifier(value)
+        for value in (identifier, owner, cli, mcp)
+    ):
+        raise CustodyUnavailable
+    return BootstrapMarker(identifier, name, owner, cli, mcp)
 
 
 async def lock_registry(connection: AsyncConnection, dialect: Dialect) -> None:
@@ -245,14 +314,14 @@ async def row_count(connection: AsyncConnection, table: Table) -> int:
 
 
 async def insert_namespace(
-    connection: AsyncConnection, issued: IssuedBootstrap
+    connection: AsyncConnection, issued: IssuedBootstrap, name: str
 ) -> None:
     if native_value_bound(DEFAULT_POLICY) > NAMESPACE_POLICY_NATIVE_LIMIT:
         raise BootstrapMaterialError("the bootstrap policy exceeds its native bound")
     await connection.execute(
         insert(namespace).values(
             id=issued.namespace_id,
-            name=DEFAULT_NAMESPACE,
+            name=name,
             policy_revision=1,
             policy=DEFAULT_POLICY,
             created_at=issued.at,

@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from sqlalchemy.exc import SQLAlchemyError
 
 from kora.cel_eval.errors import raise_safe
-from kora.db.connection import Database
+from kora.db.connection import CustodyUnavailable, Database
 from kora.db.cost_reads import CostReadRefused
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
 from kora.engine.namespace_policy import (
@@ -80,20 +80,29 @@ class AdmissionInitialization:
     async def initialize(self, diagnostics: ProcessDiagnostics) -> None:
         logger = diagnostics.logger(COMPONENT)
         try:
-            async with self.database.transaction() as connection:
-                locks = TransitionLocks(connection)
-                await locks.acquire_scopes(self.scopes)
-                at = self.clock.now()
-                for policy in self.policies:
-                    await write_namespace_policy(connection, locks, policy, at)
-                for price in self.prices:
-                    await import_price_revision(connection, locks, price, at)
-                await ensure_empty_price_default(connection, locks, self.baseline, at)
+            private = self.database.private_operations
+            if private is not None:
+                if self.policies or self.prices:
+                    raise AdmissionInitializationRefused()
+                await private.initialize_price(self.baseline, self.clock.now())
+            else:
+                async with self.database.transaction() as connection:
+                    locks = TransitionLocks(connection)
+                    await locks.acquire_scopes(self.scopes)
+                    at = self.clock.now()
+                    for policy in self.policies:
+                        await write_namespace_policy(connection, locks, policy, at)
+                    for price in self.prices:
+                        await import_price_revision(connection, locks, price, at)
+                    await ensure_empty_price_default(
+                        connection, locks, self.baseline, at
+                    )
         except asyncio.CancelledError:
             logger.emit(FINISHED, outcome="cancelled")
             raise
         except (
             SQLAlchemyError,
+            CustodyUnavailable,
             CostReadRefused,
             NamespacePolicyRefused,
             PriceInitializationRefused,

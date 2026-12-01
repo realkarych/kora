@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
-import stat
 import sys
 from contextlib import ExitStack
 from dataclasses import replace
@@ -26,11 +25,22 @@ from kora.standalone.custody import (
     isolated_marker_checkpoints,
     isolated_marker_owner_retained,
 )
+from scripts.ci.isolated_sqlite_binding import (
+    NAMESPACE_GATE,
+    PRIVATE_MIGRATIONS,
+    process_start,
+    verify_writable,
+)
+from scripts.ci.isolated_sqlite_migrations.isolated_sqlite_frontier_v1 import (
+    __file__ as PRIVATE_REVISION_PATH,
+)
+from scripts.ci.isolated_sqlite_migrations.isolated_sqlite_frontier_v1 import (
+    frontier_elements,
+)
 from tests.api.guarded_sqlite_prebind_child import (
     API_UID,
     OTHER_UID,
     LaunchBinding,
-    ProtectedRead,
     WitnessCase,
     WitnessScopeClosed,
     boot_identity,
@@ -43,7 +53,6 @@ from tests.api.guarded_sqlite_prebind_child import (
     native_identity,
     open_launch_anchor,
     owned_mounts,
-    process_start,
     protected_directories,
     run_launcher,
     run_owned_guest,
@@ -55,6 +64,7 @@ from tests.api.isolated_sqlite_marker_witness import (
     MIGRATION_CASES,
     MODULE,
     PARTICIPANT_CASES,
+    STARTUP_CASES,
     ObservedSchemaMain,
     assert_mountpoint_pinned,
     barrier,
@@ -66,19 +76,16 @@ from tests.api.isolated_sqlite_marker_witness import (
     schema_canceller,
     test_installed_ordinary_open_refuses_migrated_private_main_copies,
 )
-from tests.api.isolated_sqlite_migrations.isolated_sqlite_frontier_v1 import (
-    __file__ as PRIVATE_REVISION_PATH,
-)
-from tests.api.isolated_sqlite_migrations.isolated_sqlite_frontier_v1 import (
-    frontier_elements,
+from tests.api.isolated_sqlite_startup_witness import (
+    verify_native_startup,
+    witness_owned_startup,
 )
 
-NAMESPACE_GATE = Path("/proc/sys/kernel/unprivileged_userns_clone")
 UNSETTLED_LAUNCH: list[ExitStack] = []
 
 
 def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
-    private = Path(__file__).with_name("isolated_sqlite_migrations")
+    private = PRIVATE_MIGRATIONS
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIRECTORY))
     config.set_main_option("path_separator", "newline")
@@ -111,35 +118,6 @@ def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
     if versions != ["singleton = 1 AND format_version = 1073741825"]:
         raise CustodyUnavailable
     return revision
-
-
-def verify_writable(launch: ProtectedRead, parent: int) -> None:
-    try:
-        launch.require_launcher()
-    except WitnessScopeClosed as error:
-        raise CustodyUnavailable from error
-    main = launch.main
-    paths = protected_directories(launch.domain)
-    parents = tuple(path.lstat() for path in paths)
-    current = main.lstat()
-    if (
-        not NAMESPACE_GATE.read_text().strip() == "0"
-        or tuple(map(identity, parents)) != launch.binding.ancestors
-        or not all(
-            stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
-            for info in parents[:-1]
-        )
-        or parents[-1].st_uid != API_UID
-        or stat.S_IMODE(parents[-1].st_mode) != 0o700
-        or identity(os.fstat(parent)) != identity(parents[-1])
-        or owned_mounts(launch.domain, main) != launch.binding.mounts
-        or identity(current) != launch.binding.main
-        or not stat.S_ISREG(current.st_mode)
-        or stat.S_IMODE(current.st_mode) != 0o600
-        or current.st_uid != API_UID
-        or current.st_nlink != 1
-    ):
-        raise CustodyUnavailable
 
 
 async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> None:
@@ -178,6 +156,14 @@ async def run_marker_child(binding: int, lifetime: int, case: WitnessCase) -> No
             schema_canceller() if case is WitnessCase.MIGRATION_CANCELLED else None,
             case,
         )
+
+        if case in STARTUP_CASES:
+            try:
+                await witness_owned_startup(original, journal, case)
+            finally:
+                if isolated_marker_owner_retained():
+                    UNSETTLED_LAUNCH.append(owned.pop_all())
+            return
 
         async def refuse_repeat() -> None:
             with pytest.raises(CustodyUnavailable):
@@ -391,7 +377,10 @@ def test_isolated_sqlite_marks_each_original_main_before_schema(
             ):
                 check_refusal(binding, failure, main)
             check_refusal(binding, WitnessCase.INEXACT, main, withdrawn=True)
-        run_original(binding, backing, main, copies, case)
+        if case in STARTUP_CASES:
+            verify_native_startup(binding, backing, main, copies, case)
+        else:
+            run_original(binding, backing, main, copies, case)
         assert tuple(identity(os.fstat(fd)) for fd in anchors) == facts
         assert owned_mounts(domain, main) == binding.mounts
     assert native_identity(main) == underlay_main
@@ -486,9 +475,10 @@ if __name__ == "__main__":
                 raise
             sys.stdout.write("REFUSED\n")
         else:
-            if (
-                isolated_marker_owner_retained()
-                and case is not WitnessCase.PARTICIPANT_WITHDRAWN
+            if isolated_marker_owner_retained() and case not in (
+                WitnessCase.PARTICIPANT_WITHDRAWN,
+                WitnessCase.STARTUP_UNCERTAIN,
+                WitnessCase.STARTUP_CHECKOUT_WITHDRAWN,
             ):
                 barrier(b"RETAINED_AT_EXIT")
                 sys.stdout.write(
