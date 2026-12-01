@@ -84,6 +84,20 @@ def held_signer(administrative: Path, stage: Path) -> tuple[int, int]:
     return staged.st_dev, staged.st_ino
 
 
+def check_staged_mirror(stage: Path) -> None:
+    for directory in (stage.parent, stage):
+        status = directory.stat(follow_symlinks=False)
+        assert stat.S_ISDIR(status.st_mode)
+        assert status.st_uid == 0
+        assert status.st_mode & 0o022 == 0
+    mirror = stage / "apt-mirrors.txt"
+    status = mirror.stat(follow_symlinks=False)
+    assert stat.S_ISREG(status.st_mode)
+    assert status.st_uid == 0
+    assert status.st_mode & 0o022 == 0
+    assert mirror.read_bytes() == b"https://azure.archive.ubuntu.com/ubuntu\n"
+
+
 async def configure(administrative: Path) -> tuple[int, bytes]:
     process = await asyncio.create_subprocess_exec(
         "/usr/bin/dpkg",
@@ -411,6 +425,7 @@ async def check_timeout_and_retry(administrative: Path) -> None:
         )
         await wait_for_lock(administrative)
         held_signer(administrative, stage)
+        check_staged_mirror(stage)
         await check_dpkg(administrative, "database-lock-held")
     assert original.result() == "original package service failed after settlement"
     assert not stage.exists()
