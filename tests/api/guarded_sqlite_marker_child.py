@@ -478,6 +478,7 @@ if __name__ == "__main__":
             if isolated_marker_owner_retained() and case not in (
                 WitnessCase.PARTICIPANT_WITHDRAWN,
                 WitnessCase.STARTUP_UNCERTAIN,
+                WitnessCase.STARTUP_CHECKOUT_WITHDRAWN,
             ):
                 barrier(b"RETAINED_AT_EXIT")
                 sys.stdout.write(

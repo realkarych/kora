@@ -15,6 +15,7 @@ from kora.db.bootstrap import (
     issue_bootstrap,
 )
 from kora.db.connection import Database, DatabaseClosedError, Lifecycle
+from kora.db.custody_journal import ACTIVE_LEASES
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_schema import ISOLATED_PARTICIPANT_REVISION
 from kora.db.identifiers import IdentifierGenerator
@@ -56,6 +57,10 @@ from tests.api.isolated_sqlite_marker_witness import (
 )
 
 
+def startup_outcome(case: WitnessCase) -> str:
+    return "NATIVE_STARTUP_SETTLED" if case is WitnessCase.NATIVE_STARTUP else case.name
+
+
 def require_retired(main: ObservedSchemaMain, journal: Path, expected: str) -> None:
     terminal = main.startup_terminals[-1]
     assert terminal.transaction == expected
@@ -73,6 +78,7 @@ async def witness_owned_startup(
     main: ObservedSchemaMain, journal: Path, case: WitnessCase
 ) -> None:
     uncertain = case is WitnessCase.STARTUP_UNCERTAIN
+    checkout_withdrawn = case is WitnessCase.STARTUP_CHECKOUT_WITHDRAWN
     clock = SystemClock()
     identifiers = IdentifierGenerator(clock.now)
     diagnostics = configure_process(
@@ -105,6 +111,7 @@ async def witness_owned_startup(
             barrier(b"STARTUP_RETIRED")
         if cut is ParticipantCut.CLOSED:
             assert not uncertain
+            assert not checkout_withdrawn
             require_retired(main, journal, "COMMIT")
             barrier(b"NATIVE_CLOSED")
 
@@ -113,6 +120,30 @@ async def witness_owned_startup(
         private = database.private_operations
         assert private is not None
         assert await private.prebind()
+        if checkout_withdrawn:
+            main.withdraw_startup_checkout.set()
+            with pytest.raises(CustodyUnavailable):
+                await initialize(database, clock.now)
+            (driver,) = main.withdrawn_startup_drivers
+            assert driver.native_candidate is main.active_attempts[-1]
+            retained = sum(
+                1
+                for lease in ACTIVE_LEASES
+                if isinstance(checkout := vars(lease).get("_sqlite_checkout"), tuple)
+                and checkout[0] is driver
+            )
+            assert retained == 1
+            assert ParticipantCut.STARTUP_COMMIT_RETIRED not in cuts
+            admitted = len(main.active_attempts)
+            with pytest.raises(DatabaseClosedError):
+                await private.bootstrap_marker()
+            with pytest.raises(CustodyUnavailable):
+                await database.close()
+            assert database.lifecycle is Lifecycle.CLOSING
+            assert admitted == len(main.active_attempts)
+            observed_refusal = True
+            barrier(b"REENTRY_REFUSED")
+            return
         if uncertain:
             with pytest.raises(CustodyUnavailable):
                 await initialize(database, clock.now)
@@ -198,8 +229,8 @@ async def witness_owned_startup(
             raise
     finally:
         diagnostics.shutdown()
-    assert isolated_marker_owner_retained() is uncertain
-    fixture_message("STARTUP_UNCERTAIN" if uncertain else "NATIVE_STARTUP_SETTLED")
+    assert isolated_marker_owner_retained() is (uncertain or checkout_withdrawn)
+    fixture_message(startup_outcome(case))
 
 
 @contextmanager
@@ -248,6 +279,7 @@ def verify_native_startup(
 ) -> None:
     journal = main.parent / "custody-parent" / "custody" / "authority.sqlite3"
     uncertain = case is WitnessCase.STARTUP_UNCERTAIN
+    checkout_withdrawn = case is WitnessCase.STARTUP_CHECKOUT_WITHDRAWN
     with start_bound_child(case, module=MODULE) as owned:
         process = owned.process
         owned.startup.write(binding.model_dump_json().encode("ascii"))
@@ -295,7 +327,28 @@ def verify_native_startup(
                     "SELECT gate, closure_revision FROM participant"
                 ).fetchall() == [("closed", 5)]
 
-        if uncertain:
+        if checkout_withdrawn:
+
+            def withdraw_checkout() -> None:
+                require_settled_at(backing, journal, 2)
+                for suffix in ("-wal", "-shm"):
+                    assert backing.with_name(backing.name + suffix).is_file()
+                check_guards(journal, acquired=False)
+                assert process.poll() is None
+                owned.scope.close()
+
+            def checkout_retained() -> None:
+                require_settled_at(backing, journal, 2)
+                check_guards(journal, acquired=False)
+                assert process.poll() is None
+
+            expect_schema_barrier(
+                process, b"STARTUP_WRITER_OPEN", observe=withdraw_checkout
+            )
+            expect_schema_barrier(
+                process, b"REENTRY_REFUSED", observe=checkout_retained
+            )
+        elif uncertain:
             prior: tuple[tuple[object, ...], list[tuple[object, ...]]] | None = None
 
             def withdraw() -> None:
@@ -331,16 +384,15 @@ def verify_native_startup(
             expect_schema_barrier(process, b"NATIVE_CLOSED", observe=closed)
         output, _ = process.communicate(timeout=WITNESS_TIMEOUT)
         assert process.returncode == 0
-        final = "STARTUP_UNCERTAIN" if uncertain else "NATIVE_STARTUP_SETTLED"
-        assert output == f"PREBIND {final}\n".encode("ascii")
+        assert output == f"PREBIND {startup_outcome(case)}\n".encode("ascii")
         assert not Path(f"/proc/{process.pid}").exists()
     check_guards(journal, acquired=True)
-    if not uncertain:
+    if not uncertain and not checkout_withdrawn:
         for marker in ("KJT1", "KMT1"):
             installed_copy_refusal(copies, marker, marker)
     fixture_message(
         "STARTUP_RESULT uncertain=1 reentry=0 child_reaped=1"
-        if uncertain
+        if uncertain or checkout_withdrawn
         else "STARTUP_RESULT bootstrap=1 baseline=1 readbacks=3 "
         "constraint_reread=1 child_reaped=1"
     )

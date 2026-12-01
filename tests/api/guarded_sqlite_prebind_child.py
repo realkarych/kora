@@ -97,6 +97,7 @@ class WitnessCase(StrEnum):
     PARTICIPANT = "participant"
     NATIVE_STARTUP = "native_startup"
     STARTUP_UNCERTAIN = "startup_uncertain"
+    STARTUP_CHECKOUT_WITHDRAWN = "startup_checkout_withdrawn"
     PARTICIPANT_WITHDRAWN = "participant_withdrawn"
     FRONTIER = "frontier"
     FRONTIER_ABORT = "frontier_abort"

@@ -9,8 +9,8 @@ import sqlite3
 import subprocess
 import sys
 import zlib
-from collections.abc import Awaitable, Callable
-from contextlib import closing
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Thread, current_thread
@@ -77,7 +77,13 @@ FRONTIER_UNKNOWN = frozenset(
         WitnessCase.FRONTIER_READBACK_UNKNOWN,
     }
 )
-STARTUP_CASES = frozenset({WitnessCase.NATIVE_STARTUP, WitnessCase.STARTUP_UNCERTAIN})
+STARTUP_CASES = frozenset(
+    {
+        WitnessCase.NATIVE_STARTUP,
+        WitnessCase.STARTUP_UNCERTAIN,
+        WitnessCase.STARTUP_CHECKOUT_WITHDRAWN,
+    }
+)
 PARTICIPANT_CASES = STARTUP_CASES | {
     WitnessCase.PARTICIPANT,
     WitnessCase.PARTICIPANT_WITHDRAWN,
@@ -186,6 +192,27 @@ class ObservedSchemaMain(ObservedMetadataMain):
     startup_terminals: list[NativeStartupTerminal] = field(
         default_factory=list[NativeStartupTerminal], init=False
     )
+    withdraw_startup_checkout: Event = field(default_factory=Event, init=False)
+    withdrawn_startup_drivers: list[CustodyDriverConnection] = field(
+        default_factory=list[CustodyDriverConnection], init=False
+    )
+
+    @asynccontextmanager
+    async def private_checkout(
+        self,
+        driver: CustodyDriverConnection,
+        require_live: Callable[[], None],
+        *,
+        readonly: bool = False,
+    ) -> AsyncGenerator[AsyncConnection]:
+        async with super().private_checkout(
+            driver, require_live, readonly=readonly
+        ) as connection:
+            if not readonly and self.withdraw_startup_checkout.is_set():
+                self.withdraw_startup_checkout.clear()
+                self.withdrawn_startup_drivers.append(driver)
+                barrier(b"STARTUP_WRITER_OPEN")
+            yield connection
 
     def open_private_checkout(
         self,
