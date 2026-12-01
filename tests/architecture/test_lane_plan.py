@@ -369,11 +369,13 @@ def write_receipt(
     )
 
 
-def timing_lane_directory(root: Path, lane: str, attempt: str | None) -> Path:
+def timing_lane_directory(
+    root: Path, lane: str, attempt: str | None, *, system: str = "ubuntu-24.04"
+) -> Path:
     prefix = (
         "scaffold-tests" if attempt is None else f"scaffold-tests-attempt-{attempt}"
     )
-    return root / f"{prefix}-ubuntu-24.04-3.11.17-{lane}"
+    return root / f"{prefix}-{system}-3.11.17-{lane}"
 
 
 def recorded_lane(
@@ -384,8 +386,9 @@ def recorded_lane(
     run: str = "77",
     *,
     attempt: str | None = None,
+    system: str = "ubuntu-24.04",
 ) -> Path:
-    directory = timing_lane_directory(root, lane, attempt)
+    directory = timing_lane_directory(root, lane, attempt, system=system)
     directory.mkdir()
     write_receipt(directory, run, attempt=attempt or "1")
     (directory / "child-1.exit").write_text("0\n")
@@ -429,6 +432,79 @@ def test_refresh_records_milliseconds_and_tests_per_module(
             }
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("lane", "system", "outcome", "receipt_attempt", "failure"),
+    [
+        ("local-runtime-launch", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-launch-1", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-launch-2", "ubuntu-24.04", "0", "2", None),
+        (
+            "local-runtime-launch-2",
+            "macos-15",
+            "1",
+            "2",
+            "one green complete master run",
+        ),
+        ("local-runtime-pi", "macos-15", "0", "2", None),
+        ("local-runtime-pi", "macos-15", "1", "2", "one green complete master run"),
+        ("local-runtime-pi", "macos-15", "0", "1", "one green complete master run"),
+        (
+            "local-runtime-pi",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
+    ],
+)
+def test_timing_refresh_validates_and_excludes_current_and_archived_launcher_work(
+    tmp_path: Path,
+    lane: str,
+    system: str,
+    outcome: str,
+    receipt_attempt: str,
+    failure: str | None,
+) -> None:
+    recorded_lane(
+        tmp_path,
+        "general-1",
+        module_nodes("tests/test_a.py", 2),
+        0.25,
+        attempt="2",
+        system="macos-15",
+    )
+    launcher = timing_lane_directory(tmp_path, lane, "2", system=system)
+    launcher.mkdir()
+    write_receipt(launcher, attempt=receipt_attempt)
+    (launcher / "tests.exit").write_text(f"{outcome}\n")
+    (launcher / "junit.xml").write_text(
+        junit_text(
+            {"tests.plugins.runtime.local.test_pi_native_launch.test_value": 390.0}
+        )
+    )
+    environments = frozenset({"macos-15-3.11.17"})
+
+    if failure:
+        with pytest.raises(PlanFailure, match=failure):
+            recorded_table(
+                tmp_path,
+                validated_collection,
+                environments,
+                validate_managed_sqlite_timing_lane,
+            )
+    else:
+        result = recorded_table(
+            tmp_path,
+            validated_collection,
+            environments,
+            validate_managed_sqlite_timing_lane,
+        )
+
+        assert result == Table(
+            "77", REVISION, {"macos-15-3.11.17": {"tests/test_a.py": Record(500, 2)}}
+        )
 
 
 GREEN_COMPLETE_RUN = "one green complete master run"

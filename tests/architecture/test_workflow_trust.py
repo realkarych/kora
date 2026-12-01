@@ -184,17 +184,8 @@ FLIPPED = {
     "push": "pull_request",
 }
 UNGATED_STEPS = {
-    "ci.yml:scaffold-tests:pi_sdk_stage": (
-        "prepares a Pi SDK installation required by the local runtime test; "
-        "its failure fails the lane job itself"
-    ),
-    "ci.yml:scaffold-tests-macos:pi_sdk_stage": (
-        "prepares a Pi SDK installation required by the local runtime test; "
-        "its failure fails the lane job itself"
-    ),
     "ci.yml:scaffold-tests:unit_collisions": (
-        "runs only on Linux local-runtime lanes, which the lane gate does not tell "
-        "apart from macOS lanes; its failure fails the lane job itself"
+        "precedes Linux host fixture preparation; its failure fails the lane job itself"
     ),
     "ci.yml:scaffold-tests:cohort_evidence": (
         "copies general lane evidence that the shared Scaffold evidence job "
@@ -624,6 +615,8 @@ def unguarded_required_statuses(workflows: Workflows) -> list[str]:
 
 def passing_value(expression: object) -> str:
     inner = str(expression).removeprefix("${{").removesuffix("}}").strip()
+    if inner == "skipped":
+        return inner
     if "==" in inner or "!=" in inner:
         return "false"
     if inner.endswith((".result", ".outcome")):
@@ -661,13 +654,15 @@ def matrix_scenarios(
     location: str, job: dict[str, object]
 ) -> list[dict[str, str]] | None:
     conditions = " ".join(str(step.get("if", "")) for step in step_list(job))
-    keys = sorted(set(MATRIX_REFERENCE.findall(conditions)))
+    keys = set(MATRIX_REFERENCE.findall(conditions))
+    if location in COMPUTED_MATRIX_ROWS:
+        keys.add("os")
     rows = gate_rows(location, job)
     if rows is None:
         return None
     scenarios: list[dict[str, str]] = []
     for row in rows or [{}]:
-        scenario = {key: str(row.get(key, "")) for key in keys}
+        scenario = {key: str(row.get(key, "")) for key in sorted(keys)}
         if scenario not in scenarios:
             scenarios.append(scenario)
     return scenarios
@@ -1710,35 +1705,33 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
 def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
     workflows = repository_workflows()
     jobs = dict(jobs_of(workflows))
+    launcher_jobs = {"ci.yml:scaffold-tests", "ci.yml:scaffold-tests-macos"}
+    stage_command = "bash scripts/ci/setup_pi_sdk_witness.sh"
 
     staged_steps = [
-        (
-            location,
-            index,
-            step,
-            next(
-                index
-                for index, evidence in enumerate(step_list(job))
-                if evidence.get("id") == "tests"
-            ),
-        )
+        (location, index, step)
         for location, job in jobs.items()
         for index, step in enumerate(step_list(job))
-        if step.get("id") == "pi_sdk_stage"
+        if step.get("id") == "pi_sdk_stage" or step.get("run") == stage_command
     ]
 
-    assert {location for location, _, _, _ in staged_steps} == {
-        "ci.yml:scaffold-tests",
-        "ci.yml:scaffold-tests-macos",
-    }
+    assert {location for location, _, _ in staged_steps} == launcher_jobs
     assert len(staged_steps) == 2
-    for _, index, step, test_index in staged_steps:
+    for location, index, step in staged_steps:
+        test_index = next(
+            index
+            for index, step in enumerate(step_list(jobs[location]))
+            if step.get("id") == "tests"
+        )
         assert index < test_index
         assert step == {
             "name": "Stage the locked Pi SDK witness",
             "id": "pi_sdk_stage",
-            "if": "${{ matrix.lane == 'local-runtime-launch' }}",
-            "run": "bash scripts/ci/setup_pi_sdk_witness.sh",
+            "if": (
+                "${{ matrix.lane == 'local-runtime-launch-1' "
+                "|| matrix.lane == 'local-runtime-launch-2' }}"
+            ),
+            "run": stage_command,
         }
 
 
@@ -1929,6 +1922,7 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         "distributions": fixture_only,
     }
     if job == "scaffold-tests":
+        expected["distributions"] = STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP]
         expected["unit_collisions"] = (
             "${{ matrix.lane == 'local-runtime' && runner.os == 'Linux' }}"
         )
@@ -1936,7 +1930,15 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
             "${{ matrix.lane == 'local-runtime' "
-            "|| matrix.lane == 'local-runtime-launch' }}"
+            "|| matrix.lane == 'local-runtime-launch-1' "
+            "|| matrix.lane == 'local-runtime-launch-2' }}"
+        )
+        assert str(xcode["run"]).splitlines() == [
+            "sudo xcode-select --switch /Applications/Xcode_26.3.app",
+            "/usr/bin/git --version",
+        ]
+        assert steps.index(xcode) < steps.index(
+            lane_job_step(workflows, job, "pi_sdk_stage")
         )
     assert conditions == expected
 

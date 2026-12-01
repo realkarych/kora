@@ -57,6 +57,7 @@ done
 
 install=(RAYON_NUM_THREADS=1 "$build/pnpm" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
   --ignore-workspace
+  '--config.overrides={"@earendil-works/pi-coding-agent@1.6.1>cross-spawn":"7.1.0","@earendil-works/pi-mcp@1.6.1>cross-spawn":"7.1.0"}'
   --registry=https://registry.npmjs.org/ --store-dir="$build/store"
   --config.manage-package-manager-versions=false --config.package-import-method=copy
   --config.node-linker=hoisted --config.bin-links=false)

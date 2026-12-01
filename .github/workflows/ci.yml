@@ -161,6 +161,15 @@ jobs:
       - name: Install locked frontend dependencies
         id: frontend_dependencies
         run: pnpm --dir web install --frozen-lockfile
+      - name: Build isolated distributions offline
+        id: distributions
+        if: ${{ matrix.lane == 'static-checks' }}
+        run: |
+          bash scripts/ci/setup_scaffold_pnpm.sh check-selection
+          KORA_BUILD_OFFLINE=1 uv build --offline \
+            --python "$PWD/.venv/bin/python" \
+            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
+            --require-hashes --clear
       - name: Check Python and frontend sources
         id: static_checks
         if: ${{ matrix.lane == 'static-checks' }}
@@ -181,7 +190,7 @@ jobs:
           bash scripts/ci/check-local-runtime-unit-collisions.sh user
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
@@ -220,15 +229,6 @@ jobs:
           fi
           sudo scripts/ci/prepare-local-runtime-fixtures.sh teardown || status=1
           exit "$status"
-      - name: Build isolated distributions offline
-        id: distributions
-        if: ${{ matrix.lane == 'local-runtime' }}
-        run: |
-          bash scripts/ci/setup_scaffold_pnpm.sh check-selection
-          KORA_BUILD_OFFLINE=1 uv build --offline \
-            --python "$PWD/.venv/bin/python" \
-            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
-            --require-hashes --clear
       - name: Check the synced environment and unchanged dependency files
         id: final_sync
         run: |
@@ -252,6 +252,7 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
+          PI_SDK_STAGE_OUTCOME: ${{ steps.pi_sdk_stage.outcome }}
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
           KORA_PNPM_CACHE_OUTCOME: ${{ steps.pnpm_cache.outcome }}
         run: |
@@ -338,13 +339,13 @@ jobs:
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch' }}
+        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
@@ -403,6 +404,7 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
+          PI_SDK_STAGE_OUTCOME: ${{ steps.pi_sdk_stage.outcome }}
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
         run: bash scripts/ci/require_outcomes.sh scaffold-lane
 
@@ -542,6 +544,7 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
+          PI_SDK_STAGE_OUTCOME: skipped
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
         run: bash scripts/ci/require_outcomes.sh scaffold-lane
 

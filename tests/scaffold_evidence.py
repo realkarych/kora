@@ -3,6 +3,7 @@ import json
 import re
 import stat
 import sys
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from pydantic import Field, StrictStr
 from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
     CHILDREN,
+    LOCAL_RUNTIME_LAUNCH_LANES,
     MANAGED_SQLITE_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
@@ -62,6 +64,8 @@ LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py",
 )
+LAUNCH_SELECTION_FILE = "selection.txt"
+LAUNCH_SELECTION_ARGUMENT = f"@{LAUNCH_SELECTION_FILE}"
 SPECIAL_PATHS = (*STORAGE_ARGUMENTS, LOCAL_RUNTIME_PATH)
 SPECIAL_MATRIX_ARGUMENTS = {
     "storage": STORAGE_ARGUMENTS,
@@ -69,10 +73,11 @@ SPECIAL_MATRIX_ARGUMENTS = {
         *(f"--ignore={path}" for path in LOCAL_RUNTIME_LAUNCH_MODULES),
         LOCAL_RUNTIME_PATH,
     ),
-    "local-runtime-launch": LOCAL_RUNTIME_LAUNCH_MODULES,
+    **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, (LAUNCH_SELECTION_ARGUMENT,)),
     MANAGED_SQLITE_LANE: (MANAGED_SQLITE_NODE,),
 }
 COLLECTION_FILES = frozenset({"complete.txt", "complete.stderr", "complete.exit"})
+MAXIMUM_EVIDENCE_BYTES = 16777216
 SCHEDULED_LIFETIME_MODULES = (
     "tests/conformance/test_lifetime_cleanup_controls.py",
     "tests/conformance/test_lifetime_direct_inputs.py",
@@ -172,14 +177,13 @@ def evidenced_lanes(
 
 
 def lane_arguments(operating_system: str, lane: str) -> tuple[str, ...]:
-    if (operating_system, lane) == ("macos-15", "storage"):
+    arguments = SPECIAL_MATRIX_ARGUMENTS.get(lane, ())
+    if (operating_system, lane) == (MACOS, "storage"):
         ignored = tuple(f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES)
-        return (*ignored, *STORAGE_ARGUMENTS)
-    if lane == "storage":
-        return STORAGE_ARGUMENTS
-    if lane in {"local-runtime", "local-runtime-launch"}:
-        return (*LOCAL_RUNTIME_SELECTION, *SPECIAL_MATRIX_ARGUMENTS[lane])
-    return SPECIAL_MATRIX_ARGUMENTS.get(lane, ())
+        return (*ignored, *arguments)
+    if lane in ("local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES):
+        return (*LOCAL_RUNTIME_SELECTION, *arguments)
+    return arguments
 
 
 def module_identity(path: str) -> str:
@@ -251,7 +255,7 @@ Identifier = Annotated[StrictStr, Field(pattern=r"^[1-9][0-9]*$")]
 Lane = Annotated[
     StrictStr,
     Field(
-        pattern=r"^(?:general-[1-9][0-9]*|storage|local-runtime(?:-launch)?|managed-sqlite)$"
+        pattern=r"^(?:general-[1-9][0-9]*|storage|local-runtime(?:-launch-[12])?|managed-sqlite)$"
     ),
 ]
 
@@ -286,7 +290,7 @@ class Verification:
     tests: int
 
 
-def evidence_bytes(path: Path, maximum: int = 16777216) -> bytes:
+def evidence_bytes(path: Path, maximum: int = MAXIMUM_EVIDENCE_BYTES) -> bytes:
     information = path.lstat()
     if not stat.S_ISREG(information.st_mode) or information.st_size > maximum:
         raise EvidenceFailure("scaffold evidence is not a bounded regular file")
@@ -356,24 +360,61 @@ def collection_nodes(path: Path) -> frozenset[str]:
     return identities(validated_collection(path))
 
 
-def local_runtime_partition(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    ordinary: list[str] = []
-    launch: list[str] = []
-    launch_modules: set[str] = set()
-    for node in validated_collection(path):
+def local_runtime_partition(
+    nodes: tuple[str, ...],
+) -> dict[str, tuple[str, ...]]:
+    launch_nodes: list[str] = []
+    broad_nodes: list[str] = []
+    for node in nodes:
         module = module_of(node)
         if not module.startswith(f"{LOCAL_RUNTIME_PATH}/") or {"", ".", ".."} & set(
             module.split("/")
         ):
             raise EvidenceFailure("local-runtime collection contains a foreign path")
-        if module in LOCAL_RUNTIME_LAUNCH_MODULES:
-            launch_modules.add(module)
-            launch.append(node)
-        else:
-            ordinary.append(node)
-    if launch_modules != set(LOCAL_RUNTIME_LAUNCH_MODULES):
+        (
+            launch_nodes if module in LOCAL_RUNTIME_LAUNCH_MODULES else broad_nodes
+        ).append(node)
+    if {module_of(node) for node in launch_nodes} != set(LOCAL_RUNTIME_LAUNCH_MODULES):
         raise EvidenceFailure("local-runtime collection lacks a launcher module")
-    return identities(ordinary), identities(launch)
+    partition = {"local-runtime": tuple(broad_nodes)}
+    ordered = sorted(launch_nodes)
+    for index, lane in enumerate(LOCAL_RUNTIME_LAUNCH_LANES):
+        assigned = frozenset(ordered[index::2])
+        partition[lane] = tuple(node for node in launch_nodes if node in assigned)
+    return partition
+
+
+def launch_selection_bytes(nodes: tuple[str, ...]) -> bytes:
+    for node in nodes:
+        module, _, selector = node.partition("::")
+        name, bracket, parameter = selector.partition("[")
+        if (
+            module not in LOCAL_RUNTIME_LAUNCH_MODULES
+            or not node.isprintable()
+            or not all(part.isidentifier() for part in name.split("::"))
+            or (bracket and not parameter.endswith("]"))
+        ):
+            raise EvidenceFailure("launcher selection contains an invalid node ID")
+    encoded = "".join(f"{node}\n" for node in nodes).encode("utf-8")
+    if not encoded or len(encoded) > MAXIMUM_EVIDENCE_BYTES:
+        raise EvidenceFailure("launcher selection is empty or exceeds its input bound")
+    return encoded
+
+
+def write_launch_selection(complete: Path, lane: str, runner_temp: Path) -> Path:
+    if lane not in LOCAL_RUNTIME_LAUNCH_LANES:
+        raise EvidenceFailure("unknown native launcher lane")
+    selected = local_runtime_partition(validated_collection(complete))[lane]
+    encoded = launch_selection_bytes(selected)
+    runner_temp = runner_temp.resolve(strict=True)
+    if runner_temp.is_relative_to(Path.cwd().resolve()):
+        raise EvidenceFailure("launcher selection directory is inside the checkout")
+    output = Path(tempfile.mkdtemp(prefix="kora-launch.", dir=runner_temp))
+    selection = output / LAUNCH_SELECTION_FILE
+    for path in (selection, complete.with_name(LAUNCH_SELECTION_FILE)):
+        with path.open("xb") as stream:
+            stream.write(encoded)
+    return selection
 
 
 def is_general(node: str) -> bool:
@@ -398,8 +439,9 @@ def expected_files(lane: str) -> frozenset[str]:
     files = {"tests.stdout", "tests.stderr", "tests.exit"}
     if lane in SPECIAL_MATRIX_ARGUMENTS:
         files.add("junit.xml")
-        if lane == "local-runtime-launch":
+        if lane in LOCAL_RUNTIME_LAUNCH_LANES:
             files.update(COLLECTION_FILES)
+            files.add(LAUNCH_SELECTION_FILE)
     else:
         files.update(COLLECTION_FILES)
         files.update(
@@ -712,6 +754,33 @@ def verify_general_lanes(
     return complete
 
 
+def verify_local_runtime_lanes(
+    root: Path,
+    run_attempt: str,
+    operating_system: str,
+    python: str,
+    reports: Mapping[str, Mapping[str, frozenset[str]]],
+) -> None:
+    collections: list[frozenset[str]] = []
+    for lane in LOCAL_RUNTIME_LAUNCH_LANES:
+        directory = root / artifact_name(run_attempt, operating_system, python, lane)
+        nodes = validated_collection(directory / "complete.txt")
+        collections.append(frozenset(nodes))
+        partition = local_runtime_partition(nodes)
+        selection = evidence_bytes(directory / LAUNCH_SELECTION_FILE)
+        if selection != launch_selection_bytes(partition[lane]):
+            raise EvidenceFailure(
+                "launcher selection differs from its ordered assignment"
+            )
+        for owner in (lane, "local-runtime"):
+            if reports[owner]["junit"] != identities(partition[owner]):
+                raise EvidenceFailure(
+                    "local-runtime lanes do not match their collection partition"
+                )
+    if collections[0] != collections[1]:
+        raise EvidenceFailure("launcher lanes collected different tests")
+
+
 def verify_scaffold(
     root: Path,
     run_id: str,
@@ -757,19 +826,7 @@ def verify_scaffold(
         combined = frozenset[str]().union(*inventories)
         if sum(len(nodes) for nodes in inventories) != len(combined):
             raise EvidenceFailure("scaffold lanes contain duplicate tests")
-        launch = root / artifact_name(
-            run_attempt, system, python, "local-runtime-launch"
-        )
-        expected_ordinary, expected_launch = local_runtime_partition(
-            launch / "complete.txt"
-        )
-        if (
-            reports["local-runtime"]["junit"] != expected_ordinary
-            or reports["local-runtime-launch"]["junit"] != expected_launch
-        ):
-            raise EvidenceFailure(
-                "local-runtime lanes do not match their collection partition"
-            )
+        verify_local_runtime_lanes(root, run_attempt, system, python, reports)
         if evidenced_general_lanes(system, count, event):
             complete = verify_general_lanes(
                 root, run_attempt, system, python, count, table, reports
@@ -857,6 +914,11 @@ def main(arguments: list[str]) -> None:
                     f"{lane} {name}: {len(child.nodes)} tests, "
                     f"{child.milliseconds / 1000:.1f} s planned\n"
                 )
+        case ["select-launch", complete, lane, runner_temp]:
+            selection_path = write_launch_selection(
+                Path(complete), lane, Path(runner_temp)
+            )
+            sys.stdout.write(f"{selection_path}\n")
         case [
             "record",
             directory,

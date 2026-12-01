@@ -13,7 +13,9 @@ TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
 UNRECORDED_PERCENTILE = 90
-SPECIAL_LANES = ("storage", "local-runtime", "local-runtime-launch")
+LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
+SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
+LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
 MANAGED_SQLITE_LANE = "managed-sqlite"
 TABLE = Path(__file__).with_name("lane_durations.json")
 MAXIMUM_INPUT = 67108864
@@ -278,6 +280,10 @@ def recorded_table(
         if match is None or directory.is_symlink() or not directory.is_dir():
             raise PlanFailure("the timing input has an unexpected entry")
         environment, lane = match["environment"], match["lane"]
+        if lane == "local-runtime-pi" and not environment.startswith("macos-15-"):
+            raise PlanFailure(
+                "the timing input has an unexpected lane for its platform"
+            )
         if (environment, lane) in lanes:
             raise PlanFailure("the timing input repeats a lane")
         lanes.add((environment, lane))
@@ -290,7 +296,7 @@ def recorded_table(
             validate_managed_sqlite(directory, *source)
             continue
         require_success(directory)
-        if lane not in SPECIAL_LANES:
+        if lane not in (*SPECIAL_LANES, *LEGACY_LAUNCH_LANES):
             environments.setdefault(environment, []).append(directory)
     if len(sources) != 1 or not environments:
         raise PlanFailure(COMPLETE_RUN_ONLY)

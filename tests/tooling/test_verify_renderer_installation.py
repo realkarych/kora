@@ -95,18 +95,30 @@ def test_unexpected_process_exception_exits_with_one_safe_record(
     error_type: str,
 ) -> None:
     source = """
+import os
 import signal
 import sys
+from types import FrameType
 
 from scripts.release.verify_renderer_installation import main
 
-def unexpected(signum: int, frame: object) -> None:
+def unexpected(signum: int, frame: FrameType | None) -> None:
     try:
         raise LookupError("RENDERER-PRIVATE-CAUSE")
     except LookupError as error:
         raise ERROR_TYPE("RENDERER-PRIVATE-ERROR") from error
 
+stdout_write = sys.stdout.write
+
+def interrupt_stdout_write(frame: FrameType, event: str, function: object) -> None:
+    if event == "c_call" and frame.f_code is main.__code__ and function == stdout_write:
+        sys.setprofile(None)
+        if os.read(sys.stdin.fileno(), 1) != b"x":
+            raise RuntimeError("invalid renderer test command")
+        signal.raise_signal(signal.SIGUSR1)
+
 signal.signal(signal.SIGUSR1, unexpected)
+sys.setprofile(interrupt_stdout_write)
 sys.exit(main())
 """.replace("ERROR_TYPE", error_type)
     reader, writer = os.pipe()
@@ -124,7 +136,7 @@ sys.exit(main())
 
         with subprocess.Popen(
             [sys.executable, "-B", "-u", "-c", source],
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=stdout,
             stderr=subprocess.PIPE,
         ) as child:
@@ -134,8 +146,7 @@ sys.exit(main())
                 assert select.select((child.stderr,), (), (), 5)[0]
                 refusal = child.stderr.readline()
                 assert b'"event":"release.renderer_preparation.refused"' in refusal
-                child.send_signal(signal.SIGUSR1)
-                _, diagnostics = child.communicate(timeout=5)
+                _, diagnostics = child.communicate(input=b"x", timeout=5)
             finally:
                 if child.poll() is None:
                     child.kill()

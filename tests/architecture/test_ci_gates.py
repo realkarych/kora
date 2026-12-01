@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.lane_plan import MAXIMUM_LANES
+from scripts.ci.lane_plan import (
+    LOCAL_RUNTIME_LAUNCH_LANES,
+    MANAGED_SQLITE_LANE,
+    MAXIMUM_LANES,
+)
 from tests.support.workflows import table, workflow_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,28 +30,30 @@ COMPLETION_FIELDS = (
     "UPLOAD_OUTCOME",
     "DISTRIBUTIONS_OUTCOME",
     "FINAL_SYNC_OUTCOME",
+    "PI_SDK_STAGE_OUTCOME",
 )
 WITHOUT_FIXTURES = {"PREPARATION_OUTCOME": "skipped", "TEARDOWN_OUTCOME": "skipped"}
 WITHOUT_STATIC_CHECKS = {"STATIC_OUTCOME": "skipped"}
-WITHOUT_BUILDS = {**WITHOUT_STATIC_CHECKS, "DISTRIBUTIONS_OUTCOME": "skipped"}
+TESTS_ONLY = {**WITHOUT_FIXTURES, **WITHOUT_STATIC_CHECKS}
 WITHOUT_TESTS = {"TESTS_OUTCOME": "skipped", "UPLOAD_OUTCOME": "skipped"}
-STATIC_CHECK_LANE = "static-checks"
+LINUX = "ubuntu-24.04"
+MACOS = "macos-15"
 LANE_OUTCOMES = {
-    "general-1": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    "general-8": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    "general-10": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    "general-20": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    f"general-{MAXIMUM_LANES}": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    "storage": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
+    "general-1": TESTS_ONLY,
+    "general-8": TESTS_ONLY,
+    "general-10": TESTS_ONLY,
+    "general-20": TESTS_ONLY,
+    f"general-{MAXIMUM_LANES}": TESTS_ONLY,
+    "storage": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
-    "local-runtime-launch": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    "managed-sqlite": {**WITHOUT_FIXTURES, **WITHOUT_BUILDS},
-    STATIC_CHECK_LANE: {
-        **WITHOUT_FIXTURES,
-        **WITHOUT_TESTS,
-        "DISTRIBUTIONS_OUTCOME": "skipped",
-    },
+    **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, TESTS_ONLY),
+    "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
 }
+PLATFORM_LANES = (
+    *((platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES),
+    (MACOS, MANAGED_SQLITE_LANE),
+)
+DISTRIBUTION_LANES = {(LINUX, "static-checks"), (MACOS, "local-runtime")}
 UNPLANNED_LANES = (
     "general-0",
     f"general-{MAXIMUM_LANES + 1}",
@@ -56,8 +62,11 @@ UNPLANNED_LANES = (
     "conformance",
     "static",
     "static-checks-1",
+    "local-runtime-launch",
+    "local-runtime-pi",
+    "local-runtime-launch-3",
+    MANAGED_SQLITE_LANE,
 )
-STATIC_CHECK_OUTCOMES = ("success", "failure", "cancelled", "skipped", "")
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
     "LANES_RESULT",
@@ -97,7 +106,7 @@ EDITORIAL_INPUTS = {
         "CANCELLED",
     ),
 }
-GateCase = tuple[str, dict[str, str]]
+GateCase = tuple[str | None, str | None, dict[str, str | None]]
 
 
 def run_gate(
@@ -194,39 +203,49 @@ def test_outcome_gate_refuses_malformed_requirements(
     assert recorded(output) == ""
 
 
-def expected_lane_outcomes(lane: str) -> dict[str, str]:
-    return {**dict.fromkeys(COMPLETION_FIELDS, "success"), **LANE_OUTCOMES[lane]}
+def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
+    build = "success" if (platform, lane) in DISTRIBUTION_LANES else "skipped"
+    return {
+        **dict.fromkeys(COMPLETION_FIELDS, "success"),
+        **(TESTS_ONLY if lane == MANAGED_SQLITE_LANE else LANE_OUTCOMES[lane]),
+        "DISTRIBUTIONS_OUTCOME": build,
+        "PI_SDK_STAGE_OUTCOME": (
+            "success" if lane in LOCAL_RUNTIME_LAUNCH_LANES else "skipped"
+        ),
+        "WORKFLOW_CANCELLED": "false",
+    }
 
 
 def lane_completion_cases() -> dict[str, GateCase]:
     cases: dict[str, GateCase] = {}
-    for lane in LANE_OUTCOMES:
-        complete = expected_lane_outcomes(lane)
-        cases[f"{lane}-workflow-cancelled"] = (
-            lane,
-            {**complete, "WORKFLOW_CANCELLED": "true"},
-        )
-        steps = {f: v for f, v in complete.items() if f != "STATIC_OUTCOME"}
-        for field, expected in steps.items():
-            for outcome in ("success", "failure", "cancelled", "skipped", ""):
+    for platform, lane in PLATFORM_LANES:
+        complete = expected_lane_outcomes(platform, lane)
+        for field, expected in complete.items():
+            outcomes = (
+                ("true", "", None)
+                if field == "WORKFLOW_CANCELLED"
+                else ("success", "failure", "cancelled", "skipped", "", None)
+            )
+            for outcome in outcomes:
                 if outcome != expected:
-                    cases[f"{lane}-{field}-{outcome or 'empty'}"] = (
+                    label = repr(outcome)
+                    cases[f"{platform}-{lane}-{field}-{label}"] = (
+                        platform,
                         lane,
                         {**complete, field: outcome},
                     )
-    for lane in UNPLANNED_LANES:
+    for lane in (*UNPLANNED_LANES, "", None):
         cases[f"unplanned-{lane}-profile"] = (
+            LINUX,
             lane,
-            expected_lane_outcomes("general-1"),
+            {**expected_lane_outcomes(LINUX, "general-1")},
         )
-    cases["unknown-local-runtime-profile"] = (
-        "unknown",
-        expected_lane_outcomes("local-runtime"),
-    )
-    cases["empty-general-profile"] = (
-        "",
-        expected_lane_outcomes("general-1"),
-    )
+    for platform in ("unknown", "", None):
+        cases[f"unplanned-{platform}-platform"] = (
+            platform,
+            LOCAL_RUNTIME_LAUNCH_LANES[1],
+            {**expected_lane_outcomes(MACOS, LOCAL_RUNTIME_LAUNCH_LANES[1])},
+        )
     return cases
 
 
@@ -234,16 +253,19 @@ LANE_COMPLETION_CASES = lane_completion_cases()
 
 
 @pytest.mark.parametrize(
-    ("lane", "outcomes"),
+    ("platform", "lane", "outcomes"),
     list(LANE_COMPLETION_CASES.values()),
     ids=list(LANE_COMPLETION_CASES),
 )
 def test_lane_completion_rejects_every_incomplete_outcome(
-    tmp_path: Path, lane: str, outcomes: dict[str, str]
+    tmp_path: Path,
+    platform: str | None,
+    lane: str | None,
+    outcomes: dict[str, str | None],
 ) -> None:
     values: dict[str, str | None] = {
-        "WORKFLOW_CANCELLED": "false",
         **outcomes,
+        "KORA_SCAFFOLD_OS": platform,
         "KORA_SCAFFOLD_LANE": lane,
     }
 
@@ -257,10 +279,10 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     tmp_path: Path, upload: str
 ) -> None:
     values: dict[str, str | None] = {
-        **expected_lane_outcomes("general-1"),
+        **expected_lane_outcomes(LINUX, "general-1"),
+        "KORA_SCAFFOLD_OS": LINUX,
         "KORA_SCAFFOLD_LANE": f"general-{MAXIMUM_LANES - 1}",
         "UPLOAD_OUTCOME": upload,
-        "WORKFLOW_CANCELLED": "false",
     }
 
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
@@ -268,28 +290,19 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     assert (result.returncode == 0) is (upload == "success")
 
 
-def static_check_gate(
-    lane: str, static: str, output: Path
-) -> subprocess.CompletedProcess[bytes]:
+@pytest.mark.parametrize(("platform", "lane"), PLATFORM_LANES)
+def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
+    tmp_path: Path, platform: str, lane: str
+) -> None:
     values: dict[str, str | None] = {
-        "WORKFLOW_CANCELLED": "false",
-        **expected_lane_outcomes(lane),
-        "STATIC_OUTCOME": static,
+        **expected_lane_outcomes(platform, lane),
+        "KORA_SCAFFOLD_OS": platform,
         "KORA_SCAFFOLD_LANE": lane,
     }
-    return run_gate(["scaffold-lane"], values, output)
 
+    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
 
-@pytest.mark.parametrize("static", STATIC_CHECK_OUTCOMES)
-@pytest.mark.parametrize("lane", list(LANE_OUTCOMES))
-def test_only_the_static_check_job_runs_static_checks(
-    tmp_path: Path, lane: str, static: str
-) -> None:
-    expected = "success" if lane == STATIC_CHECK_LANE else "skipped"
-
-    result = static_check_gate(lane, static, tmp_path / "output")
-
-    assert (result.returncode == 0) is (static == expected)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,12 @@ from kora.ir import ErrorClass
 from kora.ir.config import NodeLimits
 from kora.ir.json import JsonObject
 from kora.plugins.harness.claude.adapter import ClaudeSummary
-from kora.plugins.harness.claude.configuration import CLI_VERSION, SDK_VERSION
+from kora.plugins.harness.claude.configuration import (
+    CLI_VERSION,
+    PUBLISHER_MODEL,
+    SDK_VERSION,
+    ClaudeRole,
+)
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import RunnerCause, RunnerOutcome, SessionFile, SessionSpec
 from kora.protocols.time import SystemClock
@@ -131,6 +136,102 @@ RUN_REFUSALS: JsonObject = {
     "max_turns": TRACKING_CEILING + 1,
     "permission_mode": "default",
 }
+
+
+def test_publisher_builds_the_selected_session_spec(claude_capture: Capture) -> None:
+    adapter = make_adapter(
+        Path("/work"),
+        context_for(claude_capture, SystemClock()),
+        role=ClaudeRole.LOCAL_GIT_PUBLISHER,
+    )
+    authored: JsonObject = {"trust_repo_config": False}
+
+    spec = session_spec(adapter, config=authored)
+
+    assert authored == {"trust_repo_config": False}
+    assert spec.options["model"] == PUBLISHER_MODEL
+    assert spec.options["permission_mode"] == "dont_ask"
+    assert not spec.files
+    assert spec.resume_handle is None
+
+
+@pytest.mark.parametrize(
+    "authored",
+    [
+        {"model": None},
+        {"model": PUBLISHER_MODEL},
+        {"model": "claude-sonnet-4-5"},
+        {"permission_mode": "bypass"},
+        {"trust_repo_config": True},
+        {"output_schema": {"type": "object"}},
+        {"mcp_servers": {}},
+        {"subagents": []},
+    ],
+)
+def test_publisher_refuses_incompatible_authored_options(
+    claude_capture: Capture, authored: JsonObject
+) -> None:
+    adapter = make_adapter(
+        Path("/work"),
+        context_for(claude_capture, SystemClock()),
+        role=ClaudeRole.LOCAL_GIT_PUBLISHER,
+    )
+
+    with pytest.raises(KoraProtocolError) as error:
+        session_spec(adapter, config=authored)
+
+    assert error.value.code == "config_error"
+    assert error.value.details == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("harness", "other"),
+        ("adapter_version", "2.1.300"),
+        ("resume_handle", "resume"),
+        (
+            "files",
+            [
+                {
+                    "name": "unrequested",
+                    "digest": "sha256:" + "0" * 64,
+                    "placement": "mcp_config",
+                    "storage_ref": None,
+                }
+            ],
+        ),
+        ("model", None),
+        ("model", "claude-sonnet-4-5"),
+        ("permission_mode", "plan"),
+        ("output_schema", {"type": "object"}),
+        ("output_format", True),
+    ],
+)
+async def test_publisher_refuses_incompatible_spec_before_launch(
+    claude_capture: Capture, field: str, value: object
+) -> None:
+    adapter = make_adapter(
+        Path("/work"),
+        context_for(claude_capture, SystemClock()),
+        output_format=field == "output_format",
+        role=ClaudeRole.LOCAL_GIT_PUBLISHER,
+    )
+    raw = session_spec(adapter).model_dump(mode="json")
+    if field in {"model", "permission_mode", "output_schema"}:
+        raw["options"][field] = value
+    elif field != "output_format":
+        raw[field] = value
+    spec = SessionSpec.model_validate(raw)
+    sink = ConformanceSink(None, Trace())
+    policy = ConformancePolicy("Forbidden", sink.trace)
+
+    with pytest.raises(KoraProtocolError) as error:
+        await adapter.run(spec, policy, sink, NoLaunches())
+
+    assert error.value.code == "config_error"
+    assert not sink.trace.entries
 
 
 @pytest.mark.asyncio
