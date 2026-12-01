@@ -158,6 +158,15 @@ jobs:
       - name: Install locked frontend dependencies
         id: frontend_dependencies
         run: pnpm --dir web install --frozen-lockfile
+      - name: Build isolated distributions offline
+        id: distributions
+        if: ${{ matrix.lane == 'static-checks' }}
+        run: |
+          bash scripts/ci/setup_scaffold_pnpm.sh check-selection
+          KORA_BUILD_OFFLINE=1 uv build --offline \
+            --python "$PWD/.venv/bin/python" \
+            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
+            --require-hashes --clear
       - name: Check Python and frontend sources
         id: static_checks
         if: ${{ matrix.lane == 'static-checks' }}
@@ -212,15 +221,6 @@ jobs:
           fi
           sudo scripts/ci/prepare-local-runtime-fixtures.sh teardown || status=1
           exit "$status"
-      - name: Build isolated distributions offline
-        id: distributions
-        if: ${{ matrix.lane == 'local-runtime' }}
-        run: |
-          bash scripts/ci/setup_scaffold_pnpm.sh check-selection
-          KORA_BUILD_OFFLINE=1 uv build --offline \
-            --python "$PWD/.venv/bin/python" \
-            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
-            --require-hashes --clear
       - name: Check the synced environment and unchanged dependency files
         id: final_sync
         run: |
@@ -327,13 +327,13 @@ jobs:
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch' }}
+        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch' || matrix.lane == 'local-runtime-pi' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch' }}
+        if: ${{ matrix.lane == 'local-runtime-pi' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
