@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Protocol, cast
 
 SOURCE = Path("/etc/apt/sources.list.d/ubuntu.sources")
-MIRRORS = Path("/etc/apt/apt-mirrors.txt")
 SIGNER = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+ORIGINAL_URI = b"mirror+file:/etc/apt/apt-mirrors.txt"
+NFS_URI = b"https://azure.archive.ubuntu.com/ubuntu"
 RUNTIME = Path("/run")
 SIGNER_SIZE = 3607
 SIGNER_DIGEST = "80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31"
@@ -35,10 +36,8 @@ APT_OPTIONS = (
 FIELD = re.compile(rb"([A-Za-z-]+:[ \t]*)([^\r\n]*?)([ \t]*\n?)")
 SUITE = rb"noble(?:-updates|-backports|-security)?"
 COMPONENT = rb"(?:main|universe|restricted|multiverse)"
-REQUIRED_VALUES = {
+PRESERVED_VALUES = {
     b"types": re.compile(rb"deb"),
-    b"uris": re.compile(rb"mirror\+file:/etc/apt/apt-mirrors\.txt"),
-    b"signed-by": re.compile(rb"/usr/share/keyrings/ubuntu-archive-keyring\.gpg"),
     b"suites": re.compile(SUITE + rb"(?:[ \t]+" + SUITE + rb")*"),
     b"components": re.compile(COMPONENT + rb"(?:[ \t]+" + COMPONENT + rb")*"),
 }
@@ -157,21 +156,28 @@ def admit_signer(contents: bytes) -> None:
         raise Refused("Ubuntu archive signer does not match the approved pin")
 
 
-def rewrite_source(contents: bytes, signer: bytes, previous: bytes) -> bytes:
+def rewrite_source(
+    contents: bytes, staged_signer: bytes, *, restore: bool = False
+) -> bytes:
     if b"\r" in contents or b"\0" in contents:
         raise Refused("an Ubuntu source uses unsupported line boundaries")
+    replacements = {
+        b"uris": (ORIGINAL_URI, NFS_URI),
+        b"signed-by": (os.fsencode(SIGNER), staged_signer),
+    }
+    required_fields = PRESERVED_VALUES.keys() | replacements.keys()
     parts = contents.split(b"\n")
     lines = [line + b"\n" for line in parts[:-1]]
     if parts[-1]:
         lines.append(parts[-1])
-    found: dict[bytes, bytes] = {}
+    found: set[bytes] = set()
     entry_count = 0
     for index, line in enumerate((*lines, b"\n")):
         if line.startswith(b"#"):
             continue
         if line == b"\n":
             if found:
-                if found.keys() != REQUIRED_VALUES.keys():
+                if found != required_fields:
                     raise Refused("an Ubuntu source stanza is incomplete")
                 found.clear()
                 entry_count += 1
@@ -181,16 +187,18 @@ def rewrite_source(contents: bytes, signer: bytes, previous: bytes) -> bytes:
             raise Refused("an Ubuntu source field has unsupported syntax")
         prefix, value, suffix = match.groups()
         name = prefix.partition(b":")[0].lower()
-        expected = REQUIRED_VALUES.get(name)
-        if expected is None or name in found:
+        if name not in required_fields or name in found:
             raise Refused("an Ubuntu source field is unexpected or duplicated")
-        if name == b"signed-by":
-            if value != previous:
-                raise Refused("the Ubuntu source names a different signer")
-            lines[index] = prefix + signer + suffix
-        elif expected.fullmatch(value) is None:
+        if name in replacements:
+            expected, replacement = replacements[name]
+            if restore:
+                expected, replacement = replacement, expected
+            if value != expected:
+                raise Refused("the Ubuntu source names an unexpected URI or signer")
+            lines[index] = prefix + replacement + suffix
+        elif PRESERVED_VALUES[name].fullmatch(value) is None:
             raise Refused("an Ubuntu source field has an unexpected value")
-        found[name] = value
+        found.add(name)
     if entry_count == 0:
         raise Refused("an Ubuntu source stanza is unavailable")
     return b"".join(lines)
@@ -461,20 +469,16 @@ async def publish_stage(descriptor: int, path: Path) -> None:
     signer = read_input(SIGNER, SIGNER_SIZE, protected=False, exact=True)
     admit_signer(signer)
     source = read_input(SOURCE, SOURCE_LIMIT, protected=True)
-    with metadata(MIRRORS, True) as (mirror, _):
-        status = os.fstat(mirror)
-        regular(status, True)
-        if status.st_size <= 0:
-            raise Refused("the Ubuntu mirror list is empty")
-    original = os.fsencode(SIGNER)
-    staged = os.fsencode(path / SIGNER.name)
-    scoped_source = rewrite_source(source, staged, original)
-    if rewrite_source(scoped_source, original, staged) != source:
-        raise Refused("the staged Ubuntu source changes fields beyond Signed-By")
+    staged_signer = os.fsencode(path / SIGNER.name)
+    scoped_source = rewrite_source(source, staged_signer)
+    if rewrite_source(scoped_source, staged_signer, restore=True) != source:
+        raise Refused(
+            "the staged Ubuntu source changes fields beyond URIs and Signed-By"
+        )
     write_staged(descriptor, SIGNER.name, signer, 0o644)
     write_staged(descriptor, SOURCE.name, scoped_source, 0o644)
     os.fchmod(descriptor, 0o755)
-    await check_readers((path / SIGNER.name, path / SOURCE.name, MIRRORS))
+    await check_readers((path / SIGNER.name, path / SOURCE.name))
     await check_checkout_paths(
         (
             path / SIGNER.name,
@@ -483,7 +487,6 @@ async def publish_stage(descriptor: int, path: Path) -> None:
             path,
             SOURCE,
             *SOURCE.parents,
-            MIRRORS,
         )
     )
     await check_apt_scope()
@@ -555,7 +558,7 @@ async def scoped_attempt() -> int:
                     raise
                 sys.stdout.write(
                     "NFS acquisition uses the pinned Ubuntu archive signer "
-                    "and runner Noble sources\n"
+                    f"and initial URI {NFS_URI.decode('ascii')}\n"
                 )
                 sys.stdout.flush()
                 try:
