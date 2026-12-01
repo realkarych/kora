@@ -194,10 +194,10 @@ async def run_request(
         exchange, scope = client.active_exchange()
         if case.mode == "cancel":
             original.cancel()
+            await advance_tcp_selector()
+            assert scope.cancel_called
         await refused_competitor(client, case, connected)
         if case.mode == "cancel":
-            assert scope.cancel_called
-            await advance_tcp_selector()
             deliveries = exchange.cancelling()
             assert original.cancelling()
             assert not original.done()
