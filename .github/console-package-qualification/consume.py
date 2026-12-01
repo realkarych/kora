@@ -1034,12 +1034,16 @@ def package_work(root: Path, node: str, cli: str, profile: str) -> int:
         "wrong-playwright",
     )
     apt = output((APT, "--version"), "native-apt-identity").splitlines()[0]
-    expected_apt = "2.8.4ubuntu0.1" if profile == "hosted" else "2.8.3"
+    expected_banner, expected_package = (
+        ("apt 2.8.4 (amd64)", "2.8.4ubuntu0.1")
+        if profile == "hosted"
+        else ("apt 2.8.3 (amd64)", "2.8.3")
+    )
     package_apt = output(
         ("/usr/bin/dpkg-query", "-W", "-f=${Version}", "apt"), "native-apt-package"
     ).strip()
     require(
-        apt == f"apt {expected_apt} (amd64)" and package_apt == expected_apt,
+        apt == expected_banner and package_apt == expected_package,
         "unsupported-native-apt",
     )
     require(
