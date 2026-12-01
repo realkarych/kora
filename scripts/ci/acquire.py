@@ -26,6 +26,8 @@ COMMAND_RESERVE_SECONDS = 2 * STOP_GRACE_SECONDS
 JOB_BUDGET_SECONDS = 240.0
 BUDGET_LEDGER = "kora-acquisition-budget"
 MAX_COMMAND_SECONDS = 120
+MAX_BROWSER_PACKAGE_SECONDS = 165
+BROWSER_CHROMIUM_RESERVE_SECONDS = 60.0
 MAX_LOCATION_BYTES = 8192
 READ_BYTES = 1 << 20
 SUCCESS_STATUS = "200"
@@ -45,7 +47,7 @@ USAGE = (
     "usage: acquire.py fetch STORE NAME\n"
     f"       acquire.py run SECONDS(1-{MAX_COMMAND_SECONDS}) -- COMMAND [ARGUMENT...]\n"
     "       python3 -m scripts.ci.acquire browser-system-packages "
-    f"SECONDS(1-{MAX_COMMAND_SECONDS})\n"
+    f"SECONDS(1-{MAX_BROWSER_PACKAGE_SECONDS})\n"
 )
 ASSET_HOST = "release-assets.githubusercontent.com"
 NODE_RELEASE = "https://nodejs.org/dist/v24.22.0/"
@@ -183,9 +185,10 @@ class Budget:
     ledger: Path
     spent: float
     started: float
+    clock: Callable[[], float]
 
     def remaining(self) -> float:
-        return JOB_BUDGET_SECONDS - self.spent - (time.monotonic() - self.started)
+        return JOB_BUDGET_SECONDS - self.spent - (self.clock() - self.started)
 
     def exhausted(self, subject: str) -> AcquisitionError:
         return AcquisitionError(
@@ -204,14 +207,15 @@ class Budget:
             raise self.exhausted(subject)
         await pause(RETRY_SPACING_SECONDS)
 
-    def record(self) -> None:
-        spent = self.spent + time.monotonic() - self.started
+    def record(self) -> float:
+        spent = self.spent + self.clock() - self.started
         partial = self.ledger.with_name(f".{self.ledger.name}.{os.getpid()}")
         partial.write_text(f"{spent:.3f}\n")
         os.replace(partial, self.ledger)
+        return spent
 
 
-def opened_budget(ledger: Path) -> Budget:
+def opened_budget(ledger: Path, clock: Callable[[], float] = time.monotonic) -> Budget:
     text = ledger.read_text() if ledger.exists() else "0"
     try:
         spent = float(text)
@@ -221,7 +225,7 @@ def opened_budget(ledger: Path) -> Budget:
         ) from None
     if not math.isfinite(spent) or spent < 0:
         raise AcquisitionError(f"The acquisition budget ledger {ledger} is invalid.")
-    return Budget(ledger, spent, time.monotonic())
+    return Budget(ledger, spent, clock(), clock)
 
 
 @dataclass(frozen=True)
@@ -492,17 +496,57 @@ async def run_attempts(
     errors: TextIO,
     budget: Budget,
     acquire: Callable[[float], Awaitable[str | None]],
+    *,
+    reserve: float = COMMAND_RESERVE_SECONDS,
 ) -> None:
     for attempt in range(1, ATTEMPTS + 1):
-        limit = budget.allowance(seconds, COMMAND_RESERVE_SECONDS, subject)
+        limit = budget.allowance(seconds, reserve, subject)
         failure = await acquire(limit)
         if failure is None:
             return
         message = f"Acquisition attempt {attempt} of {ATTEMPTS} failed ({failure})"
         report(errors, f"{message}: {subject}")
         if attempt < ATTEMPTS:
-            await budget.pause(pause, COMMAND_RESERVE_SECONDS, subject)
+            await budget.pause(pause, reserve, subject)
     raise AcquisitionError(f"Acquisition failed after {ATTEMPTS} attempts: {subject}")
+
+
+async def pause_for_browser_package_retry(
+    pause: Pause, delay: float, deadline: float
+) -> None:
+    refusal = "Insufficient time to retry browser system packages."
+    if deadline - time.monotonic() <= delay:
+        raise AcquisitionError(refusal)
+    try:
+        async with asyncio.timeout_at(deadline):
+            await pause(delay)
+    except TimeoutError:
+        raise AcquisitionError(refusal) from None
+
+
+async def run_browser_package_attempts(
+    seconds: float,
+    pause: Pause,
+    errors: TextIO,
+    budget: Budget,
+    acquire: Callable[[float, float], Awaitable[str | None]],
+) -> None:
+    from scripts.ci.browser_system_packages import START_SECONDS, STOP_SECONDS
+
+    subject = "browser system packages"
+    reserve = COMMAND_RESERVE_SECONDS + BROWSER_CHROMIUM_RESERVE_SECONDS
+    latest_settlement = budget.started + JOB_BUDGET_SECONDS - budget.spent - reserve
+    retry_deadline = latest_settlement - START_SECONDS - STOP_SECONDS
+
+    async def attempt(allowance: float) -> str | None:
+        return await acquire(allowance, latest_settlement)
+
+    async def pause_before_retry(delay: float) -> None:
+        await pause_for_browser_package_retry(pause, delay, retry_deadline)
+
+    await run_attempts(
+        subject, seconds, pause_before_retry, errors, budget, attempt, reserve=reserve
+    )
 
 
 async def fetch_named(
@@ -525,9 +569,9 @@ async def fetch_named(
         return await fetch(store, name, artifact, transport, pause, errors, budget)
 
 
-def command_seconds(value: str) -> int | None:
+def command_seconds(value: str, maximum: int = MAX_COMMAND_SECONDS) -> int | None:
     seconds = int(value) if value.isascii() and value.isdigit() else 0
-    return seconds if 1 <= seconds <= MAX_COMMAND_SECONDS else None
+    return seconds if 1 <= seconds <= maximum else None
 
 
 async def perform(
@@ -561,23 +605,12 @@ async def perform(
         try:
             programs = Programs.workflow()
             work = ("install", str(programs.tool_cache), str(programs.pnpm_bin))
-            latest_settlement = (
-                budget.started
-                + JOB_BUDGET_SECONDS
-                - budget.spent
-                - COMMAND_RESERVE_SECONDS
-            )
 
-            async def attempt(allowance: float) -> str | None:
+            async def attempt(allowance: float, latest_settlement: float) -> str | None:
                 return await package_attempt(work, allowance, latest_settlement)
 
-            await run_attempts(
-                "browser system packages",
-                int(arguments[1]),
-                pause,
-                errors,
-                budget,
-                attempt,
+            await run_browser_package_attempts(
+                int(arguments[1]), pause, errors, budget, attempt
             )
         except BrowserPackagesRefused as error:
             raise AcquisitionError(str(error)) from None
@@ -589,13 +622,26 @@ def well_formed(arguments: Sequence[str]) -> bool:
     if len(arguments) == 3 and arguments[0] == "fetch":
         return True
     if len(arguments) == 2 and arguments[0] == "browser-system-packages":
-        return command_seconds(arguments[1]) is not None
+        return command_seconds(arguments[1], MAX_BROWSER_PACKAGE_SECONDS) is not None
     return (
         len(arguments) > 3
         and arguments[0] == "run"
         and arguments[2] == "--"
         and command_seconds(arguments[1]) is not None
     )
+
+
+async def record_acquisition(
+    operation: Awaitable[None], budget: Budget, minimum_remaining: float
+) -> None:
+    try:
+        await operation
+    finally:
+        spent = budget.record()
+    if minimum_remaining > 0 and JOB_BUDGET_SECONDS - spent < minimum_remaining:
+        raise AcquisitionError(
+            "The browser package step left insufficient time for Chromium."
+        )
 
 
 async def main(
@@ -617,12 +663,16 @@ async def main(
                 "which holds its acquisition budget."
             )
         budget = opened_budget(ledger)
-        try:
-            await perform(
-                arguments, artifacts, authorities, pause, output, errors, budget
-            )
-        finally:
-            budget.record()
+        minimum_remaining = (
+            BROWSER_CHROMIUM_RESERVE_SECONDS
+            if arguments[0] == "browser-system-packages"
+            else 0.0
+        )
+        await record_acquisition(
+            perform(arguments, artifacts, authorities, pause, output, errors, budget),
+            budget,
+            minimum_remaining,
+        )
     except AcquisitionError as error:
         report(errors, str(error))
         return 1

@@ -1045,7 +1045,7 @@ jobs:
           KORA_BROWSER_PNPM_BIN: ${{ steps.browser_pnpm.outputs.bin_dest }}
         if: ${{ needs.change-scope.outputs.full != 'false' }}
       - name: Install browser system packages
-        run: python3 -m scripts.ci.acquire browser-system-packages 120
+        run: python3 -m scripts.ci.acquire browser-system-packages 165
         env:
           KORA_BROWSER_PNPM_BIN: ${{ steps.browser_pnpm.outputs.bin_dest }}
         if: ${{ needs.change-scope.outputs.full != 'false' }}

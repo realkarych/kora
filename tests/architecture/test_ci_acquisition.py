@@ -20,10 +20,12 @@ from ruamel.yaml import YAML
 from scripts.ci.acquire import (
     ARTIFACTS,
     ATTEMPTS,
+    BROWSER_CHROMIUM_RESERVE_SECONDS,
     BUDGET_LEDGER,
     COMMAND_RESERVE_SECONDS,
     FETCH_RESERVE_SECONDS,
     JOB_BUDGET_SECONDS,
+    MAX_BROWSER_PACKAGE_SECONDS,
     MAX_COMMAND_SECONDS,
     RETRY_SPACING_SECONDS,
     AcquisitionError,
@@ -33,8 +35,11 @@ from scripts.ci.acquire import (
     fetch,
     main,
     opened_budget,
-    run_attempts,
+    pause_for_browser_package_retry,
+    record_acquisition,
     run_bounded,
+    run_browser_package_attempts,
+    well_formed,
 )
 from scripts.ci.browser_system_packages import (
     CLEANUP_LIMITS,
@@ -81,7 +86,7 @@ PLANTED_CREDENTIAL = "kora-fixture-credential-value"
 NAME = "fixture"
 ROOT = Path(__file__).resolve().parents[2]
 COMMAND_LIMIT = re.compile(r'acquire\.py"? run (\d+) --')
-BROWSER_SYSTEM_PACKAGES = "python3 -m scripts.ci.acquire browser-system-packages 120"
+BROWSER_SYSTEM_PACKAGES = "python3 -m scripts.ci.acquire browser-system-packages 165"
 BROWSER_OWNERSHIP_WITNESS = (
     "python3 -m tests.architecture.browser_system_packages_witness"
 )
@@ -823,7 +828,7 @@ def fetch_worst_case(prefix: str) -> float:
 def step_worst_cases(run: str) -> list[float]:
     cases = command_worst_cases(run)
     if BROWSER_SYSTEM_PACKAGES in run:
-        cases.append(worst_case(MAX_COMMAND_SECONDS, COMMAND_RESERVE_SECONDS))
+        cases.append(worst_case(MAX_BROWSER_PACKAGE_SECONDS, COMMAND_RESERVE_SECONDS))
     for script, prefixes in FETCHING_SCRIPTS.items():
         invocation = f"{script} prepare" if script == PNPM_SETUP else script
         if invocation in run:
@@ -988,17 +993,31 @@ def test_root_package_installation_is_bounded_inside_each_attempt() -> None:
     assert action_of(selected_pnpm) == "pnpm/action-setup"
     assert (
         sum(
-            BROWSER_SYSTEM_PACKAGES in str(step.get("run", ""))
+            "browser-system-packages" in str(step.get("run", ""))
             for _, job in jobs_of(workflows)
             for step in step_list(job)
         )
         == 1
     )
     assert START_SECONDS == 5.0
-    assert WORK_SECONDS == 105.0
+    assert WORK_SECONDS == 150.0
     assert STOP_PHASE_SECONDS == 5
-    assert START_SECONDS + WORK_SECONDS + STOP_SECONDS == MAX_COMMAND_SECONDS
+    assert MAX_COMMAND_SECONDS == 120
+    assert JOB_BUDGET_SECONDS == 240.0
+    assert BROWSER_CHROMIUM_RESERVE_SECONDS == 60.0
+    assert browser_steps[system_packages]["run"] == BROWSER_SYSTEM_PACKAGES
+    assert well_formed(("browser-system-packages", "165"))
+    assert job_of(workflows, "ci.yml", "browser")["timeout-minutes"] == 10
+    assert MAX_BROWSER_PACKAGE_SECONDS == 165
+    assert START_SECONDS + WORK_SECONDS + STOP_SECONDS == MAX_BROWSER_PACKAGE_SECONDS
     assert PROOF_SECONDS + RETURN_SECONDS == COMMAND_RESERVE_SECONDS
+    assert MAX_BROWSER_PACKAGE_SECONDS + COMMAND_RESERVE_SECONDS == 175
+    assert (
+        MAX_BROWSER_PACKAGE_SECONDS
+        + COMMAND_RESERVE_SECONDS
+        + BROWSER_CHROMIUM_RESERVE_SECONDS
+        <= JOB_BUDGET_SECONDS
+    )
 
 
 @pytest.mark.parametrize(
@@ -1098,7 +1117,7 @@ def test_browser_package_attempt_shortens_work_and_reserves_proof() -> None:
 def test_browser_package_allowance_does_not_move_the_ledger_cutoff() -> None:
     cutoff = time.monotonic() + START_SECONDS + STOP_SECONDS + 1
 
-    window = AttemptWindow.allocate(MAX_COMMAND_SECONDS, cutoff)
+    window = AttemptWindow.allocate(MAX_BROWSER_PACKAGE_SECONDS, cutoff)
 
     assert window.settled == cutoff
     assert window.prove == cutoff + PROOF_SECONDS
@@ -1110,23 +1129,212 @@ def test_browser_package_attempt_with_insufficient_budget_does_not_retry(
     tmp_path: Path,
 ) -> None:
     ledger = tmp_path / BUDGET_LEDGER
-    minimum = START_SECONDS + STOP_SECONDS + COMMAND_RESERVE_SECONDS
+    reserve = COMMAND_RESERVE_SECONDS + BROWSER_CHROMIUM_RESERVE_SECONDS
+    minimum = START_SECONDS + STOP_SECONDS + reserve
     ledger.write_text(str(JOB_BUDGET_SECONDS - minimum))
+    budget = opened_budget(ledger)
     pauses = RecordedPauses()
     errors = io.StringIO()
 
-    async def attempt(allowance: float) -> str | None:
-        return await package_attempt(("install",), allowance)
+    async def attempt(allowance: float, cutoff: float) -> str | None:
+        return await package_attempt(("install",), allowance, cutoff)
 
     with pytest.raises(BrowserPackagesRefused, match="Insufficient time"):
         asyncio.run(
-            run_attempts(
-                "browser system packages",
-                MAX_COMMAND_SECONDS,
-                pauses,
-                errors,
-                opened_budget(ledger),
-                attempt,
+            run_browser_package_attempts(
+                MAX_BROWSER_PACKAGE_SECONDS, pauses, errors, budget, attempt
+            )
+        )
+
+    assert pauses.seconds == []
+    assert errors.getvalue() == ""
+
+
+@pytest.mark.parametrize(("previous_spend", "retry"), [(0.0, False), (35.0, True)])
+def test_browser_package_attempts_share_the_chromium_reserve(
+    tmp_path: Path, previous_spend: float, retry: bool
+) -> None:
+    ledger = tmp_path / BUDGET_LEDGER
+    ledger.write_text(str(previous_spend))
+    budget = opened_budget(ledger)
+    latest_return = (
+        budget.started
+        + JOB_BUDGET_SECONDS
+        - previous_spend
+        - BROWSER_CHROMIUM_RESERVE_SECONDS
+    )
+    latest_settlement = latest_return - COMMAND_RESERVE_SECONDS
+    attempts: list[tuple[AttemptWindow, float]] = []
+    pauses = RecordedPauses()
+    errors = io.StringIO()
+
+    async def attempt(allowance: float, cutoff: float) -> str | None:
+        attempts.append((AttemptWindow.allocate(allowance, cutoff), cutoff))
+        return "owned fixture failure" if retry and len(attempts) == 1 else None
+
+    asyncio.run(
+        run_browser_package_attempts(
+            MAX_BROWSER_PACKAGE_SECONDS, pauses, errors, budget, attempt
+        )
+    )
+
+    assert len(attempts) == (2 if retry else 1)
+    assert pauses.seconds == ([RETRY_SPACING_SECONDS] if retry else [])
+    assert errors.getvalue().count("owned fixture failure") == int(retry)
+    for window, cutoff in attempts:
+        assert cutoff == latest_settlement
+        assert window.work == pytest.approx(
+            min(WORK_SECONDS, cutoff - window.start - STOP_SECONDS), rel=0, abs=1e-6
+        )
+        assert window.settled <= latest_settlement
+        assert window.join <= latest_return
+
+
+def test_browser_package_retry_pause_refuses_to_spend_chromium_reserve(
+    tmp_path: Path,
+) -> None:
+    ledger = tmp_path / BUDGET_LEDGER
+    reserve = COMMAND_RESERVE_SECONDS + BROWSER_CHROMIUM_RESERVE_SECONDS
+    minimum_attempt = START_SECONDS + STOP_SECONDS
+    settlement_time = minimum_attempt + RETRY_SPACING_SECONDS - 1
+    ledger.write_text(str(JOB_BUDGET_SECONDS - reserve - settlement_time))
+    budget = opened_budget(ledger)
+    pauses = RecordedPauses()
+    errors = io.StringIO()
+    attempts: list[AttemptWindow] = []
+
+    async def attempt(allowance: float, cutoff: float) -> str | None:
+        attempts.append(AttemptWindow.allocate(allowance, cutoff))
+        return "owned fixture failure"
+
+    with pytest.raises(
+        AcquisitionError, match=r"Insufficient time to retry browser system packages\."
+    ):
+        asyncio.run(
+            run_browser_package_attempts(
+                MAX_BROWSER_PACKAGE_SECONDS, pauses, errors, budget, attempt
+            )
+        )
+
+    assert len(attempts) == 1
+    assert 0 < attempts[0].work < RETRY_SPACING_SECONDS
+    assert pauses.seconds == []
+    assert errors.getvalue().count("owned fixture failure") == 1
+
+
+def test_browser_package_retry_cancels_a_pause_that_overruns_its_deadline() -> None:
+    async def exercise() -> None:
+        started = asyncio.Event()
+        settled = asyncio.Event()
+        never_released = asyncio.Event()
+
+        async def pause(seconds: float) -> None:
+            assert seconds == 0.01
+            started.set()
+            try:
+                await never_released.wait()
+            finally:
+                settled.set()
+
+        async def retry() -> None:
+            cutoff = asyncio.get_running_loop().time() + 0.25
+            await pause_for_browser_package_retry(pause, 0.01, cutoff)
+
+        with pytest.raises(
+            AcquisitionError,
+            match=r"Insufficient time to retry browser system packages\.",
+        ):
+            await asyncio.wait_for(retry(), timeout=2.0)
+
+        assert started.is_set()
+        assert settled.is_set()
+
+    asyncio.run(exercise())
+
+
+def test_browser_package_success_records_spend_and_preserves_chromium_reserve(
+    tmp_path: Path,
+) -> None:
+    ledger = tmp_path / BUDGET_LEDGER
+    previous_spend = 150.0
+    latest_spend = JOB_BUDGET_SECONDS - BROWSER_CHROMIUM_RESERVE_SECONDS
+    ledger.write_text(str(previous_spend))
+    now = 1000.0
+
+    def clock() -> float:
+        return now
+
+    async def successful_acquisition() -> None:
+        nonlocal now
+        now += latest_spend - previous_spend
+
+    budget = opened_budget(ledger, clock)
+
+    asyncio.run(
+        record_acquisition(
+            successful_acquisition(), budget, BROWSER_CHROMIUM_RESERVE_SECONDS
+        )
+    )
+
+    remaining = opened_budget(ledger, clock)
+    assert remaining.spent == latest_spend
+    assert remaining.remaining() == BROWSER_CHROMIUM_RESERVE_SECONDS
+
+
+def test_late_browser_package_success_records_spend_before_refusing(
+    tmp_path: Path,
+) -> None:
+    ledger = tmp_path / BUDGET_LEDGER
+    latest_spend = JOB_BUDGET_SECONDS - BROWSER_CHROMIUM_RESERVE_SECONDS
+    ledger.write_text(str(latest_spend))
+    late_seconds = 0.125
+    now = 1000.0
+
+    def clock() -> float:
+        return now
+
+    async def successful_acquisition() -> None:
+        nonlocal now
+        now += late_seconds
+
+    budget = opened_budget(ledger, clock)
+
+    with pytest.raises(
+        AcquisitionError,
+        match=r"The browser package step left insufficient time for Chromium\.",
+    ):
+        asyncio.run(
+            record_acquisition(
+                successful_acquisition(), budget, BROWSER_CHROMIUM_RESERVE_SECONDS
+            )
+        )
+
+    remaining = opened_budget(ledger, clock)
+    assert remaining.spent == latest_spend + late_seconds
+    assert remaining.remaining() == BROWSER_CHROMIUM_RESERVE_SECONDS - late_seconds
+
+
+def test_browser_package_command_refuses_an_exhausted_chromium_reserve(
+    tmp_path: Path,
+) -> None:
+    ledger = tmp_path / BUDGET_LEDGER
+    reserve = COMMAND_RESERVE_SECONDS + BROWSER_CHROMIUM_RESERVE_SECONDS
+    ledger.write_text(str(JOB_BUDGET_SECONDS - reserve))
+    budget = opened_budget(ledger)
+    pauses = RecordedPauses()
+    errors = io.StringIO()
+
+    async def attempt(allowance: float, cutoff: float) -> str | None:
+        raise AssertionError(
+            "An acquisition was admitted without its required reserve."
+        )
+
+    with pytest.raises(
+        AcquisitionError, match="acquisition budget of 240 s is exhausted"
+    ):
+        asyncio.run(
+            run_browser_package_attempts(
+                MAX_BROWSER_PACKAGE_SECONDS, pauses, errors, budget, attempt
             )
         )
 
@@ -1560,6 +1768,9 @@ def test_command_time_limit_kills_the_whole_process_group(tmp_path: Path) -> Non
         ("run", str(MAX_COMMAND_SECONDS + 1), "--", "true"),
         ("run", "10", "true"),
         ("run", "1.5", "--", "true"),
+        ("run", str(MAX_BROWSER_PACKAGE_SECONDS), "--", "true"),
+        ("browser-system-packages", "0"),
+        ("browser-system-packages", str(MAX_BROWSER_PACKAGE_SECONDS + 1)),
     ],
 )
 def test_invalid_usage_is_refused(arguments: tuple[str, ...]) -> None:
