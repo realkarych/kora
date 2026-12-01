@@ -187,7 +187,7 @@ jobs:
           bash scripts/ci/check-local-runtime-unit-collisions.sh user
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
@@ -244,6 +244,7 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
+          PI_SDK_STAGE_OUTCOME: ${{ steps.pi_sdk_stage.outcome }}
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
           KORA_PNPM_CACHE_OUTCOME: ${{ steps.pnpm_cache.outcome }}
         run: |
@@ -327,13 +328,13 @@ jobs:
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch' || matrix.lane == 'local-runtime-pi' }}
+        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-pi' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
@@ -392,6 +393,7 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
+          PI_SDK_STAGE_OUTCOME: ${{ steps.pi_sdk_stage.outcome }}
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
         run: bash scripts/ci/require_outcomes.sh scaffold-lane
 
@@ -528,6 +530,7 @@ jobs:
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
+          PI_SDK_STAGE_OUTCOME: skipped
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
         run: bash scripts/ci/require_outcomes.sh scaffold-lane
 

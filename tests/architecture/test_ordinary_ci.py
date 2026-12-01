@@ -8,7 +8,7 @@ from typing import cast
 
 import pytest
 
-from scripts.ci.lane_plan import MAXIMUM_LANES
+from scripts.ci.lane_plan import LOCAL_RUNTIME_LAUNCH_LANES, MAXIMUM_LANES
 from tests.measurements.storage_evidence_common import EvidenceFailure, junit_nodes
 from tests.scaffold_evidence import CHILD_NAMES
 
@@ -68,10 +68,15 @@ LANE_NAMES = [
     ("macos-15", "general-3", True),
     ("ubuntu-24.04", "storage", True),
     ("macos-15", "local-runtime", True),
-    ("ubuntu-24.04", "local-runtime-launch", True),
-    ("macos-15", "local-runtime-launch", True),
-    ("macos-15", "local-runtime-pi", True),
+    *(
+        (system, lane, True)
+        for system in ("ubuntu-24.04", "macos-15")
+        for lane in LOCAL_RUNTIME_LAUNCH_LANES
+    ),
     ("ubuntu-24.04", "local-runtime-pi", False),
+    ("macos-15", "local-runtime-pi", False),
+    ("macos-15", "local-runtime-launch", False),
+    ("ubuntu-24.04", "local-runtime-launch-3", False),
     ("ubuntu-24.04", "general-0", False),
     ("macos-15", "general-10", True),
     ("macos-15", "general-13", True),
@@ -103,8 +108,7 @@ LANE_NAMES = [
     ("macos-15", "static-checks", False),
     ("ubuntu-24.04", "", False),
     ("macos-26", "general-1", False),
-    ("macos-26", "local-runtime-launch", False),
-    ("macos-26", "local-runtime-pi", False),
+    *(("macos-26", lane, False) for lane in LOCAL_RUNTIME_LAUNCH_LANES),
 ]
 
 
@@ -127,14 +131,8 @@ def test_lane_shell_admits_only_planned_lane_names(
     assert (result.stdout == b"admitted") is admitted
 
 
-@pytest.mark.parametrize(
-    ("system", "lane"),
-    [
-        ("ubuntu-24.04", "local-runtime-launch"),
-        ("macos-15", "local-runtime-launch"),
-        ("macos-15", "local-runtime-pi"),
-    ],
-)
+@pytest.mark.parametrize("system", ["ubuntu-24.04", "macos-15"])
+@pytest.mark.parametrize("lane", LOCAL_RUNTIME_LAUNCH_LANES)
 def test_native_launch_shell_selects_nonmeasurement_tests(
     tmp_path: Path, system: str, lane: str
 ) -> None:

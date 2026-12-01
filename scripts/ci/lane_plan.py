@@ -13,9 +13,9 @@ TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
 UNRECORDED_PERCENTILE = 90
-SHARED_SPECIAL_LANES = ("storage", "local-runtime", "local-runtime-launch")
-LOCAL_RUNTIME_PI_LANE = "local-runtime-pi"
-SPECIAL_LANES = (*SHARED_SPECIAL_LANES, LOCAL_RUNTIME_PI_LANE)
+LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
+SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
+LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
 TABLE = Path(__file__).with_name("lane_durations.json")
 MAXIMUM_INPUT = 67108864
 ARTIFACT = re.compile(
@@ -274,7 +274,7 @@ def recorded_table(
         if match is None or directory.is_symlink() or not directory.is_dir():
             raise PlanFailure("the timing input has an unexpected entry")
         environment, lane = match["environment"], match["lane"]
-        if lane == LOCAL_RUNTIME_PI_LANE and not environment.startswith("macos-15-"):
+        if lane == "local-runtime-pi" and not environment.startswith("macos-15-"):
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
@@ -287,7 +287,7 @@ def recorded_table(
             raise PlanFailure(COMPLETE_RUN_ONLY)
         sources.add(source)
         require_success(directory)
-        if lane not in SPECIAL_LANES:
+        if lane not in (*SPECIAL_LANES, *LEGACY_LAUNCH_LANES):
             environments.setdefault(environment, []).append(directory)
     if len(sources) != 1 or not environments:
         raise PlanFailure(COMPLETE_RUN_ONLY)
