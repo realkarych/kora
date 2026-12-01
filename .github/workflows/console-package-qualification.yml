@@ -1,0 +1,104 @@
+name: Console package qualification experiment
+
+on:
+  pull_request:
+    types: [opened]
+
+permissions:
+  contents: read
+
+jobs:
+  qualification:
+    name: Verify the Console package prototype on Ubuntu
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.pull_request.draft == true &&
+      github.repository == 'realkarych/kora' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'codex/console-artifact-2081' &&
+      github.event.pull_request.base.ref == 'master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Prepare verified uv and Python
+        run: bash scripts/ci/setup_uv_cache.sh 3.11.17
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+        with:
+          version: 0.13.1
+          python-version: 3.11.17
+          enable-cache: false
+      - name: Install locked wheel dependencies
+        run: uv sync --locked --no-build --group build --extra serve --extra mcp
+      - name: Prepare verified Node
+        run: bash scripts/ci/setup_scaffold_node.sh
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        id: browser_pnpm
+        with:
+          package_json_file: web/package.json
+          run_install: false
+          cache: false
+      - name: Prepare locked browser tools
+        run: pnpm --dir web install --frozen-lockfile
+      - name: Verify the base package owner
+        env:
+          KORA_BROWSER_PNPM_BIN: ${{ steps.browser_pnpm.outputs.bin_dest }}
+        run: python3 -m tests.architecture.browser_system_packages_witness
+      - name: Prepare signed subset and replay native package transactions
+        run: bash .github/console-package-qualification/run.sh
+      - name: Install pinned Chromium headless shell
+        run: |
+          started=$SECONDS
+          python3 scripts/ci/acquire.py run 120 -- pnpm --dir web exec playwright install --only-shell chromium
+          printf 'chromium_seconds=%d\n' "$((SECONDS - started))" >> measurements/console-qualification/result.txt
+      - name: Build Console and verify installed Chromium HTTPS
+        id: browser
+        env:
+          KORA_BROWSER_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pnpm --dir web run typecheck
+          pnpm --dir web run lint
+          pnpm --dir web run build
+          pnpm --dir web run test:browser
+          uv run --no-sync pytest -q -s tests/api/console_browser_fixture.py::test_installed_console_browser
+      - name: Stage bounded evidence
+        id: evidence
+        if: ${{ always() }}
+        env:
+          BROWSER: ${{ steps.browser.outcome }}
+        run: |
+          shopt -s nullglob
+          browser=(measurements/browser/run-*/report.json)
+          installed=(measurements/browser/installed-*/fixture-report.json)
+          if [[ $BROWSER == success ]]; then
+            (( ${#browser[@]} == 1 && ${#installed[@]} == 1 ))
+          fi
+          mkdir -m 0700 "$RUNNER_TEMP/console-package-qualification-evidence"
+          count=0
+          for report in measurements/console-qualification/{runner.txt,result.txt,manifest-summary.json,consumer.json} "${browser[@]}" "${installed[@]}"; do
+            if [[ -f $report && ! -L $report && -s $report && $(wc -c < "$report") -le 65536 ]]; then
+              cp -- "$report" "$RUNNER_TEMP/console-package-qualification-evidence/"
+              (( count += 1 ))
+            elif [[ $BROWSER == success ]]; then
+              printf 'The expected qualification evidence is unavailable.\n' >&2
+              exit 1
+            fi
+          done
+          if (( count > 0 )); then
+            printf 'available=true\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload the bounded qualification report
+        if: ${{ always() && steps.evidence.outcome == 'success' && steps.evidence.outputs.available == 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: console-package-qualification-evidence
+          path: ${{ runner.temp }}/console-package-qualification-evidence/
+          if-no-files-found: error
+          retention-days: 14
