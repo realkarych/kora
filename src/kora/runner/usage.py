@@ -148,6 +148,9 @@ class UsageLedger:
         totals = Totals.of(data)
         self.closed[data.model] = totals if current is None else current.plus(totals)
 
+    def note_observation_gap(self) -> None:
+        self.observation_gap = True
+
     def model_totals(self) -> dict[str, Totals]:
         merged = dict(self.closed)
         for data in self.open.values():
@@ -205,7 +208,7 @@ class UsageLedger:
         self.result_seen |= result_seen
         rows = self.rows()
         latest = self.latest
-        if latest is None:
+        if latest is None and not self.observation_gap:
             return UsageCoverage(
                 version=1,
                 observation_id=None,
@@ -215,12 +218,13 @@ class UsageLedger:
                 attribution_gap=False,
                 observation_gap=False,
             )
+        observed_at = None if latest is None else latest.observed_at
         completeness = self.completeness(rows, self.result_seen)
         previous = self.revision
         if previous is not None and (
             (
                 previous.completeness == completeness
-                and previous.observed_at == latest.observed_at
+                and previous.observed_at == observed_at
                 and previous.attribution_gap == self.attribution_gap
                 and previous.observation_gap == self.observation_gap
             )
@@ -240,7 +244,7 @@ class UsageLedger:
             observation_id=f"usage-coverage-{sequence}",
             observation_sequence=sequence,
             completeness=completeness,
-            observed_at=latest.observed_at,
+            observed_at=observed_at,
             attribution_gap=self.attribution_gap,
             observation_gap=observation_gap,
         )

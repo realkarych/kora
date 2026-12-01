@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict
@@ -46,7 +46,7 @@ from kora.plugins.policy.allow_deny.shell import (
     mentions_patch,
     parsed_command,
 )
-from kora.protocols.common import ProtocolContext
+from kora.protocols.common import PolicyFileEvidence, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.metadata import ProtocolName, ProviderMetadata
 from kora.protocols.policy import (
@@ -121,6 +121,7 @@ CONFIG_SCHEMA: Final[JsonObject] = parse_json_object(
 class Outcome:
     allow: bool
     reason: str
+    evidence: PolicyFileEvidence | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -291,10 +292,17 @@ def protected(paths: tuple[EditedPath, ...], ready: Prepared, fuel: Fuel) -> boo
     )
 
 
-def edit_outcome(request: ToolCallRequest, ready: Prepared, fuel: Fuel) -> Outcome:
+def edit_outcome(
+    request: ToolCallRequest, ready: Prepared, fuel: Fuel, *, checked: bool
+) -> Outcome:
     if not ready.globs and not governed(request, ready.layers, fuel):
-        return by_name(request, ready.layers, fuel)
-    root = workspace_root(request.workspace.root, fuel)
+        outcome = by_name(request, ready.layers, fuel)
+        return (
+            replace(outcome, evidence="by_name")
+            if checked and outcome.allow
+            else outcome
+        )
+    root = workspace_root(request.workspace.root, fuel, checked=checked)
     paths = tuple(edited_path(raw, root, fuel) for raw in request_paths(request))
     if protected(paths, ready, fuel):
         return PROTECTED
@@ -317,22 +325,31 @@ def edit_outcome(request: ToolCallRequest, ready: Prepared, fuel: Fuel) -> Outco
             for path in paths
         ):
             return NOT_ALLOWED
-    return ALLOWED_OUTCOME
+    return (
+        replace(ALLOWED_OUTCOME, evidence=paths[0].evidence)
+        if checked
+        else ALLOWED_OUTCOME
+    )
 
 
-def evaluated(request: ToolCallRequest, ready: Prepared, fuel: Fuel) -> Outcome:
+def evaluated(
+    request: ToolCallRequest, ready: Prepared, fuel: Fuel, *, checked: bool = False
+) -> Outcome:
     if request.tool == SHELL_TOOL:
         return shell_outcome(request, ready, fuel)
     if is_edit_tool(request.harness, request.tool):
-        return edit_outcome(request, ready, fuel)
-    return by_name(request, ready.layers, fuel)
+        return edit_outcome(request, ready, fuel, checked=checked)
+    outcome = by_name(request, ready.layers, fuel)
+    return (
+        replace(outcome, evidence="by_name") if checked and outcome.allow else outcome
+    )
 
 
 def decided(
-    request: ToolCallRequest, ready: Prepared, budget: int
+    request: ToolCallRequest, ready: Prepared, budget: int, *, checked: bool = False
 ) -> tuple[Outcome, str]:
     try:
-        return evaluated(request, ready, Fuel(budget)), "rule"
+        return evaluated(request, ready, Fuel(budget), checked=checked), "rule"
     except FuelExhausted:
         return ARGUMENT_INVALID, "fuel"
     except ArgumentInvalid:
@@ -384,16 +401,25 @@ class AllowDenyPolicy:
         protected_paths: tuple[str, ...],
         ctx: ProtocolContext,
     ) -> PolicyDecision:
+        observe = ctx.file_policy_observer
+        checked = (
+            request.harness == "pi"
+            and request.tool in ("Read", "Edit", "Write")
+            and observe is not None
+        )
         ready = (
             self.configuration(layers, protected_paths)
             if request.harness in FILE_EDIT_TOOLS
+            and (request.harness != "pi" or request.tool == SHELL_TOOL or checked)
             else "policy_harness_unsupported"
         )
         if isinstance(ready, str):
             ctx.logger.emit(REFUSED, code=ready)
             raise KoraProtocolError(ready, REFUSALS[ready], False, {})
-        outcome, cause = decided(request, ready, self.fuel_budget)
+        outcome, cause = decided(request, ready, self.fuel_budget, checked=checked)
         if outcome.allow:
+            if observe is not None and outcome.evidence is not None:
+                observe(request, outcome.evidence)
             ctx.logger.emit(ALLOWED, reason=outcome.reason)
         else:
             ctx.logger.emit(DENIED, reason=outcome.reason, cause=cause)

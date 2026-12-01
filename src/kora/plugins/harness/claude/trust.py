@@ -1,6 +1,10 @@
 from typing import Final, cast
 
-from kora.plugins.harness.claude.configuration import CLI_VERSION
+from kora.plugins.harness.claude.configuration import (
+    CLI_VERSION,
+    PUBLISHER_MODEL,
+    PUBLISHER_TOOL,
+)
 from kora.protocols.harness import RunnerCause
 
 REVIEWED_PLUGINS: Final[frozenset[str]] = frozenset(
@@ -98,3 +102,19 @@ def surface_cause(data: object, *, output_format: bool) -> RunnerCause | None:
                 return "plugin_mismatch"
             sources.append(source)
     return "config_check_failed" if "claudeai" in sources else None
+
+
+def publisher_surface_cause(data: object) -> RunnerCause | None:
+    cause = surface_cause(data, output_format=False)
+    if cause is not None:
+        return cause
+    fields = cast("dict[object, object]", data)
+    if fields.get("tools") != [PUBLISHER_TOOL]:
+        return "plugin_mismatch"
+    if (
+        fields.get("model") != PUBLISHER_MODEL
+        or fields.get("permissionMode") != "dontAsk"
+        or fields.get("mcp_servers") != []
+    ):
+        return "config_check_failed"
+    return None

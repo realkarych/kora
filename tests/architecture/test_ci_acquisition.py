@@ -109,6 +109,8 @@ PRIVILEGED_ACQUISITIONS = (
     "apt_install.sh",
 )
 BUDGET_PRESERVING_SUDO = "sudo --preserve-env=RUNNER_TEMP "
+NFS_JOB_ENV = "GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,KORA_RUNNER_UBUNTU_APT_NONCE"
+NFS_PREPARATION_SUDO = f"sudo --preserve-env=RUNNER_TEMP,{NFS_JOB_ENV} "
 PLANNED_LANE_JOBS = frozenset(
     {
         "ci.yml:scaffold-plan",
@@ -126,6 +128,12 @@ STATIC_CHECK_JOBS = frozenset(
 )
 STATIC_CHECK_STEP = "static_checks"
 STATIC_CHECK_EXCLUSION = "${{ matrix.lane != 'static-checks' }}"
+OFFLINE_DISTRIBUTION_COMMAND = (
+    "KORA_BUILD_OFFLINE=1 uv build --offline \\",
+    '  --python "$PWD/.venv/bin/python" \\',
+    '  --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \\',
+    "  --require-hashes --clear",
+)
 DEADLINE_MARGIN_SECONDS = 120.0
 INVOCATION_ALLOWANCE_SECONDS = 5.0
 STOP_DEADLINE_SECONDS = 10.0
@@ -844,6 +852,62 @@ def test_every_acquiring_script_is_accounted_for() -> None:
     assert installing == {"scripts/ci/prepare-local-runtime-fixtures.sh"}
 
 
+def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
+    mode = "--runner-ubuntu-apt"
+    fixture = "scripts/ci/prepare-local-runtime-fixtures.sh"
+    prepare = f"{BUDGET_PRESERVING_SUDO}{fixture} prepare"
+    workflows = repository_workflows()
+    fixture_script = (ROOT / fixture).read_text()
+    apt_script = (ROOT / "scripts/ci/apt_install.sh").read_text()
+    scoped_helper = (ROOT / "scripts/ci/ubuntu_nfs_apt.py").read_text()
+    linux_steps = step_list(job_of(workflows, "ci.yml", "scaffold-tests"))
+
+    opted_in = [
+        (location, step.get("id"), str(step["run"]).splitlines())
+        for location, job in jobs_of(workflows)
+        for step in step_list(job)
+        if mode in str(step.get("run", ""))
+    ]
+    default_preparations = [
+        (location, step.get("id"))
+        for location, job in jobs_of(workflows)
+        for step in step_list(job)
+        if prepare in str(step.get("run", "")).splitlines()
+    ]
+    mermaid = step_list(job_of(workflows, "ci.yml", "mermaid"))
+    teardown = next(
+        str(step["run"]) for step in linux_steps if step.get("id") == "teardown"
+    )
+
+    assert len(opted_in) == 1
+    location, step_id, lines = opted_in[0]
+    assert (location, step_id) == ("ci.yml:scaffold-tests", "preparation")
+    assert f"{NFS_PREPARATION_SUDO}{fixture} prepare {mode}" in lines
+    assert set(default_preparations) == {
+        ("ci.yml:scaffold-tests-macos", "preparation"),
+        ("ci.yml:scaffold-tests-macos-general", "preparation"),
+    }
+    assert any(
+        step.get("run")
+        == f"{BUDGET_PRESERVING_SUDO}bash scripts/ci/apt_install.sh ripgrep"
+        for step in mermaid
+    )
+    assert 'prepare:Linux) prepare_common; prepare_linux "$@" ;;' in fixture_script
+    assert 'apt_install.sh" "$@" nfs-kernel-server' in fixture_script
+    assert "if [[ ${1:-} == --runner-ubuntu-apt ]]; then" in apt_script
+    assert "target=(--scoped-nfs)" in apt_script
+    assert 'acquire.py" run 90 --' in apt_script
+    assert 'ubuntu_nfs_apt.py" "${target[@]}"' in apt_script
+    assert 'f"Dir::Etc::sourcelist={source}"' in scoped_helper
+    assert '"Dir::Etc::sourceparts=/dev/null"' in scoped_helper
+    assert 'update_options = ("--no-list-cleanup",)' in scoped_helper
+    assert '"/usr/bin/apt-get", *APT_OPTIONS, *scope, *update_options' in scoped_helper
+    assert "sudo --preserve-env=" + NFS_JOB_ENV in teardown
+    assert "--cleanup-nfs || status=1" in teardown
+    assert f"sudo {fixture} teardown || status=1" in teardown
+    assert 'exit "$status"' in teardown
+
+
 def test_every_job_acquisition_worst_case_fits_its_deadline() -> None:
     jobs = [
         (
@@ -1118,6 +1182,11 @@ def unverified_tool_setups(workflows: Workflows) -> list[str]:
             for line in str(step.get("run", "")).splitlines()
             if any(marker in line for marker in PRIVILEGED_ACQUISITIONS)
             and BUDGET_PRESERVING_SUDO not in line
+            and not (
+                location == "ci.yml:scaffold-tests"
+                and NFS_PREPARATION_SUDO in line
+                and line.endswith(" prepare --runner-ubuntu-apt")
+            )
         )
     return violations
 
@@ -1226,8 +1295,11 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
     ]
     prepare = step_running(steps, f"{PNPM_SETUP} prepare")
     check_cache = step_running(steps, f"{PNPM_SETUP} check-cache")
+    dependencies = step_running(steps, "scaffold_lane.sh dependencies")
     frozen = step_running(steps, "pnpm --dir web install --frozen-lockfile")
-    build = step_running(steps, "KORA_BUILD_OFFLINE=1 uv build --offline")
+    build = step_running(steps, "uv build")
+    vite = step_running(steps, "pnpm --dir web run build")
+    sync = step_running(steps, "uv sync --locked --no-build")
 
     assert [
         location
@@ -1235,7 +1307,12 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
         if any(PNPM_SETUP in str(step.get("run", "")) for step in step_list(job))
     ] == ["ci.yml:scaffold-tests"]
     assert "pnpm/action-setup" not in {action_of(step) for step in steps}
-    assert node < prepare < cache < check_cache < frozen < build
+    assert node < prepare < cache < check_cache < dependencies < frozen < build
+    assert build < vite < sync
+    assert steps[vite]["id"] == STATIC_CHECK_STEP
+    assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [
+        "distributions"
+    ]
     assert all(
         "if" not in steps[index] for index in (node, prepare, cache, check_cache)
     )
@@ -1245,8 +1322,25 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
         "cache": "pnpm",
         "cache-dependency-path": "web/pnpm-lock.yaml",
     }
-    for index in (check_cache, build):
-        assert f"{PNPM_SETUP} check-selection" in str(steps[index]["run"])
+    assert f"{PNPM_SETUP} check-selection" in str(steps[check_cache]["run"])
+    assert str(steps[build]["run"]).splitlines() == [
+        f"bash {PNPM_SETUP} check-selection",
+        *OFFLINE_DISTRIBUTION_COMMAND,
+    ]
+
+
+def test_macos_scaffold_builds_offline_after_local_runtime_teardown() -> None:
+    workflows = repository_workflows()
+    steps = step_list(job_of(workflows, "ci.yml", "scaffold-tests-macos"))
+    teardown = step_running(steps, "prepare-local-runtime-fixtures.sh teardown")
+    build = step_running(steps, "uv build")
+    sync = step_running(steps, "uv sync --locked --no-build")
+
+    assert teardown < build < sync
+    assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [
+        "distributions"
+    ]
+    assert tuple(str(steps[build]["run"]).splitlines()) == OFFLINE_DISTRIBUTION_COMMAND
 
 
 def steps_before_static_checks(job: dict[str, object]) -> list[dict[str, object]]:

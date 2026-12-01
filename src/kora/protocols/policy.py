@@ -4,7 +4,12 @@ from typing import Final, Literal, Protocol, get_args
 
 from kora.ir import ContractViolation, ToolPolicy
 from kora.ir.json import JsonObject, JsonShapeError, parse_json_object
-from kora.protocols.common import ProtocolContext, is_identifier
+from kora.protocols.common import (
+    PolicyFileEvidence,
+    PolicyPathEvidence,
+    ProtocolContext,
+    is_identifier,
+)
 from kora.protocols.vcs import WorkspaceRef
 
 PolicyReason = Literal[
@@ -93,6 +98,38 @@ class PolicyDecision:
         require(type(self.allow) is bool, "allow")
         require(is_reason(self.reason), "reason")
         require(is_allowing_reason(self.reason) == self.allow, "reason")
+
+
+PolicyFileTool = Literal["read", "edit", "write"]
+
+
+class PolicyFileRefused(ValueError):
+    def __init__(self) -> None:
+        super().__init__("pi_file_refused")
+
+
+class PolicyFileReceipt:
+    def __init__(self, request: ToolCallRequest) -> None:
+        self._request = request
+        self._evidence: PolicyFileEvidence | None = None
+        self._open = True
+
+    def observe(self, request: object, evidence: PolicyFileEvidence) -> None:
+        if (
+            self._open
+            and request is self._request
+            and self._evidence is None
+            and (evidence == "by_name" or type(evidence) is PolicyPathEvidence)
+        ):
+            self._evidence = evidence
+        else:
+            self._open = False
+            self._evidence = None
+
+    def consume(self) -> tuple[bool, PolicyFileEvidence | None]:
+        available, evidence = self._open, self._evidence
+        self._open, self._evidence = False, None
+        return available, evidence
 
 
 @dataclass(frozen=True)

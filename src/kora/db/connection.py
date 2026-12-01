@@ -46,7 +46,13 @@ from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     create_async_engine,
 )
-from sqlalchemy.pool import AsyncAdaptedQueuePool, Pool, StaticPool
+from sqlalchemy.pool import (
+    AsyncAdaptedQueuePool,
+    NullPool,
+    Pool,
+    PoolResetState,
+    StaticPool,
+)
 from sqlalchemy.pool.base import ConnectionPoolEntry, PoolProxiedConnection
 from sqlalchemy.sql.elements import TextClause
 from sqlalchemy.util import await_, greenlet_spawn
@@ -88,9 +94,10 @@ from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
 if TYPE_CHECKING:
     from kora.db.custody_journal import CustodyJournalLease, CustodySQLiteInstallation
     from kora.db.custody_models import CustodyFileAnchor
-    from kora.db.custody_sqlite import SQLiteWorkerOriginal
+    from kora.db.custody_sqlite import CustodySQLiteConnection, SQLiteWorkerOriginal
     from kora.db.custody_transaction import OriginalCustodyTransaction
     from kora.db.custody_writer import (
+        CustodyDriverConnection,
         LocalSQLiteWriterLoan,
         LocalSQLiteWriterScope,
         SQLitePhysicalWriter,
@@ -520,6 +527,81 @@ class IsolatedMetadataMain:
             raise
         return attempt
 
+    def open_private_checkout(
+        self,
+        attempt: CustodySQLiteConnection,
+        require_live: Callable[[], None],
+        require_acl: Callable[[int], None],
+        *,
+        readonly: bool = False,
+    ) -> NativeConnection:
+        def admit(descriptor: int, empty: int) -> bool:
+            require_live()
+            return attempt.admit_main(
+                self.anchor, require_acl, descriptor, empty, readonly=readonly
+            )
+
+        def observe(descriptor: int, stage: int) -> bool:
+            require_live()
+            return self.observe_migration(descriptor, stage)
+
+        require_live()
+        if self.path.name != "main.db":
+            raise CustodyUnavailable
+        try:
+            attempt.open(
+                self.path,
+                readonly,
+                0,
+                admit,
+                custody=True,
+                directory=self.directory,
+                journal=self.admit_journal,
+                _marker=(
+                    IsolatedMarker.METADATA_READ
+                    if readonly
+                    else IsolatedMarker.METADATA_REOPEN
+                ),
+            )
+            require_live()
+            attempt.begin_isolated_frontier(observe)
+        except BaseException:
+            attempt.close()
+            raise
+        return attempt
+
+    @asynccontextmanager
+    async def private_writer_checkout(
+        self, driver: CustodyDriverConnection, require_live: Callable[[], None]
+    ) -> AsyncGenerator[AsyncConnection]:
+        admitted = False
+
+        async def creator() -> CustodyDriverConnection:
+            nonlocal admitted
+            require_live()
+            if admitted:
+                raise CustodyUnavailable
+            admitted = True
+            await driver
+            return driver
+
+        engine = create_async_engine(
+            "sqlite+aiosqlite://",
+            poolclass=NullPool,
+            module=sqlite_driver_module(),
+            async_creator=creator,
+        )
+        event.listen(engine.sync_engine, "connect", configure_full_sync_writer)
+        event.listen(engine.sync_engine, "begin", begin_verified_sqlite_write)
+        try:
+            async with engine.connect() as connection:
+                if await sqlite_checkout_worker(connection) is not driver:
+                    raise CustodyUnavailable
+                await connection.begin()
+                yield connection
+        finally:
+            await engine.dispose()
+
     def mark(self, attempt: NativeConnection) -> None:
         self.require_live()
         for statement in (
@@ -530,6 +612,85 @@ class IsolatedMetadataMain:
             attempt.execute(statement).close()
         self.require_live()
         attempt.commit_isolated_marker()
+
+    async def migrate(
+        self,
+        original: CustodyDriverConnection,
+        attempt: NativeConnection,
+        scripts: Path,
+        checkpoint: Callable[[], None],
+        revision: str,
+    ) -> None:
+        from kora.db.migrations.environment import upgrade_isolated_sqlite
+
+        admitted = False
+        checkpointed = False
+
+        async def creator() -> CustodyDriverConnection:
+            nonlocal admitted
+            if admitted:
+                raise CustodyUnavailable
+            admitted = True
+            self.require_live()
+            return original
+
+        def admit_phase() -> None:
+            self.require_live()
+            attempt.begin_isolated_migration(self.observe_migration)
+
+        def observe_return(
+            raw: DBAPIConnection,
+            entry: ConnectionPoolEntry,
+            state: PoolResetState,
+        ) -> None:
+            if checkpointed:
+                checkpoint()
+
+        self.require_live()
+        await original.custody_worker(admit_phase)
+        engine = create_async_engine(
+            "sqlite+aiosqlite://",
+            poolclass=NullPool,
+            module=sqlite_driver_module(),
+            async_creator=creator,
+        )
+        event.listen(engine.sync_engine, "connect", configure_full_sync_writer)
+        event.listen(engine.sync_engine, "begin", begin_verified_sqlite_write)
+        event.listen(engine.sync_engine, "reset", observe_return)
+        committed = False
+        try:
+            async with engine.connect() as connection:
+                await self.verify_migration_checkout(connection, original, creator)
+                try:
+                    await connection.begin()
+                    await connection.run_sync(
+                        upgrade_isolated_sqlite, scripts, revision
+                    )
+                    self.require_live()
+                    await connection.commit()
+                    committed = True
+                finally:
+                    if not committed and connection.in_transaction():
+                        await connection.rollback()
+                    await original.custody_worker(
+                        lambda: attempt.checkpoint_isolated_migration(committed)
+                    )
+                checkpointed = True
+        finally:
+            await engine.dispose()
+
+    def observe_migration(self, descriptor: int, stage: int) -> bool:
+        self.require_live()
+        return True
+
+    async def verify_migration_checkout(
+        self,
+        connection: AsyncConnection,
+        original: CustodyDriverConnection,
+        creator: Callable[[], Awaitable[CustodyDriverConnection]],
+    ) -> None:
+        if await sqlite_checkout_worker(connection) is not original:
+            raise CustodyUnavailable
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,6 @@
 import json
 import threading
+from collections.abc import Callable
 from errno import EBADF, ENOTCONN
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socket import SHUT_RD, socket
@@ -148,6 +149,56 @@ def tool_results(document: dict[str, object]) -> list[dict[str, object]]:
     return found
 
 
+def publisher_message(
+    document: dict[str, object], offered_calls: dict[str, str]
+) -> None:
+    assert document.get("mcp_servers", []) == []
+    tools = objects(document.get("tools", []))
+    assert tools is not None
+    assert len(tools) <= 1
+    for raw in tools:
+        tool = mapping(raw)
+        assert tool is not None
+        assert tool.get("name") == "Write"
+        assert tool.get("type", "custom") == "custom"
+        assert mapping(tool.get("input_schema")) is not None
+    messages = objects(document.get("messages"))
+    assert messages is not None
+    for raw in messages:
+        message = mapping(raw)
+        assert message is not None
+        publisher_content(message.get("content"), offered_calls)
+
+
+def publisher_content(content: object, offered_calls: dict[str, str]) -> None:
+    if isinstance(content, str):
+        return
+    blocks = objects(content)
+    assert blocks is not None
+    for raw in blocks:
+        block = mapping(raw)
+        assert block is not None
+        kind = block.get("type")
+        if kind == "tool_use":
+            identity = block.get("id")
+            assert isinstance(identity, str)
+            assert identity in offered_calls
+            assert block.get("name") == offered_calls[identity]
+        elif kind == "tool_result":
+            identity = block.get("tool_use_id")
+            assert isinstance(identity, str)
+            assert identity in offered_calls
+            publisher_content(block.get("content", ""), {})
+        else:
+            assert kind in (
+                "text",
+                "thinking",
+                "redacted_thinking",
+                "image",
+                "document",
+            )
+
+
 class ScriptedState:
     def __init__(
         self,
@@ -161,7 +212,11 @@ class ScriptedState:
         self.paths: list[str] = []
         self.clients: list[str] = []
         self.authorized: list[bool] = []
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
+        self.messages_bodies: list[str | None] = []
+        self.observe_cli: Callable[[], tuple[int, int]] | None = None
+        self.original_cli: tuple[int, int] | None = None
+        self.tool_responses: list[str] = []
 
     def observed_requests(self) -> tuple[list[str], list[str], int]:
         with self.lock:
@@ -216,6 +271,15 @@ class ScriptedServer(ThreadingHTTPServer):
         if shutdown_failure is not None:
             raise shutdown_failure
 
+    def wait_for_request_closure(self) -> None:
+        deadline = monotonic() + STOP_SECONDS
+        with self._requests_lock:
+            requests = tuple(self._requests.values())
+        for thread in requests:
+            thread.join(max(0.0, deadline - monotonic()))
+        with self._requests_lock:
+            assert not self._requests
+
 
 class ScriptedHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -230,7 +294,7 @@ class ScriptedHandler(BaseHTTPRequestHandler):
             return
         host = self.client_address[0]
         authorized = self.headers.get("x-api-key") == KEY
-        self._record(server, host, authorized)
+        order = self._record(server, host, authorized)
         length_text = self.headers.get("content-length", "")
         if not length_text.isdecimal():
             self._send(400, b"", "text/plain")
@@ -249,13 +313,15 @@ class ScriptedHandler(BaseHTTPRequestHandler):
             return
         with server.state.lock:
             server.state.bodies.append(decoded)
+            if order is not None:
+                server.state.messages_bodies[order] = decoded
         if not authorized:
             self._send(401, b"", "text/plain")
             return
-        if self.path.startswith("/v1/messages/count_tokens"):
+        if self.path.partition("?")[0] == "/v1/messages/count_tokens":
             self._send(200, b'{"input_tokens":1}', "application/json")
             return
-        if not self.path.startswith("/v1/messages"):
+        if order is None:
             self._send(404, b"", "text/plain")
             return
         try:
@@ -268,6 +334,10 @@ class ScriptedHandler(BaseHTTPRequestHandler):
             self._send(400, b"", "text/plain")
             return
         model = parsed.get("model")
+        if order == 0 and server.state.observe_cli is not None:
+            original = server.state.observe_cli()
+            with server.state.lock:
+                server.state.original_cli = original
         model_name = model if isinstance(model, str) else "claude-sonnet-4-5"
         tools = [mapping(value) or {} for value in objects(parsed.get("tools")) or []]
         server_tools = sorted(
@@ -284,19 +354,31 @@ class ScriptedHandler(BaseHTTPRequestHandler):
         calls = server.state.subagent_calls if subagent else server.state.calls
         index = len(tool_results(parsed))
         if not has_client_tool or index >= len(calls):
-            payload = end_stream(model_name, request_id)
-        else:
-            name, inputs = calls[index]
-            payload = tool_stream(
-                model_name, name, inputs, index, "subagent_" if subagent else ""
-            )
+            self._send(200, end_stream(model_name, request_id), "text/event-stream")
+            return
+        name, inputs = calls[index]
+        payload = tool_stream(
+            model_name, name, inputs, index, "subagent_" if subagent else ""
+        )
         self._send(200, payload, "text/event-stream")
+        if server.state.observe_cli is not None:
+            with server.state.lock:
+                server.state.tool_responses.append(name)
 
-    def _record(self, server: ScriptedServer, host: str, authorized: bool) -> None:
+    def _record(
+        self, server: ScriptedServer, host: str, authorized: bool
+    ) -> int | None:
+        messages = self.path.partition("?")[0] == "/v1/messages"
         with server.state.lock:
             server.state.paths.append(self.path)
             server.state.clients.append(host)
             server.state.authorized.append(authorized)
+            if not messages:
+                return None
+            order = len(server.state.messages_bodies)
+            server.state.messages_bodies.append(None)
+            server.state.lock.notify_all()
+            return order
 
     def _send(self, status: int, payload: bytes, content_type: str) -> None:
         self.send_response(status)

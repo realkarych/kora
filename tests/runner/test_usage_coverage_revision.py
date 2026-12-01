@@ -41,6 +41,37 @@ def test_a_new_gap_issues_a_higher_coverage_revision() -> None:
     assert ledger.rows() == rows
 
 
+def test_gap_without_usable_usage_has_its_own_revision_and_no_rows() -> None:
+    ledger = UsageLedger()
+    initial = ledger.coverage(False)
+
+    ledger.note_observation_gap()
+    gapped = ledger.coverage(True)
+
+    assert initial.observation_id is None
+    assert initial.observation_sequence is None
+    assert not initial.observation_gap
+    assert gapped.observation_id == "usage-coverage-0"
+    assert gapped.observation_sequence == 0
+    assert gapped.observed_at is None
+    assert gapped.completeness == "unavailable"
+    assert gapped.observation_gap
+    assert not gapped.attribution_gap
+    assert ledger.coverage(False) is gapped
+    assert ledger.rows() == ()
+
+    ledger.observe(observation("m1", 1))
+    observed = ledger.coverage(True)
+
+    assert observed.observation_sequence == 1
+    assert observed.observed_at is not None
+    assert observed.completeness == "partial"
+    assert observed.observation_gap
+    assert not observed.attribution_gap
+    (row,) = ledger.rows()
+    assert row.observation_sequence == 1
+
+
 def test_unchanged_coverage_keeps_its_revision() -> None:
     ledger = UsageLedger()
     ledger.observe(observation("m1", 1))

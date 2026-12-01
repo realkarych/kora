@@ -14,6 +14,7 @@ from kora.ir.globs import (
     normalised_segments,
 )
 from kora.ir.json import utf8_length
+from kora.protocols.common import PhysicalPolicyKey, PolicyPathEvidence
 from kora.protocols.policy import ToolCallRequest
 
 MAX_PATH_CHARACTERS: Final[int] = 4096
@@ -33,6 +34,9 @@ ARGUMENT_KEYS: Final[dict[tuple[str, str], str]] = {
     ("claude", "NotebookEdit"): "notebook_path",
     ("codex", "Bash"): "command",
     ("codex", "apply_patch"): "command",
+    ("pi", "Bash"): "command",
+    ("pi", "Edit"): "file_path",
+    ("pi", "Write"): "file_path",
 }
 PATCH_TOOLS: Final[frozenset[tuple[str, str]]] = frozenset({("codex", "apply_patch")})
 BEGIN_PATCH: Final[str] = "*** Begin Patch"
@@ -61,6 +65,8 @@ class ArgumentInvalid(Exception):
 class Root:
     lexical: str
     resolved: str
+    final: os.stat_result | None
+    checked: bool
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,7 @@ class EditedPath:
     resolved_subject: PathSubject
     folded_lexical: str
     folded_resolved: str
+    evidence: PolicyPathEvidence | None
 
 
 def named_argument(request: ToolCallRequest) -> str:
@@ -98,15 +105,22 @@ def lexical(path: str) -> str:
     return "/" + "/".join(normalised_segments(path))
 
 
-def inspected(path: str, fuel: Fuel, components: int) -> os.stat_result | None:
+def inspected(
+    path: str,
+    fuel: Fuel,
+    components: int,
+    *,
+    checked: bool = False,
+    directory: int | None = None,
+) -> os.stat_result | None:
     fuel.charge(SYSTEM_CALL_CHARGE + COMPONENT_CHARGE * components)
     refused = False
     missing = False
     result: os.stat_result | None = None
     try:
-        result = os.lstat(path)
+        result = os.lstat(path, dir_fd=directory)
     except OSError as error:
-        missing = error.errno in MISSING
+        missing = error.errno == errno.ENOENT if checked else error.errno in MISSING
         refused = not missing
     if refused:
         raise ArgumentInvalid
@@ -130,14 +144,61 @@ def link_target(path: str, fuel: Fuel, components: int) -> str:
 class Resolution:
     path: str
     final: os.stat_result | None
+    parent: os.stat_result | None
 
 
-def resolved(path: str, fuel: Fuel, base: str = "/") -> Resolution:
+def physical_key(status: os.stat_result) -> PhysicalPolicyKey:
+    return status.st_dev, status.st_ino, status.st_uid
+
+
+def checked_absence(
+    directory: str, leaf: str, expected: os.stat_result, fuel: Fuel, components: int
+) -> os.stat_result:
+    fuel.charge(3 * (SYSTEM_CALL_CHARGE + COMPONENT_CHARGE * components))
+    try:
+        fd = os.open(
+            directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        try:
+            actual = os.fstat(fd)
+            if (
+                physical_key(actual) != physical_key(expected)
+                or inspected(leaf, fuel, components, checked=True, directory=fd)
+                is not None
+            ):
+                raise ArgumentInvalid
+            return actual
+        finally:
+            os.close(fd)
+    except OSError:
+        raise ArgumentInvalid from None
+
+
+def same_link(before: os.stat_result, after: os.stat_result | None) -> bool:
+    return (
+        after is not None
+        and physical_key(before) == physical_key(after)
+        and before.st_mode == after.st_mode
+        and before.st_ctime_ns == after.st_ctime_ns
+        and before.st_mtime_ns == after.st_mtime_ns
+    )
+
+
+def resolved(
+    path: str,
+    fuel: Fuel,
+    base: str = "/",
+    *,
+    base_status: os.stat_result | None = None,
+    checked: bool = False,
+) -> Resolution:
     pending: deque[str] = deque(path.split("/"))
     parts: list[str] = [part for part in base.split("/") if part]
     links = 0
+    followed_leaf = False
     missing = False
-    final: os.stat_result | None = None
+    final = base_status
+    parent = None
     while pending:
         part = pending.popleft()
         if part in ("", "."):
@@ -147,30 +208,48 @@ def resolved(path: str, fuel: Fuel, base: str = "/") -> Resolution:
                 raise ArgumentInvalid
             if parts:
                 parts.pop()
-            final = None
+            final = (
+                inspected("/" + "/".join(parts), fuel, len(parts), checked=True)
+                if checked
+                else None
+            )
             continue
         if missing:
             parts.append(part)
             continue
         candidate = "/" + "/".join([*parts, part])
-        status = inspected(candidate, fuel, len(parts) + 1)
+        if checked and final is not None and not stat.S_ISDIR(final.st_mode):
+            raise ArgumentInvalid
+        status = inspected(candidate, fuel, len(parts) + 1, checked=checked)
         if status is None:
+            if checked:
+                if pending or followed_leaf or final is None:
+                    raise ArgumentInvalid
+                parent = checked_absence(
+                    "/" + "/".join(parts), part, final, fuel, len(parts) + 1
+                )
             missing = True
             final = None
             parts.append(part)
             continue
         if stat.S_ISLNK(status.st_mode):
             links += 1
+            followed_leaf = followed_leaf or not pending
             if links > MAX_LINKS:
                 raise ArgumentInvalid
             target = link_target(candidate, fuel, len(parts) + 1)
+            if checked and not same_link(
+                status, inspected(candidate, fuel, len(parts) + 1, checked=True)
+            ):
+                raise ArgumentInvalid
             if target.startswith("/"):
                 parts = []
+                final = None
             pending.extendleft(reversed(target.split("/")))
             continue
         parts.append(part)
         final = status
-    return Resolution("/" + "/".join(parts), final)
+    return Resolution("/" + "/".join(parts), final, parent)
 
 
 def within(path: str, root: str) -> bool:
@@ -183,19 +262,43 @@ def relative(path: str, root: str) -> str:
     return path[len(root) :].lstrip("/")
 
 
-def workspace_root(root: str, fuel: Fuel) -> Root:
+def workspace_root(root: str, fuel: Fuel, *, checked: bool = False) -> Root:
     if not root.startswith("/") or any(
         part in ("", ".", "..") for part in root[1:].split("/")
     ):
         raise ArgumentInvalid
-    return Root(lexical(root), resolved(root, fuel).path)
+    resolution = resolved(root, fuel, checked=checked)
+    return Root(lexical(root), resolution.path, resolution.final, checked)
 
 
 def resolved_under(joined: str, root: Root, fuel: Fuel) -> Resolution:
     for prefix in sorted({root.lexical, root.resolved}, key=len, reverse=True):
         if prefix != "/" and (joined == prefix or joined.startswith(prefix + "/")):
-            return resolved(joined[len(prefix) :], fuel, root.resolved)
-    return resolved(joined, fuel)
+            return resolved(
+                joined[len(prefix) :],
+                fuel,
+                root.resolved,
+                base_status=root.final if root.checked else None,
+                checked=root.checked,
+            )
+    return resolved(joined, fuel, checked=root.checked)
+
+
+def evidence_for(
+    resolution: Resolution, lexical_path: str, resolved_path: str
+) -> PolicyPathEvidence:
+    if resolution.final is not None and stat.S_ISREG(resolution.final.st_mode):
+        return PolicyPathEvidence(
+            lexical_path, resolved_path, physical_key(resolution.final), None
+        )
+    if resolution.final is None and resolution.parent is not None:
+        return PolicyPathEvidence(
+            lexical_path,
+            resolved_path,
+            physical_key(resolution.parent),
+            resolved_path.rsplit("/", 1)[-1],
+        )
+    raise ArgumentInvalid
 
 
 def edited_path(raw: str, root: Root, fuel: Fuel) -> EditedPath:
@@ -247,6 +350,9 @@ def edited_path(raw: str, root: Root, fuel: Fuel) -> EditedPath:
         ),
         folded_lexical=folded_lexical,
         folded_resolved=folded_resolved,
+        evidence=evidence_for(resolution, lexical_relative, resolved_relative)
+        if root.checked
+        else None,
     )
 
 

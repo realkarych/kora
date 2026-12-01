@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
-from alembic.runtime.migration import MigrationContext
+from alembic.runtime.migration import MigrationContext, MigrationInfo
 from alembic.script import ScriptDirectory
 from sqlalchemy import Column, Connection
 from sqlalchemy.schema import SchemaItem
@@ -19,6 +19,11 @@ from kora.db.connection import (
     MIGRATION_LEASE,
     MIGRATION_LOCK_TIMEOUT,
     POSTGRESQL_MIGRATION_TIMEOUT_QUERY,
+)
+from kora.db.custody_models import CustodyUnavailable
+from kora.db.custody_schema import (
+    ISOLATED_FRONTIER_REVISION,
+    ISOLATED_PARTICIPANT_REVISION,
 )
 from kora.db.graph_publication_digest_v1 import INVALID_ID_INDEX
 from kora.db.graph_publication_ordinal_v1 import (
@@ -37,6 +42,7 @@ from kora.db.types import POSTGRESQL, SQLITE
 MIGRATIONS_DIRECTORY: Path = Path(__file__).resolve().parent
 HEAD: str = "head"
 CONNECTION_ATTRIBUTE: str = "connection"
+ISOLATED_ANCESTRY: str = "isolated_sqlite_ancestry"
 
 
 @dataclass(frozen=True)
@@ -97,6 +103,80 @@ def upgrade_to_head(connection: Connection) -> MigrationReport:
         to_revision=head,
         steps=steps,
     )
+
+
+@dataclass
+class IsolatedAncestry:
+    connection: Connection
+    expected: tuple[str, ...]
+    applied: int = 0
+
+    def observe(
+        self,
+        ctx: MigrationContext,
+        step: MigrationInfo,
+        heads: Collection[str],
+        run_args: Mapping[str, object],
+    ) -> None:
+        if self.applied >= len(self.expected) or ctx.connection is not self.connection:
+            raise CustodyUnavailable
+        revision = self.expected[self.applied]
+        if (
+            not step.is_upgrade
+            or step.is_stamp
+            or step.up_revision_id != revision
+            or set(heads) != {revision}
+        ):
+            raise CustodyUnavailable
+        self.applied += 1
+
+
+def upgrade_isolated_sqlite(
+    connection: Connection, scripts: Path, revision: str = ISOLATED_FRONTIER_REVISION
+) -> None:
+    if (
+        revision not in (ISOLATED_FRONTIER_REVISION, ISOLATED_PARTICIPANT_REVISION)
+        or connection.dialect.name != SQLITE
+        or not connection.in_transaction()
+    ):
+        raise CustodyUnavailable
+    config = alembic_config(connection)
+    prefix = "run_event_metadata_0034"
+    ordinary = ScriptDirectory.from_config(config)
+    config.set_main_option("path_separator", "newline")
+    config.set_main_option(
+        "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{scripts}"
+    )
+    graph = ScriptDirectory.from_config(config)
+    private = (
+        (revision, ISOLATED_FRONTIER_REVISION)
+        if revision == ISOLATED_PARTICIPANT_REVISION
+        else (revision,)
+    )
+    for name, parent in zip(private, (*private[1:], prefix), strict=True):
+        script = graph.get_revision(name)
+        if (
+            script.down_revision != parent
+            or Path(script.path) != scripts / f"{name}.py"
+        ):
+            raise CustodyUnavailable
+    selected = tuple(
+        script.revision for script in graph.iterate_revisions(revision, "base")
+    )
+    if (
+        selected
+        != (
+            *private,
+            *(script.revision for script in ordinary.iterate_revisions(prefix, "base")),
+        )
+        or current_revision(connection) is not None
+    ):
+        raise CustodyUnavailable
+    proof = IsolatedAncestry(connection, selected[::-1])
+    config.attributes[ISOLATED_ANCESTRY] = proof
+    command.upgrade(config, revision)
+    if proof.applied != len(proof.expected) or current_revision(connection) != revision:
+        raise CustodyUnavailable
 
 
 def column_types_differ(

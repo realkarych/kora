@@ -11,9 +11,11 @@ from xml.parsers.expat import ParserCreate
 
 TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
-MAXIMUM_LANES = 22
+MAXIMUM_LANES = 23
 UNRECORDED_PERCENTILE = 90
-SPECIAL_LANES = ("storage", "local-runtime", "local-runtime-launch")
+SHARED_SPECIAL_LANES = ("storage", "local-runtime", "local-runtime-launch")
+LOCAL_RUNTIME_PI_LANE = "local-runtime-pi"
+SPECIAL_LANES = (*SHARED_SPECIAL_LANES, LOCAL_RUNTIME_PI_LANE)
 TABLE = Path(__file__).with_name("lane_durations.json")
 MAXIMUM_INPUT = 67108864
 ARTIFACT = re.compile(
@@ -272,6 +274,10 @@ def recorded_table(
         if match is None or directory.is_symlink() or not directory.is_dir():
             raise PlanFailure("the timing input has an unexpected entry")
         environment, lane = match["environment"], match["lane"]
+        if lane == LOCAL_RUNTIME_PI_LANE and not environment.startswith("macos-15-"):
+            raise PlanFailure(
+                "the timing input has an unexpected lane for its platform"
+            )
         if (environment, lane) in lanes:
             raise PlanFailure("the timing input repeats a lane")
         lanes.add((environment, lane))

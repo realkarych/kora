@@ -11,6 +11,7 @@ from kora.conformance.common import utc_now
 from kora.conformance.harness import ConformancePolicy, ConformanceSink, Trace
 from kora.ir import ToolPolicy
 from kora.observability import LoggingSettings
+from kora.plugins.harness.claude.configuration import ClaudeRole
 from kora.plugins.harness.claude.session import COMPONENT
 from kora.plugins.policy.allow_deny import AllowDenyPolicy
 from kora.protocols.common import ProtocolContext
@@ -31,8 +32,11 @@ from tests.plugins.harness.claude.scripted_model import (
     ScriptedState,
     mapping,
     objects,
+    publisher_content,
+    publisher_message,
     serve,
     stop_server,
+    tool_results,
 )
 from tests.plugins.harness.claude.test_claude_conformance import make_adapter
 from tests.plugins.harness.claude.test_replay_events import context_for
@@ -103,6 +107,18 @@ async def cancel_when_started(
     sink.stop("cancel")
 
 
+def open_descriptors() -> dict[int, tuple[int, int, int]]:
+    descriptors: dict[int, tuple[int, int, int]] = {}
+    for name in os.listdir("/proc/self/fd"):
+        descriptor = int(name)
+        try:
+            entry = os.fstat(descriptor)
+        except OSError:
+            continue
+        descriptors[descriptor] = entry.st_dev, entry.st_ino, entry.st_mode
+    return descriptors
+
+
 async def scenario(config: dict[str, object]) -> dict[str, object]:
     workspace = config["workspace"]
     markers = config["markers"]
@@ -112,6 +128,7 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
     denied_tool = config.get("denied_tool", "Forbidden")
     policy_name = config.get("policy", "conformance")
     cancel_marker = config.get("cancel_marker")
+    publisher = config.get("publisher") is True
     assert isinstance(contained, bool)
     assert isinstance(denied_tool, str)
     assert policy_name in ("conformance", "raising", "allow_deny")
@@ -139,9 +156,14 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
     launches = ScriptedLaunches(
         Path(mkdtemp(prefix="ki", dir="/tmp")), Path(workspace), base_url
     )
+    if publisher:
+        assert contained
+        state.observe_cli = launches.observe_original_cli
     stderr = os.fstat(2)
     try:
         with captured(COMPONENT, LoggingSettings(), "isolation", utc_now) as capture:
+            baseline_descriptors = open_descriptors() if publisher else {}
+            baseline_tasks = asyncio.all_tasks()
             clock = SystemClock()
             ctx = context_for(capture, clock)
             adapter = make_adapter(
@@ -149,6 +171,9 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
                 ctx,
                 layers=layers,
                 protected_paths=tuple(protected_paths),
+                role=ClaudeRole.LOCAL_GIT_PUBLISHER
+                if publisher
+                else ClaudeRole.STANDARD,
             )
             sink = ConformanceSink(None, Trace())
             recording = AllowDenyClient(ctx)
@@ -184,6 +209,47 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
                         watcher.cancel()
                         await asyncio.gather(watcher, return_exceptions=True)
 
+            first_offer: dict[str, object] | None = None
+            publisher_requests = 0
+            publisher_results: list[dict[str, object]] = []
+            offered_calls = {
+                f"toolu_scripted_{index}": name
+                for index, (name, _) in enumerate(state.calls)
+            }
+            if publisher:
+                with state.lock:
+                    original_cli = state.original_cli
+                assert original_cli is not None
+                launches.require_original_reap(original_cli)
+                assert not await released(
+                    workspace, clock, clock.monotonic_ns() + 5_000_000_000
+                )
+                server.wait_for_request_closure()
+                assert asyncio.all_tasks() == baseline_tasks
+                assert open_descriptors() == baseline_descriptors
+                with state.lock:
+                    offered_messages = tuple(state.messages_bodies)
+                    paths = tuple(state.paths)
+                assert offered_messages
+                assert all(
+                    path.partition("?")[0]
+                    in ("/v1/messages", "/v1/messages/count_tokens")
+                    for path in paths
+                )
+                for index, raw in enumerate(offered_messages):
+                    assert raw is not None
+                    body = mapping(json.loads(raw))
+                    assert body is not None
+                    publisher_message(body, offered_calls)
+                    publisher_results.extend(tool_results(body))
+                    if index == 0:
+                        first_offer = {
+                            "model": body["model"],
+                            "tools": body["tools"],
+                            "mcp_servers": body.get("mcp_servers"),
+                        }
+                publisher_requests = len(offered_messages)
+
             frames = [
                 mapping(json.loads(line))
                 for line in launches.stream.read_text().splitlines()
@@ -193,6 +259,20 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
                 for frame in frames
                 if frame is not None and frame.get("subtype") == "init"
             )
+            if publisher:
+                for frame in frames:
+                    assert frame is not None
+                    if frame.get("type") in ("assistant", "user"):
+                        message = mapping(frame.get("message"))
+                        assert message is not None
+                        publisher_content(message.get("content"), offered_calls)
+                    if frame.get("type") == "stream_event":
+                        event = mapping(frame.get("event"))
+                        assert event is not None
+                        if event.get("type") == "content_block_start":
+                            publisher_content(
+                                [event.get("content_block")], offered_calls
+                            )
             config_settings = launches.placements["harness_config"] / "settings.json"
             report: dict[str, object] = {
                 "decisions": recording.decisions,
@@ -210,6 +290,8 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
                         "plugins",
                         "tools",
                         "mcp_servers",
+                        "model",
+                        "permissionMode",
                         "skills",
                         "agents",
                         "slash_commands",
@@ -230,6 +312,16 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
                 "control_socket": str(launches.root / "s"),
                 "report_path": str(launches.report_path),
             }
+            if first_offer is not None:
+                with state.lock:
+                    tool_responses = list(state.tool_responses)
+                report.update(
+                    first_offer=first_offer,
+                    original_resources_closed=True,
+                    publisher_requests=publisher_requests,
+                    publisher_results=publisher_results,
+                    tool_responses=tool_responses,
+                )
     finally:
         try:
             await launches.close()

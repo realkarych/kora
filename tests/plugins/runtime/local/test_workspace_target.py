@@ -17,7 +17,10 @@ from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.plugins.runtime.local.workspace_target import (
     MAX_OPERATION_NAMES,
     MAX_VISIT_NAMES,
+    AbsentMutationProof,
+    ExistingMutationProof,
     PhysicalFileKey,
+    TargetAccess,
     TargetRefusal,
     WorkspaceTarget,
     WorkspaceTargetError,
@@ -704,3 +707,60 @@ def test_workspace_target_checks_actual_case_and_unicode_spelling(
         assert proved.lexical == proved.resolved == stored
         assert proved.key == confirmed_key == stored_key
         assert unicode_alias.value.reason is TargetRefusal.SPELLING
+
+
+@pytest.mark.parametrize("entries", [MAX_VISIT_NAMES - 1, MAX_VISIT_NAMES])
+def test_mutation_target_requires_complete_exact_absence_scan(
+    tmp_path: Path, entries: int
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    parent = root / "entries"
+    parent.mkdir()
+    names = fill_files(parent, entries)
+    proof = AbsentMutationProof(
+        lexical="entries/absent",
+        resolved="entries/absent",
+        parent=native_file_key(parent),
+        leaf="absent",
+    )
+    before = open_descriptors()
+
+    with owned_target(root) as owner:
+        if entries == MAX_VISIT_NAMES:
+            with pytest.raises(WorkspaceTargetError) as refused:
+                owner.prepare_mutation(proof.lexical, TargetAccess.WRITE)
+            assert refused.value.reason is TargetRefusal.CAPACITY
+        else:
+            target = owner.prepare_mutation(proof.lexical, TargetAccess.WRITE)
+            original = owner.revalidate()
+            assert native_key(os.fstat(original)) == proof.parent
+            assert target == proof
+
+    assert len(names) == entries
+    assert set(native_names(parent)) == set(names)
+    assert open_descriptors() == before
+
+
+def test_mutation_target_holds_and_rechecks_existing_descriptor(
+    tmp_path: Path,
+) -> None:
+    root = checkout_path(tmp_path.resolve())
+    leaf = root / "file"
+    leaf.write_bytes(b"old")
+    physical = native_file_key(leaf)
+    expected = ExistingMutationProof(lexical="file", resolved="file", key=physical)
+    before = open_descriptors()
+
+    with owned_target(root) as owner:
+        proof = owner.prepare_mutation("file", TargetAccess.EDIT)
+        source = owner.edit_source()
+        original = os.pread(source, 3, 0)
+        retained = owner.revalidate()
+
+    assert proof == expected
+    assert retained == source
+    assert original == leaf.read_bytes() == b"old"
+    assert open_descriptors() == before
+    with pytest.raises(OSError, match=os.strerror(errno.EBADF)) as closed:
+        os.fstat(retained)
+    assert closed.value.errno == errno.EBADF

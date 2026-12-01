@@ -20,7 +20,11 @@ from kora.db.connection import (
     open_sqlite_file,
 )
 from kora.db.custody_journal import CustodySQLiteInstallation, native_statement
-from kora.db.custody_models import CustodyParticipantRegistration, CustodyUnavailable
+from kora.db.custody_models import (
+    CustodyIssuerKind,
+    CustodyParticipantRegistration,
+    CustodyUnavailable,
+)
 from kora.db.custody_native import (
     CustodyLifetimeLease,
     CustodyNativeDirectory,
@@ -56,6 +60,10 @@ class CustodyDriverConnection(SqliteDriverConnection):
         native = self.native_candidate
         return self._joined and (native is None or native.settled())
 
+    @property
+    def joined(self) -> bool:
+        return self._joined
+
     def observe_retirement(self, connection: Connection) -> None:
         if connection is self.native_candidate:
             try:
@@ -76,7 +84,12 @@ class CustodyDriverConnection(SqliteDriverConnection):
             resume()
 
     async def bind_custody_root(
-        self, installation: CustodySQLiteInstallation, journal_id: bytes
+        self,
+        installation: CustodySQLiteInstallation,
+        journal_id: bytes,
+        *,
+        isolated_live: Callable[[], None] | None = None,
+        issuer_kind: CustodyIssuerKind = CustodyIssuerKind.ORDINARY,
     ) -> CustodySQLiteRoot:
         native = self.native_candidate
         if native is None:
@@ -87,6 +100,8 @@ class CustodyDriverConnection(SqliteDriverConnection):
                 installation.metadata_id,
                 journal_id,
                 installation.frontier,
+                isolated_live=isolated_live,
+                issuer_kind=issuer_kind,
             )
         )
 
