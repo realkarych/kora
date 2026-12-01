@@ -5,9 +5,10 @@ import stat
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
-from typing import BinaryIO, Final, Self
+from typing import BinaryIO, ClassVar, Final, Self
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
@@ -21,6 +22,7 @@ from kora.plugins.harness.pi.installation import PiInstallation
 from kora.plugins.harness.pi.mcp_witness_call import MCP_WITNESS_TOOL, McpWitnessRefused
 from kora.protocols.common import FileStopBinding
 from kora.protocols.time import Clock
+from kora.runner.channels import ChannelError, wait_future
 from kora.runner.native_io import observed
 from tests.plugins.runtime.local.mcp_witness_peer import (
     LINE_LIMIT,
@@ -39,6 +41,64 @@ _METHODS: Final = (
 _RECEIPTS: Final = (b"SX", b"SCEX", b"SCEDX")
 _ATOMIC_BYTES: Final[int] = 512
 _SECOND: Final[int] = 1_000_000_000
+_CLEANUP_NS: Final[int] = 7 * _SECOND
+
+
+def _probe_result(is_error: bool) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=RESULT)], is_error=is_error
+    )
+
+
+def parse_mcp_response(
+    data: bytes, pending: types.RequestId, method: str
+) -> SessionMessage:
+    raw = decode_strict_json(data, LINE_LIMIT, 16)
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {"jsonrpc", "id", "result"}
+        or raw["jsonrpc"] != "2.0"
+        or type(raw["id"]) is not type(pending)
+        or raw["id"] != pending
+    ):
+        raise McpWitnessRefused()
+    result = raw["result"]
+    if not isinstance(result, dict):
+        raise McpWitnessRefused()
+    if method == "tools/list" and result != {
+        "tools": [
+            definition().model_dump(mode="json", by_alias=True, exclude_unset=True)
+        ]
+    }:
+        raise McpWitnessRefused()
+    if method == "tools/call":
+        error = result.get("isError")
+        if type(error) is not bool or result != _probe_result(error).model_dump(
+            mode="json", by_alias=True, exclude_unset=True
+        ):
+            raise McpWitnessRefused()
+    return SessionMessage(
+        types.jsonrpc_message_adapter.validate_python(raw, by_name=False)
+    )
+
+
+@dataclass
+class McpLaunchBarrier:
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    process: asyncio.subprocess.Process | None = None
+
+
+class _ReceiptProtocol(asyncio.StreamReaderProtocol):
+    def __init__(self, reader: asyncio.StreamReader) -> None:
+        super().__init__(reader)
+        self.closed = asyncio.Event()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        try:
+            super().connection_lost(exc)
+        finally:
+            self.closed.set()
 
 
 class _Stdin:
@@ -139,6 +199,8 @@ def _interpreter_stamp(path: Path) -> tuple[int, ...]:
 
 
 class McpWitnessPeer:
+    _unresolved: ClassVar["McpWitnessPeer | None"] = None
+
     def __init__(
         self,
         installation: PiInstallation,
@@ -147,7 +209,19 @@ class McpWitnessPeer:
         mode: MODE,
         *,
         hold_write: bool = False,
+        launch_barrier: McpLaunchBarrier | None = None,
     ) -> None:
+        previous = McpWitnessPeer._unresolved
+        if previous is not None:
+            cleanup = previous._settlement
+            if (
+                cleanup is None
+                or not cleanup.done()
+                or cleanup.cancelled()
+                or cleanup.exception() is not None
+            ):
+                raise McpWitnessRefused()
+            McpWitnessPeer._unresolved = None
         if installation.witness_digest is None or directory.is_relative_to(
             installation.root
         ):
@@ -160,17 +234,22 @@ class McpWitnessPeer:
         self._clock = clock
         self._mode = mode
         self._hold_write = hold_write
+        self._launch_barrier = launch_barrier
         self._entered = False
         self._stopped = False
         self._start: asyncio.Task[None] | None = None
         self._barrier: int | None = None
         self._tasks: list[asyncio.Task[object]] = []
         self._receipt_file: BinaryIO | None = None
+        self._receipt_transport: (
+            tuple[asyncio.BaseTransport, _ReceiptProtocol] | None
+        ) = None
         self._receipt_reader: asyncio.StreamReader | None = None
         self._stdout: asyncio.StreamReader | None = None
         self._stderr: asyncio.StreamReader | None = None
         self._settlement: asyncio.Task[None] | None = None
-        self._session_closed = False
+        self._session_closed = asyncio.Event()
+        self._session_closed.set()
         self.process: asyncio.subprocess.Process | None = None
         self.stdin: _Stdin | None = None
         self.receipt = b""
@@ -215,21 +294,13 @@ class McpWitnessPeer:
             try:
                 while True:
                     data = await stdout.readuntil(b"\n")
-                    parsed = decode_strict_json(data, LINE_LIMIT, 16)
-                    if not isinstance(parsed, dict):
+                    if stdin.pending is None:
                         raise McpWitnessRefused()
-                    response = types.jsonrpc_message_adapter.validate_python(
-                        parsed, by_name=False
+                    response = parse_mcp_response(
+                        data, stdin.pending, stdin.written[-1]
                     )
-                    if (
-                        not isinstance(response, types.JSONRPCResponse)
-                        or stdin.pending is None
-                        or type(response.id) is not type(stdin.pending)
-                        or response.id != stdin.pending
-                    ):
-                        raise McpWitnessRefused()
                     stdin.pending = None
-                    await send.send(SessionMessage(response))
+                    await send.send(response)
             except asyncio.IncompleteReadError as error:
                 self.invalid_stdio = bool(error.partial)
             except (asyncio.LimitOverrunError, ValidationError, McpWitnessRefused):
@@ -284,7 +355,7 @@ class McpWitnessPeer:
             if _interpreter_stamp(self._executable) != self._executable_stamp:
                 raise McpWitnessRefused()
             current()
-            self.process = process = await asyncio.create_subprocess_exec(
+            process = await asyncio.create_subprocess_exec(
                 str(self._executable),
                 "-I",
                 "-B",
@@ -300,6 +371,11 @@ class McpWitnessPeer:
                 pass_fds=tuple(passed),
                 limit=LINE_LIMIT - 1,
             )
+        if self._launch_barrier is not None:
+            self._launch_barrier.process = process
+            self._launch_barrier.started.set()
+            await self._launch_barrier.release.wait()
+        self.process = process
         self._stdout, self._stderr = process.stdout, process.stderr
         assert process.stdout is not None
         assert process.stderr is not None
@@ -311,9 +387,9 @@ class McpWitnessPeer:
         loop = asyncio.get_running_loop()
         receipt_reader = asyncio.StreamReader(limit=LINE_LIMIT - 1)
         self._receipt_reader = receipt_reader
-        await loop.connect_read_pipe(
-            lambda: asyncio.StreamReaderProtocol(receipt_reader), receipt
-        )
+        protocol = _ReceiptProtocol(receipt_reader)
+        transport, _ = await loop.connect_read_pipe(lambda: protocol, receipt)
+        self._receipt_transport = transport, protocol
         self._tasks.append(asyncio.create_task(self._read_receipts(receipt_reader)))
 
     async def _exchange(
@@ -322,7 +398,7 @@ class McpWitnessPeer:
         current: Callable[[], None],
     ) -> None:
         assert self.stdin is not None
-        expected = types.TextContent(type="text", text=RESULT)
+        self._session_closed.clear()
         try:
             async with ClientSession(receive, self.stdin) as client:
                 current()
@@ -338,26 +414,20 @@ class McpWitnessPeer:
                 self.listed = True
                 result = await client.call_tool(MCP_WITNESS_TOOL, {})
                 current()
-                self.error_result = result == types.CallToolResult(
-                    content=[expected], is_error=True
-                )
-                if result != types.CallToolResult(content=[expected], is_error=False):
+                self.error_result = result == _probe_result(True)
+                if result != _probe_result(False):
                     raise McpWitnessRefused()
                 self.result_observed.set()
         except* (MCPError, McpWitnessRefused, OSError, RuntimeError, ValidationError):
             raise McpWitnessRefused() from None
         finally:
-            self._session_closed = True
+            self._session_closed.set()
 
     async def _wait_tasks(self, timeout: float) -> bool:
         if not self._tasks:
             return True
         _, pending = await asyncio.wait(self._tasks, timeout=timeout)
-        if pending:
-            return False
-        for task in self._tasks:
-            task.result()
-        return True
+        return not pending
 
     @property
     def settled(self) -> bool:
@@ -365,9 +435,12 @@ class McpWitnessPeer:
         return (
             process is not None
             and process.returncode is not None
-            and self._session_closed
+            and self._session_closed.is_set()
             and len(self._tasks) == 4
-            and all(task.done() and not task.cancelled() for task in self._tasks)
+            and all(
+                task.done() and not task.cancelled() and task.exception() is None
+                for task in self._tasks
+            )
             and self.stdin is not None
             and self.stdin.descriptor is None
             and self._barrier is None
@@ -392,32 +465,55 @@ class McpWitnessPeer:
         raise AssertionError("the original MCP child was not already reaped")
 
     async def _cleanup(self) -> None:
+        try:
+            if self._start is not None:
+                await observed(self._start)
+            self.stop()
+            self._clear_barrier()
+            process = self.process
+            if process is not None and not await self._wait_tasks(1):
+                for escalation, budget in ((signal.SIGTERM, 2), (signal.SIGKILL, 3)):
+                    if process.returncode is None:
+                        try:
+                            process.send_signal(escalation)
+                        except ProcessLookupError:
+                            pass
+                    if await self._wait_tasks(budget):
+                        break
+                else:
+                    raise McpWitnessRefused()
+            await self._session_closed.wait()
+            if process is not None and not self.settled:
+                raise McpWitnessRefused()
+        finally:
+            if self._receipt_transport is not None:
+                transport, protocol = self._receipt_transport
+                transport.close()
+                await protocol.closed.wait()
+            elif self._receipt_file is not None:
+                self._receipt_file.close()
+
+    async def close(self, deadline_ns: int | None = None) -> None:
         self.stop()
         self._clear_barrier()
-        launch = self._start
-        if launch is not None:
-            _, pending = await asyncio.wait((launch,), timeout=1)
-            if pending:
-                raise McpWitnessRefused()
-            launch.exception()
-        self.stop()
-        self._clear_barrier()
-        process = self.process
-        if process is not None and not await self._wait_tasks(1):
-            for escalation, budget in ((signal.SIGTERM, 2), (signal.SIGKILL, 3)):
-                if process.returncode is None:
-                    try:
-                        process.send_signal(escalation)
-                    except ProcessLookupError:
-                        pass
-                if await self._wait_tasks(budget):
-                    break
-            else:
-                raise McpWitnessRefused()
-        if self._receipt_file is not None:
-            self._receipt_file.close()
-        if process is not None and not self.settled:
-            raise McpWitnessRefused()
+        if self._settlement is None:
+            self._settlement = asyncio.create_task(self._cleanup())
+        cutoff = (
+            self._clock.monotonic_ns() + _CLEANUP_NS
+            if deadline_ns is None
+            else deadline_ns
+        )
+        try:
+            await wait_future(self._settlement, cutoff, self._clock)
+        except (ChannelError, McpWitnessRefused, OSError):
+            McpWitnessPeer._unresolved = self
+            raise McpWitnessRefused() from None
+        except asyncio.CancelledError:
+            McpWitnessPeer._unresolved = self
+            raise
+        else:
+            if McpWitnessPeer._unresolved is self:
+                McpWitnessPeer._unresolved = None
 
     async def dispatch(
         self,
@@ -445,6 +541,7 @@ class McpWitnessPeer:
                     self._launch(cutoff_ns, require_current, send)
                 )
                 await asyncio.shield(self._start)
+                require_current()
                 await self._exchange(receive, require_current)
                 wait = await self._wait_tasks(remaining())
                 if (
@@ -462,13 +559,14 @@ class McpWitnessPeer:
         except (OSError, TimeoutError, ValueError):
             raise McpWitnessRefused() from None
         finally:
+            self.stop()
             release()
-            self._settlement = asyncio.create_task(self._cleanup())
-            cancelled = await observed(self._settlement)
+            receive.close()
+            closing = asyncio.create_task(self.close())
+            cancelled = await observed(closing)
             try:
-                self._settlement.result()
+                closing.result()
             finally:
                 send.close()
-                receive.close()
             if cancelled:
                 raise asyncio.CancelledError

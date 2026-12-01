@@ -52,6 +52,7 @@ from kora.plugins.harness.pi.installation import (
 from kora.plugins.harness.pi.mcp_witness_call import (
     MCP_WITNESS_TOOL,
     POLICY_DENIED,
+    McpWitnessRefused,
     PiMcpWitnessCall,
 )
 from kora.plugins.harness.pi.shell_call import (
@@ -129,7 +130,11 @@ from tests.plugins.runtime.local.mcp_witness_peer import (
     RESULT,
     STDERR,
 )
-from tests.plugins.runtime.local.pi_mcp_witness import McpWitnessPeer
+from tests.plugins.runtime.local.pi_mcp_witness import (
+    McpLaunchBarrier,
+    McpWitnessPeer,
+    parse_mcp_response,
+)
 from tests.plugins.runtime.local.test_scoped_file import (
     ReceiptReaper,
     VerifyBarrier,
@@ -4844,6 +4849,7 @@ async def mcp_witness(
     *,
     deny: bool = False,
     hold_write: bool = False,
+    launch_barrier: McpLaunchBarrier | None = None,
 ) -> AsyncGenerator[McpQualification]:
     async with witness(selected, directory) as gate:
         peer = McpWitnessPeer(
@@ -4852,6 +4858,7 @@ async def mcp_witness(
             gate.clock,
             mode,
             hold_write=hold_write,
+            launch_barrier=launch_barrier,
         )
         chosen = layers(
             namespace=policy(deny=(MCP_WITNESS_TOOL,) if deny else ()),
@@ -4874,7 +4881,14 @@ async def mcp_witness(
 
         gate.mcp_call = PiMcpWitnessCall(scope, bound, peer.dispatch, gate.clock)
         gate.channel_type = SettledMcpBridge
-        yield McpQualification(gate, peer, scope, requests)
+        try:
+            yield McpQualification(gate, peer, scope, requests)
+        finally:
+            if not gate.owner.closed:
+                gate.stop()
+            if launch_barrier is not None:
+                launch_barrier.release.set()
+            await peer.close()
 
 
 def mcp_responses() -> tuple[bytes, ...]:
@@ -5097,6 +5111,54 @@ async def test_pi_mcp_witness_cancellation_prevents_dispatch(
 
 
 @pytest.mark.asyncio
+async def test_pi_mcp_witness_cancellation_joins_original_launch(
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    launch = McpLaunchBarrier()
+    async with (
+        mcp_witness(
+            mcp_witness_installation, tmp_path, kora_capture, launch_barrier=launch
+        ) as run,
+        model_peer(responses=mcp_responses()) as model,
+    ):
+        gate, peer = run.gate, run.peer
+        await gate.start(model.origin)
+        await gate.key(kora_capture)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(stopped_mcp_prompt(gate))
+            try:
+                async with asyncio.timeout(5):
+                    await launch.started.wait()
+                assert launch.process is not None
+                assert peer.process is None
+                gate.stop()
+                with pytest.raises(
+                    McpWitnessRefused, match=r"^pi_mcp_witness_refused$"
+                ):
+                    await peer.close(gate.clock.monotonic_ns())
+                assert not peer.settled
+            finally:
+                launch.release.set()
+        assert peer.process is launch.process
+        peer.assert_reaped()
+        assert peer.stdin is not None
+        assert peer.stdin.written == []
+        assert peer.receipt == b"SX"
+        assert not peer.initialized
+        assert not peer.result_observed.is_set()
+        assert len(model.requests) == 1
+        await gate.release(natural=False)
+        gate.assert_reaped()
+        run.assert_exact_decision()
+        assert_mcp_diagnostics(
+            kora_capture, caplog, gate, ("policy.allow_deny.allowed",)
+        )
+
+
+@pytest.mark.asyncio
 async def test_pi_mcp_witness_lost_result_never_repeats(
     mcp_witness_installation: PiInstallation,
     tmp_path: Path,
@@ -5208,6 +5270,24 @@ async def test_pi_mcp_witness_refuses_invalid_stdio(
         assert_mcp_diagnostics(
             kora_capture, caplog, gate, ("policy.allow_deny.allowed",)
         )
+
+
+@pytest.mark.parametrize("outside_result", [True, False], ids=["envelope", "result"])
+def test_pi_mcp_witness_refuses_extra_response_fields(outside_result: bool) -> None:
+    result: JsonObject = {
+        "content": [{"type": "text", "text": RESULT}],
+        "isError": False,
+    }
+    frame: JsonObject = {"jsonrpc": "2.0", "id": 2, "result": result}
+    parsed = parse_mcp_response(canonical_bytes(frame) + b"\n", 2, "tools/call")
+    assert (
+        parsed.message.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        == frame
+    )
+    target = frame if outside_result else result
+    target["fixtureNote"] = "unexpected field"
+    with pytest.raises(McpWitnessRefused, match=r"^pi_mcp_witness_refused$"):
+        parse_mcp_response(canonical_bytes(frame) + b"\n", 2, "tools/call")
 
 
 @pytest.mark.asyncio
