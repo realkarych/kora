@@ -9,6 +9,7 @@ import shutil
 import signal
 import socket
 import stat
+import subprocess
 import sys
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
@@ -5346,32 +5347,6 @@ async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
 
     async with (
         model_peer() as model,
-        witness(installation, tmp_path / "regular") as gate,
-    ):
-        await gate.start(model.origin)
-        await gate.key(kora_capture)
-        assert await gate.prompt(PROMPT) == "done"
-        assert len(model.requests) == 1
-        assert model.requests[0].document.get("tools", []) == []
-        assert await gate.release(natural=True) == 0
-        gate.assert_reaped()
-        request = ToolCallRequest(
-            "pi",
-            MCP_WITNESS_TOOL,
-            BASH_CALL_ID,
-            None,
-            {},
-            workspace(gate.checkout.path),
-            "graph.node",
-        )
-        with pytest.raises(KoraProtocolError) as refused:
-            await BoundPolicy(AllowDenyPolicy(), context_for(kora_capture)).decide(
-                request, layers(), ()
-            )
-        assert refused.value.code == "policy_harness_unsupported"
-
-    async with (
-        model_peer() as model,
         witness(installation, tmp_path / "refused") as gate,
     ):
         await gate.connect()
@@ -5401,9 +5376,29 @@ async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
         assert model.connections == 0
         assert await gate.release(natural=True) == 1
         gate.assert_reaped()
+        request = ToolCallRequest(
+            "pi",
+            MCP_WITNESS_TOOL,
+            BASH_CALL_ID,
+            None,
+            {},
+            workspace(gate.checkout.path),
+            "graph.node",
+        )
+        with pytest.raises(KoraProtocolError) as refused:
+            await BoundPolicy(AllowDenyPolicy(), context_for(kora_capture)).decide(
+                request, layers(), ()
+            )
+        assert refused.value.code == "policy_harness_unsupported"
 
     with TemporaryDirectory(dir=tmp_path.resolve()) as directory:
-        changed = shutil.copytree(selected.root, Path(directory) / "mcp-witness")
+        changed = Path(directory) / "mcp-witness"
+        if sys.platform == "darwin":
+            subprocess.run(
+                ("/bin/cp", "-c", "-R", "-P", selected.root, changed), check=True
+            )
+        else:
+            shutil.copytree(selected.root, changed)
         original = verify_mcp_witness_installation(
             changed, digest, clock.monotonic_ns() + 15 * SECOND, clock
         )
