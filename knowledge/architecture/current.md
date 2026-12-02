@@ -231,7 +231,7 @@ Further owner decisions of 2026-11-11 reach the slice through their own sub-issu
 |---|---|
 | Codex's fail-closed tool-policy decision point becomes native app-server approval requests under an untrusted project. | [#1360](https://github.com/realkarych/kora/issues/1360) |
 
-The [milestone-order amendment](../../docs/decisions/0001-own-control-plane.md#milestone-order-amendment-of-2026-11-11) records [#1359](https://github.com/realkarych/kora/issues/1359): the second slice and Git pilot precede the scheduler-prototype milestone and MVP acceptance on the second runtime/VCS pair.
+The [milestone-order amendment](../../docs/decisions/0001-own-control-plane.md#milestone-order-amendment-of-2026-11-11) records [#1359](https://github.com/realkarych/kora/issues/1359): the second slice and Git pilot precede the scheduler-prototype milestone and MVP acceptance. The [December amendment](../../docs/decisions/0001-own-control-plane.md#mvp-acceptance-amendment-of-2026-12-02) scopes the independent December canonical check to Git and Codex and places the unchanged-graph run on the adopter runtime and non-Git VCS after MVP.
 
 ## 6. Trust boundaries as currently specified
 
