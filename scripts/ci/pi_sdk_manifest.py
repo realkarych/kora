@@ -104,13 +104,23 @@ def inventory(root: Path) -> list[DirectoryRecord | FileRecord]:
     return sorted(records, key=lambda record: record["path"])
 
 
-def write_manifest(stage: Path) -> None:
-    encoded = json.dumps(inventory(stage / "installed"), separators=(",", ":")).encode()
+def write_manifest(stage: Path) -> str:
+    records = inventory(stage / "installed")
+    encoded = json.dumps(records, separators=(",", ":")).encode()
     if len(encoded) > MAX_MANIFEST_BYTES:
         raise ValueError("Pi SDK installation manifest exceeds its byte limit")
     with (stage / "manifest.json").open("xb") as receipt:
         receipt.write(encoded)
+    file_bytes = sum(record["size"] for record in records if record["kind"] == "file")
+    sys.stderr.write(f"Pi SDK {stage.name} stage bytes: {file_bytes + len(encoded)}\n")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 if __name__ == "__main__":
-    write_manifest(Path(sys.argv[1]))
+    args = sys.argv[1:]
+    if len(args) == 1:
+        write_manifest(Path(args[0]))
+    elif len(args) == 2 and args[0] == "--emit-sha256":
+        sys.stdout.write(write_manifest(Path(args[1])) + "\n")
+    else:
+        raise SystemExit("expected [--emit-sha256] STAGE")

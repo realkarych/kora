@@ -88,11 +88,11 @@ The first-slice inventory now includes eleven stdio tools. The ten API-backed to
 
 The project owner [reviewed and approved the wording of this amendment line by line](https://github.com/realkarych/kora/issues/1359#issuecomment-7082791471) on 2026-11-22.
 
-The project owners approved this order under [#1356](https://github.com/realkarych/kora/issues/1356) and [#1359](https://github.com/realkarych/kora/issues/1359). First-slice acceptance is followed by a second slice on a real repository, then the pilot, the scheduler-prototype milestone and MVP acceptance on the second runtime/VCS pair.
+The project owners approved this order under [#1356](https://github.com/realkarych/kora/issues/1356) and [#1359](https://github.com/realkarych/kora/issues/1359). First-slice acceptance is followed by a second slice on a real repository, then the pilot, the scheduler-prototype milestone and MVP acceptance. The [December acceptance amendment](#mvp-acceptance-amendment-of-2026-12-02) sets the scope and evidence for the dated canonical check independently of this release milestone sequence.
 
 The second slice demonstrates the outer loop with both Claude and Codex. A subgraph combines an agent node and a command test gate, runs more than one attempt and supplies feedback from the previous attempt. The workflow publishes a GitHub pull request with the diff, gate results and cost of all attempts. CLI approval is bound to the commit SHA and a new push invalidates it.
 
-The pilot uses the existing Git VCS provider, as the [owner confirmed on 2026-11-11](https://github.com/realkarych/kora/issues/1359#issuecomment-6801963893). The non-Git adapter remains part of MVP acceptance on the second runtime/VCS pair. The [MVP acceptance criteria](../requirements/functional.md) continue to apply.
+The pilot uses the existing Git VCS provider, as the [owner confirmed on 2026-11-11](https://github.com/realkarych/kora/issues/1359#issuecomment-6801963893). The November decision included the adopter runtime and non-Git VCS in MVP acceptance. The [December acceptance amendment](#mvp-acceptance-amendment-of-2026-12-02) supersedes that part of the November decision. The milestone order and the second-slice and pilot requirements remain in force.
 
 ## Isolated walking-skeleton verification amendment of 2026-11-25
 
@@ -105,6 +105,18 @@ Production custody and affected installed guarantees still require their own exa
 ## Pi MVP qualification amendment of 2026-11-27
 
 The project owner approved a direct `pi` adapter in MVP under [issue #1930](https://github.com/realkarych/kora/issues/1930#issuecomment-7205065845). Pi qualifies independently on the same local agent, command gate and CLI approval topology, with equivalent lifecycle, policy and adapter evidence. [The Pi execution profile](../../knowledge/specs/pi-execution-profile.md) governs this separate activation. Baseline first-slice readiness still requires the existing Claude and Codex evidence. The walking skeleton, second-slice scope and milestone order above stay in force.
+
+## MVP acceptance amendment of 2026-12-02
+
+The project owner scoped the canonical end-to-end check for the 16 December MVP to Git and Codex under [#2085](https://github.com/realkarych/kora/issues/2085). Run the canonical SQL optimisation workflow with Git and Codex on an admitted runtime profile. The run must exercise sub-graph retry, content-bound approval and attempt lineage. Record the actual runtime and profile, graph and deployment identities, and the Git input and published revision. Qualification and claims apply to the exact profile exercised. Release acceptance depends on the Codex and Git path being implemented and qualified under its own contracts. The existing [ordinary v2 publisher](../../knowledge/specs/execution-request.md#publishing-agent) is scoped to its selected Claude profile and grants no Codex publication authority.
+
+Evaluate the December check on its own Git and Codex evidence. Separate Claude and Pi runs, and completion of historical slice or pilot milestones that depend on those runs, are outside this check. Each slice, the pilot and the Scheduler prototype still require their own evidence for any claim of acceptance. Claude and Pi require their applicable qualifications before any claim that their own profiles are ready.
+
+The unchanged canonical graph on the adopter's runtime and non-Git VCS moves to post-MVP under [#1932](https://github.com/realkarych/kora/issues/1932). Provider contracts and conformance under [ADR-0005](0005-eleven-protocols-with-conformance-suites.md) continue to govern composition.
+
+The selected protected native Linux Claude publisher installation under [#2049](https://github.com/realkarych/kora/issues/2049) is independent of the December milestone. Any claim for that installation or its dependent [live demo profile](../../knowledge/specs/live-demo-execution-profile.md) requires its own original qualification. [ADR-0016](0016-trusted-execution-and-publication.md) continues to govern trusted publication and the evidence required for protected execution, including Docker.
+
+The real Git pilot under [#2029](https://github.com/realkarych/kora/issues/2029) and its [pre-release target count and metrics](../positioning.md#evidence-hypotheses-and-open-risks) still apply. A proposed Git example assembled from open-source components under `examples/` waits for a separate owner request. It contributes no current pilot evidence.
 
 ## Decision
 

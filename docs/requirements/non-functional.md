@@ -25,7 +25,7 @@ The project owner accepted the run-event migration amendment to NFR-7.2 line by 
 ## 0. Design centre
 
 - **NFR-0.1** The platform persona is the design centre: every requirement below is written for an instance shared by many teams on an organisation's own infrastructure. Standalone mode (NFR-7.1) is a development convenience and must never constrain the platform design (no feature may exist only in standalone mode; nothing in the data model may assume a single tenant).
-- **NFR-0.2** Protocol conformance is a release gate: a protocol implementation that passes the conformance suite (NFR-10.2) must be able to run the canonical graph unchanged. This is how an adopter proves their runtime or VCS without kora's authors.
+- **NFR-0.2** Protocol conformance is a release gate: a protocol implementation that passes the conformance suite (NFR-10.2) must be able to run the canonical graph unchanged. This is how an adopter proves their runtime or VCS without kora's authors. The adopter's paired non-Git run follows MVP under the [December acceptance amendment](../decisions/0001-own-control-plane.md#mvp-acceptance-amendment-of-2026-12-02). The extensibility and conformance requirements in NFR-5.1, NFR-5.2 and NFR-10.2, and the protection evidence in NFR-4.7, continue to apply.
 - **NFR-0.3** AI-first parity is a design constraint: every operation is exposed through the HTTP API with stable ids, idempotency keys and structured errors, so that MCP tools and skills (FR-0) are thin clients; no operation may depend on UI state or interactive prompts.
 
 ## 1. Scale
