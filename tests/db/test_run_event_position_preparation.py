@@ -1,8 +1,10 @@
 import asyncio
 import os
+import re
 import signal
 import sys
 from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
@@ -56,9 +58,9 @@ from tests.db.run_event_position_cancellation import (
     Verifier,
     cancel_position_preparation,
 )
-from tests.db.seed import START
+from tests.db.seed import START, Seeder
 from tests.db.test_grant_history_reads import plan_nodes
-from tests.db.test_graph_read_admission import executed_queries
+from tests.db.test_graph_read_admission import executed_queries, sqlite_instructions
 from tests.db.test_run_event_reads import SYSTEM, USER, seed_event, seed_run
 from tests.engine.lock_support import DeliberateRollback, lock_inventory
 
@@ -311,6 +313,72 @@ async def run_checkpoint(
             return cast(tuple[int, str | None, bool], tuple(rows.one()))
 
 
+@dataclass(frozen=True)
+class MaintenanceSeek:
+    relation: str
+    keys: tuple[tuple[str, str], ...]
+    rows: int = 1
+    backward: bool = False
+
+
+async def assert_maintenance_seek(
+    writer: AsyncConnection,
+    query: str,
+    arguments: tuple[object, ...],
+    seek: MaintenanceSeek,
+) -> None:
+    if writer.dialect.name == Dialect.POSTGRESQL:
+        with await writer.exec_driver_sql(
+            "EXPLAIN (ANALYZE, FORMAT JSON) " + query, arguments
+        ) as result:
+            nodes = plan_nodes(as_json_value(result.scalar_one()))
+        assert all(
+            node.get("Node Type") not in ("Sort", "Incremental Sort") for node in nodes
+        )
+        access, *nested = [node for node in nodes if "Relation Name" in node]
+        assert access["Relation Name"] == seek.relation
+        assert access["Node Type"] in ("Index Scan", "Index Only Scan")
+        condition = str(access["Index Cond"])
+        assert all(re.search(rf"\b{column}\b", condition) for column, _ in seek.keys)
+        assert access["Actual Loops"] == 1
+        assert access["Actual Rows"] == seek.rows
+        assert access.get("Rows Removed by Filter", 0) == 0
+        if seek.backward:
+            assert access["Scan Direction"] == "Backward"
+            [event_lookup] = nested
+            assert event_lookup["Relation Name"] == "event"
+            assert event_lookup["Node Type"] in ("Index Scan", "Index Only Scan")
+            assert re.search(r"\bid\b", str(event_lookup["Index Cond"]))
+            assert event_lookup["Actual Loops"] == seek.rows
+            assert event_lookup["Actual Rows"] == seek.rows
+            assert event_lookup.get("Rows Removed by Filter", 0) == 0
+        else:
+            assert not nested
+        return
+
+    with await writer.exec_driver_sql(
+        "EXPLAIN QUERY PLAN " + query, arguments
+    ) as result:
+        entries = [str(row["detail"]) for row in result.mappings()]
+    keys = " AND ".join(f"{column}{operator}?" for column, operator in seek.keys)
+    assert entries[0].startswith(f"SEARCH {seek.relation} ")
+    assert " INDEX " in entries[0]
+    assert entries[0].endswith(f"({keys})")
+    assert not any(
+        "TEMP B-TREE" in entry or entry.startswith("SCAN ") for entry in entries
+    )
+    if seek.backward:
+        assert any(
+            entry.startswith("SEARCH event ") and " INDEX " in entry
+            for entry in entries
+        )
+        instructions = await sqlite_instructions(writer, query, arguments)
+        assert {"SeekLE", "Prev"} <= {instruction[1] for instruction in instructions}
+
+    with await writer.exec_driver_sql(query, arguments) as result:
+        assert len(result.all()) == seek.rows
+
+
 @pytest.mark.asyncio
 async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
     database: Database,
@@ -319,8 +387,20 @@ async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
     histories = 1025
     identities = [f"{ordinal:026d}" for ordinal in range(1, histories + 1)]
     async with database.transaction() as writer:
+        await mark_frozen_fixture(writer)
+        seeder = Seeder(writer)
+        namespace = await seeder.namespace("completed-history")
+        graph_id = await seeder.graph(namespace)
+        version_id = await seeder.graph_version(graph_id)
+        completed = await seeder.runs(namespace, graph_id, version_id, histories)
         scope = await seed_run(writer, "indexed-history")
         unrelated = await seed_run(writer, "unrelated-history")
+        assert completed[-1] < scope.run_id < unrelated.run_id
+        await writer.execute(
+            update(run_event_position_transition)
+            .where(run_event_position_transition.c.id == 1)
+            .values(after_run_id=completed[-1])
+        )
         for owner, offset in ((scope, 0), (unrelated, histories)):
             await writer.execute(
                 insert(event),
@@ -341,7 +421,6 @@ async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
                     for ordinal in range(1, histories + 1)
                 ],
             )
-        await mark_frozen_fixture(writer)
         for owner, keys in (
             (scope, identities[:-1]),
             (
@@ -357,15 +436,22 @@ async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
                 ],
             )
             await writer.execute(
-                insert(run_event_position_state).values(
-                    run_id=owner.run_id,
-                    namespace_id=owner.namespace_id,
+                update(run_event_position_state)
+                .where(
+                    run_event_position_state.c.run_id == owner.run_id,
+                )
+                .values(
                     high_water=len(keys),
                     legacy_event_id=keys[-1],
                     ready=False,
                 )
             )
-        for relation in ("event", "run", "run_event_position"):
+        for relation in (
+            "event",
+            "run",
+            "run_event_position",
+            "run_event_position_state",
+        ):
             await writer.exec_driver_sql("ANALYZE " + relation)
 
     planner_settings = text("""
@@ -401,17 +487,48 @@ async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
         f"{2 * histories:026d}",
         True,
     )
+    async with database.read_snapshot() as reader:
+        assert await read_position_transition(reader) == PositionTransition(
+            OPERATION, PROOF, unrelated.run_id, True
+        )
+
+    run_point = MaintenanceSeek("run", (("id", "="),))
+    run_cursor = MaintenanceSeek("run", (("id", ">"),))
+    checkpoint = MaintenanceSeek("run_event_position_state", (("run_id", "="),))
+    tail = MaintenanceSeek("run_event_position", (("run_id", "="),), backward=True)
+    suffix = MaintenanceSeek("event", (("run_id", "="), ("id", ">")))
+    expected = (
+        (
+            run_point,
+            checkpoint,
+            replace(tail, rows=0),
+            run_cursor,
+            checkpoint,
+            tail,
+            suffix,
+        ),
+        (
+            run_point,
+            checkpoint,
+            tail,
+            run_cursor,
+            checkpoint,
+            tail,
+            replace(suffix, rows=0),
+        ),
+        (run_point, checkpoint, tail, replace(run_cursor, rows=0)),
+    )
+    relations = {seek.relation for batch in expected for seek in batch}
 
     async with database.transaction() as writer:
         if postgres:
             assert (await writer.execute(planner_settings)).one() == planner_before
-        for statements, expected_rows in zip(
-            batches, ((1, 1), (1, 1, 0), (1,)), strict=True
-        ):
+        for statements, expected_seeks in zip(batches, expected, strict=True):
             queries = [
                 (sequence, query, arguments)
                 for sequence, (query, arguments) in enumerate(statements)
-                if query.startswith("SELECT") and "FROM event" in query
+                if query.startswith("SELECT")
+                and query.rpartition("\nFROM ")[2].split(maxsplit=1)[0] in relations
             ]
             if postgres:
                 [setting] = [
@@ -424,35 +541,10 @@ async def test_frozen_tail_and_suffix_use_exact_native_index_seeks(
                 await writer.exec_driver_sql(query, arguments)
                 planner_during = (await writer.execute(planner_settings)).one()
                 assert tuple(planner_during[:3]) == ("off", "off", "on")
-            for (_, query, arguments), expected in zip(
-                queries, expected_rows, strict=True
+            for (_, query, arguments), seek in zip(
+                queries, expected_seeks, strict=True
             ):
-                if postgres:
-                    result = await writer.exec_driver_sql(
-                        "EXPLAIN (ANALYZE, FORMAT JSON) " + query, arguments
-                    )
-                    [access] = [
-                        node
-                        for node in plan_nodes(as_json_value(result.scalar_one()))
-                        if node.get("Relation Name") == "event"
-                    ]
-                    assert access.get("Node Type") in ("Index Scan", "Index Only Scan")
-                    condition = str(access["Index Cond"])
-                    assert "run_id" in condition
-                    assert "(id)" in condition
-                    assert access["Actual Loops"] == 1
-                    assert access["Actual Rows"] == expected
-                    assert access.get("Rows Removed by Filter", 0) == 0
-                else:
-                    result = await writer.exec_driver_sql(
-                        "EXPLAIN QUERY PLAN " + query, arguments
-                    )
-                    entries = [str(row["detail"]) for row in result.mappings()]
-                    assert any(
-                        entry.startswith("SEARCH event ") and " INDEX " in entry
-                        for entry in entries
-                    )
-                    assert not any(entry.startswith("SCAN event") for entry in entries)
+                await assert_maintenance_seek(writer, query, arguments, seek)
 
 
 @pytest.mark.asyncio

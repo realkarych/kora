@@ -1,31 +1,39 @@
+import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal, cast
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.cel_eval.thread import Evaluator
-from kora.db.connection import Database
+from kora.db.connection import Database, Dialect
 from kora.db.run_event_position_v1 import MAX_POSITION, RunEventPositionRejected
 from kora.db.tables import event, run_event_position, run_event_position_state
 from kora.engine.attempt_claims import ClaimOutcome
 from kora.engine.cancellation import CancellationOutcome
 from kora.engine.expiry import expire_run
 from kora.engine.expiry_context import ExpiryState
+from kora.engine.locks import TransitionLocks
+from kora.engine.run_event_positions import append_run_event
 from kora.engine.run_promotion import PromotionOutcome
 from kora.engine.start_acceptance import AcceptanceOutcome, StartAcceptance
 from kora.protocols.runtime import RuntimeStatus
 from tests.api.claim_support import admit_expiry_run
 from tests.api.deployment_cases import evaluator, skeleton_ir
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, until
 from tests.db.seed import Seeder
 from tests.engine.cancellation_support import pending_cancellation
 from tests.engine.claim_support import claim_case
 from tests.engine.graph_output_cases import child
 from tests.engine.heartbeat_support import heartbeat, heartbeat_body
-from tests.engine.lock_support import DeliberateRollback, lock_inventory
+from tests.engine.lock_support import (
+    DEADLINE,
+    DeliberateRollback,
+    lock_inventory,
+    wait_for_lock_waiter,
+)
 from tests.engine.promotion_support import promotion_case
 from tests.engine.start_cases import deploy, start
 from tests.engine.test_start_acceptance import accepted, promote
@@ -95,6 +103,113 @@ async def test_lower_event_id_appends_after_creation_position_and_start_replay(
     assert (creation_position, creation_kind) == (1, "run.created")
     assert (promotion_position, promotion_kind) == (2, "run.started")
     assert promotion_id < creation_id
+
+
+@pytest.mark.asyncio
+async def test_contending_position_writers_publish_in_run_order(
+    database: Database,
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace_id = await seed.namespace()
+        graph_id = await seed.graph(namespace_id)
+        version_id = await seed.graph_version(graph_id)
+        run_id, unrelated_id = await seed.runs(namespace_id, graph_id, version_id, 2)
+        unrelated_key, second_key, first_key, prefix_key = (
+            seed.new_id() for _ in range(4)
+        )
+
+    async def publish(
+        owner: str,
+        identity: str,
+        kind: str,
+        pause: tuple[asyncio.Event, asyncio.Event] | None = None,
+    ) -> None:
+        async with database.transaction() as writer:
+            locks = TransitionLocks(writer)
+            assert await locks.acquire_run(owner)
+            stamps = Seeder(writer)
+            await append_run_event(
+                writer,
+                locks,
+                owner,
+                insert(event).values(
+                    id=identity,
+                    namespace_id=namespace_id,
+                    run_id=owner,
+                    kind=kind,
+                    actor={"kind": "system", "component": "scheduler"},
+                    at=stamps.clock.now(),
+                    payload={},
+                    **stamps.stamps(),
+                ),
+            )
+            if pause is not None:
+                staged, release = pause
+                staged.set()
+                await release.wait()
+
+    ledger = ConnectionLedger(database)
+    await publish(run_id, prefix_key, "run.created")
+    prefix = ((1, prefix_key, "run.created"),)
+    with_first = (*prefix, (2, first_key, "run.started"))
+    unrelated = PositionSnapshot(1, ((1, unrelated_key, "run.started"),))
+    first_staged, first_release = asyncio.Event(), asyncio.Event()
+    second_staged, second_release = asyncio.Event(), asyncio.Event()
+
+    async with asyncio.timeout(DEADLINE), asyncio.TaskGroup() as writers:
+        first = writers.create_task(
+            publish(run_id, first_key, "run.started", (first_staged, first_release))
+        )
+        await first_staged.wait()
+        writers.create_task(
+            publish(
+                run_id, second_key, "run.succeeded", (second_staged, second_release)
+            )
+        )
+        await wait_for_lock_waiter(database)
+        other = writers.create_task(publish(unrelated_id, unrelated_key, "run.started"))
+        if database.dialect is Dialect.SQLITE:
+            await until(lambda: database.units_in_flight() == 3)
+            assert not other.done()
+            visible_unrelated = PositionSnapshot(0, ())
+        else:
+            await other
+            visible_unrelated = unrelated
+
+        assert not second_staged.is_set()
+        async with database.read_snapshot() as reader:
+            assert (
+                await reader.scalar(select(event.c.id).where(event.c.id == first_key))
+                is None
+            )
+            assert await snapshot(reader, namespace_id, run_id) == PositionSnapshot(
+                1, prefix
+            )
+            assert (
+                await snapshot(reader, namespace_id, unrelated_id) == visible_unrelated
+            )
+
+        first_release.set()
+        await first
+        await second_staged.wait()
+        async with database.read_snapshot() as reader:
+            assert (
+                await reader.scalar(select(event.c.id).where(event.c.id == second_key))
+                is None
+            )
+            assert await snapshot(reader, namespace_id, run_id) == PositionSnapshot(
+                2, with_first
+            )
+        second_release.set()
+
+    assert await saved_positions(database, namespace_id, run_id) == PositionSnapshot(
+        3, (*with_first, (3, second_key, "run.succeeded"))
+    )
+    assert await saved_positions(database, namespace_id, unrelated_id) == unrelated
+    assert await lock_inventory(database) == []
+    assert ledger.outstanding == database.units_in_flight() == 0
+    assert database.writer_is_free()
 
 
 @pytest.mark.asyncio
