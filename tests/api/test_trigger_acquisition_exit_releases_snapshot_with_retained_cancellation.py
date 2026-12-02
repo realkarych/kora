@@ -2,6 +2,7 @@ import asyncio
 import gc
 import sys
 from types import FrameType
+from typing import cast
 
 import pytest
 from sqlalchemy import Row, event
@@ -113,7 +114,7 @@ async def test_trigger_cancellation_during_owner_read_discards_native_graph_row(
             row = parent.f_locals["row"]
             assert isinstance(row, Row)
             assert gc.is_tracked(row)
-            row_ids.append(id(row))
+            row_ids.append(id(cast(object, row)))
 
     def pause_owner(_: object, cursor: object, statement: str, *args: object) -> None:
         if "graph_version_resource_owner" in statement:
@@ -142,7 +143,7 @@ async def test_trigger_cancellation_during_owner_read_discards_native_graph_row(
 
     async with preparer.hold():
         retained_row = any(
-            isinstance(value, Row) and id(value) in row_ids
+            isinstance(value, Row) and id(cast(object, value)) in row_ids
             for value in gc.get_objects()
         )
 
