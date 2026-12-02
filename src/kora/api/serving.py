@@ -5,7 +5,13 @@ import os
 import signal
 import socket
 from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from contextlib import (
+    AbstractContextManager,
+    AsyncExitStack,
+    ExitStack,
+    contextmanager,
+    nullcontext,
+)
 from csv import Error as CsvError
 from dataclasses import dataclass
 from enum import StrEnum
@@ -496,6 +502,16 @@ class _PrivateConfig(_ServingConfig):
         self.lifespan_class = _PrivateLifespan
 
 
+class _PrivateListenerSocket(socket.socket):
+    def __init__(self, admit: Callable[[], AbstractContextManager[None]]) -> None:
+        super().__init__(socket.AF_INET, socket.SOCK_STREAM)
+        self._admit = admit
+
+    def listen(self, backlog: int = socket.SOMAXCONN) -> None:
+        with self._admit():
+            super().listen(backlog)
+
+
 class ApiServer(Server):
     log: ComponentLogger
     drain_deadline: float | None
@@ -558,6 +574,8 @@ class ApiServer(Server):
         self._lifespan_shutdown = None
         self._startup_pending = worker_startup or require_live is not None
         self._private_lifespan_started = False
+        self._private_opening = False
+        self._private_stop_received = False
         self._startup_timeout = None
         self._drain_unfinished = False
         self._scheduler = scheduler
@@ -616,9 +634,13 @@ class ApiServer(Server):
         received_at = self._loop.time()
         startup_pending = self._startup_pending
         if self._require_live is not None:
+            first_stop = not self._private_stop_received
+            self._private_stop_received = True
             self._loop.call_soon_threadsafe(
                 self._handle_exit, sig, frame, received_at, startup_pending
             )
+            if first_stop and self._private_opening:
+                raise _StoppedBeforeBind()
         else:
             self._handle_exit(sig, frame, received_at, startup_pending)
 
@@ -653,7 +675,7 @@ class ApiServer(Server):
             address = await self._start_http()
         else:
             address = await self._start_tls(self._tls_listener)
-        if address is None:
+        if address is None or self._private_stop_received:
             return
         match address:
             case ("127.0.0.1", int(port)) if 1 <= port <= 65535:
@@ -694,21 +716,12 @@ class ApiServer(Server):
         await complete(self.lifespan.startup())
         if self.lifespan.should_exit:
             raise ServingFailure(ServingRefusal.STARTUP_FAILED)
-        if self.should_exit:
-            return None
-        try:
-            require_live()
-        except (CustodyUnavailable, OSError):
-            raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
-        await asyncio.sleep(0)
+        admit = partial(self._admit_private_socket, require_live)
         try:
             with ExitStack() as unbound:
-                listener = unbound.enter_context(
-                    socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                )
-                if self.should_exit:
-                    return None
-                listener.bind((LOOPBACK, self.config.port))
+                listener = unbound.enter_context(_PrivateListenerSocket(admit))
+                with admit():
+                    listener.bind((LOOPBACK, self.config.port))
                 address = listener.getsockname()
                 server = await self._loop.create_server(
                     self._make_protocol,
@@ -719,13 +732,29 @@ class ApiServer(Server):
                 unbound.pop_all()
             self.servers = [server]
             await asyncio.sleep(0)
-            if self.should_exit:
-                return None
             await server.start_serving()
+        except _StoppedBeforeBind:
+            return None
         except OSError:
             raise ServingFailure(ServingRefusal.BIND_FAILED) from None
         self.started = True
         return None if self.should_exit else address
+
+    @contextmanager
+    def _admit_private_socket(
+        self, require_live: Callable[[], None]
+    ) -> Generator[None]:
+        try:
+            self._private_opening = True
+            if self._private_stop_received or self.should_exit:
+                raise _StoppedBeforeBind()
+            try:
+                require_live()
+            except (CustodyUnavailable, OSError):
+                raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
+            yield
+        finally:
+            self._private_opening = False
 
     async def _start_tls(self, listener: _TlsListener) -> object:
         await self.lifespan.startup()
