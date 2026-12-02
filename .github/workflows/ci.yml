@@ -1173,11 +1173,9 @@ jobs:
       - name: Install diagram discovery tool
         run: sudo --preserve-env=RUNNER_TEMP bash scripts/ci/apt_install.sh ripgrep
       - name: Install pinned Mermaid renderer
-        run: python3 scripts/ci/acquire.py run 90 -- npx --yes @mermaid-js/mermaid-cli@12.0.0 --version
+        run: python3 scripts/ci/acquire.py run 90 -- bash scripts/ci/install_mermaid.sh
       - name: Parse every Mermaid diagram
         shell: bash
-        env:
-          npm_config_prefer_offline: "true"
         run: |
           set -euo pipefail
           KORA_DOC_FILES="$(mktemp)"
@@ -1190,7 +1188,7 @@ jobs:
           out="$(mktemp -d)"
           while IFS= read -r -d '' file; do
             echo "parsing $file"
-            npx --yes @mermaid-js/mermaid-cli@12.0.0 --quiet \
+            .github/mermaid/node_modules/.bin/mmdc --quiet \
               --puppeteerConfigFile .github/puppeteer-config.json \
               --input "$file" --output "$out/${file//\//_}" --artefacts "$out"
           done < "$KORA_MERMAID_FILES"
