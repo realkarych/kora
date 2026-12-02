@@ -8,6 +8,7 @@ import pytest
 from pydantic import MISSING
 from sqlalchemy import insert, select, update
 
+from kora.api.graph_deployment import PreparedDeployment
 from kora.api.run_trigger_limits import START_PREPARATION
 from kora.cel_eval.binding import load_binding
 from kora.cel_eval.thread import EvaluationThread, Evaluator
@@ -66,6 +67,7 @@ from tests.api.deployment_cases import (
     SELECTION,
     evaluation_clock,
     evaluator,
+    publish,
     skeleton_ir,
     with_agent_secret,
 )
@@ -87,6 +89,7 @@ from tests.engine.start_cases import (
     commit,
     deploy,
     facts_for,
+    prepared_once,
     publish_legacy_approval,
     publish_version,
     redeploy,
@@ -798,6 +801,11 @@ async def check_trigger_snapshot_budget(
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
+    prepared_versions: list[PreparedDeployment] = []
+    for index in range(changes):
+        ir = skeleton_ir()
+        agent_config(ir)["prompt"] = f"Change {index}."
+        prepared_versions.append(await prepared_once(evaluator, ir))
     published: list[str] = []
     observed_reads: list[tuple[str, float]] = []
     stale_checkouts: list[int] = []
@@ -839,9 +847,13 @@ async def check_trigger_snapshot_budget(
             selected, request, SELECTION, key=KEY, limits=START_PREPARATION
         )
         if len(published) < changes:
-            published.append(
-                await redeploy(database, evaluator, case, f"Change {len(published)}.")
+            version = await publish(
+                database,
+                prepared_versions[len(published)],
+                case.namespace_id,
+                case.user.token_id,
             )
+            published.append(version.graph_version_id)
         return facts
 
     clock = FakeClock(AT)
@@ -873,12 +885,12 @@ async def check_trigger_snapshot_budget(
         assert stale_checkouts == [final_checkouts]
         assert all(not table for table in rows.values())
     elif changes == 1:
-        assert observed_reads == first_pass * 2
         assert accepted(result).graph_version_id == published[0]
+        assert observed_reads == first_pass * 2
         assert len(rows["run"]) == 1
     else:
-        assert observed_reads == first_pass * 2
         assert result == StartAcceptance(AcceptanceOutcome.STALE)
+        assert observed_reads == first_pass * 2
         assert all(not table for table in rows.values())
 
 
