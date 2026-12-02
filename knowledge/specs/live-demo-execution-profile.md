@@ -2,6 +2,8 @@
 
 [ADR-0003](../../docs/decisions/0003-scheduler-and-workers-over-http.md#decision) defines this single-host placement for the [#1919 demonstration](https://github.com/realkarych/kora/issues/1919) alone. The server side of [work item 20](../../docs/implementation-plan.md#6-work-items) owns installed composition, its qualification and the operator invocation. Work item 21 owns the same-run demo witness. [ADR-0001](../../docs/decisions/0001-own-control-plane.md) retains the first-slice `kora standalone` release shape, independent Claude and Codex acceptance and the separate Pi MVP qualification. The installed first-Claim staging profile and isolated Linux ext4 test admission keep their existing scopes.
 
+The [December acceptance amendment](../../docs/decisions/0001-own-control-plane.md#mvp-acceptance-amendment-of-2026-12-02) keeps the particular protected native Linux Claude installation outside the MVP critical path. This demo still requires every applicable qualification of the original installation before activation or any claim that the path was qualified.
+
 This design defines future activation conditions. Implementation and activation of the private transport, ordinary request producers, bound opener, public admission and console handoff remain with their respective owners. Existing routes, payloads, credential scopes, settings and persisted formats govern.
 
 ## Placement and authority
