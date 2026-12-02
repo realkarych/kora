@@ -185,7 +185,7 @@ def test_osv_scan_check_refuses_a_mutated_workflow(
     assert scans != EXPECTED_SCANS
 
 
-def test_osv_scans_discover_new_locks_and_fail_on_findings() -> None:
+def test_osv_scans_discover_new_harness_locks_and_fail_on_findings() -> None:
     document = workflow_document("osv-scanner.yml")
 
     scans = scan_configurations(document)
