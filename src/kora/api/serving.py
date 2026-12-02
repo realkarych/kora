@@ -744,14 +744,16 @@ class ApiServer(Server):
     def _admit_private_socket(
         self, require_live: Callable[[], None]
     ) -> Generator[None]:
+        if self._private_stop_received or self.should_exit:
+            raise _StoppedBeforeBind()
+        try:
+            require_live()
+        except (CustodyUnavailable, OSError):
+            raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
         try:
             self._private_opening = True
             if self._private_stop_received or self.should_exit:
                 raise _StoppedBeforeBind()
-            try:
-                require_live()
-            except (CustodyUnavailable, OSError):
-                raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
             yield
         finally:
             self._private_opening = False
