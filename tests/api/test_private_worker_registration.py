@@ -570,6 +570,9 @@ async def test_private_registration_refuses_substituted_and_competing_peers(
         rejected = await current.api_command("idle")
         assert phases(rejected) == {"peer_refused": 1}
         assert (
+            count(rejected, "native_requests") == count(before, "native_requests") + 1
+        )
+        assert (
             database_report(rejected)["checkout"] == database_report(before)["checkout"]
         )
         if kind == "pipeline":
@@ -869,6 +872,7 @@ async def test_private_registration_refuses_missing_original_receipt(
 
 
 async def held_owner_settles(current: Witness, *, drain_error: bool) -> None:
+    before = await current.api_command("stats")
     await current.api_command("hold writer_handoff")
     await current.call()
     held = await current.api_command("wait writer_handoff")
@@ -876,6 +880,7 @@ async def held_owner_settles(current: Witness, *, drain_error: bool) -> None:
     await current.api_command("abort")
     expect_lost_reply(await current.response())
     charged = await current.api_command("stats")
+    assert count(charged, "native_requests") == count(before, "native_requests") + 1
     assert charged["occupied"] is True
     assert charged["fenced"] is False
     assert database_report(charged)["outstanding"] == 1
@@ -956,6 +961,7 @@ async def withdraw_during_sqlite_entry(current: Witness, *, recovering: bool) ->
         else await current.api_command("state")
     )
     await current.api_command("reset")
+    idle = await current.api_command("stats")
     owner = "BEGIN DEFERRED" if recovering else "writer"
     await current.api_command(f"park_entry {owner}")
     await current.call()
@@ -966,6 +972,7 @@ async def withdraw_during_sqlite_entry(current: Witness, *, recovering: bool) ->
     await current.api_command("exchange_deadline" if recovering else "abort")
     expect_lost_reply(await current.response())
     charged = await current.api_command("stats")
+    assert count(charged, "native_requests") == count(idle, "native_requests") + 1
     assert charged["fenced"] is False
     assert charged["occupied"] is True
     assert charged["yielded_checkout"] is False

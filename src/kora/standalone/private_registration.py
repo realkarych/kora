@@ -272,11 +272,11 @@ async def registration_listener(
     worker_argv: tuple[str, ...],
     cutoff: int,
     phase: Callable[[str], Awaitable[None]],
+    native: NativeExecutor,
 ) -> AsyncGenerator[PrivateRegistrationListener]:
     address = str(root / SOCKET_NAME)
     if len(os.fsencode(address)) > 100:
         raise OSError("private registration address is too long")
-    native = NativeExecutor(1, 1)
     reader = NativeIdentityReader()
     source = kernel_source(reader)
     raw_closed = False

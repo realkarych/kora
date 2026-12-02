@@ -12,7 +12,7 @@ from contextvars import Context
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import get_ident
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, TypeVar, runtime_checkable
 
 from sqlalchemy import delete, update
 from sqlalchemy import event as sql_event
@@ -47,7 +47,7 @@ from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.identity_records import ProcessIdentity
 from kora.runner.channels import ChannelError
 from kora.runner.filesystem import FilesystemError
-from kora.runner.native_io import NativeIOUnresolved
+from kora.runner.native_io import NativeExecutor, NativeIOUnresolved
 from kora.runner.peers import PeerRefused
 from kora.standalone.private_registration import control_channel, registration_listener
 from kora.standalone.private_worker_unix import CLOCK, STARTUP_NS
@@ -182,6 +182,29 @@ class ServingDatabase(Database):
 
 class FixtureDrainFailure(RuntimeError):
     pass
+
+
+NativeResult = TypeVar("NativeResult")
+
+
+class ObservedNativeExecutor(NativeExecutor):
+    def __init__(self) -> None:
+        super().__init__(1, 1)
+        self.requests: int = 0
+
+    async def run_nowait(
+        self,
+        function: Callable[[], NativeResult],
+        on_cancel: Callable[[NativeResult], None] | None = None,
+        *,
+        after_uncertain_submission: Callable[[], None] | None = None,
+    ) -> NativeResult:
+        self.requests += 1
+        return await super().run_nowait(
+            function,
+            on_cancel,
+            after_uncertain_submission=after_uncertain_submission,
+        )
 
 
 class WitnessServer(ApiServer):
@@ -431,6 +454,7 @@ async def run(
                 variant,
             )
             phases = Checkpoints()
+            native = ObservedNativeExecutor()
             log = diagnostics.logger(COMPONENT)
             cutoff = CLOCK.monotonic_ns() + STARTUP_NS
             async with registration_listener(
@@ -441,6 +465,7 @@ async def run(
                 ROLE.argv,
                 cutoff,
                 phases,
+                native,
             ) as private:
                 private_started = True
                 if variant == "authority_kernel":
@@ -604,6 +629,7 @@ async def run(
                         publish(
                             kind=action,
                             drain_failed=server.drain_failed.is_set(),
+                            native_requests=native.requests,
                             phases=dict(phases.seen),
                             ordinal=private.ordinal,
                             deadline=private.exchange.deadline
