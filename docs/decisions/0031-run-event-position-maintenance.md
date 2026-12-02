@@ -1,7 +1,7 @@
 # ADR-0031: Use one maintenance window to prepare run-event positions
 
 - Status: original decision accepted 2026-11-27 under [issue #1992](https://github.com/realkarych/kora/issues/1992#issuecomment-7227091941). Migration order amended 2026-12-02 under [issue #2110](https://github.com/realkarych/kora/issues/2110).
-- Review record: [original wording, 2026-11-27](https://github.com/realkarych/kora/issues/1992#issuecomment-7227091941) and [December amendment](https://github.com/realkarych/kora/issues/2110)
+- Review record: [original wording, 2026-11-27](https://github.com/realkarych/kora/pull/1998#verification) and [December amendment](https://github.com/realkarych/kora/issues/2110)
 - Decider: project owner
 - Amends: [NFR-7.2](../requirements/non-functional.md#7-operability)
 - Related: [ADR-0018](0018-immutable-attempt-history.md), [ADR-0029](0029-installed-api-serving-stack.md), [run-event follow](../../knowledge/specs/run-event-follow.md)
