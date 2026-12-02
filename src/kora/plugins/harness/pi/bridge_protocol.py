@@ -154,7 +154,7 @@ class BridgeChannel:
             raise BridgeRefused("protocol")
         return self._usage
 
-    async def credential(self, key: SecretValue) -> None:
+    async def credential(self, key: SecretValue | Callable[[], SecretValue]) -> None:
         await self._exchange("credential", "credential_ready", "prompt", key)
 
     async def prompt(self, text: str) -> str:
@@ -194,11 +194,15 @@ class BridgeChannel:
         kind: Command,
         reply: Reply,
         following: Command | None,
-        secret: SecretValue | None = None,
+        secret: SecretValue | Callable[[], SecretValue] | None = None,
         /,
         **fields: str,
     ) -> str:
-        self._remaining()
+        try:
+            self._remaining()
+        except BridgeRefused:
+            self.revoke()
+            raise
         if self._phase != kind:
             raise BridgeRefused("protocol")
         self._phase = None
@@ -207,7 +211,8 @@ class BridgeChannel:
             self._require_binding(False)
             challenge = new_operation_id()
             if secret is not None:
-                fields["key"] = secret.reveal()
+                key = secret() if callable(secret) else secret
+                fields["key"] = key.reveal()
             await self._send(kind, **fields)
             await self._send("activate", challenge=challenge)
             if kind == "prompt":
