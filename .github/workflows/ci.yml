@@ -1173,9 +1173,14 @@ jobs:
       - name: Install diagram discovery tool
         run: sudo --preserve-env=RUNNER_TEMP bash scripts/ci/apt_install.sh ripgrep
       - name: Install pinned Mermaid renderer
+        env:
+          npm_config_cache: ${{ runner.temp }}/kora-mermaid-npm
+          PUPPETEER_CACHE_DIR: ${{ runner.temp }}/kora-mermaid-browser
         run: python3 scripts/ci/acquire.py run 90 -- bash scripts/ci/install_mermaid.sh
       - name: Parse every Mermaid diagram
         shell: bash
+        env:
+          PUPPETEER_CACHE_DIR: ${{ runner.temp }}/kora-mermaid-browser
         run: |
           set -euo pipefail
           KORA_DOC_FILES="$(mktemp)"

@@ -447,6 +447,7 @@ test -s "$KORA_DOC_FILES"
 xargs -0 npx --yes markdownlint-cli@0.45.0 -- < "$KORA_DOC_FILES"
 xargs -0 lychee --config lychee.toml -- < "$KORA_DOC_FILES"
 
+export PUPPETEER_CACHE_DIR="$(mktemp -d)/browser"
 bash scripts/ci/install_mermaid.sh
 KORA_MERMAID_FILES="$(mktemp)"
 xargs -0 rg --files-with-matches --null '^```mermaid' -- \
@@ -465,7 +466,7 @@ uvx check-jsonschema@0.38.2 --builtin-schema vendor.github-issue-forms .github/I
 uvx check-jsonschema@0.38.2 --builtin-schema vendor.github-issue-config .github/ISSUE_TEMPLATE/config.yml
 ```
 
-The Mermaid installer uses the npm bundled with the pinned Node version. It installs the locked packages with lifecycle scripts disabled, then runs the locked Puppeteer browser installer explicitly from a private temporary directory outside the checkout. CI bounds both operations in the same acquisition step. `rg` (ripgrep) selects Markdown files containing a Mermaid fence; CI installs it explicitly before discovery. Empty discovery fails. On 2026-11-08, the project owner approved the pinned CI tool acquisition under [issue #1068](https://github.com/realkarych/kora/issues/1068). The offline link job gives Lychee the same discovered filenames as separate arguments, escapes glob metacharacters and requires at least one link. Every CI job that sets up Node prepares the verified official archive first. The pinned Node setup action then uses that exact tool-cache entry, or the hosted entry when the runner image already has this version.
+The Mermaid installer uses the npm bundled with the pinned Node version. It installs the locked packages with lifecycle scripts disabled, then runs the locked Puppeteer browser installer explicitly from a private temporary directory outside the checkout. It checks that Chrome Headless Shell is executable before publishing that attempt's browser cache for rendering. CI bounds installation and verification in the same acquisition step. `rg` (ripgrep) selects Markdown files containing a Mermaid fence; CI installs it explicitly before discovery. Empty discovery fails. On 2026-11-08, the project owner approved the pinned CI tool acquisition under [issue #1068](https://github.com/realkarych/kora/issues/1068). The offline link job gives Lychee the same discovered filenames as separate arguments, escapes glob metacharacters and requires at least one link. Every CI job that sets up Node prepares the verified official archive first. The pinned Node setup action then uses that exact tool-cache entry, or the hosted entry when the runner image already has this version.
 
 ## Local and native review
 
