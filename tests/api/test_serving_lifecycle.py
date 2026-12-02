@@ -6,12 +6,13 @@ import sys
 from pathlib import Path
 
 import pytest
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from kora.api.exchange import COMPONENT
-from kora.api.serving import LOOPBACK, ApiServer
+from kora.api.serving import LOOPBACK, ApiServer, ServingSignals, serve_on_loop
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, Lifecycle, parse_database_url
+from kora.db.custody_models import CustodyUnavailable
 from kora.db.migrations import upgrade_database
 from tests.api.serving_lifecycle_child import PRIVATE_LIFESPAN_REASON, serving_event
 from tests.api.support import api_capture
@@ -238,3 +239,64 @@ async def test_sqlite_serving_close_waits_for_the_original_unit(
 
     assert database.lifecycle is Lifecycle.CLOSED
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_private_plain_http_forced_drain_finishes_lifespan_once(
+    api_capture: Capture,
+) -> None:
+    live = asyncio.Event()
+    shutdowns = 0
+
+    async def application(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal shutdowns
+        assert scope["type"] == "lifespan"
+        assert (await receive())["type"] == "lifespan.startup"
+        await send({"type": "lifespan.startup.complete"})
+        assert (await receive())["type"] == "lifespan.shutdown"
+        shutdowns += 1
+        await send({"type": "lifespan.shutdown.complete"})
+
+    owner = ApiServer(
+        application,
+        0,
+        api_capture.diagnostics.logger(COMPONENT),
+        worker_startup=True,
+        require_live=live.set,
+    )
+    owner.config.load()
+    owner.lifespan = owner.config.lifespan_class(owner.config)
+    async with asyncio.timeout(SERVER_WAIT):
+        try:
+            await owner.startup()
+            assert owner.started
+            assert live.is_set()
+            owner.force_exit = True
+            await owner.shutdown()
+            assert shutdowns == 0
+        finally:
+            await owner.drain()
+    assert shutdowns == 1
+
+
+@pytest.mark.asyncio
+async def test_ordinary_serving_refuses_a_private_prebind_callback(
+    api_capture: Capture, tmp_path: Path
+) -> None:
+    settings = parse_database_url(f"sqlite+aiosqlite:///{tmp_path / 'main.db'}")
+
+    def application(database: Database) -> ASGIApp:
+        raise AssertionError("invalid serving wiring constructed an application")
+
+    async def private_prebind() -> bool:
+        raise AssertionError("ordinary settings entered the private prebind")
+
+    with pytest.raises(CustodyUnavailable):
+        await serve_on_loop(
+            settings,
+            0,
+            api_capture.diagnostics.logger(COMPONENT),
+            ServingSignals(),
+            application,
+            prepare_private=private_prebind,
+        )

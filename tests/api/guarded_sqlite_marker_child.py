@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import select
 import sqlite3
 import sys
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 
 import pytest
 from alembic.config import Config
@@ -40,6 +42,7 @@ from scripts.ci.isolated_sqlite_migrations.isolated_sqlite_frontier_v1 import (
 from tests.api.guarded_sqlite_prebind_child import (
     API_UID,
     OTHER_UID,
+    WITNESS_TIMEOUT,
     LaunchBinding,
     WitnessCase,
     WitnessScopeClosed,
@@ -56,6 +59,7 @@ from tests.api.guarded_sqlite_prebind_child import (
     protected_directories,
     run_launcher,
     run_owned_guest,
+    start_bound_child,
     unprivileged,
 )
 from tests.api.isolated_sqlite_marker_witness import (
@@ -77,6 +81,9 @@ from tests.api.isolated_sqlite_marker_witness import (
     test_installed_ordinary_open_refuses_migrated_private_main_copies,
 )
 from tests.api.isolated_sqlite_startup_witness import (
+    journal_state,
+    require_participant_closed,
+    require_settled_at,
     verify_native_startup,
     witness_owned_startup,
 )
@@ -379,6 +386,10 @@ def test_isolated_sqlite_marks_each_original_main_before_schema(
             check_refusal(binding, WitnessCase.INEXACT, main, withdrawn=True)
         if case in STARTUP_CASES:
             verify_native_startup(binding, backing, main, copies, case)
+        elif case is WitnessCase.PRIVATE_HTTP:
+            test_isolated_sqlite_serves_authenticated_openapi_and_retires_original_owner(
+                binding, backing, main
+            )
         else:
             run_original(binding, backing, main, copies, case)
         assert tuple(identity(os.fstat(fd)) for fd in anchors) == facts
@@ -386,6 +397,85 @@ def test_isolated_sqlite_marks_each_original_main_before_schema(
     assert native_identity(main) == underlay_main
     assert main.stat().st_size == 0
     fixture_message("MARKER_RELEASE pin_released=1 original_child_reaped=1")
+
+
+def test_isolated_sqlite_serves_authenticated_openapi_and_retires_original_owner(
+    binding: LaunchBinding, backing: Path, main: Path
+) -> None:
+    source = Path(__file__).resolve().parents[2]
+    assert Path(os.environ["PYTHONPATH"]) == source
+    for path in (
+        source,
+        source / "scripts",
+        source / "scripts" / "ci",
+        PRIVATE_MIGRATIONS,
+    ):
+        info = path.stat()
+        assert info.st_uid == 0
+        assert not info.st_mode & 0o022
+    journal = main.parent / "custody-parent" / "custody" / "authority.sqlite3"
+    deadline = monotonic() + WITNESS_TIMEOUT * 2
+    before = None
+    with start_bound_child(
+        WitnessCase.PRIVATE_HTTP,
+        module="scripts.ci.isolated_sqlite_http",
+    ) as owned:
+        child = owned.process
+        assert child.stdin is not None
+        assert child.stdout is not None
+        owned.startup.write(binding.model_dump_json().encode("ascii"))
+        owned.startup.close()
+        for phase in (
+            b"BEFORE_REGISTRATION",
+            b"REGISTRAR_COMMITTED",
+            b"REGISTRAR_RETIRED",
+            b"FRONTIER_LIVE",
+            b"FRONTIER_READ",
+            b"ENROLLMENT_COMMITTED",
+            b"PROJECTION_LIVE",
+            b"PROJECTION_READ",
+            b"MARKER_READ_RETIRED",
+            b"STARTUP_COMMIT_RETIRED",
+            b"BOOTSTRAP_SETTLED",
+            b"STARTUP_COMMIT_RETIRED",
+            b"PRICE_SETTLED",
+            b"BOUND",
+            b"AUTH_LOOKUP_RETIRED",
+            b"AUTH_LOOKUP_RETIRED",
+            b"READS_SETTLED",
+            b"PARTICIPANT_CLOSING",
+            b"CLOSURE_COMMITTED",
+            b"PARTICIPANT_CLOSED",
+            b"settled",
+        ):
+            remaining = deadline - monotonic()
+            assert remaining > 0
+            assert select.select([child.stdout], [], [], remaining)[0]
+            assert child.stdout.readline(64) == b"ISOLATED_HTTP " + phase + b"\n"
+            if phase in (b"BOUND", b"READS_SETTLED"):
+                require_settled_at(backing, journal, 4)
+                observed = journal_state(journal)
+                if phase == b"BOUND":
+                    before = observed
+                else:
+                    assert before == observed
+            elif phase == b"PARTICIPANT_CLOSED":
+                assert child.poll() is None
+                require_participant_closed(backing, journal, 5)
+                assert not main.with_name("main.db-wal").exists()
+                assert not main.with_name("main.db-shm").exists()
+            if phase in (b"BOUND", b"READS_SETTLED", b"PARTICIPANT_CLOSED"):
+                child.stdin.write(b"1")
+                child.stdin.flush()
+
+        output, _ = child.communicate(timeout=max(0.0, deadline - monotonic()))
+        assert child.returncode == 0
+        assert output == b""
+        assert not Path(f"/proc/{child.pid}").exists()
+    fixture_message(
+        "PRIVATE_HTTP_RESULT bootstrap=1 price=1 authenticated=200 unknown=401 "
+        "retired=2 child_reaped=1"
+    )
 
 
 def test_isolated_sqlite_private_migration_publishes_schema_complete_after_release(

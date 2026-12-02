@@ -33,8 +33,10 @@ from kora.api.live_response import (
 )
 from kora.api.serving_buffers import ConnectionSendQueues
 from kora.cel_eval.binding import BindingUnavailable
+from kora.db.completion import complete
 from kora.db.connection import (
     DEFAULT_CLOSE_DEADLINE_SECONDS,
+    CustodyUnavailable,
     Database,
     DatabaseConfigurationError,
     DatabaseSettings,
@@ -453,7 +455,7 @@ class _WorkerLifespan(LifespanOn):
         if not self.should_exit:
             try:
                 await self._recover()
-            except (SchedulerFailure, TimeoutError):
+            except (CustodyUnavailable, OSError, SchedulerFailure, TimeoutError):
                 await self.shutdown()
                 raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
         stopped = self._stopped()
@@ -494,7 +496,11 @@ class ApiServer(Server):
         worker_startup: bool = False,
         scheduler: ServingScheduler | None = None,
         tls_context: SSLContext | None = None,
+        require_live: Callable[[], None] | None = None,
+        bound: Callable[[int], None] | None = None,
     ) -> None:
+        self._require_live = require_live
+        self._bound = bound
         config_type = _WorkerConfig if worker_startup else _ServingConfig
         self._drain_started = asyncio.Event()
         config = config_type(
@@ -551,6 +557,8 @@ class ApiServer(Server):
         return self._tls_listener is not None and self._tls_listener.failed
 
     async def _recover_scheduler(self) -> None:
+        if self._require_live is not None and not self.should_exit:
+            self._require_live()
         if self._scheduler is not None and not self.should_exit:
             await self._scheduler.recover()
 
@@ -606,6 +614,8 @@ class ApiServer(Server):
                 if self._tls_listener is not None and port != self.config.port:
                     raise ServingFailure(ServingRefusal.BIND_FAILED)
                 self.log.emit(BOUND, port=port)
+                if self._bound is not None:
+                    self._bound(port)
                 if self._scheduler is not None and not self.should_exit:
                     self._scheduler_task = asyncio.create_task(
                         self._run_scheduler(self._scheduler)
@@ -745,7 +755,7 @@ class ApiServer(Server):
         for listener in self.servers:
             await listener.wait_closed()
         if (
-            self._tls_listener is not None
+            (self._tls_listener is not None or self._require_live is not None)
             and self.started
             and self._lifespan_shutdown is None
         ):
@@ -822,27 +832,55 @@ async def sqlite_schema_ready_for_serving(database: Database) -> bool:
 
 
 async def serve_on_loop(
-    settings: DatabaseSettings,
+    settings: DatabaseSettings | Database,
     port: int,
     log: ComponentLogger,
     signals: ServingSignals,
     make_application: Callable[[Database], ASGIApp],
-    preparer: DeploymentPreparer | None,
+    preparer: DeploymentPreparer | None = None,
     worker_startup: bool = False,
     make_scheduler: Callable[[Database], ServingScheduler] | None = None,
     tls_context: SSLContext | None = None,
+    *,
+    prepare_private: Callable[[], Awaitable[bool]] | None = None,
+    require_live: Callable[[], None] | None = None,
+    bound: Callable[[int], None] | None = None,
 ) -> int:
+    private = isinstance(settings, Database) and settings.private_operations is not None
+    if (
+        private != (prepare_private is not None)
+        or private != (require_live is not None)
+        or (not private and (isinstance(settings, Database) or bound is not None))
+        or (
+            private
+            and (
+                preparer is not None
+                or worker_startup
+                or make_scheduler is not None
+                or tls_context is not None
+            )
+        )
+    ):
+        raise CustodyUnavailable
     try:
-        database = Database(settings, observe_sqlite_serving=True)
+        database = (
+            settings
+            if isinstance(settings, Database)
+            else Database(settings, observe_sqlite_serving=True)
+        )
     except DatabaseConfigurationError:
         return refuse(log, ServingRefusal.SQLITE_UNPREPARED, 78)
-    domain: AsyncExitStack | None = None
+    domain = AsyncExitStack() if private else None
     server: ApiServer | None = None
     failure: ServingRefusal | None = None
     try:
         try:
-            ready = await sqlite_schema_ready_for_serving(database)
-        except DBAPIError:
+            ready = (
+                await sqlite_schema_ready_for_serving(database)
+                if prepare_private is None
+                else await prepare_private()
+            )
+        except (DBAPIError, CustodyUnavailable):
             ready = False
         if not ready:
             failure = ServingRefusal.SQLITE_UNPREPARED
@@ -868,9 +906,11 @@ async def serve_on_loop(
                     make_application(database),
                     port,
                     log,
-                    worker_startup=worker_startup,
+                    worker_startup=worker_startup or private,
                     scheduler=scheduler,
                     tls_context=tls_context,
+                    require_live=require_live,
+                    bound=bound,
                 )
                 signals.server = server
                 if signals.received is None:
@@ -883,7 +923,8 @@ async def serve_on_loop(
         failure = ServingRefusal.STARTUP_FAILED
     finally:
         try:
-            in_time = await settle_serving(database, server, log, domain)
+            settlement = settle_serving(database, server, log, domain)
+            in_time = await complete(settlement) if private else await settlement
         except SchedulerFailure:
             failure = ServingRefusal.SCHEDULER_FAILED
             in_time = True
