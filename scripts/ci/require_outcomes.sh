@@ -20,21 +20,22 @@ require_test_lane() {
 
 require_scaffold_lane() {
   test "$DEPENDENCIES_OUTCOME" = success
-  test "$FRONTEND_OUTCOME" = success
   test "$FINAL_SYNC_OUTCOME" = success
   test "$WORKFLOW_CANCELLED" = false
   case "$KORA_SCAFFOLD_OS" in
     ubuntu-24.04|macos-15) ;;
     *) exit 1 ;;
   esac
+  case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
+    macos-15:local-runtime) test "$FRONTEND_OUTCOME" = skipped ;;
+    *) test "$FRONTEND_OUTCOME" = success ;;
+  esac
   case "$KORA_SCAFFOLD_LANE" in
     local-runtime-launch-[12]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
     *) test "$PI_SDK_STAGE_OUTCOME" = skipped ;;
   esac
-  case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    ubuntu-24.04:static-checks|macos-15:local-runtime)
-      test "$DISTRIBUTIONS_OUTCOME" = success
-      ;;
+  case "$KORA_SCAFFOLD_LANE" in
+    static-checks) test "$DISTRIBUTIONS_OUTCOME" = success ;;
     *) test "$DISTRIBUTIONS_OUTCOME" = skipped ;;
   esac
   if test "$KORA_SCAFFOLD_LANE" = general-24; then
@@ -70,6 +71,7 @@ require_scaffold_evidence() {
     test "$PLAN_RESULT" = skipped
     test "$LANES_RESULT" = skipped
     test "$MACOS_LANES_RESULT" = skipped
+    test -z "$MACOS_OFFLINE_BUILD"
     test "$MACOS_GENERAL_LANES_RESULT" = skipped
     test "$DEPENDENCIES_OUTCOME" = skipped
     test "$DOWNLOAD_OUTCOME" = skipped
@@ -81,6 +83,11 @@ require_scaffold_evidence() {
   test "$PLAN_RESULT" = success
   test "$LANES_RESULT" = success
   test "$MACOS_LANES_RESULT" = success
+  if test "$MACOS_OFFLINE_BUILD" != \
+    "$KORA_SCAFFOLD_RUN:$KORA_SCAFFOLD_ATTEMPT:$KORA_WORKFLOW_REVISION:$KORA_REQUESTED_REVISION"; then
+    printf '::error::macOS offline build evidence does not match this CI run, attempt and revision.\n'
+    exit 1
+  fi
   case "$EVENT_NAME" in
     pull_request|push) test "$MACOS_GENERAL_LANES_RESULT" = skipped ;;
     schedule|workflow_dispatch) test "$MACOS_GENERAL_LANES_RESULT" = success ;;
