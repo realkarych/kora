@@ -77,9 +77,7 @@ class RegistrationExchange:
         )
 
     def authorize(self, principal: Principal, request: RequestInfo) -> bool:
-        if self.digest is not None or not self.live():
-            return False
-        if not self.owner.matches(principal):
+        if not (self.digest is None and self.live() and self.owner.matches(principal)):
             return False
         self.digest = self.owner.digest(request)
         return self.digest is not None

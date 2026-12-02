@@ -443,6 +443,7 @@ class PrivateRegistrationListener:
     ) -> None:
         accepted = self.loop.time()
         try:
+            stamp = self.stamp() if self.job is None else 0
             endpoint, _ = self.endpoint.accept()
         except (BlockingIOError, InterruptedError, ConnectionAbortedError):
             return
@@ -454,7 +455,6 @@ class PrivateRegistrationListener:
             return
         with ExitStack() as cleanup:
             cleanup.callback(endpoint.close)
-            stamp = self.stamp()
             self.ordinal += 1
             exchange = RegistrationExchange(
                 self.registration, self.ordinal, accepted + 15
@@ -809,9 +809,8 @@ class ApiServer(Server):
                 if self._tls_listener is not None and port != self.config.port:
                     raise ServingFailure(ServingRefusal.BIND_FAILED)
                 self.log.emit(BOUND, port=port)
-                private = self.private_registration
-                if private is not None:
-                    await private.start(
+                if self.private_registration is not None:
+                    await self.private_registration.start(
                         lambda exchange: _PrivateHttpConnection(
                             self.config,
                             self.server_state,
@@ -960,7 +959,7 @@ class ApiServer(Server):
         for listener in self.servers:
             await listener.wait_closed()
         if (
-            self._tls_listener is not None
+            (self._tls_listener is not None or self.private_registration is not None)
             and self.started
             and self._lifespan_shutdown is None
         ):
@@ -983,13 +982,17 @@ async def settle_domain(
     private = None if server is None else server.private_registration
     if private is not None:
         private.fence()
+    drained = False
     try:
         async with resources:
             if server is not None:
                 await server.drain()
+                drained = True
     finally:
         if private is not None:
             await private.join()
+            if server is not None and not drained:
+                await server.drain()
         remaining = max(0.0, deadline - asyncio.get_running_loop().time())
         await database.close_sqlite_serving(remaining)
 
@@ -1008,7 +1011,7 @@ async def settle_serving(
         else observed_deadline
     )
     if server is not None and server.private_registration is not None:
-        domain = AsyncExitStack()
+        domain = domain or AsyncExitStack()
     if domain is None:
         owners = {
             asyncio.create_task(

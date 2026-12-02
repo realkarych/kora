@@ -74,7 +74,11 @@ class Child:
 
 @asynccontextmanager
 async def child(
-    arguments: list[str], descriptor: int, errors: Path
+    arguments: list[str],
+    descriptor: int,
+    errors: Path,
+    *,
+    directory: Path | None = None,
 ) -> AsyncGenerator[Child]:
     with errors.open("wb") as output:
         process = subprocess.Popen(
@@ -83,6 +87,7 @@ async def child(
             stdout=subprocess.PIPE,
             stderr=output,
             pass_fds=(descriptor,),
+            cwd=directory,
         )
     try:
         assert process.stdin is not None
@@ -114,6 +119,7 @@ class Witness:
     port: int
     commands: BinaryIO
     results: int
+    service_token_id: str
     worker_finished: bool = False
     worker_killed: bool = False
     launcher_finished: bool = False
@@ -217,6 +223,7 @@ async def scenario(
                     ],
                     api_control.fileno(),
                     api_root / "api.debug",
+                    directory=api_root,
                 )
             )
             api_control.close()
@@ -290,6 +297,7 @@ async def scenario(
                     0,
                     commands,
                     results,
+                    token,
                     worker_finished=True,
                     launcher_finished=True,
                     api_finished=True,
@@ -313,6 +321,7 @@ async def scenario(
                 port,
                 commands,
                 results,
+                token,
                 worker_finished=variant == "short",
                 launcher_finished=variant == "short",
             )
@@ -420,6 +429,47 @@ def receipt(value: JsonObject) -> RegisteredWorker:
     return RegisteredWorker.model_validate_json(encoded)
 
 
+def assert_registration_audit(
+    rows: JsonObject, current: Witness, registered: RegisteredWorker
+) -> None:
+    events = rows["event"]
+    assert isinstance(events, list)
+    (row,) = events
+    audit = parse_json_object(row)
+    assert audit["kind"] == "worker.registered"
+    assert audit["namespace_id"] is None
+    assert audit["at"] == registered.registered_at.isoformat()
+    assert audit["actor"] == {
+        "kind": "service",
+        "owner": registered.worker_id,
+        "token_id": current.service_token_id,
+    }
+    request = registration(current.worker)
+    assert audit["payload"] == {"runtime": request.runtime, "version": request.version}
+
+
+def assert_registration_diagnostic(current: Witness, *, replayed: bool) -> None:
+    records = [
+        parse_json_object(json.loads(line))
+        for line in current.api.error.read_text().splitlines()
+    ]
+    (outcome,) = [
+        record for record in records if record["event"] == "engine.worker.registered"
+    ]
+    assert outcome["replayed"] is replayed
+    request_id = outcome["request_id"]
+    assert isinstance(request_id, str)
+    assert request_id
+    (completion,) = [
+        record
+        for record in records
+        if record["event"] == "api.request.completed"
+        and record["request_id"] == request_id
+    ]
+    assert completion["route"] == "/api/v1/workers"
+    assert completion["status"] == 200
+
+
 @pytest.mark.asyncio
 async def test_private_registration_enrolls_the_original_worker(
     native_home: Path, sqlite_template: Path
@@ -445,6 +495,58 @@ async def test_private_registration_enrolls_the_original_worker(
         worker_rows = rows["worker"]
         assert isinstance(worker_rows, list)
         assert parse_json_object(worker_rows[0])["version"] == "1"
+        assert_registration_audit(rows, current, first)
+
+    assert_registration_diagnostic(current, replayed=False)
+
+
+@pytest.mark.asyncio
+async def test_private_registration_refuses_replaced_directory_before_bind(
+    native_home: Path, sqlite_template: Path
+) -> None:
+    root = native_home / "replace"
+    root.mkdir(mode=0o700)
+    api_root = root / "api"
+    api_root.mkdir(mode=0o700)
+    original = root / "held"
+    database = copy_sqlite_template(sqlite_template, root / "registration.db")
+    controller, inherited = socket.socketpair()
+    with controller, inherited:
+        controller.setblocking(False)
+        async with child(
+            [
+                sys.executable,
+                "-I",
+                str(API_ENTRY),
+                str(inherited.fileno()),
+                str(root),
+                str(database.sqlite_path),
+                "normal",
+            ],
+            inherited.fileno(),
+            root / "api.debug",
+            directory=api_root,
+        ) as api:
+            inherited.close()
+            assert (await api.read())["kind"] == "seeded"
+            api_root.rename(original)
+            api_root.mkdir(mode=0o700)
+            identity = live_identity(NativeIdentityReader(), os.getpid())
+            await api.write(
+                json.dumps(
+                    {
+                        "launcher": identity.model_dump(mode="json"),
+                        "descriptor": controller.fileno(),
+                    }
+                ).encode()
+            )
+            assert await api.read() == {"kind": "refused"}
+            assert await api.wait() == 1
+            async with asyncio.timeout(5):
+                assert await asyncio.get_running_loop().sock_recv(controller, 1) == b""
+
+    assert list(api_root.iterdir()) == []
+    assert list(original.iterdir()) == []
 
 
 async def rejected_peer(current: Witness, *, bundled: bool = False) -> None:
@@ -783,6 +885,7 @@ async def recover_exact(current: Witness, committed: JsonObject) -> None:
         exact.registered_at.isoformat()
         == parse_json_object(incarnations[0])["registered_at"]
     )
+    assert_registration_audit(record_rows(committed), current, exact)
     assert await current.api_command("state") == committed
     stable = await current.api_command("stats")
     no_writes(stable)
@@ -852,6 +955,9 @@ async def test_private_registration_lost_reply_replays_only_the_original_result(
             assert await current.api_command("state") == altered
         no_writes(await current.api_command("stats"))
 
+    if change == "exact":
+        assert_registration_diagnostic(current, replayed=True)
+
 
 @pytest.mark.asyncio
 async def test_private_registration_refuses_missing_original_receipt(
@@ -902,6 +1008,7 @@ async def held_owner_settles(current: Witness, *, drain_error: bool) -> None:
     await current.api_command("release writer_handoff")
     settled = await current.finish_api()
     assert settled.get("drain_error", False) is drain_error
+    assert settled["lifespan_shutdown"] == 1
     database = database_report(settled)
     assert database["outstanding"] == 0
     assert database["closed_while_checked_out"] == 0

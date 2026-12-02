@@ -491,6 +491,12 @@ async def run(
                 )
 
                 async def observed(scope: Scope, receive: Receive, send: Send) -> None:
+                    if scope["type"] == "lifespan":
+                        await app(scope, receive, send)
+                        assert database.closing_checks is None
+                        phases.seen["lifespan_shutdown"] += 1
+                        return
+
                     async def read() -> Message:
                         if (
                             scope["type"] == "http"
@@ -657,15 +663,12 @@ async def run(
                         assert await shutdown
                     except FixtureDrainFailure:
                         assert variant == "drain_error"
-                        if server.started:
-                            await server.shutdown()
-                        publish(
-                            kind="settled", database=database.report(), drain_error=True
-                        )
-                        return
-                    if server.started:
-                        await server.shutdown()
-            publish(kind="settled", database=database.report())
+            publish(
+                kind="settled",
+                database=database.report(),
+                drain_error=server.drain_failed.is_set(),
+                lifespan_shutdown=phases.seen["lifespan_shutdown"],
+            )
         finally:
             if not private_started:
                 await database.close()

@@ -301,7 +301,9 @@ async def registration_listener(
                 raise OSError("private socket identity changed")
             return info.st_dev, info.st_ino, info.st_uid
 
-        endpoint.bind(address)
+        if not os.path.samestat(os.stat("."), os.fstat(descriptor)):
+            raise OSError("private socket directory changed")
+        endpoint.bind(SOCKET_NAME)
         original = node()
 
         def unlink() -> None:

@@ -60,9 +60,8 @@ class Health(BaseModel):
 
 
 def registration_forbidden(request_id: str, method: str) -> Response:
-    return error_response(
-        definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id), method=method
-    )
+    error = definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
+    return error_response(error, method=method)
 
 
 class ClaimWorkSlot:
@@ -267,9 +266,7 @@ def create_application(
             console,
         )
     ):
-        raise ValueError(
-            "private registration cannot share worker or deployment activation"
-        )
+        raise ValueError("private registration requires a separate application")
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:

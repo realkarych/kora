@@ -74,9 +74,7 @@ class WorkerRegistrationRoute:
             else:
                 private = PRIVATE_EXCHANGE.get()
                 if private is None or private.owner is not self.private:
-                    raise RegistrationForbidden(
-                        "private registration exchange required"
-                    )
+                    raise RegistrationForbidden("private registration required")
                 registered_at, replayed = await private.register(
                     self.database,
                     self.clock,
