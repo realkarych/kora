@@ -263,6 +263,8 @@ jobs:
     name: Scaffold tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.lane }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    outputs:
+      offline_build: ${{ steps.completion.outputs.offline_build }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -294,12 +296,15 @@ jobs:
           path: ${{ runner.temp }}/kora-acquisitions
           key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-node-uv-python-${{ matrix.python }}-${{ hashFiles('scripts/ci/acquire.py') }}
       - name: Prepare verified Scaffold Node cache
+        if: ${{ matrix.lane != 'local-runtime' }}
         run: bash scripts/ci/setup_scaffold_node.sh
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        if: ${{ matrix.lane != 'local-runtime' }}
         with:
           node-version-file: web/.node-version
           package-manager-cache: false
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+        if: ${{ matrix.lane != 'local-runtime' }}
         with:
           package_json_file: web/package.json
           run_install: false
@@ -321,7 +326,22 @@ jobs:
         run: bash scripts/ci/scaffold_lane.sh dependencies
       - name: Install locked frontend dependencies
         id: frontend_dependencies
+        if: ${{ matrix.lane != 'local-runtime' }}
         run: pnpm --dir web install --frozen-lockfile
+      - name: Select an Xcode whose git meets the Git provider minimum
+        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app
+          /usr/bin/git --version
+      - name: Build isolated distributions offline
+        id: distributions
+        if: ${{ matrix.lane == 'static-checks' }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$KORA_WORKFLOW_REVISION"
+          KORA_BUILD_OFFLINE=1 uv build --offline \
+            --python "$PWD/.venv/bin/python" \
+            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
+            --require-hashes --clear
       - name: Check Python and frontend sources
         id: static_checks
         if: ${{ matrix.lane == 'static-checks' }}
@@ -333,11 +353,6 @@ jobs:
           pnpm --dir web run typecheck
           pnpm --dir web run lint
           pnpm --dir web run build
-      - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
-        run: |
-          sudo xcode-select --switch /Applications/Xcode_26.3.app
-          /usr/bin/git --version
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
         if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
@@ -368,14 +383,6 @@ jobs:
         id: teardown
         if: ${{ always() && matrix.lane == 'local-runtime' }}
         run: sudo scripts/ci/prepare-local-runtime-fixtures.sh teardown
-      - name: Build isolated distributions offline
-        id: distributions
-        if: ${{ matrix.lane == 'local-runtime' }}
-        run: |
-          KORA_BUILD_OFFLINE=1 uv build --offline \
-            --python "$PWD/.venv/bin/python" \
-            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
-            --require-hashes --clear
       - name: Check the synced environment and unchanged dependency files
         id: final_sync
         run: |
@@ -388,6 +395,7 @@ jobs:
         if: ${{ cancelled() }}
         run: exit 0
       - name: Require complete lane execution
+        id: completion
         if: ${{ always() }}
         env:
           DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
@@ -401,7 +409,13 @@ jobs:
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
           PI_SDK_STAGE_OUTCOME: ${{ steps.pi_sdk_stage.outcome }}
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
-        run: bash scripts/ci/require_outcomes.sh scaffold-lane
+        run: |
+          bash scripts/ci/require_outcomes.sh scaffold-lane
+          if test "$KORA_SCAFFOLD_LANE" = static-checks; then
+            printf 'offline_build=%s:%s:%s:%s\n' \
+              "$KORA_SCAFFOLD_RUN" "$KORA_SCAFFOLD_ATTEMPT" \
+              "$KORA_WORKFLOW_REVISION" "$KORA_REQUESTED_REVISION" >> "$GITHUB_OUTPUT"
+          fi
 
   scaffold-tests-macos-general:
     needs: [change-scope, scaffold-plan, scaffold-tests-macos]
@@ -614,6 +628,9 @@ jobs:
         shell: bash
     env:
       PYTHONPATH: ${{ github.workspace }}/src
+      KORA_SCAFFOLD_RUN: ${{ github.run_id }}
+      KORA_WORKFLOW_REVISION: ${{ github.sha }}
+      KORA_REQUESTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       KORA_SCAFFOLD_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -658,9 +675,6 @@ jobs:
         if: ${{ !cancelled() && needs.change-scope.outputs.full != 'false' }}
         id: verification
         env:
-          KORA_SCAFFOLD_RUN: ${{ github.run_id }}
-          KORA_WORKFLOW_REVISION: ${{ github.sha }}
-          KORA_REQUESTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           KORA_SCAFFOLD_LANES: ${{ needs.scaffold-plan.outputs.lanes }}
           KORA_EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -684,6 +698,7 @@ jobs:
           PLAN_RESULT: ${{ needs.scaffold-plan.result }}
           LANES_RESULT: ${{ needs.scaffold-tests.result }}
           MACOS_LANES_RESULT: ${{ needs.scaffold-tests-macos.result }}
+          MACOS_OFFLINE_BUILD: ${{ needs.scaffold-tests-macos.outputs.offline_build }}
           MACOS_GENERAL_LANES_RESULT: ${{ needs.scaffold-tests-macos-general.result }}
           EVENT_NAME: ${{ github.event_name }}
           DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}

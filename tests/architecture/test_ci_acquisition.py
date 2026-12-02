@@ -1331,18 +1331,42 @@ def test_only_linux_scaffold_uses_the_verified_pnpm_before_cache_and_build() -> 
     ]
 
 
-def test_macos_scaffold_builds_offline_after_local_runtime_teardown() -> None:
+def test_macos_static_checks_build_offline_with_the_locked_frontend_and_xcode() -> None:
     workflows = repository_workflows()
     steps = step_list(job_of(workflows, "ci.yml", "scaffold-tests-macos"))
-    teardown = step_running(steps, "prepare-local-runtime-fixtures.sh teardown")
+
+    prepare_node = step_running(steps, "setup_scaffold_node.sh")
+    node = next(
+        index
+        for index, step in enumerate(steps)
+        if action_of(step) == "actions/setup-node"
+    )
+    pnpm = next(
+        index
+        for index, step in enumerate(steps)
+        if action_of(step) == "pnpm/action-setup"
+    )
+    dependencies = step_running(steps, "scaffold_lane.sh dependencies")
+    frozen = step_running(steps, "pnpm --dir web install --frozen-lockfile")
+    xcode = step_running(steps, "xcode-select --switch")
     build = step_running(steps, "uv build")
+    vite = step_running(steps, "pnpm --dir web run build")
     sync = step_running(steps, "uv sync --locked --no-build")
 
-    assert teardown < build < sync
+    assert (
+        prepare_node < node < pnpm < dependencies < frozen < xcode < build < vite < sync
+    )
+    assert all(
+        steps[index]["if"] == "${{ matrix.lane != 'local-runtime' }}"
+        for index in (prepare_node, node, pnpm, frozen)
+    )
     assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [
         "distributions"
     ]
-    assert tuple(str(steps[build]["run"]).splitlines()) == OFFLINE_DISTRIBUTION_COMMAND
+    assert str(steps[build]["run"]).splitlines() == [
+        'test "$(git rev-parse HEAD)" = "$KORA_WORKFLOW_REVISION"',
+        *OFFLINE_DISTRIBUTION_COMMAND,
+    ]
 
 
 def steps_before_static_checks(job: dict[str, object]) -> list[dict[str, object]]:
