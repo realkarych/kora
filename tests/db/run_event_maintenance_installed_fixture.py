@@ -1026,13 +1026,18 @@ async def run_managed_transition(
         remaining_ms[stage] = round((deadline - monotonic()) * 1000)
 
     timeout = asyncio.timeout(FIXTURE_SECONDS)
+    nested_timeout = False
     try:
         async with timeout:
-            original.require_installation(base)
-            successor.require_installation(base)
-            await managed_transition(root, original, successor, checkpoint)
+            try:
+                original.require_installation(base)
+                successor.require_installation(base)
+                await managed_transition(root, original, successor, checkpoint)
+            except TimeoutError:
+                nested_timeout = True
+                raise
     except TimeoutError as error:
-        if timeout.expired():
+        if not nested_timeout and timeout.expired():
             stages = " ".join(
                 f"{stage}={remaining}" for stage, remaining in remaining_ms.items()
             )
