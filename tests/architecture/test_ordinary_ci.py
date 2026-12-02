@@ -117,6 +117,7 @@ def test_lane_shell_admits_only_planned_lane_names(
     tmp_path: Path, system: str, lane: str, admitted: bool
 ) -> None:
     environment = {**os.environ, "KORA_SCAFFOLD_OS": system, "KORA_SCAFFOLD_LANE": lane}
+    environment.pop("KORA_SCAFFOLD_PYTHON", None)
 
     result = subprocess.run(
         sourced(LANE_SCRIPT, "admit_lane\nprintf admitted\n"),

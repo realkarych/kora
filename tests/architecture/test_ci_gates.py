@@ -260,6 +260,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
+        "KORA_SCAFFOLD_PYTHON": None,
         "KORA_SCAFFOLD_LANE": lane,
     }
 
