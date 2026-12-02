@@ -94,3 +94,8 @@ COPY --from=missing-managed-hook /etc/codex/requirements.toml /etc/codex/require
 
 FROM selected-gated-stdio AS selected-gated-matcher
 COPY --from=wrong-managed-matcher /etc/codex/requirements.toml /etc/codex/requirements.toml
+
+FROM selected-gated-bound AS selected-gated-native-approval
+COPY native_approval_requirements.toml /etc/codex/requirements.toml
+COPY probe.py guarded_executor.py selected_executor_peer.py selected_native_approval.py /usr/local/lib/python3.11/site-packages/tests/plugins/harness/codex/
+ENTRYPOINT ["/usr/local/bin/python3", "-I", "-m", "tests.plugins.harness.codex.selected_native_approval"]

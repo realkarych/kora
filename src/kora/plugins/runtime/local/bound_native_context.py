@@ -63,8 +63,25 @@ class BoundAppTurn:
     def stream_limit(self) -> int:
         return self._owner.stream_limit
 
+    @property
+    def workspace(self) -> Path:
+        return self._owner.workspace
+
     def admit_root_turn(self) -> None:
         self._owner.admit_root_turn()
+
+    def claim_decline_turn(self, claim: object) -> float:
+        return self._owner.claim_decline_turn(claim)
+
+    def admit_decline_root_turn(self, claim: object) -> None:
+        self._owner.admit_root_turn(claim)
+
+    def require_live_root_turn(self) -> None:
+        self._owner.require_live_root_turn()
+
+    def retire_turn(self) -> None:
+        if not self._owner.stopped:
+            self._owner.stop()
 
 
 class BoundNativeLaunchContext:
