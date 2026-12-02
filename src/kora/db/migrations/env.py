@@ -16,6 +16,7 @@ from kora.db.migrations.environment import (
     IsolatedAncestry,
     column_types_differ,
     include_schema_object,
+    sqlite_custody_checkout,
 )
 from kora.db.run_event_maintenance_admission import (
     POSITION_AUTHORITY,
@@ -88,7 +89,7 @@ def run_migrations() -> None:
         ISOLATED_FRONTIER_REVISION,
         ISOLATED_PARTICIPANT_REVISION,
     )
-    if proof is not None or private_destination:
+    if proof is not None or private_destination or sqlite_custody_checkout(connection):
         if (
             not isinstance(proof, IsolatedAncestry)
             or not private_destination

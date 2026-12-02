@@ -155,6 +155,13 @@ class PositionMigrationAuthority:
     binding: tuple[str, str] | None
 
 
+def require_ordinary_position_sqlite_driver(connection: Connection) -> None:
+    from kora.db.connection import SqliteDriverConnection
+
+    if type(connection.connection.driver_connection) is not SqliteDriverConnection:
+        raise PositionMaintenanceRefused
+
+
 def position_migration_authority(connection: Connection) -> tuple[str, str] | None:
     authority: object = connection.info.get(POSITION_AUTHORITY)
     if (
@@ -162,6 +169,8 @@ def position_migration_authority(connection: Connection) -> tuple[str, str] | No
         or authority.owner is not connection
     ):
         raise PositionMaintenanceRefused
+    if connection.dialect.name == "sqlite":
+        require_ordinary_position_sqlite_driver(connection)
     connection.info[POSITION_VERIFYING] = True
     try:
         authority.verify(connection)
@@ -172,6 +181,7 @@ def position_migration_authority(connection: Connection) -> tuple[str, str] | No
 
 def fresh_position_authority(connection: Connection) -> PositionMigrationAuthority:
     if connection.dialect.name == "sqlite":
+        require_ordinary_position_sqlite_driver(connection)
         original = connection.get_transaction()
         if original is None or connection.scalar(SQLITE_FRESH_EMPTY) not in (1, True):
             raise PositionMaintenanceRefused

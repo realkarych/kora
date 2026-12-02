@@ -40,10 +40,12 @@ from kora.db.migrations.environment import (
     IsolatedAncestry,
     alembic_config,
     current_revision,
+    upgrade_to_head,
 )
 from kora.db.run_event_maintenance_admission import (
     POSITION_AUTHORITY,
     PositionMaintenanceRefused,
+    fresh_position_authority,
 )
 from kora.db.run_event_page_v1 import SQLITE_EVENT_DDL
 from kora.db.run_event_position_v1 import POSITION_REVISION
@@ -166,6 +168,14 @@ def assert_private_checkout_refusals(
     proof = IsolatedAncestry(connection, original, attempt, transaction, expected)
     proof.require_checkout(connection)
     assert POSITION_AUTHORITY not in connection.info
+
+    with pytest.raises(PositionMaintenanceRefused):
+        fresh_position_authority(connection)
+    with pytest.raises(PositionMaintenanceRefused):
+        upgrade_to_head(connection, "0001")
+    assert_combined_upgrade_refuses_empty_catalog(connection, config, "0001")
+    assert_combined_upgrade_refuses_empty_catalog(connection, config, POSITION_REVISION)
+
     config.attributes[ISOLATED_ANCESTRY] = proof
     assert_combined_upgrade_refuses_empty_catalog(connection, config, POSITION_REVISION)
     assert_combined_upgrade_refuses_empty_catalog(
