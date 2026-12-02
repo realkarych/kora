@@ -22,10 +22,16 @@ COMMON_LOCKS = (
     "--lockfile=.github/osv/common-expression-language/Cargo.lock",
 )
 SCAN_ARGUMENTS = {
-    "pull-request": (*COMMON_LOCKS, "--recursive", "src/kora/plugins/harness"),
+    "pull-request": (
+        *COMMON_LOCKS,
+        "--recursive",
+        "src/kora/plugins/harness",
+        ".github",
+    ),
     "full-scan": (
         *COMMON_LOCKS,
         "--lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml",
+        "--lockfile=.github/mermaid/package-lock.json",
     ),
 }
 SCANNER_WORKFLOWS = "google/osv-scanner-action/.github/workflows"
@@ -49,7 +55,9 @@ EXPECTED_SCANS: dict[str, tuple[object, ...]] = {
     )
     for identity, (condition, workflow) in SCANNING_JOBS.items()
 }
-UNSCANNED_DIRECTORIES = frozenset({".git", ".venv", "web/node_modules"})
+UNSCANNED_DIRECTORIES = frozenset(
+    {".git", ".venv", ".github/mermaid/node_modules", "web/node_modules"}
+)
 
 
 @dataclass(frozen=True)
@@ -143,7 +151,14 @@ def drop_the_crate_lock(document: dict[str, object]) -> None:
     )
 
 
-def require_the_new_lock_in_the_old_base(document: dict[str, object]) -> None:
+def drop_mermaid_discovery(document: dict[str, object]) -> None:
+    inputs = scan_inputs(document, "pull-request")
+    inputs["scan-args"] = "\n".join(
+        argument for argument in SCAN_ARGUMENTS["pull-request"] if argument != ".github"
+    )
+
+
+def require_the_new_locks_in_the_old_base(document: dict[str, object]) -> None:
     scan_inputs(document, "pull-request")["scan-args"] = "\n".join(
         SCAN_ARGUMENTS["full-scan"]
     )
@@ -155,7 +170,8 @@ def require_the_new_lock_in_the_old_base(document: dict[str, object]) -> None:
         pass_a_configuration_file,
         stop_failing_on_findings,
         drop_the_crate_lock,
-        require_the_new_lock_in_the_old_base,
+        drop_mermaid_discovery,
+        require_the_new_locks_in_the_old_base,
     ],
 )
 def test_osv_scan_check_refuses_a_mutated_workflow(
@@ -206,6 +222,16 @@ def test_osv_override_is_scoped_to_the_binding_root_crate() -> None:
     assert not OVERRIDE.is_symlink()
     assert not CRATE_LOCK.is_symlink()
     assert copy_files == [CRATE_LOCK.name, OVERRIDE.name]
+
+
+def test_scanner_configuration_search_skips_installed_mermaid(tmp_path: Path) -> None:
+    dependency_override = tmp_path / ".github/mermaid/node_modules" / OVERRIDE.name
+    dependency_override.parent.mkdir(parents=True)
+    dependency_override.touch()
+
+    configurations = list(scanner_configurations(tmp_path))
+
+    assert configurations == []
 
 
 def test_osv_ignore_is_only_the_expiring_chrono_advisory() -> None:
