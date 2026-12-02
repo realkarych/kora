@@ -99,6 +99,8 @@ A valid allow authorizes one `accept` for that still-pending request and effect 
 
 ### Activation evidence
 
+[#2091](https://github.com/realkarych/kora/issues/2091) covers a private decline-only turn on the original selected two-role owner. The fixture confirms the untrusted/user thread and its single root before the adapter can reply to an ordinary command or file-change request. The original owner retains the one-use request identity and cutoff. A mismatched, unsupported or replayed request, expiration, stop or ambiguous delivery retires the stream. Native resolution and completion settle response eligibility while the owner retains physical teardown. The refusal leaves Policy invocation, execution-authorizing responses, installed selection and macOS native qualification with their subsequent issues.
+
 [#772](https://github.com/realkarych/kora/issues/772) remains the deferred adapter implementation. Preserve `test_required_policy_is_enforced_or_rejected`, `test_policy_failure_denies` and the existing launcher, configuration, bounded transport, shutdown and exact domain-closure cases. Before native claims activate, the implementing changes must add the following tests against the qualified profile and pinned official Codex on Linux, with a deterministic scripted model and synthetic credentials. Native macOS qualification remains separate.
 
 | Acceptance case | Blocking evidence |

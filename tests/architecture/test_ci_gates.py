@@ -48,7 +48,6 @@ LANE_OUTCOMES = {
 PLATFORM_LANES = tuple(
     (platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES
 )
-DISTRIBUTION_LANES = {(LINUX, "static-checks"), (MACOS, "local-runtime")}
 UNPLANNED_LANES = (
     "general-0",
     f"general-{MAXIMUM_LANES + 1}",
@@ -70,7 +69,25 @@ SCAFFOLD_JOIN_FIELDS = (
     "DOWNLOAD_OUTCOME",
     "VERIFICATION_OUTCOME",
 )
+SCAFFOLD_REVISION = "1" * 40
+SCAFFOLD_REQUESTED_REVISION = "2" * 40
+SCAFFOLD_IDENTITY = {
+    "KORA_SCAFFOLD_RUN": "123",
+    "KORA_SCAFFOLD_ATTEMPT": "2",
+    "KORA_WORKFLOW_REVISION": SCAFFOLD_REVISION,
+    "KORA_REQUESTED_REVISION": SCAFFOLD_REQUESTED_REVISION,
+}
+MACOS_OFFLINE_BUILD = f"123:2:{SCAFFOLD_REVISION}:{SCAFFOLD_REQUESTED_REVISION}"
 SCOPE = {"SCOPE_RESULT": "success", "SCOPE_VERIFIED": "true"}
+SCAFFOLD_SUCCESS = {
+    **SCOPE,
+    **SCAFFOLD_IDENTITY,
+    **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "success"),
+    "MACOS_OFFLINE_BUILD": MACOS_OFFLINE_BUILD,
+    "WORKFLOW_CANCELLED": "false",
+    "FULL_SCOPE": "true",
+    "EVENT_NAME": "schedule",
+}
 CEL_SUCCESS = {
     **SCOPE,
     "FULL_SCOPE": "true",
@@ -198,11 +215,13 @@ def test_outcome_gate_refuses_malformed_requirements(
 
 
 def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
-    build = "success" if (platform, lane) in DISTRIBUTION_LANES else "skipped"
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **LANE_OUTCOMES[lane],
-        "DISTRIBUTIONS_OUTCOME": build,
+        "FRONTEND_OUTCOME": (
+            "skipped" if (platform, lane) == (MACOS, "local-runtime") else "success"
+        ),
+        "DISTRIBUTIONS_OUTCOME": "success" if lane == "static-checks" else "skipped",
         "PI_SDK_STAGE_OUTCOME": (
             "success" if lane in LOCAL_RUNTIME_LAUNCH_LANES else "skipped"
         ),
@@ -260,6 +279,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
+        "KORA_SCAFFOLD_PYTHON": None,
         "KORA_SCAFFOLD_LANE": lane,
     }
 
@@ -282,6 +302,34 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
 
     assert (result.returncode == 0) is (upload == "success")
+
+
+@pytest.mark.parametrize(
+    ("system", "python", "lane", "upload", "admitted"),
+    [
+        (LINUX, "3.11.17", "general-24", "success", True),
+        (LINUX, "3.11.17", "general-24", "skipped", False),
+        (LINUX, "3.15.0", "general-24", "success", False),
+        (MACOS, "3.11.17", "general-24", "success", False),
+        (LINUX, "3.11.17", "general-25", "success", False),
+    ],
+)
+def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
+    tmp_path: Path, system: str, python: str, lane: str, upload: str, admitted: bool
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(system, "general-1"),
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": lane,
+            "UPLOAD_OUTCOME": upload,
+        },
+        tmp_path / "output",
+    )
+
+    assert (result.returncode == 0) is admitted
 
 
 @pytest.mark.parametrize(("platform", "lane"), PLATFORM_LANES)
@@ -314,11 +362,7 @@ def test_scaffold_join_refuses_failed_cancelled_skipped_or_missing_evidence(
 ) -> None:
     output = tmp_path / "output"
     values: dict[str, str | None] = {
-        **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "success"),
-        **SCOPE,
-        "WORKFLOW_CANCELLED": "false",
-        "FULL_SCOPE": "true",
-        "EVENT_NAME": "schedule",
+        **SCAFFOLD_SUCCESS,
         field: outcome,
     }
 
@@ -356,10 +400,7 @@ def test_scaffold_join_requires_the_general_macos_lanes_by_event(
 ) -> None:
     output = tmp_path / "output"
     values: dict[str, str | None] = {
-        **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "success"),
-        **SCOPE,
-        "WORKFLOW_CANCELLED": "false",
-        "FULL_SCOPE": "true",
+        **SCAFFOLD_SUCCESS,
         "EVENT_NAME": event,
         "MACOS_GENERAL_LANES_RESULT": general,
     }
@@ -368,6 +409,51 @@ def test_scaffold_join_requires_the_general_macos_lanes_by_event(
 
     assert (result.returncode == 0) is passes
     assert recorded(output) == ("verified=true\n" if passes else "")
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        None,
+        "",
+        f"122:2:{SCAFFOLD_REVISION}:{SCAFFOLD_REQUESTED_REVISION}",
+        f"123:1:{SCAFFOLD_REVISION}:{SCAFFOLD_REQUESTED_REVISION}",
+        f"123:2:{SCAFFOLD_REQUESTED_REVISION}:{SCAFFOLD_REQUESTED_REVISION}",
+        f"123:2:{SCAFFOLD_REVISION}:{SCAFFOLD_REVISION}",
+    ],
+    ids=[
+        "missing",
+        "empty",
+        "other-run",
+        "stale-attempt",
+        "wrong-checkout",
+        "wrong-head",
+    ],
+)
+def test_scaffold_join_requires_the_current_macos_offline_build(
+    tmp_path: Path, receipt: str | None
+) -> None:
+    output = tmp_path / "output"
+    values: dict[str, str | None] = {**SCAFFOLD_SUCCESS, "MACOS_OFFLINE_BUILD": receipt}
+
+    result = run_gate(["scaffold-evidence"], values, output)
+
+    assert result.returncode != 0
+    assert recorded(output) == ""
+
+
+def test_editorial_scaffold_refuses_an_unexpected_offline_build(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    values: dict[str, str | None] = {
+        **SCAFFOLD_SUCCESS,
+        **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "skipped"),
+        "FULL_SCOPE": "false",
+    }
+
+    result = run_gate(["scaffold-evidence"], values, output)
+
+    assert result.returncode != 0
+    assert recorded(output) == ""
 
 
 @pytest.mark.parametrize("gate", list(EDITORIAL_INPUTS))
@@ -392,6 +478,7 @@ def test_editorial_statuses_require_verified_classification(
         **dict.fromkeys(EDITORIAL_INPUTS[gate], "skipped"),
         **SCOPE,
         "FULL_SCOPE": "false",
+        "MACOS_OFFLINE_BUILD": "",
         "WORKFLOW_CANCELLED": "false",
         "CANCELLED": "false",
         "SCAFFOLD_RESULT": "success",

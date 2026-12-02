@@ -108,7 +108,7 @@ As a kora graph the process is a background job with three human touchpoints: tr
 
 **Success criterion** for this graph is explicit and checkable: the candidate produces equivalent results and improves the recorded metrics by at least the threshold, confirmed after rollout. The numbers come from tools that measure deterministically (the domain's MCP tools and skills, or command nodes), not from a model's judgement, and the attempt is accepted by a check outside the session that made the change. The graph author decides how strict that check is: a separate review session, a command node, or both.
 
-**What proves kora against Archon** is not this graph on Docker and git (Archon can approximate that) but the same graph running unchanged on a second runtime and VCS implemented through the protocols (the owner's organisation's in-house CI and non-git VCS), with sub-graph retry, content-bound approvals and attempt lineage intact. That is the MVP acceptance test (see `docs/requirements/functional.md`).
+**Evidence for portability.** A post-MVP run on an adopter's runtime and non-Git VCS will test whether the same canonical graph runs unchanged through the protocols. The [December MVP check](requirements/functional.md) exercises the workflow with Git and Codex and requires evidence of sub-graph retry, content-bound approval and attempt lineage. The actual adopter run supplies separate evidence of portability.
 
 ### Other workloads the owner's teams want on kora
 

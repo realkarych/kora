@@ -1,5 +1,6 @@
 set -euo pipefail
 umask 077
+started=$SECONDS
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 if [[ ${1:-} == changed-test && $# == 1 ]]; then
@@ -23,8 +24,8 @@ esac
 
 export RUNNER_TEMP="$(cd -- "${RUNNER_TEMP:?}" && pwd -P)"
 [[ $RUNNER_TEMP != "$repo" && $RUNNER_TEMP != "$repo/"* && -O $RUNNER_TEMP ]]
-stage=$(mktemp -d "$RUNNER_TEMP/kora-pi-sdk.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
+stages=$(mktemp -d "$RUNNER_TEMP/kora-pi-sdk.XXXXXXXX")
+trap 'rm -rf -- "$stages"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -32,7 +33,9 @@ node_archive=$(python3 "$repo/scripts/ci/acquire.py" fetch \
   "$RUNNER_TEMP/kora-acquisitions" "node-24.22.0-$platform")
 pnpm_archive=$(python3 "$repo/scripts/ci/acquire.py" fetch \
   "$RUNNER_TEMP/kora-acquisitions" "pnpm-12.14.0-$platform")
-build="$stage/build"
+stage="$stages/ordinary"
+witness="$stages/mcp-witness"
+build="$stages/build"
 bridge="$stage/installed/bridge"
 node="$stage/installed/node"
 mkdir -p -- "$build/home" "$build/bridge" "$bridge"
@@ -50,14 +53,14 @@ private_env=(env -i "PATH=/usr/bin:/bin" "HOME=$build/home" "TMPDIR=$build/home"
 
 source="$repo/src/kora/plugins/harness/pi/bridge"
 [[ $(cd -- "$source" && pwd -P) == "$source" ]]
-for name in package.json pnpm-lock.yaml tsconfig.json bridge.ts; do
+for name in package.json pnpm-lock.yaml tsconfig.json bridge.ts standard_entry.ts mcp_witness_entry.ts; do
   [[ -f $source/$name && ! -L $source/$name ]]
   cp -- "$source/$name" "$build/bridge/"
 done
 
 install=(RAYON_NUM_THREADS=1 "$build/pnpm" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
   --ignore-workspace
-  '--config.overrides={"@earendil-works/pi-coding-agent@1.6.1>cross-spawn":"7.1.0","@earendil-works/pi-mcp@1.6.1>cross-spawn":"7.1.0"}'
+  '--config.overrides={"@earendil-works/pi-coding-agent@1.6.1>cross-spawn":"7.1.0","@earendil-works/pi-coding-agent@1.6.1>minimatch":"11.0.8","@earendil-works/pi-mcp@1.6.1>cross-spawn":"7.1.0"}'
   --registry=https://registry.npmjs.org/ --store-dir="$build/store"
   --config.manage-package-manager-versions=false --config.package-import-method=copy
   --config.node-linker=hoisted --config.bin-links=false)
@@ -77,11 +80,22 @@ rm -- "$bridge/pnpm-lock.yaml"
 rm -rf -- "$bridge/node_modules/.bin"
 mkdir -- "$bridge/dist"
 cp -- "$build/bridge/dist/bridge.js" "$bridge/dist/"
+mkdir -- "$witness"
+cp -R -P -- "$stage/installed" "$witness/"
+cp -- "$build/bridge/dist/standard_entry.js" "$bridge/dist/"
+cp -- "$build/bridge/dist/mcp_witness_entry.js" "$witness/installed/bridge/dist/"
+peer="$repo/tests/plugins/runtime/local/mcp_witness_peer.py"
+[[ -f $peer && ! -L $peer ]]
+mkdir -- "$witness/installed/fixture"
+cp -- "$peer" "$witness/installed/fixture/"
 rm -rf -- "$build"
 
 python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" "$stage"
+witness_sha256=$(python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" --emit-sha256 "$witness")
 if [[ -n ${GITHUB_ENV:-} ]]; then
   printf 'KORA_PI_SDK_STAGE=%s\n' "$stage" >> "$GITHUB_ENV"
+  printf 'KORA_PI_MCP_WITNESS_MANIFEST_SHA256=%s\n' "$witness_sha256" >> "$GITHUB_ENV"
 fi
 trap - EXIT INT TERM
+printf 'Pi SDK staging elapsed seconds: %s\n' "$((SECONDS - started))" >&2
 printf '%s\n' "$stage"

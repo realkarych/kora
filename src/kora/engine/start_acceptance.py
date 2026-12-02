@@ -10,9 +10,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.cel_eval.errors import raise_safe
-from kora.db.connection import Database, clear_snapshot_error
+from kora.db.connection import (
+    Database,
+    DatabaseSnapshotFailure,
+    DatabaseSnapshotRejected,
+    clear_snapshot_error,
+)
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
 from kora.db.tables import event, graph_version, inbound_event, run, run_inputs
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import normalise_timestamp
@@ -49,6 +55,7 @@ from kora.engine.start_replay import (
     ReplayOutcome,
     StartReadFailed,
     StartReplay,
+    raise_start_read_failure,
     read_manual_start_candidate,
     recheck_locked_manual_start_version,
 )
@@ -66,6 +73,15 @@ COMPLETED: EventSpec = CATALOG.register(
     )
 )
 
+SNAPSHOT_READ_FAILURES: tuple[type[BaseException], ...] = (
+    asyncio.CancelledError,
+    GraphValueRejected,
+    NativeReadExpired,
+    NativeReadUnavailable,
+    StartReadFailed,
+    StartRecordRejected,
+)
+
 
 class AcceptanceOutcome(StrEnum):
     ACCEPTED = "accepted"
@@ -77,6 +93,8 @@ class AcceptanceOutcome(StrEnum):
     UNAVAILABLE = "unavailable"
     FULL = "full"
     STALE = "stale"
+    READ_EXPIRED = "read_expired"
+    SELECTION_BUSY = "selection_busy"
     RETENTION_UNAVAILABLE = "retention_unavailable"
 
 
@@ -174,22 +192,71 @@ class StartCandidate:
         raise TypeError("a manual start candidate requires explicit access")
 
 
+def _snapshot_refusal(error: DatabaseSnapshotRejected) -> StartAcceptance:
+    expired = error.reason is DatabaseSnapshotFailure.DEADLINE
+    clear_snapshot_error(error)
+    if expired:
+        return StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
+    del error
+    raise_private_metadata_error(StartReadFailed())
+
+
 async def select_manual_start(
     database: Database,
     principal: Principal,
     request: PreparedManualStartRequest,
     key: str,
+    *,
+    deadline: float,
 ) -> StartAcceptance | StartCandidate:
-    async with database.read_snapshot() as connection:
-        candidate = await read_manual_start_candidate(
-            connection, principal, request, key
-        )
-    replay = candidate.replay
-    if replay.outcome is not ReplayOutcome.ABSENT:
-        return _completed(_replayed(replay))
-    if candidate.version_id is None:
-        return _completed(StartAcceptance(AcceptanceOutcome.MISSING))
-    return StartCandidate(_START_CANDIDATE, request, candidate)
+    candidate: ManualStartCandidate | None = None
+    try:
+        try:
+            async with database.read_snapshot(deadline=deadline) as connection:
+                try:
+                    candidate = await read_manual_start_candidate(
+                        connection, principal, request, key
+                    )
+                except SNAPSHOT_READ_FAILURES as error:
+                    clear_snapshot_error(error)
+                    raise
+        except DatabaseSnapshotRejected as error:
+            return _snapshot_refusal(error)
+        replay = candidate.replay
+        if replay.outcome is not ReplayOutcome.ABSENT:
+            return _completed(_replayed(replay))
+        if candidate.version_id is None:
+            return _completed(StartAcceptance(AcceptanceOutcome.MISSING))
+        return StartCandidate(_START_CANDIDATE, request, candidate)
+    finally:
+        del candidate, principal, request, key
+
+
+class ManualStartSelection:
+    def __init__(self, database: Database) -> None:
+        self.database: Database = database
+        self._capacity: int = database.snapshot_capacity
+        self._in_flight: int = 0
+
+    async def select(
+        self,
+        principal: Principal,
+        request: PreparedManualStartRequest,
+        key: str,
+        *,
+        deadline: float,
+    ) -> StartAcceptance | StartCandidate:
+        if self._capacity == 0:
+            return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
+        if self._in_flight >= self._capacity:
+            return StartAcceptance(AcceptanceOutcome.SELECTION_BUSY)
+        self._in_flight += 1
+        try:
+            return await select_manual_start(
+                self.database, principal, request, key, deadline=deadline
+            )
+        finally:
+            self._in_flight -= 1
 
 
 async def _read_acquisition(
@@ -226,12 +293,13 @@ async def _acquire(
     try:
         return await _read_acquisition(connection, candidate, limits)
     except SQLAlchemyError as error:
-        clear_snapshot_error(error)
-        raise_private_metadata_error(StartReadFailed())
+        raise_start_read_failure(connection, error)
     except GraphValueRejected as rejection:
         reason = rejection.reason
         clear_snapshot_error(rejection)
         raise_safe(GraphValueRejected(reason))
+    finally:
+        del connection, candidate, limits
 
 
 async def acquire_manual_start(
@@ -240,18 +308,25 @@ async def acquire_manual_start(
     candidate: StartCandidate,
     *,
     limits: StartPreparationLimits,
+    deadline: float,
 ) -> StartAcceptance | SelectedStartVersion:
     if not candidate.belongs_to(request):
         raise_safe(StartRecordRejected())
+    del request
     limits.admit()
     acquired: StartAcceptance | SelectedStartVersion | None = None
     try:
         try:
-            async with database.read_snapshot() as connection:
-                acquired = await _acquire(connection, candidate, limits)
-        except SQLAlchemyError as error:
-            clear_snapshot_error(error)
-            raise_private_metadata_error(StartReadFailed())
+            async with database.read_snapshot(deadline=deadline) as connection:
+                try:
+                    acquired = await _acquire(connection, candidate, limits)
+                except SNAPSHOT_READ_FAILURES as error:
+                    clear_snapshot_error(error)
+                    raise
+                finally:
+                    del candidate
+        except DatabaseSnapshotRejected as error:
+            return _snapshot_refusal(error)
         if isinstance(acquired, StartAcceptance):
             return _completed(acquired)
         return acquired
@@ -508,32 +583,33 @@ async def commit_manual_start(
 
 
 StartPreparation = Callable[
-    [StartCandidate], Awaitable[StartAcceptance | StartFactsResult | None]
+    [StartCandidate, float], Awaitable[StartAcceptance | StartFactsResult | None]
 ]
 StartResult = StartAcceptance | StartRefusal | InstallationRefusal | None
 START_ATTEMPTS = 2
 
 
 async def accept_manual_start(
-    database: Database,
+    selection: ManualStartSelection,
     principal: Principal,
     request: PreparedManualStartRequest,
     key: str,
     prepare: StartPreparation,
     *,
+    deadline: float,
     identifiers: IdentifierGenerator,
     clock: Callable[[], datetime],
 ) -> StartResult:
     stale = StartAcceptance(AcceptanceOutcome.STALE)
     for _ in range(START_ATTEMPTS):
-        candidate = await select_manual_start(database, principal, request, key)
+        candidate = await selection.select(principal, request, key, deadline=deadline)
         if isinstance(candidate, StartAcceptance):
             return candidate
-        prepared = await prepare(candidate)
+        prepared = await prepare(candidate, deadline)
         if not isinstance(prepared, ManualStartFacts):
             return prepared
         committed = await commit_manual_start(
-            database,
+            selection.database,
             principal,
             request,
             key,

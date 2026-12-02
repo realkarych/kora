@@ -211,6 +211,11 @@ class ExitAnchor:
             return SignalResult.UNKNOWN
         return SignalResult.SENT
 
+    def live_now(self) -> bool:
+        if not self._ready.done():
+            self._observe_exit()
+        return not self._ready.done()
+
     @property
     def readiness(self) -> asyncio.Future[None]:
         return self._ready

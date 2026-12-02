@@ -11,6 +11,12 @@ from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.harness.pi.file_call import FileRequest, PiFileCalls
+from kora.plugins.harness.pi.mcp_witness_call import (
+    MCP_WITNESS_TOOL,
+    McpWitnessRefused,
+    McpWitnessRequest,
+    PiMcpWitnessCall,
+)
 from kora.plugins.harness.pi.shell_call import (
     BashRequest,
     PiShellCall,
@@ -79,15 +85,24 @@ class BridgeChannel:
         usage_exit: Callable[[], int | None] | None = None,
         *,
         files: PiFileCalls | None = None,
+        mcp_witness: PiMcpWitnessCall | None = None,
     ) -> None:
         if _NONCE.fullmatch(nonce) is None:
             raise BridgeRefused("protocol")
         self._reader, self._writer = streams
         self._receive = self._reader if isinstance(self._reader, StdioReader) else None
-        if (shell is not None and files is not None) or (
-            self._receive is None and (shell is not None or files is not None)
-        ):
+        profiles = [
+            name
+            for name, owner in (
+                ("bash", shell),
+                ("files", files),
+                ("mcp-witness", mcp_witness),
+            )
+            if owner is not None
+        ]
+        if len(profiles) > 1 or (profiles and self._receive is None):
             raise BridgeRefused("protocol")
+        self._profile = profiles[0] if profiles else None
         self._read_bytes: int = 0
         self._endpoint = cast(_Endpoint, self._writer.get_extra_info("socket"))
         self._nonce = nonce
@@ -101,8 +116,9 @@ class BridgeChannel:
         )
         self._shell = shell
         self._files = files
+        self._mcp = mcp_witness
         self._on_revoked = on_revoked
-        self._file_stop: Callable[[], None] | None = None
+        self._tool_stop: Callable[[], None] | None = None
         self._usage_exit = usage_exit
         self._usage: PiUsage | None = None
         self._terminal = False
@@ -112,15 +128,15 @@ class BridgeChannel:
 
     async def initialize(self, origin: str, model: str) -> None:
         profile: dict[str, str] = {}
-        if self._files is not None or self._shell is not None:
+        if self._profile is not None:
             profile = {
-                "profile": "files" if self._files is not None else "bash",
+                "profile": self._profile,
                 "cutoff": str(self._native_cutoff()),
             }
         await self._exchange(
             "init", "ready", "credential", origin=origin, model=model, **profile
         )
-        if self._files is None:
+        if self._files is None and self._mcp is None:
             self._usage = PiUsage(self._nonce, model)
 
     def usage_snapshot(self) -> tuple[tuple[UsageRow, ...], UsageCoverage]:
@@ -150,8 +166,8 @@ class BridgeChannel:
         if self._revoked:
             return
         self._revoked = True
-        if self._file_stop is not None:
-            self._file_stop()
+        if self._tool_stop is not None:
+            self._tool_stop()
         if self._terminal and self._usage_exit_status() != 0:
             self._terminal = False
             self._require_usage().note_gap()
@@ -162,14 +178,14 @@ class BridgeChannel:
         if self._on_revoked is not None:
             self._on_revoked()
 
-    def _bind_file_stop(self, stop: Callable[[], None]) -> Callable[[], None]:
+    def _bind_tool_stop(self, stop: Callable[[], None]) -> Callable[[], None]:
         self._remaining()
-        if self._file_stop is not None:
+        if self._tool_stop is not None:
             raise BridgeRefused("protocol")
-        self._file_stop = stop
+        self._tool_stop = stop
 
         def release() -> None:
-            self._file_stop = None
+            self._tool_stop = None
 
         return release
 
@@ -201,6 +217,8 @@ class BridgeChannel:
                     )
                 elif self._shell is not None:
                     response = await self._prompt_reply(challenge, self._shell)
+                elif self._mcp is not None:
+                    response = await self._mcp_reply(challenge, self._mcp)
                 else:
                     response = await self._prompt_terminal(
                         await self._read_usage(challenge)
@@ -471,7 +489,7 @@ class BridgeChannel:
                 current: Callable[[], bool], original: FileRequest = call
             ) -> str:
                 result = await files.run(
-                    original, self._cutoff_ns, current, self._bind_file_stop
+                    original, self._cutoff_ns, current, self._bind_tool_stop
                 )
                 history.retain({"id": original.id, **result})
                 return canonical_bytes(result).decode()
@@ -482,12 +500,45 @@ class BridgeChannel:
             operations.add(challenge)
         return await self._reply(frame, "terminal")
 
+    async def _mcp_reply(self, challenge: str, witness: PiMcpWitnessCall) -> str:
+        frame = await self._read(challenge)
+        match frame:
+            case {
+                "kind": "mcp_call",
+                "id": str(id_),
+                "call": str(operation),
+                "name": name,
+                "action": "{}",
+            } if (
+                len(frame) == 5
+                and name == MCP_WITNESS_TOOL
+                and _CALL_ID.fullmatch(id_) is not None
+                and _NONCE.fullmatch(operation) is not None
+                and operation not in (challenge, self._nonce)
+            ):
+                call = McpWitnessRequest(id_, operation)
+            case _:
+                if frame.get("kind") == "failure":
+                    await self._reply(frame, "terminal")
+                raise BridgeRefused("protocol")
+
+        async def run(current: Callable[[], bool]) -> str:
+            result = await witness.run(
+                call, self._cutoff_ns, current, self._bind_tool_stop
+            )
+            return canonical_bytes(result).decode()
+
+        _, frame = await self._tool_exchange(
+            challenge, call.challenge, call.id, "mcp_result", run
+        )
+        return await self._reply(frame, "terminal")
+
     async def _tool_exchange(
         self,
         challenge: str,
         operation: str,
         id_: str,
-        kind: Literal["bash_result", "file_result"],
+        kind: Literal["bash_result", "file_result", "mcp_result"],
         execute: Callable[[Callable[[], bool]], Awaitable[str]],
     ) -> tuple[str, JsonObject]:
         self._require_binding(False)
@@ -519,7 +570,7 @@ class BridgeChannel:
 
         async def deliver(result: str) -> None:
             nonlocal released
-            if kind == "bash_result" and len(result.encode()) > MAX_RESULT_BYTES:
+            if kind != "file_result" and len(result.encode()) > MAX_RESULT_BYTES:
                 raise BridgeRefused("protocol")
             await self._send(
                 kind,
@@ -554,7 +605,7 @@ class BridgeChannel:
             if released is None:
                 raise BridgeRefused("protocol")
             return released, frame
-        except (ShellCallRefused, PolicyFileRefused):
+        except (ShellCallRefused, PolicyFileRefused, McpWitnessRefused):
             raise BridgeRefused("prompt") from None
         finally:
             if not released or not peer.done():

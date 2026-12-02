@@ -25,6 +25,7 @@ from contextlib import (
 )
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from typing import TYPE_CHECKING, ParamSpec, Protocol, TypeVar, cast, overload
@@ -92,6 +93,7 @@ from kora.sqlite.driver import Connection as NativeConnection
 from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
 
 if TYPE_CHECKING:
+    from kora.db.bootstrap import BootstrapMarker, IssuedBootstrap
     from kora.db.custody_journal import CustodyJournalLease, CustodySQLiteInstallation
     from kora.db.custody_models import CustodyFileAnchor
     from kora.db.custody_sqlite import CustodySQLiteConnection, SQLiteWorkerOriginal
@@ -102,6 +104,8 @@ if TYPE_CHECKING:
         LocalSQLiteWriterScope,
         SQLitePhysicalWriter,
     )
+    from kora.db.reads import TokenRow
+    from kora.ir.cost import PriceRevision
 
 DATABASE_URL_VARIABLE: str = "KORA_DATABASE_URL"
 SQLITE_DRIVER: str = "sqlite+aiosqlite"
@@ -571,8 +575,12 @@ class IsolatedMetadataMain:
         return attempt
 
     @asynccontextmanager
-    async def private_writer_checkout(
-        self, driver: CustodyDriverConnection, require_live: Callable[[], None]
+    async def private_checkout(
+        self,
+        driver: CustodyDriverConnection,
+        require_live: Callable[[], None],
+        *,
+        readonly: bool = False,
     ) -> AsyncGenerator[AsyncConnection]:
         admitted = False
 
@@ -591,13 +599,16 @@ class IsolatedMetadataMain:
             module=sqlite_driver_module(),
             async_creator=creator,
         )
-        event.listen(engine.sync_engine, "connect", configure_full_sync_writer)
-        event.listen(engine.sync_engine, "begin", begin_verified_sqlite_write)
+        if not readonly:
+            event.listen(engine.sync_engine, "connect", configure_full_sync_writer)
+            event.listen(engine.sync_engine, "begin", begin_verified_sqlite_write)
         try:
             async with engine.connect() as connection:
                 if await sqlite_checkout_worker(connection) is not driver:
                     raise CustodyUnavailable
                 await connection.begin()
+                if readonly:
+                    await connection.execute(text("BEGIN"))
                 yield connection
         finally:
             await engine.dispose()
@@ -1057,6 +1068,10 @@ class _SnapshotAdmission:
         self._verified: bool = True
         self._waiters: OrderedDict[asyncio.Future[None], None] = OrderedDict()
 
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
     def _notify(self) -> None:
         if self._waiters and (
             self._closing or not self._verified or self._claims < self._capacity
@@ -1206,7 +1221,47 @@ WRITER_ENTRY_NATIVE_ERRORS: tuple[type[Exception], ...] = (
 )
 
 
+class PrivateWriteOutcome(enum.Enum):
+    UNCHANGED = enum.auto()
+    CONSTRAINT = enum.auto()
+
+
+class PrivateSqliteOperations(Protocol):
+    async def prebind(self) -> bool: ...
+
+    async def bootstrap_marker(self) -> BootstrapMarker | None: ...
+
+    async def persist_bootstrap(
+        self, issued: IssuedBootstrap
+    ) -> PrivateWriteOutcome | None: ...
+
+    async def initialize_price(self, revision: PriceRevision, at: datetime) -> None: ...
+
+    async def baseline_price(self) -> PriceRevision | None: ...
+
+    async def token(self, digest: str) -> TokenRow | None: ...
+
+    async def settle(self) -> None: ...
+
+
 class Database:
+    @classmethod
+    def private_sqlite(
+        cls, path: Path, operations: PrivateSqliteOperations
+    ) -> Database:
+        if not path.is_absolute() or ".." in path.parts:
+            raise CustodyUnavailable
+        return cls(
+            DatabaseSettings(
+                URL.create(SQLITE_DRIVER, database=str(path)), Dialect.SQLITE
+            ),
+            _private=operations,
+        )
+
+    @property
+    def private_operations(self) -> PrivateSqliteOperations | None:
+        return self._private
+
     @classmethod
     def guarded_sqlite_reader(
         cls, path: Path, require_live: Callable[[], None]
@@ -1233,7 +1288,9 @@ class Database:
         observe_sqlite_serving: bool = False,
         _guarded_reader: _GuardedSqliteReader | None = None,
         _local_sqlite_writer: LocalSQLiteWriterScope | None = None,
+        _private: PrivateSqliteOperations | None = None,
     ) -> None:
+        self._private = _private
         if _local_sqlite_writer is not None and (
             settings.dialect is not Dialect.SQLITE
             or not require_sqlite_full_sync
@@ -1260,7 +1317,16 @@ class Database:
         self._guarded_reader = _guarded_reader
         self._writer_lock = asyncio.Lock()
         self._sqlite_writer_usable = _guarded_reader is None
+        self._lifecycle = Lifecycle.OPEN
+        self._closing: asyncio.Future[None] | None = None
+        self._disposed = False
+        self._in_flight = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
         self._writer: AsyncEngine | None
+        if _private is not None:
+            self._writer = None
+            return
         if _guarded_reader is not None:
             if (
                 self._sqlite_serving is None
@@ -1306,12 +1372,6 @@ class Database:
         self._snapshot_admission: _SnapshotAdmission = _SnapshotAdmission(
             self._reader, reader_capacity
         )
-        self._lifecycle = Lifecycle.OPEN
-        self._closing: asyncio.Future[None] | None = None
-        self._disposed = False
-        self._in_flight = 0
-        self._idle = asyncio.Event()
-        self._idle.set()
 
     @property
     def writer_engine(self) -> AsyncEngine:
@@ -1325,8 +1385,13 @@ class Database:
         self._require_ordinary_database()
         return self._reader
 
+    @property
+    def snapshot_capacity(self) -> int:
+        self._require_ordinary_database()
+        return self._snapshot_admission.capacity
+
     def _require_ordinary_database(self) -> None:
-        if self._local_sqlite_writer is not None:
+        if self._local_sqlite_writer is not None or self._private is not None:
             raise CustodyUnavailable
 
     def postgresql_driver_error(self) -> type[Exception] | None:
@@ -1339,6 +1404,13 @@ class Database:
     @property
     def lifecycle(self) -> Lifecycle:
         return self._lifecycle
+
+    def require_sqlite_checkout_settled(self, loan: AsyncConnection | None) -> None:
+        if not self._sqlite_writer_usable:
+            raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.UNAVAILABLE)
+        if loan is not None and not (loan.closed or loan.invalidated):
+            raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.UNAVAILABLE)
+        self._snapshot_admission.require_current(self._reader, math.inf)
 
     def writer_is_free(self) -> bool:
         return self._writer is not None and not self._writer_lock.locked()
@@ -2375,6 +2447,11 @@ class Database:
     async def close(
         self, deadline_seconds: float = DEFAULT_CLOSE_DEADLINE_SECONDS
     ) -> None:
+        if self._private is not None:
+            self._lifecycle = Lifecycle.CLOSING
+            await self._private.settle()
+            self._lifecycle = Lifecycle.CLOSED
+            return
         if self._closing is None:
             self._lifecycle = Lifecycle.CLOSING
             self._snapshot_admission.close_admission()
@@ -2385,6 +2462,9 @@ class Database:
     async def close_sqlite_serving(
         self, deadline_seconds: float = DEFAULT_CLOSE_DEADLINE_SECONDS
     ) -> None:
+        if self._private is not None:
+            await self.close(deadline_seconds)
+            return
         lifetime = self._sqlite_serving
         if lifetime is None:
             raise DatabaseConfigurationError("the serving observer was not installed")

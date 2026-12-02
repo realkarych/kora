@@ -62,7 +62,63 @@ class _RootStage(Enum):
     REVOKED = auto()
 
 
+class BootstrapConstraint(CustodyUnavailable):
+    pass
+
+
+class PrivateWriteCursor(Cursor):
+    def __init__(
+        self, connection: Connection, root: CustodySQLiteRoot, bootstrap: bool
+    ) -> None:
+        super().__init__(connection)
+        self._root = root
+        self._bootstrap = bootstrap
+
+    def execute(self, query: str, parameters: Parameters = ()) -> Cursor:
+        parts = query.split(None, 3)
+        operation = parts[0] if parts else ""
+        self._root.require_domain_statement()
+        targets = (
+            {"namespace", "api_token", "bootstrap_initialization"}
+            if self._bootstrap
+            else {"price_table"}
+        )
+        if operation != "SELECT" and (
+            parts[:2] != ["INSERT", "INTO"] or len(parts) < 4 or parts[2] not in targets
+        ):
+            raise CustodyUnavailable
+        try:
+            super().execute(query, parameters)
+        except sqlite3.Error as error:
+            code: object = getattr(error, "sqlite_errorcode", None)
+            if (
+                self._bootstrap
+                and operation == "INSERT"
+                and type(code) is int
+                and code & 255 == sqlite3.SQLITE_CONSTRAINT
+            ):
+                raise BootstrapConstraint from None
+            raise CustodyUnavailable from None
+        if operation == "INSERT" and (
+            self.rowcount != 1 or self.description is not None
+        ):
+            raise CustodyUnavailable
+        self._root.finish_domain_statement()
+        return self
+
+
 class CustodySQLiteConnection(Connection):
+    private_writes: bool | None = None
+
+    def cursor(self) -> Cursor:
+        if self.private_writes is None:
+            return super().cursor()
+        if self.root is None:
+            raise CustodyUnavailable
+        cursor = PrivateWriteCursor(self, self.root, self.private_writes)
+        self.cursors.add(cursor)
+        return cursor
+
     root: CustodySQLiteRoot | None = None
     _anchor: CustodyFileAnchor | None = None
 
@@ -236,6 +292,15 @@ class CustodySQLiteRoot:
         if self._settings() != self.settings_digest:
             raise CustodyUnavailable
         self._stage = stage
+
+    def require_domain_statement(self) -> None:
+        self._take_stage(_RootStage.ARMED)
+        self._require_active()
+
+    def finish_domain_statement(self) -> None:
+        self._require_owner()
+        self._require_active()
+        self._stage = _RootStage.ARMED
 
     def mutate(self, sql: str, parameters: Mapping[str, object]) -> int:
         self._take_stage(_RootStage.ARMED)

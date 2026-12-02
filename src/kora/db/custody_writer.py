@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
@@ -104,6 +104,20 @@ class CustodyDriverConnection(SqliteDriverConnection):
                 issuer_kind=issuer_kind,
             )
         )
+
+    @asynccontextmanager
+    async def private_write(self, bootstrap: bool) -> AsyncGenerator[None]:
+        def set_domain(enabled: bool | None) -> None:
+            candidate = self.native_candidate
+            if candidate is None or candidate.root is None:
+                raise CustodyUnavailable
+            candidate.private_writes = enabled
+
+        await self.custody_worker(lambda: set_domain(bootstrap))
+        try:
+            yield
+        finally:
+            await complete(self.custody_worker(lambda: set_domain(None)))
 
     async def custody_worker(self, work: Callable[[], Result]) -> Result:
         return await self._execute(work)

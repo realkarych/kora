@@ -1,0 +1,9 @@
+allowed_approval_policies = ["untrusted"]
+allowed_approvals_reviewers = ["user"]
+allow_login_shell = false
+allow_managed_hooks_only = true
+
+[features]
+unified_exec = false
+web_search = false
+code_mode = false

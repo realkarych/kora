@@ -7,15 +7,31 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import TypeVar
+
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db import CUSTODY_UNFINISHED, custody_log
+from kora.db.bootstrap import (
+    BootstrapMarker,
+    IssuedBootstrap,
+    persist_bootstrap,
+    read_bootstrap_marker,
+)
 from kora.db.completion import complete
 from kora.db.connection import (
     Database,
+    DatabaseClosedError,
     DatabaseSettings,
+    Dialect,
     IsolatedMetadataMain,
+    LocalSQLiteCheckout,
     LocalSQLiteWriterEntry,
+    PrivateWriteOutcome,
 )
+from kora.db.cost_reads import read_latest_price
 from kora.db.custody_journal import (
     CustodyJournalLease,
     CustodySQLiteInstallation,
@@ -54,6 +70,7 @@ from kora.db.custody_schema import (
     ISOLATED_PARTICIPANT_REVISION,
 )
 from kora.db.custody_sqlite import (
+    BootstrapConstraint,
     CustodySQLiteConnection,
     CustodySQLiteRoot,
     SQLiteWorkerOriginal,
@@ -66,6 +83,16 @@ from kora.db.custody_writer import (
     LocalSQLiteWriterScope,
 )
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.reads import TokenRow, token_by_digest
+from kora.db.run_event_page_v1 import sqlite_run_event_index_present
+from kora.db.transactions import managed_writer
+from kora.engine.locks import TransitionLocks
+from kora.engine.price_initialization import (
+    EARLIEST_PRICE_TIME,
+    ensure_empty_price_default,
+    price_scopes,
+)
+from kora.ir.cost import PriceRevision
 from kora.plugins.storage.local import LocalArtifactStorage, LocalStorageConfiguration
 from kora.plugins.storage.native import filesystem, synchronize_file, validate_acl
 from kora.protocols.errors import KoraProtocolError
@@ -183,6 +210,13 @@ class ParticipantCut(StrEnum):
     ENROLLMENT_COMMITTED = "ENROLLMENT_COMMITTED"
     PROJECTION_LIVE = "PROJECTION_LIVE"
     PROJECTION_READ = "PROJECTION_READ"
+    BOOTSTRAP_SETTLED = "BOOTSTRAP_SETTLED"
+    BOOTSTRAP_CONSTRAINT_RETIRED = "BOOTSTRAP_CONSTRAINT_RETIRED"
+    MARKER_READ_RETIRED = "MARKER_READ_RETIRED"
+    PRICE_READ_RETIRED = "PRICE_READ_RETIRED"
+    STARTUP_COMMIT_RETIRED = "STARTUP_COMMIT_RETIRED"
+    PRICE_SETTLED = "PRICE_SETTLED"
+    AUTH_LOOKUP_RETIRED = "AUTH_LOOKUP_RETIRED"
     CLOSING = "PARTICIPANT_CLOSING"
     CLOSURE_COMMITTED = "CLOSURE_COMMITTED"
     CLOSED = "PARTICIPANT_CLOSED"
@@ -200,6 +234,9 @@ class IsolatedSchema:
     before_open: Callable[[], Awaitable[None]] | None = None
     requester_interrupted: asyncio.Event | None = None
     participant: Callable[[ParticipantCut], None] | None = None
+    continue_participant: (
+        Callable[[Database, Callable[[], None]], Awaitable[None]] | None
+    ) = None
 
 
 async def retire_isolated_writer(
@@ -222,11 +259,48 @@ async def retire_isolated_writer(
             raise CustodyUnavailable
 
 
+def isolated_driver(
+    main: IsolatedMetadataMain,
+    root: CustodyNativeDirectory,
+    require_live: Callable[[], None],
+    *,
+    readonly: bool = False,
+) -> tuple[CustodyDriverConnection, CustodySQLiteConnection]:
+    def retain(candidate: Connection) -> None:
+        NativeRetirement.retain(
+            main.path, candidate, lambda: driver.observe_retirement(candidate)
+        )
+
+    def connect() -> Connection:
+        with custody_native_job():
+            return main.open_private_checkout(
+                attempt, require_live, root.require_private_acl, readonly=readonly
+            )
+
+    attempt = CustodySQLiteConnection(retain)
+    driver = CustodyDriverConnection(connect)
+    driver.native_candidate = attempt
+    return driver, attempt
+
+
+PrivateWrite = IssuedBootstrap | tuple[PriceRevision, datetime]
+
+
+async def persist_private_write(
+    connection: AsyncConnection, write: PrivateWrite
+) -> bool:
+    if isinstance(write, IssuedBootstrap):
+        return await persist_bootstrap(connection, Dialect.SQLITE, write, "example")
+    locks = TransitionLocks(connection)
+    await locks.acquire_scopes(price_scopes(None))
+    return await ensure_empty_price_default(connection, locks, *write)
+
+
 async def commit_private_metadata(
     main: IsolatedMetadataMain,
     root: CustodyNativeDirectory,
     journal: CustodyJournalLease,
-    scopes: AsyncExitStack,
+    scopes: AsyncExitStack | None,
     authority: NativeRow,
     previous: CustodyFrontier,
     issuer: int,
@@ -234,34 +308,25 @@ async def commit_private_metadata(
     require_live: Callable[[], None],
     observe: Callable[[FirstFrontierCut], None],
     change: Callable[[CustodySQLiteRoot], int] | None = None,
-) -> CustodyPendingCommit:
-    def retain(candidate: Connection) -> None:
-        NativeRetirement.retain(
-            main.path, candidate, lambda: driver.observe_retirement(candidate)
-        )
-
-    checkout_owner = object()
+    *,
+    domain: PrivateWrite | None = None,
+) -> CustodyPendingCommit | PrivateWriteOutcome:
+    driver, attempt = isolated_driver(main, root, require_live)
+    checkout = LocalSQLiteCheckout()
+    checkout_owner = (driver, checkout)
     journal.own_sqlite_checkout(checkout_owner)
-    attempt = CustodySQLiteConnection(retain)
-
-    def open_writer() -> Connection:
-        with custody_native_job():
-            return main.open_private_checkout(
-                attempt, require_live, root.require_private_acl
-            )
-
-    driver = CustodyDriverConnection(open_writer)
-    driver.native_candidate = attempt
     retired = False
     original: OriginalCustodyTransaction | None = None
+    decision: PrivateWriteOutcome | None = None
 
     async def require_retired() -> None:
         if not retired or not driver.retired:
             raise CustodyUnavailable
 
-    scopes.push_async_callback(require_retired)
+    if scopes is not None:
+        scopes.push_async_callback(require_retired)
     try:
-        async with main.private_writer_checkout(driver, require_live) as connection:
+        async with main.private_checkout(driver, require_live) as connection:
             try:
                 installation = CustodySQLiteInstallation(
                     main.anchor, custody_identity(authority["metadata_id"]), previous
@@ -273,7 +338,7 @@ async def commit_private_metadata(
                     isolated_live=require_live,
                     issuer_kind=kind,
                 )
-                original = await OriginalCustodyTransaction.capture(
+                original = checkout.original = await OriginalCustodyTransaction.capture(
                     connection,
                     metadata_id=installation.metadata_id,
                     issuer_sequence=issuer,
@@ -290,6 +355,18 @@ async def commit_private_metadata(
                     and await driver.custody_worker(lambda: change(writer_root)) != 1
                 ):
                     raise CustodyUnavailable
+                if domain is not None:
+                    try:
+                        async with driver.private_write(
+                            isinstance(domain, IssuedBootstrap)
+                        ):
+                            with managed_writer(connection):
+                                if not await persist_private_write(connection, domain):
+                                    decision = PrivateWriteOutcome.UNCHANGED
+                    except BootstrapConstraint:
+                        decision = PrivateWriteOutcome.CONSTRAINT
+                    if decision is not None:
+                        return decision
                 pending = await journal.prepare_original_commit(
                     original,
                     journal_id=journal_id,
@@ -325,12 +402,21 @@ async def commit_private_metadata(
         await retire_isolated_writer(driver, attempt)
         retired = True
         if original is not None:
+            if original.outcome not in (
+                CustodyNativeOutcome.ABORTED,
+                CustodyNativeOutcome.COMMITTED,
+            ):
+                raise CustodyUnavailable
             original.confirm_sqlite_release()
             observe(FirstFrontierCut.RETIRED)
             if await journal.has_sqlite_preparation(original):
                 await journal.settle_original(
                     original, recorded=lambda: observe(FirstFrontierCut.RECORDED)
                 )
+        if decision is not None:
+            if original is None or original.outcome is not CustodyNativeOutcome.ABORTED:
+                raise CustodyUnavailable
+            await journal.require_isolated_admission()
         journal.release_sqlite_checkout(checkout_owner)
     if original is None or original.outcome is not CustodyNativeOutcome.COMMITTED:
         raise CustodyUnavailable
@@ -352,6 +438,26 @@ def projected_issuer(grant: IsolatedParticipantGrant, store_id: str) -> NativeRo
     }
 
 
+PRIVATE_FRONTIER_QUERY = text(
+    "SELECT format_version, metadata_id, journal_id, generation, "
+    "commit_sequence, token FROM main.custody_frontier WHERE singleton = 1"
+)
+Result = TypeVar("Result")
+
+
+def private_frontier_values(
+    authority: NativeRow, frontier: CustodyFrontier
+) -> tuple[int, int | str | bytes | None, int | str | bytes | None, int, int, bytes]:
+    return (
+        ISOLATED_FRONTIER_VERSION,
+        authority["metadata_id"],
+        authority["journal_id"],
+        frontier.generation,
+        frontier.sequence,
+        frontier.token,
+    )
+
+
 def require_private_snapshot(
     main: IsolatedMetadataMain,
     root: CustodyNativeDirectory,
@@ -368,21 +474,8 @@ def require_private_snapshot(
         )
         try:
             attempt.execute("BEGIN").close()
-            with closing(
-                attempt.execute(
-                    "SELECT format_version, metadata_id, journal_id, generation, "
-                    "commit_sequence, token FROM main.custody_frontier "
-                    "WHERE singleton = 1"
-                )
-            ) as cursor:
-                if cursor.fetchone() != (
-                    ISOLATED_FRONTIER_VERSION,
-                    authority["metadata_id"],
-                    authority["journal_id"],
-                    frontier.generation,
-                    frontier.sequence,
-                    frontier.token,
-                ):
+            with closing(attempt.execute(PRIVATE_FRONTIER_QUERY.text)) as cursor:
+                if cursor.fetchone() != private_frontier_values(authority, frontier):
                     raise CustodyUnavailable
             if projection is not None:
                 with closing(
@@ -558,6 +651,8 @@ class IsolatedParticipantScope:
             observe,
             change,
         )
+        if not isinstance(pending, CustodyPendingCommit):
+            raise CustodyUnavailable
         return pending.frontier
 
     async def close(
@@ -602,6 +697,188 @@ class IsolatedParticipantScope:
         return closed.sequence
 
 
+class IsolatedStartupOperations:
+    def __init__(
+        self,
+        active: IsolatedParticipantScope,
+        grant: IsolatedParticipantGrant,
+        frontier: CustodyFrontier,
+    ) -> None:
+        self.active = active
+        self.grant = grant
+        self.frontier = frontier
+        self._busy = False
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._closed = False
+        self._unsettled = False
+
+    async def settle(self) -> None:
+        self._closed = True
+        await self._idle.wait()
+        if self._unsettled:
+            raise CustodyUnavailable
+
+    async def _operate(
+        self,
+        work: Callable[[CustodyJournalLease, Callable[[], None]], Awaitable[Result]],
+    ) -> Result:
+        if self._closed or self._busy or self._unsettled:
+            raise DatabaseClosedError("private SQLite admission unavailable")
+        self._busy = True
+        self._idle.clear()
+
+        async def original() -> Result:
+            journal: CustodyJournalLease | None = None
+            try:
+                journal, require_live = self.active.take_commit(self.grant)
+                await journal.require_isolated_admission()
+                return await work(journal, require_live)
+            except (CustodyUnavailable, DatabaseClosedError, DBAPIError, OSError):
+                self._closed = True
+                raise
+            finally:
+                try:
+                    if journal is not None:
+                        self.grant = journal.active_grant()
+                except (CustodyUnavailable, OSError):
+                    self._closed = True
+                    raise
+                finally:
+                    released = False
+                    try:
+                        if journal is not None:
+                            await journal.close()
+                        released = True
+                    finally:
+                        self._unsettled = not released
+                        self._busy = False
+                        self._idle.set()
+
+        return await complete(original())
+
+    async def _read(
+        self, operation: Callable[[AsyncConnection], Awaitable[Result]]
+    ) -> Result:
+        main = self.active.main
+
+        async def run(
+            journal: CustodyJournalLease,
+            require_live: Callable[[], None],
+        ) -> Result:
+            driver, attempt = isolated_driver(
+                main, self.active.root, require_live, readonly=True
+            )
+            journal.own_sqlite_checkout(driver)
+            try:
+                async with main.private_checkout(
+                    driver, require_live, readonly=True
+                ) as connection:
+                    await driver.custody_worker(
+                        lambda: attempt.set_length_limit(16_384)
+                    )
+                    rows = await connection.execute(PRIVATE_FRONTIER_QUERY)
+                    if rows.first() != private_frontier_values(
+                        self.grant.authority, self.frontier
+                    ):
+                        raise CustodyUnavailable
+                    result = await operation(connection)
+                    require_live()
+                    await driver.custody_worker(
+                        lambda: attempt.require_anchor(main.anchor)
+                    )
+                    return result
+            finally:
+                await retire_isolated_writer(driver, attempt)
+                journal.release_sqlite_checkout(driver)
+
+        return await self._operate(run)
+
+    async def prebind(self) -> bool:
+        async def ready(connection: AsyncConnection) -> bool:
+            versions = await connection.execute(
+                text("SELECT version_num FROM main.alembic_version LIMIT 2")
+            )
+            return versions.all() == [(ISOLATED_PARTICIPANT_REVISION,)] and (
+                await sqlite_run_event_index_present(connection)
+            )
+
+        return await self._read(ready)
+
+    async def bootstrap_marker(self) -> BootstrapMarker | None:
+        result = await self._read(read_bootstrap_marker)
+        self.active.observe(ParticipantCut.MARKER_READ_RETIRED)
+        return result
+
+    async def baseline_price(self) -> PriceRevision | None:
+        result = await self._read(
+            lambda connection: read_latest_price(connection, None, EARLIEST_PRICE_TIME)
+        )
+        self.active.observe(ParticipantCut.PRICE_READ_RETIRED)
+        return result
+
+    async def token(self, digest: str) -> TokenRow | None:
+        try:
+            row = await self._read(
+                lambda connection: token_by_digest(connection, digest)
+            )
+        except (CustodyUnavailable, DBAPIError, OSError):
+            raise DatabaseClosedError("private SQLite lookup unavailable") from None
+        self.active.observe(ParticipantCut.AUTH_LOOKUP_RETIRED)
+        return row
+
+    async def _write(self, operation: PrivateWrite) -> PrivateWriteOutcome | None:
+        async def run(
+            journal: CustodyJournalLease,
+            require_live: Callable[[], None],
+        ) -> PrivateWriteOutcome | None:
+            committed = False
+
+            def observe(cut: FirstFrontierCut) -> None:
+                nonlocal committed
+                if cut is FirstFrontierCut.COMMITTED:
+                    committed = True
+                elif committed and cut is FirstFrontierCut.RETIRED:
+                    self.active.observe(ParticipantCut.STARTUP_COMMIT_RETIRED)
+
+            result = await commit_private_metadata(
+                self.active.main,
+                self.active.root,
+                journal,
+                None,
+                self.grant.authority,
+                self.frontier,
+                self.grant.participant.issuer_sequence,
+                CustodyIssuerKind.ORDINARY,
+                require_live,
+                observe,
+                domain=operation,
+            )
+            if isinstance(result, CustodyPendingCommit):
+                self.frontier = result.frontier
+                return None
+            return result
+
+        return await self._operate(run)
+
+    async def persist_bootstrap(
+        self, issued: IssuedBootstrap
+    ) -> PrivateWriteOutcome | None:
+        result = await self._write(issued)
+        if result is None:
+            self.active.observe(ParticipantCut.BOOTSTRAP_SETTLED)
+        elif result is PrivateWriteOutcome.CONSTRAINT:
+            self.active.observe(ParticipantCut.BOOTSTRAP_CONSTRAINT_RETIRED)
+        return result
+
+    async def initialize_price(self, revision: PriceRevision, at: datetime) -> None:
+        result = await self._write((revision, at))
+        if result is None:
+            self.active.observe(ParticipantCut.PRICE_SETTLED)
+        elif result is not PrivateWriteOutcome.UNCHANGED:
+            raise CustodyUnavailable
+
+
 async def run_isolated_participant(
     main: IsolatedMetadataMain,
     original_root: CustodyNativeDirectory,
@@ -609,6 +886,8 @@ async def run_isolated_participant(
     authority: NativeRow,
     provider: CustodyFileAnchor,
     observe: Callable[[ParticipantCut], None],
+    continue_participant: Callable[[Database, Callable[[], None]], Awaitable[None]]
+    | None,
 ) -> None:
     global _isolated_incomplete
     stored_identity = authority["provider_identity"]
@@ -680,10 +959,25 @@ async def run_isolated_participant(
     )
     observe(ParticipantCut.PROJECTION_READ)
     await startup.close()
-    repeated = await active.close(grant, current, projection)
-    if await active.close(grant, current, projection) != repeated:
-        raise CustodyUnavailable
-    _isolated_incomplete = None
+    operations = (
+        IsolatedStartupOperations(active, grant, current)
+        if continue_participant is not None
+        else None
+    )
+    database = None
+    try:
+        if operations is not None and continue_participant is not None:
+            database = Database.private_sqlite(main.path, operations)
+            scopes.push_async_callback(operations.settle)
+            await continue_participant(database, active.require_live)
+    finally:
+        if database is not None and operations is not None:
+            await complete(database.close())
+            grant, current = operations.grant, operations.frontier
+        repeated = await active.close(grant, current, projection)
+        if await active.close(grant, current, projection) != repeated:
+            raise CustodyUnavailable
+        _isolated_incomplete = None
 
 
 async def isolated_marker_checkpoints(
@@ -813,6 +1107,9 @@ async def isolated_marker_checkpoints(
                     await finish_owner()
                 raise
 
+            if not isinstance(first, CustodyPendingCommit):
+                raise CustodyUnavailable
+
             def open_first() -> None:
                 root.require_isolated()
                 root.require_file("lifetime.lock", lifetime.descriptor)
@@ -830,7 +1127,13 @@ async def isolated_marker_checkpoints(
             await finish_owner(open_first)
             if participant is not None:
                 await run_isolated_participant(
-                    main, root, first, authority, provider_root, participant
+                    main,
+                    root,
+                    first,
+                    authority,
+                    provider_root,
+                    participant,
+                    selected.continue_participant,
                 )
 
         async def run_schema(selected: IsolatedSchema, sequence: int) -> None:

@@ -8,7 +8,7 @@ import stat
 import sys
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, cast
@@ -87,6 +87,7 @@ BoundCase = Literal[
     "context-legacy-released",
     "context-cancel",
     "context-root",
+    "native-decline",
     "private-executor",
     "path",
     "grant",
@@ -118,9 +119,11 @@ CONTEXT_CASES = CONTEXT_LEGACY_CASES | {
     "context-ready",
     "context-cancel",
     "context-root",
+    "native-decline",
     "private-executor",
 }
-APP_ONLY_CASES = frozenset({"context-root", "private-executor"})
+APP_ONLY_CASES = frozenset({"context-root", "native-decline", "private-executor"})
+PRIVATE_EXECUTOR_CASES = frozenset({"native-decline", "private-executor"})
 PHASE_REFUSALS = frozenset(
     {"phase-failure", "phase-cancellation", "phase-entry-expiry", "phase-resume-expiry"}
 )
@@ -548,6 +551,12 @@ class BoundEnvironmentProbe:
     async def start_root_app(
         self, launch: BoundLaunch
     ) -> tuple[RootAppWitness, SelectedGatedApp]:
+        app, observation = await self.start_owned_app_turn(launch)
+        return RootAppWitness(app), observation
+
+    async def start_owned_app_turn(
+        self, launch: BoundLaunch
+    ) -> tuple[BoundAppTurn, SelectedGatedApp]:
         context = launch.context
         if not isinstance(context, BoundNativeLaunchContext):
             raise BoundEnvironmentError("selected_native_context_missing")
@@ -557,9 +566,7 @@ class BoundEnvironmentProbe:
         owned = launch.native.gates
         if launch.native.stopped or len(owned) != len(gates) + 1 or owned[:-1] != gates:
             raise BoundEnvironmentError("selected_native_context_gate_owner")
-        return RootAppWitness(app), SelectedGatedApp.observe_started(
-            owned[-1], launch.clock, previous
-        )
+        return app, SelectedGatedApp.observe_started(owned[-1], launch.clock, previous)
 
     async def cancel_context_app(
         self, launch: BoundLaunch, executor: SelectedGatedApp, borrowed: NativeLaunch
@@ -875,12 +882,29 @@ class BoundEnvironmentProbe:
                 bearer=bearer,
                 executor_transport=(
                     ExecutorTransport.PRIVATE_STDIO
-                    if self.case == "private-executor"
+                    if self.case in PRIVATE_EXECUTOR_CASES
                     else ExecutorTransport.DIRECT_WEBSOCKET
                 ),
                 workload_names=workload.keys(),
                 workload_secret_names=authored.keys(),
             )
+            if self.case == "native-decline":
+                config = inputs.app_server.config
+                if (
+                    'approval_policy = "never"' not in config
+                    or "hooks = true" not in config
+                ):
+                    raise BoundEnvironmentError(
+                        "native_approval_fixture_configuration_drift"
+                    )
+                config = config.replace(
+                    'approval_policy = "never"',
+                    'approvals_reviewer = "user"',
+                    1,
+                ).replace("hooks = true", "hooks = false\ncode_mode = false", 1)
+                inputs = replace(
+                    inputs, app_server=replace(inputs.app_server, config=config)
+                )
             adapter = dict(inputs.exec_server.environment)
             if self.case == "path":
                 adapter["PATH"] = "bound-environment-path-canary"

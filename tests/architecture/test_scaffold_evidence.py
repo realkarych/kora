@@ -13,6 +13,8 @@ from kora.ir.json import JsonObject, parse_json_object
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
     MAXIMUM_LANES,
+    TARGET_MILLISECONDS,
+    Durations,
     PlanFailure,
     Record,
     Table,
@@ -148,10 +150,14 @@ def collection_files(directory: Path, collected: tuple[str, ...]) -> None:
 
 
 def general_files(
-    directory: Path, lane: str, collected: tuple[str, ...], lanes: int = LANES
+    directory: Path,
+    lane: str,
+    collected: tuple[str, ...],
+    lanes: int = LANES,
+    durations: Durations = DURATIONS,
 ) -> None:
     collection_files(directory, collected)
-    plan = assign(general_nodes(collected), DURATIONS, lanes)
+    plan = assign(general_nodes(collected), durations, lanes, maximum_lanes=lanes)
     children = plan[int(lane.removeprefix("general-")) - 1]
     for name, child in zip(CHILD_NAMES, children, strict=True):
         write_junit(directory / f"{name}.xml", identities(child.nodes))
@@ -1089,6 +1095,31 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
         )
 
 
+@pytest.mark.parametrize(
+    ("system", "python", "databases", "lane"),
+    [
+        ("ubuntu-24.04", "3.15.0", "sqlite,postgresql", "general-24"),
+        ("ubuntu-24.04", "3.11.17", "sqlite,postgresql", "general-25"),
+    ],
+)
+def test_record_refuses_extra_lanes_outside_the_ubuntu_floor_limit(
+    tmp_path: Path, system: str, python: str, databases: str, lane: str
+) -> None:
+    with pytest.raises(EvidenceFailure, match="unknown environment or lane"):
+        record_lane(
+            tmp_path,
+            "123",
+            ATTEMPT,
+            REVISION,
+            REQUESTED,
+            system,
+            python,
+            databases,
+            lane,
+            (),
+        )
+
+
 @pytest.mark.parametrize(("system", "python", "databases"), ENVIRONMENTS)
 def test_record_refuses_the_old_pi_lane(
     tmp_path: Path, system: str, python: str, databases: str
@@ -1328,6 +1359,135 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
             ] == ["@selection.txt"] * environments
 
 
+def ubuntu_floor_evidence(
+    root: Path,
+) -> tuple[Path, dict[str, int], Table]:
+    floor, upper, macos = COUNTS
+    floor_nodes = (
+        *GENERAL_NODES,
+        *(
+            f"tests/test_extra_{index}.py::test_value"
+            for index in range(24 * len(CHILD_NAMES) - len(GENERAL_NODES))
+        ),
+    )
+    floor_durations = {
+        module_of(node): Record(TARGET_MILLISECONDS, 1) for node in floor_nodes
+    }
+    duration_table = Table(
+        TABLE.run, TABLE.revision, {**TABLE.environments, floor: floor_durations}
+    )
+    complete = complete_nodes("ubuntu-24.04", *floor_nodes[len(GENERAL_NODES) :])
+    linux_collection = root.parent / "linux.txt"
+    macos_collection = root.parent / "macos.txt"
+    linux_collection.write_text(collection_text(complete))
+    macos_collection.write_text(collection_text(complete_nodes("macos-15")))
+    outputs = plan_outputs(linux_collection, macos_collection, duration_table)
+    counts = planned_counts(outputs["lanes"])
+    assert counts == {floor: 24, upper: 1, macos: 1}
+    linux_rows = matrix_rows(counts)["linux"]
+    assert json.loads(outputs["linux"]) == {"include": linux_rows}
+    assert [row["python"] for row in linux_rows if row["lane"] == "general-24"] == [
+        "3.11.17"
+    ]
+
+    pull_request_evidence(root)
+    for system, python, databases in ENVIRONMENTS[:2]:
+        key = environment_key(system, python)
+        for lane in general_lanes(LANES):
+            shutil.rmtree(lane_directory(root, system, python, lane))
+        for lane in general_lanes(counts[key]):
+            directory = lane_directory(root, system, python, lane)
+            write_passed_lane_status(directory)
+            general_files(
+                directory, lane, complete, counts[key], duration_table.environments[key]
+            )
+            record_lane(
+                directory,
+                "123",
+                ATTEMPT,
+                REVISION,
+                REQUESTED,
+                system,
+                python,
+                databases,
+                lane,
+                (),
+            )
+    return (
+        lane_directory(root, "ubuntu-24.04", "3.11.17", "general-24"),
+        counts,
+        duration_table,
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "failure"),
+    [
+        ("none", None),
+        ("missing", "does not cover exactly the planned lanes"),
+        ("assignment", "child differs from its assignment"),
+        ("attempt", "receipt has mismatched provenance"),
+    ],
+)
+def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
+    tmp_path: Path, change: str, failure: str | None
+) -> None:
+    root = tmp_path / "evidence"
+    lane, counts, duration_table = ubuntu_floor_evidence(root)
+    if change == "missing":
+        shutil.rmtree(lane)
+    if change == "assignment":
+        first, second = (lane / f"{name}.xml" for name in CHILD_NAMES[:2])
+        first_data, second_data = first.read_bytes(), second.read_bytes()
+        first.write_bytes(second_data)
+        second.write_bytes(first_data)
+        rehash(lane, [first.name, second.name])
+    if change == "attempt":
+        receipt = lane / "receipt.json"
+        data = parse_json_object(json.loads(receipt.read_text()))
+        data["run_attempt"] = "1"
+        receipt.write_text(json.dumps(data))
+
+    arguments = (
+        root,
+        "123",
+        ATTEMPT,
+        REVISION,
+        REQUESTED,
+        counts,
+        duration_table,
+        "pull_request",
+    )
+    if failure is not None:
+        with pytest.raises(EvidenceFailure, match=failure):
+            verify_scaffold(*arguments)
+        return
+
+    children = write_assignment(
+        lane / "complete.txt",
+        "ubuntu-24.04",
+        "3.11.17",
+        "general-24",
+        "24",
+        tmp_path,
+        duration_table,
+    )
+    timings = next(
+        records
+        for records in observed_timings(
+            root, ATTEMPT, counts, duration_table, "pull_request"
+        )
+        if records[0].lane == "general-24"
+    )
+    assert [timing.child for timing in timings] == list(CHILD_NAMES)
+    assert [timing.planned for timing in timings] == [TARGET_MILLISECONDS] * 3
+    for name, child in zip(CHILD_NAMES, children, strict=True):
+        assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
+            child.nodes
+        )
+    assert verify_scaffold(*arguments).lanes == 24 + 1 + len(ENVIRONMENTS) * 4
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -1335,6 +1495,8 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1}',
         '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1, "macos-15-3.11.17": 0}',
         json.dumps({**COUNTS, "macos-15-3.11.17": MAXIMUM_LANES + 1}),
+        json.dumps({**COUNTS, "ubuntu-24.04-3.15.0": 24}),
+        json.dumps({**COUNTS, "ubuntu-24.04-3.11.17": 25}),
         '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1, '
         '"macos-15-3.11.17": true}',
         '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1, '
