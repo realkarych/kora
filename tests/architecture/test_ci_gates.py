@@ -1,7 +1,5 @@
 import os
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -530,7 +528,6 @@ def test_installed_migration_preflight_is_frozen_and_lane_scoped() -> None:
     frozen = "--frozen-lockfile --ignore-scripts --ignore-pnpmfile"
     lane_script = (ROOT / "scripts/ci/scaffold_lane.sh").read_text()
     setup = (ROOT / "scripts/ci/setup_run_event_predecessor.sh").read_text()
-    repetition = (ROOT / "tests/changed_test_repetition.py").read_text()
 
     direct_calls = [
         (name, step)
@@ -549,46 +546,8 @@ def test_installed_migration_preflight_is_frozen_and_lane_scoped() -> None:
     assert lane_script.index("scaffold_evidence assign-for-ci") < lane_script.index(
         '"${launch[@]}" >'
     )
-    assert "predecessor_environment(needs_predecessor) as environment" in repetition
-    assert "process_execution(lane_command, repository, Path(logs), environment)" in (
-        repetition
-    )
     assert (
         'git archive "$revision" web/package.json web/pnpm-lock.yaml '
         "web/pnpm-workspace.yaml" in setup
     )
     assert setup.count(frozen) == 2
-
-
-def test_failed_migration_preflight_prevents_test_launch_and_cleans_up(
-    tmp_path: Path,
-) -> None:
-    script = Path("scripts/ci/setup_run_event_predecessor.sh")
-    revision = tmp_path / "tests/db/predecessor_revision.txt"
-    scratch = tmp_path / "runner"
-    marker = tmp_path / "started"
-    (tmp_path / script.parent).mkdir(parents=True)
-    shutil.copyfile(ROOT / script, tmp_path / script)
-    revision.parent.mkdir(parents=True)
-    revision.write_text("invalid\n")
-    scratch.mkdir()
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "tests.support.run_event_predecessor",
-            "/usr/bin/touch",
-            str(marker),
-        ],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(ROOT), "RUNNER_TEMP": str(scratch)},
-        capture_output=True,
-        check=False,
-        timeout=5,
-    )
-
-    assert result.returncode != 0
-    assert b"setup_run_event_predecessor.sh" in result.stderr
-    assert not marker.exists()
-    assert not list(scratch.iterdir())

@@ -223,6 +223,54 @@ def test_pull_request_changes_refuse_a_checkout_without_a_merge_commit(
         pull_request_changes(repository)
 
 
+def test_failed_migration_preflight_stops_changed_test_repetition(
+    tmp_path: Path,
+) -> None:
+    repository = initialized(tmp_path)
+    scratch = tmp_path / "runner"
+    scratch.mkdir()
+    script = "scripts/ci/setup_run_event_predecessor.sh"
+    write(repository, script, (ROOT / script).read_text())
+    write(repository, "tests/db/predecessor_revision.txt", "invalid\n")
+    write(
+        repository,
+        "pyproject.toml",
+        '[project]\nname = "repetition-fixture"\nversion = "0.0.0"\n',
+    )
+    commit(repository, "base")
+    git(repository, "checkout", "-q", "-b", "topic")
+    write(
+        repository,
+        "tests/db/test_run_event_metadata_migration.py",
+        "from pathlib import Path\n\n"
+        "def test_starts() -> None:\n"
+        "    Path('test-started').touch()\n"
+        "    assert False\n",
+    )
+    commit(repository, "topic")
+    git(repository, "checkout", "-q", "base")
+    git(repository, "merge", "-q", "--no-ff", "-m", "merge", "topic")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "tests.changed_test_repetition", "repeat"],
+        cwd=repository,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT),
+            "RUNNER_TEMP": str(scratch),
+            "UV_PROJECT_ENVIRONMENT": sys.prefix,
+        },
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+
+    assert result.returncode != 0
+    assert b"setup_run_event_predecessor.sh" in result.stderr, result.stderr
+    assert not (repository / "test-started").exists()
+    assert not list(scratch.iterdir())
+
+
 def test_changed_test_modules_refuse_an_unusual_path(tmp_path: Path) -> None:
     repository = initialized(tmp_path)
     write(repository, "tests/test_existing.py", PASSING_TEST)

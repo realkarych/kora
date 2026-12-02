@@ -38,6 +38,7 @@ from tests.scaffold_evidence import (
     general_nodes,
     lane_arguments,
     launch_selection_bytes,
+    main,
     matrix_rows,
     observed_timings,
     plan_outputs,
@@ -1448,6 +1449,38 @@ def test_lane_assignment_refuses_a_lane_outside_its_plan(
         write_assignment(complete, "macos-15", "3.11.17", lane, lanes, tmp_path, TABLE)
 
     assert not any(tmp_path.glob("*.args"))
+
+
+def test_ci_assignment_requires_preflight_only_for_an_assigned_consumer(
+    tmp_path: Path,
+) -> None:
+    consumer = (
+        "tests/db/test_run_event_metadata_migration.py"
+        "::test_run_event_upgrade_refuses_exact_private_0034_and_preserves_database"
+    )
+    expected = {f"{consumer}[sqlite]": "required", f"{consumer}_other": "unused"}
+    complete = tmp_path / "complete.txt"
+
+    for node, selection in expected.items():
+        complete.write_text(collection_text(complete_nodes("macos-15", node)))
+        output = tmp_path / selection
+        output.mkdir()
+        main(
+            [
+                "assign-for-ci",
+                str(complete),
+                "macos-15",
+                "3.11.17",
+                "general-1",
+                "1",
+                str(output),
+            ]
+        )
+
+    for selection in expected.values():
+        assert (
+            tmp_path / selection / "run-event-predecessor"
+        ).read_text() == f"{selection}\n"
 
 
 def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
