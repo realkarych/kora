@@ -7,7 +7,7 @@ import socket
 from collections.abc import Awaitable, Callable, Generator, Mapping
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from csv import Error as CsvError
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -31,8 +31,14 @@ from kora.api.live_response import (
     LiveResponseRefusal,
     StaleLiveResponse,
 )
+from kora.api.private_registration import (
+    PRIVATE_EXCHANGE,
+    PrivateRegistration,
+    RegistrationExchange,
+)
 from kora.api.serving_buffers import ConnectionSendQueues
 from kora.cel_eval.binding import BindingUnavailable
+from kora.db.completion import complete
 from kora.db.connection import (
     DEFAULT_CLOSE_DEADLINE_SECONDS,
     Database,
@@ -328,6 +334,201 @@ class _ServingHttpConnection(H11Protocol):
         await self._released.wait()
 
 
+class _PrivateHttpConnection(_ServingHttpConnection):
+    def __init__(
+        self,
+        config: Config,
+        server_state: ServerState,
+        app_state: dict[str, object],
+        exchange: RegistrationExchange,
+    ) -> None:
+        super().__init__(config, server_state, app_state)
+        self.exchange = exchange
+        self.request: asyncio.Task[None] | None = None
+        self._released = asyncio.Event()
+
+    def connection_made(self, transport: asyncio.Transport) -> None:
+        self.exchange.transport = transport
+        transport.pause_reading()
+        if not self.exchange.live():
+            transport.abort()
+
+    def adopt(self) -> None:
+        transport = self.exchange.transport
+        if transport is not None and self.exchange.live():
+            super().connection_made(transport)
+            transport.resume_reading()
+        else:
+            self.abort()
+
+    def abort(self) -> None:
+        self.exchange.fence()
+        if self.exchange.transport is not None:
+            self.exchange.transport.abort()
+
+    async def _run_request(self, scope: Scope, receive: Receive, send: Send) -> None:
+        cycle = self.cycle
+        if (
+            self.request is not None
+            or type(cycle) is not RequestResponseCycle
+            or cycle.scope is not scope
+            or scope.get("http_version") != "1.1"
+            or cycle.transport is not self.exchange.transport
+            or not self.exchange.live()
+            or asyncio.get_running_loop().time() >= self.exchange.deadline - 10
+        ):
+            self.abort()
+            return
+        cycle.keep_alive = False
+        self.request = asyncio.current_task()
+        context = PRIVATE_EXCHANGE.set(self.exchange)
+        try:
+            await self.exchange.owner.phase("parser")
+            await self._application(scope, receive, send)
+        finally:
+            PRIVATE_EXCHANGE.reset(context)
+
+    def on_response_complete(self) -> None:
+        self.transport.close()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.exchange.fence()
+        if self.connected:
+            super().connection_lost(exc)
+        else:
+            self._released.set()
+
+
+class PrivateSettlementUnproven(RuntimeError):
+    pass
+
+
+@dataclass(eq=False, repr=False)
+class PrivateRegistrationListener:
+    endpoint: socket.socket
+    registration: PrivateRegistration
+    stamp: Callable[[], int]
+    attest: Callable[[socket.socket, int], Awaitable[bool]]
+    check_site: Callable[[], None]
+    listening: Callable[[], Awaitable[None]]
+    loop: asyncio.AbstractEventLoop = field(
+        init=False, default_factory=asyncio.get_running_loop
+    )
+    exchange: RegistrationExchange | None = field(init=False, default=None)
+    job: asyncio.Task[None] | None = field(init=False, default=None)
+    ordinal: int = field(init=False, default=0)
+
+    async def start(
+        self, make: Callable[[RegistrationExchange], _PrivateHttpConnection]
+    ) -> None:
+        if not self.registration.fenced:
+            self.check_site()
+            self.endpoint.listen(1)
+            self.endpoint.setblocking(False)
+            self.loop.add_reader(self.endpoint.fileno(), self.accept, make)
+            await self.listening()
+
+    def fence(self) -> None:
+        self.registration.fenced = True
+        if self.endpoint.fileno() >= 0:
+            self.loop.remove_reader(self.endpoint.fileno())
+            self.endpoint.close()
+        if self.exchange is not None:
+            self.exchange.fence()
+            if self.exchange.transport is not None:
+                self.exchange.transport.abort()
+
+    def accept(
+        self, make: Callable[[RegistrationExchange], _PrivateHttpConnection]
+    ) -> None:
+        accepted = self.loop.time()
+        try:
+            stamp = self.stamp() if self.job is None else 0
+            endpoint, _ = self.endpoint.accept()
+        except (BlockingIOError, InterruptedError, ConnectionAbortedError):
+            return
+        except OSError:
+            self.fence()
+            return
+        if self.job is not None or self.registration.fenced:
+            endpoint.close()
+            return
+        with ExitStack() as cleanup:
+            cleanup.callback(endpoint.close)
+            self.ordinal += 1
+            exchange = RegistrationExchange(
+                self.registration, self.ordinal, accepted + 15
+            )
+            self.exchange = exchange
+            self.job = self.loop.create_task(
+                self.serve(endpoint, stamp, make(exchange))
+            )
+            self.job.add_done_callback(self.released)
+            cleanup.pop_all()
+
+    def released(self, task: asyncio.Task[None]) -> None:
+        if task.cancelled() or task.exception() is not None:
+            self.fence()
+            return
+        self.exchange = None
+        self.job = None
+
+    async def serve(
+        self, endpoint: socket.socket, stamp: int, protocol: _PrivateHttpConnection
+    ) -> None:
+        exchange = protocol.exchange
+        unresolved = False
+        try:
+            try:
+                async with asyncio.timeout_at(exchange.deadline - 10):
+                    if (
+                        not await self.attest(endpoint, stamp)
+                        or not await self.registration.observe(
+                            exchange.ordinal, "peer", exchange.deadline - 10
+                        )
+                        or not exchange.live()
+                    ):
+                        await self.registration.phase("peer_refused")
+                        return
+                    await complete(
+                        self.loop.connect_accepted_socket(lambda: protocol, endpoint)
+                    )
+            except (OSError, TimeoutError):
+                protocol.abort()
+            else:
+                protocol.adopt()
+            if exchange.transport is None:
+                return
+            timeout = self.loop.call_at(exchange.deadline, protocol.abort)
+            pre_header = self.loop.call_at(
+                exchange.deadline - 10, self.expire_unparsed, protocol
+            )
+            try:
+                await protocol.wait_released()
+                if protocol.request is not None:
+                    await complete(protocol.request)
+            finally:
+                timeout.cancel()
+                pre_header.cancel()
+        except PrivateSettlementUnproven:
+            unresolved = True
+            raise
+        finally:
+            if not unresolved:
+                endpoint.close()
+        if exchange.database is not None:
+            exchange.database.require_sqlite_checkout_settled(exchange.checkout)
+
+    @staticmethod
+    def expire_unparsed(protocol: _PrivateHttpConnection) -> None:
+        if protocol.request is None:
+            protocol.abort()
+
+    async def join(self) -> None:
+        if self.job is not None:
+            await complete(self.job)
+
+
 class _TlsListener:
     failed: bool
     _listener: socket.socket | None
@@ -494,7 +695,9 @@ class ApiServer(Server):
         worker_startup: bool = False,
         scheduler: ServingScheduler | None = None,
         tls_context: SSLContext | None = None,
+        private_registration: PrivateRegistrationListener | None = None,
     ) -> None:
+        self.private_registration = private_registration
         config_type = _WorkerConfig if worker_startup else _ServingConfig
         self._drain_started = asyncio.Event()
         config = config_type(
@@ -606,6 +809,15 @@ class ApiServer(Server):
                 if self._tls_listener is not None and port != self.config.port:
                     raise ServingFailure(ServingRefusal.BIND_FAILED)
                 self.log.emit(BOUND, port=port)
+                if self.private_registration is not None:
+                    await self.private_registration.start(
+                        lambda exchange: _PrivateHttpConnection(
+                            self.config,
+                            self.server_state,
+                            self.lifespan.state,
+                            exchange,
+                        )
+                    )
                 if self._scheduler is not None and not self.should_exit:
                     self._scheduler_task = asyncio.create_task(
                         self._run_scheduler(self._scheduler)
@@ -690,6 +902,8 @@ class ApiServer(Server):
             await connection.wait_released()
 
     def _publish_drain_start(self) -> None:
+        if self.private_registration is not None:
+            self.private_registration.fence()
         if not self._drain_started.is_set():
             self._drain_started.set()
             for connection in cast("set[object]", self.server_state.connections):
@@ -745,7 +959,7 @@ class ApiServer(Server):
         for listener in self.servers:
             await listener.wait_closed()
         if (
-            self._tls_listener is not None
+            (self._tls_listener is not None or self.private_registration is not None)
             and self.started
             and self._lifespan_shutdown is None
         ):
@@ -765,11 +979,20 @@ async def settle_domain(
     resources: AsyncExitStack,
     deadline: float,
 ) -> None:
+    private = None if server is None else server.private_registration
+    if private is not None:
+        private.fence()
+    drained = False
     try:
         async with resources:
             if server is not None:
                 await server.drain()
+                drained = True
     finally:
+        if private is not None:
+            await private.join()
+            if server is not None and not drained:
+                await server.drain()
         remaining = max(0.0, deadline - asyncio.get_running_loop().time())
         await database.close_sqlite_serving(remaining)
 
@@ -787,6 +1010,8 @@ async def settle_serving(
         if observed_deadline is None
         else observed_deadline
     )
+    if server is not None and server.private_registration is not None:
+        domain = domain or AsyncExitStack()
     if domain is None:
         owners = {
             asyncio.create_task(
