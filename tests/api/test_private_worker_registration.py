@@ -1086,8 +1086,12 @@ async def withdraw_during_sqlite_entry(current: Witness, *, recovering: bool) ->
     assert database_report(charged)["outstanding"] == 1
     await rejected_peer(current)
     assert await current.api_command("stats") == charged
-    await current.api_command("release_entry")
+    completed = await current.api_command("release_entry")
     settled = await current.api_command("idle")
+
+    assert completed["task_completed"] is True
+    assert database_report(completed)["outstanding"] == 0
+    assert (completed["occupied"], completed["exchange_present"]) == (False, False)
     assert settled["occupied"] is False
     assert database_report(settled)["outstanding"] == 0
     assert not phases(settled).get("writer_handoff")
