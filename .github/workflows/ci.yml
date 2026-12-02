@@ -199,8 +199,8 @@ jobs:
       - name: Verify installed SQLite and native PostgreSQL maintenance
         if: ${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}
         run: |
-          bash scripts/ci/setup_run_event_predecessor.sh frontend
-          uv run --no-sync pytest -q tests/db/run_event_maintenance_installed_fixture.py \
+          uv run --no-sync python -m tests.support.run_event_predecessor \
+            uv run --no-sync pytest -q tests/db/run_event_maintenance_installed_fixture.py \
             tests/db/run_event_postgres_qualification_fixture.py
       - name: Collect and execute the exact test lane
         id: tests

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from statistics import median
@@ -17,7 +17,10 @@ from tests.scaffold_evidence import (
     environment_key,
     scheduled_modules,
 )
-from tests.support.run_event_predecessor import PREDECESSOR_MODULES, prepare_predecessor
+from tests.support.run_event_predecessor import (
+    PREDECESSOR_MODULES,
+    predecessor_environment,
+)
 
 OPERATING_SYSTEM = "ubuntu-24.04"
 PYTHON = "3.11.17"
@@ -243,13 +246,19 @@ def repetition(
     return Report(executions, None, "")
 
 
-def process_execution(launcher: Launcher, directory: Path, logs: Path) -> Execute:
+def process_execution(
+    launcher: Launcher,
+    directory: Path,
+    logs: Path,
+    environment: Mapping[str, str] | None = None,
+) -> Execute:
     def execute(module: Module) -> Outcome:
         log = logs / f"execution-{len(list(logs.iterdir())) + 1}.log"
         with log.open("wb") as stream:
             completed = subprocess.run(
                 launcher(module.path),
                 cwd=directory,
+                env=environment,
                 check=False,
                 stdin=subprocess.DEVNULL,
                 stdout=stream,
@@ -311,10 +320,12 @@ def repeat(repository: Path) -> int:
     durations = load_table().environments[environment_key(OPERATING_SYSTEM, PYTHON)]
     collector = ("uv", "run", "--no-sync", "pytest")
     modules = selection(changes, durations, collector, repository)
-    if any(module.path in PREDECESSOR_MODULES for module in modules):
-        prepare_predecessor()
-    with tempfile.TemporaryDirectory() as logs:
-        execute = process_execution(lane_command, repository, Path(logs))
+    needs_predecessor = any(module.path in PREDECESSOR_MODULES for module in modules)
+    with (
+        predecessor_environment(needs_predecessor) as environment,
+        tempfile.TemporaryDirectory() as logs,
+    ):
+        execute = process_execution(lane_command, repository, Path(logs), environment)
         report = repetition(modules, execute, time.monotonic, Limits())
     unselected = sorted(changes.keys() - report.executions.keys())
     rendered = summary(report, unselected)

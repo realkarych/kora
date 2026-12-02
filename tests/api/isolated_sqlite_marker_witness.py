@@ -121,10 +121,10 @@ MIGRATED_WIRE_LIMIT: int = 128 * 1024
 
 def combined_alembic_config(connection: SqlConnection) -> Config:
     config = alembic_config(connection)
-    private = PRIVATE_MIGRATIONS
     config.set_main_option("path_separator", "newline")
     config.set_main_option(
-        "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
+        "version_locations",
+        f"{MIGRATIONS_DIRECTORY / 'versions'}\n{PRIVATE_MIGRATIONS}",
     )
     return config
 

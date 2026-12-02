@@ -1,5 +1,12 @@
+import os
 import subprocess
-from collections.abc import Iterable
+import sys
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+PREDECESSOR_SELECTION = "run-event-predecessor"
 
 PREDECESSOR_TESTS = frozenset(
     {
@@ -38,8 +45,32 @@ def requires_predecessor(nodes: Iterable[str]) -> bool:
     return any(node.partition("[")[0] in PREDECESSOR_TESTS for node in nodes)
 
 
-def prepare_predecessor() -> None:
-    subprocess.run(
-        ["/bin/bash", "scripts/ci/setup_run_event_predecessor.sh", "frontend"],
-        check=True,
-    )
+@contextmanager
+def predecessor_environment(required: bool) -> Generator[dict[str, str]]:
+    environment = dict(os.environ)
+    if not required:
+        yield environment
+        return
+    with TemporaryDirectory(
+        prefix="kora-run-event-predecessor.", dir=environment["RUNNER_TEMP"]
+    ) as scratch:
+        subprocess.run(
+            [
+                "/bin/bash",
+                "scripts/ci/setup_run_event_predecessor.sh",
+                "frontend",
+                scratch,
+            ],
+            check=True,
+        )
+        environment["PNPM_CONFIG_STORE_DIR"] = str(Path(scratch) / "store")
+        yield environment
+
+
+def main(arguments: list[str]) -> int:
+    with predecessor_environment(required=True) as environment:
+        return subprocess.run(arguments, env=environment, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
