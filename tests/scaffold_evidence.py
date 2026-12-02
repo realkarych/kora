@@ -18,6 +18,7 @@ from scripts.ci.lane_plan import (
     MAXIMUM_LANES,
     SPECIAL_LANES,
     TABLE,
+    UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES,
     Child,
     Durations,
     Table,
@@ -125,6 +126,12 @@ def scheduled_modules(operating_system: str) -> tuple[str, ...]:
 
 def environment_key(operating_system: str, python: str) -> str:
     return f"{operating_system}-{python}"
+
+
+def general_lane_limit(key: str) -> int:
+    if key == "ubuntu-24.04-3.11.17":
+        return UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
+    return MAXIMUM_LANES
 
 
 def artifact_name(
@@ -480,8 +487,9 @@ def record_lane(
     lane: str,
     arguments: tuple[str, ...],
 ) -> LaneReceipt:
+    limit = general_lane_limit(environment_key(operating_system, python))
     if (operating_system, python, databases) not in ENVIRONMENTS or (
-        lane not in environment_lanes(MAXIMUM_LANES)
+        lane not in environment_lanes(limit)
     ):
         raise EvidenceFailure("scaffold execution has an unknown environment or lane")
     receipt = LaneReceipt.model_validate(
@@ -509,8 +517,8 @@ def record_lane(
     return receipt
 
 
-def planned_count(text: str) -> int:
-    if COUNT.fullmatch(text) is None or int(text) > MAXIMUM_LANES:
+def planned_count(text: str, key: str) -> int:
+    if COUNT.fullmatch(text) is None or int(text) > general_lane_limit(key):
         raise EvidenceFailure("the planned general lane count is invalid")
     return int(text)
 
@@ -524,7 +532,7 @@ def planned_counts(text: str) -> dict[str, int]:
     for key, value in cast(dict[str, object], document).items():
         if key not in expected or type(value) is not int:
             raise EvidenceFailure("the planned lane counts are invalid")
-        if not 1 <= value <= MAXIMUM_LANES:
+        if not 1 <= value <= general_lane_limit(key):
             raise EvidenceFailure("the planned general lane count is invalid")
         counts[key] = value
     if counts.keys() != expected:
@@ -537,7 +545,9 @@ def environment_counts(
 ) -> dict[str, int]:
     return {
         key: lane_count(
-            general_nodes(collections[key]), environment_durations(table, key)
+            general_nodes(collections[key]),
+            environment_durations(table, key),
+            maximum_lanes=general_lane_limit(key),
         )
         for key in (
             environment_key(system, python) for system, python, _ in ENVIRONMENTS
@@ -588,7 +598,12 @@ def plan_outputs(linux: Path, macos: Path, table: Table) -> dict[str, str]:
     rows = matrix_rows(counts)
     for key, count in counts.items():
         nodes = general_nodes(collections[key])
-        plan = assign(nodes, environment_durations(table, key), count)
+        plan = assign(
+            nodes,
+            environment_durations(table, key),
+            count,
+            maximum_lanes=general_lane_limit(key),
+        )
         largest = max(child.milliseconds for lane in plan for child in lane)
         planned = sum(child.milliseconds for lane in plan for child in lane)
         sys.stderr.write(
@@ -612,14 +627,16 @@ def write_assignment(
     output: Path,
     table: Table,
 ) -> tuple[Child, ...]:
-    count = planned_count(lanes)
+    key = environment_key(operating_system, python)
+    count = planned_count(lanes, key)
     if lane not in general_lanes(count):
         raise EvidenceFailure("the general lane is outside its planned count")
     if (operating_system, python) not in {(s, p) for s, p, _ in ENVIRONMENTS}:
         raise EvidenceFailure("scaffold execution has an unknown environment or lane")
     nodes = general_nodes(validated_collection(complete))
-    durations = environment_durations(table, environment_key(operating_system, python))
-    children = assign(nodes, durations, count)[general_lanes(count).index(lane)]
+    durations = environment_durations(table, key)
+    plan = assign(nodes, durations, count, maximum_lanes=general_lane_limit(key))
+    children = plan[general_lanes(count).index(lane)]
     for name, child in zip(CHILD_NAMES, children, strict=True):
         (output / f"{name}.args").write_text(
             "".join(f"{node}\n" for node in nodes if node in child.nodes)
@@ -659,7 +676,12 @@ def lane_timings(
     directory: Path, key: str, lane: str, count: int, table: Table
 ) -> list[ChildTiming]:
     nodes = general_nodes(validated_collection(directory / "complete.txt"))
-    plan = assign(nodes, environment_durations(table, key), count)
+    plan = assign(
+        nodes,
+        environment_durations(table, key),
+        count,
+        maximum_lanes=general_lane_limit(key),
+    )
     return [
         ChildTiming(
             key,
@@ -724,7 +746,12 @@ def verify_general_lanes(
     scheduled = scheduled_modules(operating_system)
     if any(scheduled_owner(node, scheduled) for node in complete):
         raise EvidenceFailure("scaffold collection contains scheduled modules")
-    plan = assign(general_nodes(ordered), environment_durations(table, key), count)
+    plan = assign(
+        general_nodes(ordered),
+        environment_durations(table, key),
+        count,
+        maximum_lanes=general_lane_limit(key),
+    )
     for lane, children in zip(general_lanes(count), plan, strict=True):
         require_assignment(children, reports[lane])
     return complete
