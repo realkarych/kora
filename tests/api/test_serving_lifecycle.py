@@ -313,14 +313,15 @@ async def test_private_plain_http_forced_drain_finishes_lifespan_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["signal", "cancel"])
+@pytest.mark.parametrize("stop", ["signal", "cancel", "prebind_signal"])
 async def test_private_http_joins_interrupted_lifespan_without_binding(
-    api_capture: Capture, stop: Literal["signal", "cancel"]
+    api_capture: Capture, stop: Literal["signal", "cancel", "prebind_signal"]
 ) -> None:
     starting = asyncio.Event()
     finish_startup = asyncio.Event()
     shutdown_acknowledged = asyncio.Event()
     finish_lifespan = asyncio.Event()
+    lifespan_returned = asyncio.Event()
     bound_ports: list[int] = []
     live = asyncio.Event()
 
@@ -334,12 +335,18 @@ async def test_private_http_joins_interrupted_lifespan_without_binding(
         await send({"type": "lifespan.shutdown.complete"})
         shutdown_acknowledged.set()
         await finish_lifespan.wait()
+        lifespan_returned.set()
+
+    def require_live() -> None:
+        live.set()
+        if stop == "prebind_signal":
+            owner.handle_exit(signal.SIGTERM, None)
 
     owner = ApiServer(
         application,
         0,
         api_capture.diagnostics.logger(COMPONENT),
-        require_live=live.set,
+        require_live=require_live,
         bound=bound_ports.append,
     )
     owner.config.load()
@@ -351,6 +358,7 @@ async def test_private_http_joins_interrupted_lifespan_without_binding(
         finally:
             await owner.drain()
             owner.finish_startup_watch()
+            assert lifespan_returned.is_set()
 
     original = asyncio.create_task(run_and_drain())
     try:
@@ -358,22 +366,27 @@ async def test_private_http_joins_interrupted_lifespan_without_binding(
             await starting.wait()
             if stop == "signal":
                 owner.handle_exit(signal.SIGTERM, None)
-            else:
+            elif stop == "cancel":
                 original.cancel()
             finish_startup.set()
             await shutdown_acknowledged.wait()
+            after_shutdown_acknowledgement = asyncio.Event()
+            asyncio.get_running_loop().call_soon(after_shutdown_acknowledgement.set)
+            await after_shutdown_acknowledgement.wait()
 
             assert not original.done()
             assert not owner.servers
             assert not bound_ports
-            assert not live.is_set()
+            assert live.is_set() is (stop == "prebind_signal")
+            if stop != "cancel":
+                assert owner.drain_deadline is not None
 
             finish_lifespan.set()
-            if stop == "signal":
-                await original
-            else:
+            if stop == "cancel":
                 with pytest.raises(asyncio.CancelledError):
                     await original
+            else:
+                await original
     finally:
         finish_startup.set()
         finish_lifespan.set()

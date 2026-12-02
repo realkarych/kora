@@ -613,11 +613,27 @@ class ApiServer(Server):
             self._startup_timeout.cancel()
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        received_at = self._loop.time()
+        startup_pending = self._startup_pending
+        if self._require_live is not None:
+            self._loop.call_soon_threadsafe(
+                self._handle_exit, sig, frame, received_at, startup_pending
+            )
+        else:
+            self._handle_exit(sig, frame, received_at, startup_pending)
+
+    def _handle_exit(
+        self,
+        sig: int,
+        frame: FrameType | None,
+        received_at: float,
+        startup_pending: bool,
+    ) -> None:
         super().handle_exit(sig, frame)
         if self._scheduler is not None:
             self._loop.call_soon_threadsafe(self._scheduler.stop)
-        if self._startup_pending and self.drain_deadline is None:
-            deadline = self._loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
+        if startup_pending and self.drain_deadline is None:
+            deadline = received_at + DEFAULT_CLOSE_DEADLINE_SECONDS
             self.drain_deadline = deadline
             self._loop.call_soon_threadsafe(self._watch_startup_drain, deadline)
         if self.force_exit:
@@ -629,7 +645,10 @@ class ApiServer(Server):
         if self.should_exit:
             return
         if self._require_live is not None:
-            address = await self._start_private_http(self._require_live)
+            try:
+                address = await self._start_private_http(self._require_live)
+            finally:
+                self._startup_pending = False
         elif self._tls_listener is None:
             address = await self._start_http()
         else:
@@ -675,12 +694,13 @@ class ApiServer(Server):
         await complete(self.lifespan.startup())
         if self.lifespan.should_exit:
             raise ServingFailure(ServingRefusal.STARTUP_FAILED)
-        if self._startup_stopped():
+        if self.should_exit:
             return None
         try:
             require_live()
         except (CustodyUnavailable, OSError):
             raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
+        await asyncio.sleep(0)
         try:
             with ExitStack() as unbound:
                 listener = unbound.enter_context(
@@ -698,6 +718,7 @@ class ApiServer(Server):
                 )
                 unbound.pop_all()
             self.servers = [server]
+            await asyncio.sleep(0)
             if self.should_exit:
                 return None
             await server.start_serving()
@@ -771,7 +792,9 @@ class ApiServer(Server):
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
+        deadline = self.drain_deadline
+        if self._require_live is None or deadline is None:
+            deadline = loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
         self.drain_deadline = deadline
         self._publish_drain_start()
         connections = await self.seal_connections()
