@@ -482,6 +482,10 @@ class _GuardedSqliteDriverConnection(SqliteDriverConnection):
                 await asyncio.to_thread(self._thread.join)
 
 
+def ordinary_sqlite_migration_driver(driver: object) -> bool:
+    return type(driver) is _GuardedSqliteDriverConnection
+
+
 @dataclass(frozen=True)
 class IsolatedMetadataMain:
     path: Path
