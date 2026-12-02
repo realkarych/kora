@@ -1,6 +1,6 @@
 import asyncio
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +13,7 @@ from kora.db.tables import attempt_dispatcher, attempt_first_claim_basis, event
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 from tests.api.deployment_cases import NAMESPACE
 from tests.api.scheduler_claim_support import PARAMS, service_identity
-from tests.api.test_installed_workers import ENABLED, stage_root
+from tests.api.test_installed_workers import ENABLED, RunStagingCheckpoint, stage_root
 from tests.api.test_packaging import (
     LOOPBACK,
     api_environment,
@@ -124,6 +124,7 @@ async def issue_installed_claim(
     *,
     positioned: bool = False,
     prior: InstalledClaimReceipt | None = None,
+    checkpoint: Callable[[RunStagingCheckpoint], None] | None = None,
 ) -> InstalledClaimReceipt:
     prior_rows = (
         await retained_claim_rows(path, prior, positioned=positioned)
@@ -185,6 +186,7 @@ async def issue_installed_claim(
                 namespace_id,
                 namespace=namespace,
                 attempt_capacity=3 if positioned else 1,
+                checkpoint=checkpoint,
             )
         finally:
             await staging.close()

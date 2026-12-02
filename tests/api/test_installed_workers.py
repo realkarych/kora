@@ -4,11 +4,12 @@ import os
 import signal
 import socket
 import subprocess
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import pytest
@@ -87,6 +88,7 @@ __all__ = ["serving_installation"]
 WORKERS = "/api/v1/workers"
 WORKER_SETTINGS = "KORA_API_WORKER_CLOCK_UNCERTAINTY_US"
 ENABLED = {DOMAIN_HARNESS: "claude", WORKER_SETTINGS: "2000"}
+RunStagingCheckpoint = Literal["trigger", "admission"]
 
 
 @asynccontextmanager
@@ -304,6 +306,7 @@ async def stage_root(
     extended_params: str | None = None,
     namespace: str = NAMESPACE,
     attempt_capacity: int = 1,
+    checkpoint: Callable[[RunStagingCheckpoint], None] | None = None,
 ) -> AcceptedRun:
     ir = scheduler_claim_ir()
     ir_child(ir, "graph")["namespace"] = namespace
@@ -317,6 +320,8 @@ async def stage_root(
         python, directory, environment, ["deploy", str(file), "--json"]
     )
     saved = DeployResponse.model_validate_json(stage_output("deploy", deployed))
+    if checkpoint is not None:
+        checkpoint("trigger")
     started = await installed_cli(
         python,
         directory,
@@ -375,6 +380,8 @@ async def stage_root(
         attempt_capacity,
         INTERVAL,
     )
+    if checkpoint is not None:
+        checkpoint("admission")
     admission = await process(processor, root, periodic=False)
     assert admission is AttemptAdmissionState.QUEUED, admission
     return accepted

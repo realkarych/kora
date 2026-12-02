@@ -10,7 +10,7 @@ import ssl
 import stat
 import subprocess
 import sys
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -72,6 +72,14 @@ PROCESS_SECONDS = 20
 FIXTURE_SECONDS = 75
 RELEASE_SECONDS = 2
 FIXTURE_DEADLINE: ContextVar[float] = ContextVar("fixture_deadline")
+MaintenanceCheckpoint = Literal[
+    "original_restored",
+    "prepared",
+    "released",
+    "successor_https",
+    "trigger",
+    "admission",
+]
 LATE_EVENT_ID = "0" * 26
 ROLLED_BACK_EVENT_ID = "0" * 25 + "3"
 POSITIONS_JSON = TypeAdapter(SavedPositions)
@@ -671,6 +679,7 @@ async def managed_transition(
     root: Path,
     original: InstalledProcess,
     successor: InstalledProcess,
+    checkpoint: Callable[[MaintenanceCheckpoint], None],
 ) -> None:
     live = root / "live"
     live.mkdir(mode=0o700)
@@ -908,6 +917,7 @@ async def managed_transition(
     await replay_installed_claim(
         original.python, original.uid, original.gid, database, claim
     )
+    checkpoint("original_restored")
     transfer_directory(live, database, operator)
     await resume_installed_preparation(
         operator,
@@ -917,6 +927,7 @@ async def managed_transition(
         proven.successor_artifact,
         PreparationCut.CHECKPOINT,
     )
+    checkpoint("prepared")
 
     other_control = root / "other-control"
     other_control.mkdir(mode=0o755)
@@ -981,7 +992,9 @@ async def managed_transition(
     require_maintenance(
         operator.call(prepare, original_env), "refused", str(database), str(proof_file)
     )
+    checkpoint("released")
     await read_https_events(successor, database, final_page, credential, tls)
+    checkpoint("successor_https")
     fresh = await issue_installed_claim(
         successor.python,
         successor.uid,
@@ -990,6 +1003,7 @@ async def managed_transition(
         root,
         positioned=True,
         prior=claim,
+        checkpoint=checkpoint,
     )
     assert fresh.claim.attempt_id != claim.claim.attempt_id
     positioned = fresh.rows.positions
@@ -1004,12 +1018,26 @@ async def managed_transition(
 async def run_managed_transition(
     root: Path, base: Path, original: InstalledProcess, successor: InstalledProcess
 ) -> None:
-    token = FIXTURE_DEADLINE.set(monotonic() + FIXTURE_SECONDS)
+    deadline = monotonic() + FIXTURE_SECONDS
+    token = FIXTURE_DEADLINE.set(deadline)
+    remaining_ms: dict[MaintenanceCheckpoint, int] = {}
+
+    def checkpoint(stage: MaintenanceCheckpoint) -> None:
+        remaining_ms[stage] = round((deadline - monotonic()) * 1000)
+
+    timeout = asyncio.timeout(FIXTURE_SECONDS)
     try:
-        async with asyncio.timeout(FIXTURE_SECONDS):
+        async with timeout:
             original.require_installation(base)
             successor.require_installation(base)
-            await managed_transition(root, original, successor)
+            await managed_transition(root, original, successor, checkpoint)
+    except TimeoutError as error:
+        if timeout.expired():
+            stages = " ".join(
+                f"{stage}={remaining}" for stage, remaining in remaining_ms.items()
+            )
+            error.add_note(f"Managed SQLite remaining milliseconds: {stages}")
+        raise
     finally:
         FIXTURE_DEADLINE.reset(token)
 
