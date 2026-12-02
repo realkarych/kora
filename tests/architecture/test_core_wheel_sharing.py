@@ -1,6 +1,8 @@
 import ast
 from pathlib import Path
 
+from tests.support.run_event_predecessor import PREDECESSOR_TESTS, requires_predecessor
+
 REPOSITORY = Path(__file__).resolve().parents[2]
 BUILD = "build_core_wheel"
 
@@ -142,3 +144,36 @@ def test_core_wheel_uses_the_private_archive_and_tooling_remains_direct() -> Non
     assert "core_wheel_workspace" in called_names(fixture)
     assert "build_wheel" not in called_names(core)
     assert "build_wheel" in called_names(tooling["build_fixture_wheel"])
+
+
+def test_predecessor_frontend_preparation_tracks_the_exact_fixture_consumers() -> None:
+    fixtures = {
+        "predecessor_installation",
+        "predecessor_db_upgrade",
+        "predecessor_write",
+    }
+    database_fixtures = functions("tests/db/conftest.py")
+    consumers: set[str] = set()
+
+    for path in (REPOSITORY / "tests").rglob("*.py"):
+        source = path.read_text()
+        if not any(fixture in source for fixture in fixtures):
+            continue
+        relative = path.relative_to(REPOSITORY).as_posix()
+        consumers.update(
+            f"{relative}::{node.name}"
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and node.name.startswith("test_")
+            and any(argument.arg in fixtures for argument in node.args.args)
+        )
+
+    assert consumers == PREDECESSOR_TESTS
+    for fixture in fixtures - {"predecessor_installation"}:
+        assert "predecessor_installation" in {
+            argument.arg for argument in database_fixtures[fixture].args.args
+        }
+    assert all(
+        requires_predecessor([f"{node}[sqlite-nested::case]"]) for node in consumers
+    )
+    assert not requires_predecessor([f"{node}_other[sqlite]" for node in consumers])

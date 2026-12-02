@@ -17,6 +17,7 @@ from tests.scaffold_evidence import (
     environment_key,
     scheduled_modules,
 )
+from tests.support.run_event_predecessor import PREDECESSOR_MODULES, prepare_predecessor
 
 OPERATING_SYSTEM = "ubuntu-24.04"
 PYTHON = "3.11.17"
@@ -310,6 +311,8 @@ def repeat(repository: Path) -> int:
     durations = load_table().environments[environment_key(OPERATING_SYSTEM, PYTHON)]
     collector = ("uv", "run", "--no-sync", "pytest")
     modules = selection(changes, durations, collector, repository)
+    if any(module.path in PREDECESSOR_MODULES for module in modules):
+        prepare_predecessor()
     with tempfile.TemporaryDirectory() as logs:
         execute = process_execution(lane_command, repository, Path(logs))
         report = repetition(modules, execute, time.monotonic, Limits())

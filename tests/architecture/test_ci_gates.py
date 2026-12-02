@@ -9,7 +9,7 @@ from scripts.ci.lane_plan import (
     MANAGED_SQLITE_LANE,
     MAXIMUM_LANES,
 )
-from tests.support.workflows import table, workflow_document
+from tests.support.workflows import step_list, table, workflow_document
 
 ROOT = Path(__file__).resolve().parents[2]
 GATES = ROOT / "scripts/ci/require_outcomes.sh"
@@ -520,3 +520,34 @@ def test_ci_has_a_daily_schedule_and_input_free_manual_dispatch() -> None:
     assert triggers["schedule"] == [{"cron": "17 2 * * *"}]
     assert "workflow_dispatch" in triggers
     assert triggers["workflow_dispatch"] is None
+
+
+def test_installed_migration_preflight_is_frozen_and_lane_scoped() -> None:
+    jobs = table(workflow_document()["jobs"])
+    preflight = "bash scripts/ci/setup_run_event_predecessor.sh frontend"
+    frozen = "--frozen-lockfile --ignore-scripts --ignore-pnpmfile"
+    lane_script = (ROOT / "scripts/ci/scaffold_lane.sh").read_text()
+    setup = (ROOT / "scripts/ci/setup_run_event_predecessor.sh").read_text()
+
+    direct_calls = [
+        (name, step)
+        for name, job in jobs.items()
+        for step in step_list(table(job))
+        if "setup_run_event_predecessor.sh" in str(step.get("run", ""))
+    ]
+
+    assert len(direct_calls) == 1
+    job, step = direct_calls[0]
+    assert job == "scaffold-tests"
+    assert step["if"] == "${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}"
+    assert str(step["run"]).splitlines()[0] == preflight
+    assert lane_script.count(preflight) == 1
+    assert f"managed-sqlite) {preflight} ;;" in lane_script
+    assert lane_script.index("scaffold_evidence assign-for-ci") < lane_script.index(
+        "scripts/ci/ordinary_cohorts.sh"
+    )
+    assert (
+        'git archive "$revision" web/package.json web/pnpm-lock.yaml '
+        "web/pnpm-workspace.yaml" in setup
+    )
+    assert setup.count(frozen) == 2

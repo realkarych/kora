@@ -104,7 +104,7 @@ preserve_ordinary_evidence() {
 run_general_lane() {
   collect_complete "$KORA_SCAFFOLD_DIRECTORY/complete"
   open_ordinary_output
-  uv run --no-sync python -m tests.scaffold_evidence assign \
+  uv run --no-sync python -m tests.scaffold_evidence assign-for-ci \
     "$KORA_SCAFFOLD_DIRECTORY/complete.txt" "$KORA_SCAFFOLD_OS" "$KORA_SCAFFOLD_PYTHON" \
     "$KORA_SCAFFOLD_LANE" "$KORA_SCAFFOLD_LANES" "$KORA_ORDINARY_OUTPUT"
   if bash scripts/ci/ordinary_cohorts.sh > "$KORA_SCAFFOLD_DIRECTORY/tests.stdout" 2> "$KORA_SCAFFOLD_DIRECTORY/tests.stderr"; then
@@ -121,6 +121,7 @@ run_special_lane() {
   KORA_TEST_LAUNCH=()
   case "$KORA_SCAFFOLD_LANE" in
     local-runtime|local-runtime-launch-[12]) KORA_TEST_LAUNCH=(bash scripts/ci/run-local-runtime-tests.sh) ;;
+    managed-sqlite) bash scripts/ci/setup_run_event_predecessor.sh frontend ;;
   esac
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[12] ]]; then
     test "${#test_arguments[@]}" -eq 1

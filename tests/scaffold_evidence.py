@@ -37,6 +37,10 @@ from tests.measurements.storage_evidence_common import (
     read_json,
     unique_object,
 )
+from tests.support.run_event_predecessor import (
+    prepare_predecessor,
+    requires_predecessor,
+)
 
 Environment = tuple[str, str, str]
 MANAGED_SQLITE_ENVIRONMENT: Environment = ("macos-15", "3.11.17", "sqlite")
@@ -899,7 +903,15 @@ def main(arguments: list[str]) -> None:
             sys.stdout.write(
                 "".join(f"{name}={value}\n" for name, value in outputs.items())
             )
-        case ["assign", complete, operating_system, python, lane, lanes, output]:
+        case [
+            ("assign" | "assign-for-ci") as operation,
+            complete,
+            operating_system,
+            python,
+            lane,
+            lanes,
+            output,
+        ]:
             children = write_assignment(
                 Path(complete),
                 operating_system,
@@ -914,6 +926,10 @@ def main(arguments: list[str]) -> None:
                     f"{lane} {name}: {len(child.nodes)} tests, "
                     f"{child.milliseconds / 1000:.1f} s planned\n"
                 )
+            if operation == "assign-for-ci" and requires_predecessor(
+                node for child in children for node in child.nodes
+            ):
+                prepare_predecessor()
         case ["select-launch", complete, lane, runner_temp]:
             selection_path = write_launch_selection(
                 Path(complete), lane, Path(runner_temp)
