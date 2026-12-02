@@ -1,6 +1,8 @@
 import hashlib
 import os
+import re
 import stat
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -17,6 +19,9 @@ MAX_RECEIPT = 4 * 1024 * 1024
 MAX_INSTALLATION = 512 * 1024 * 1024
 DIRECTORY = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_DIRECTORY
 FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+_STANDARD_ENTRY = "bridge/dist/standard_entry.js"
+_MCP_ENTRY = "bridge/dist/mcp_witness_entry.js"
+_MCP_PEER = "fixture/mcp_witness_peer.py"
 Stamp = tuple[int, int, int, int, int, int, int, int]
 
 
@@ -74,7 +79,7 @@ def _before(cutoff_ns: int, clock: Clock) -> None:
         raise InstallationRefused()
 
 
-def _entries(root: int) -> dict[str, _Directory | _File]:
+def _manifest(root: int, expected_digest: str | None) -> bytes:
     descriptor = os.open("manifest.json", FILE, dir_fd=root)
     with os.fdopen(descriptor, "rb") as source:
         metadata = os.fstat(source.fileno())
@@ -86,6 +91,15 @@ def _entries(root: int) -> dict[str, _Directory | _File]:
             metadata
         ):
             raise InstallationRefused()
+    if (
+        expected_digest is not None
+        and hashlib.sha256(payload).hexdigest() != expected_digest
+    ):
+        raise InstallationRefused()
+    return payload
+
+
+def _entries(payload: bytes) -> dict[str, _Directory | _File]:
     decoded = decode_strict_json(payload, MAX_RECEIPT, 4)
     if isinstance(decoded, JsonRefusal):
         raise InstallationRefused()
@@ -189,8 +203,10 @@ def _walk(
 class PiInstallation:
     root: Path
     stamp: Stamp
+    installed_stamp: Stamp
     entries: dict[str, _Directory | _File]
     stamps: dict[str, Stamp]
+    witness_digest: str | None
 
     @property
     def node(self) -> Path:
@@ -198,14 +214,76 @@ class PiInstallation:
 
     @property
     def bridge(self) -> Path:
-        return self.root / "installed/bridge/dist/bridge.js"
+        entry = _STANDARD_ENTRY if self.witness_digest is None else _MCP_ENTRY
+        return self.root / "installed" / entry
 
     def recheck(self, cutoff_ns: int, clock: Clock) -> None:
-        verify_pi_installation(self.root, cutoff_ns, clock, previous=self)
+        _verify(self.root, cutoff_ns, clock, self.witness_digest, self)
+
+    def recheck_mcp_peer(self, cutoff_ns: int, clock: Clock) -> Path:
+        if self.witness_digest is None:
+            raise InstallationRefused()
+        try:
+            with ExitStack() as owners:
+                _before(cutoff_ns, clock)
+                root = DirectoryAnchor.open_path(self.root)
+                owners.callback(root.close)
+                if _stamp(os.fstat(root.descriptor)) != self.stamp:
+                    raise InstallationRefused()
+                installed = os.open("installed", DIRECTORY, dir_fd=root.descriptor)
+                owners.callback(os.close, installed)
+                fixture = os.open("fixture", DIRECTORY, dir_fd=installed)
+                owners.callback(os.close, fixture)
+                name = "mcp_witness_peer.py"
+                peer = os.open(name, FILE, dir_fd=fixture)
+                owners.callback(os.close, peer)
+                entry = self.entries.get(_MCP_PEER)
+                stamp = _stamp(os.fstat(peer))
+                if not isinstance(entry, _File) or stamp != self.stamps[_MCP_PEER]:
+                    raise InstallationRefused()
+                _verify_file(peer, entry, stamp, cutoff_ns, clock)
+                if (
+                    _stamp(os.stat(name, dir_fd=fixture, follow_symlinks=False))
+                    != stamp
+                    or _stamp(os.fstat(fixture)) != self.stamps["fixture"]
+                    or _stamp(
+                        os.stat("fixture", dir_fd=installed, follow_symlinks=False)
+                    )
+                    != self.stamps["fixture"]
+                    or _stamp(os.fstat(installed)) != self.installed_stamp
+                    or _stamp(
+                        os.stat(
+                            "installed", dir_fd=root.descriptor, follow_symlinks=False
+                        )
+                    )
+                    != self.installed_stamp
+                    or _stamp(self.root.stat(follow_symlinks=False)) != self.stamp
+                ):
+                    raise InstallationRefused()
+                _before(cutoff_ns, clock)
+                return self.root / "installed" / _MCP_PEER
+        except (OSError, FilesystemError, ValueError):
+            raise InstallationRefused() from None
 
 
-def verify_pi_installation(
-    root: Path, cutoff_ns: int, clock: Clock, *, previous: PiInstallation | None = None
+def verify_pi_installation(root: Path, cutoff_ns: int, clock: Clock) -> PiInstallation:
+    return _verify(root, cutoff_ns, clock, None, None)
+
+
+def verify_mcp_witness_installation(
+    root: Path, expected_digest: str, cutoff_ns: int, clock: Clock
+) -> PiInstallation:
+    if re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None:
+        raise InstallationRefused()
+    return _verify(root, cutoff_ns, clock, expected_digest, None)
+
+
+def _verify(
+    root: Path,
+    cutoff_ns: int,
+    clock: Clock,
+    witness_digest: str | None,
+    previous: PiInstallation | None,
 ) -> PiInstallation:
     anchor: DirectoryAnchor | None = None
     try:
@@ -217,7 +295,22 @@ def verify_pi_installation(
         for parent in (root / "installed", root, *root.parents):
             if os.path.lexists(parent / "node_modules"):
                 raise InstallationRefused()
-        captured = _entries(anchor.descriptor) if previous is None else previous.entries
+        payload = (
+            _manifest(anchor.descriptor, witness_digest)
+            if previous is None or witness_digest is not None
+            else b""
+        )
+        captured = _entries(payload) if previous is None else previous.entries
+        required = ("node", "bridge/dist/bridge.js") + (
+            (_STANDARD_ENTRY,) if witness_digest is None else (_MCP_ENTRY, _MCP_PEER)
+        )
+        excluded = (
+            (_MCP_ENTRY, _MCP_PEER) if witness_digest is None else (_STANDARD_ENTRY,)
+        )
+        if any(not isinstance(captured.get(name), _File) for name in required) or any(
+            name in captured for name in excluded
+        ):
+            raise InstallationRefused()
         expected_stamps = None if previous is None else previous.stamps
         remaining = captured.copy()
         stamps: dict[str, Stamp] = {}
@@ -228,7 +321,8 @@ def verify_pi_installation(
             installed = _stamp(metadata)
             _walk(descriptor, "", remaining, stamps, expected_stamps, cutoff_ns, clock)
             if (
-                remaining
+                (previous is not None and installed != previous.installed_stamp)
+                or remaining
                 or _stamp(
                     os.stat(
                         "installed", dir_fd=anchor.descriptor, follow_symlinks=False
@@ -241,13 +335,11 @@ def verify_pi_installation(
             os.close(descriptor)
         if (
             _stamp(root.stat(follow_symlinks=False)) != stamp
-            or not isinstance(captured.get("node"), _File)
-            or not isinstance(captured.get("bridge/dist/bridge.js"), _File)
             or not stamps["node"][2] & stat.S_IXUSR
         ):
             raise InstallationRefused()
         _before(cutoff_ns, clock)
-        return PiInstallation(root, stamp, captured, stamps)
+        return PiInstallation(root, stamp, installed, captured, stamps, witness_digest)
     except (OSError, FilesystemError, ValueError):
         raise InstallationRefused() from None
     finally:
