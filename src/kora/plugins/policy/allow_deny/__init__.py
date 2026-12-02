@@ -394,6 +394,9 @@ class AllowDenyPolicy:
             )
         return violations
 
+    def _consume_mcp_witness(self, request: ToolCallRequest) -> bool:
+        return False
+
     async def decide(
         self,
         request: ToolCallRequest,
@@ -407,10 +410,16 @@ class AllowDenyPolicy:
             and request.tool in ("Read", "Edit", "Write")
             and observe is not None
         )
+        witness = self._consume_mcp_witness(request)
         ready = (
             self.configuration(layers, protected_paths)
             if request.harness in FILE_EDIT_TOOLS
-            and (request.harness != "pi" or request.tool == SHELL_TOOL or checked)
+            and (
+                request.harness != "pi"
+                or request.tool == SHELL_TOOL
+                or checked
+                or witness
+            )
             else "policy_harness_unsupported"
         )
         if isinstance(ready, str):
@@ -424,6 +433,22 @@ class AllowDenyPolicy:
         else:
             ctx.logger.emit(DENIED, reason=outcome.reason, cause=cause)
         return PolicyDecision(allow=outcome.allow, reason=outcome.reason)
+
+
+class McpWitnessPolicy(AllowDenyPolicy):
+    def __init__(self, request: ToolCallRequest) -> None:
+        super().__init__()
+        self._admission: ToolCallRequest | None = request
+
+    def _consume_mcp_witness(self, request: ToolCallRequest) -> bool:
+        original, self._admission = self._admission, None
+        return (
+            request is original
+            and request.harness == "pi"
+            and request.tool == "mcp__kora_pi_witness__probe"
+            and not request.arguments
+            and request.agent_id is None
+        )
 
 
 class DeploymentConfiguration(BaseModel):

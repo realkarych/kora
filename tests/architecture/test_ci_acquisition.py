@@ -523,7 +523,7 @@ def test_pi_sdk_bridge_compiles_without_emitting_failed_source() -> None:
     assert compiler["strict"] is True
     assert compiler["noEmitOnError"] is True
     assert compiler["outDir"] == "dist"
-    assert bridge["files"] == ["bridge.ts"]
+    assert bridge["files"] == ["bridge.ts", "standard_entry.ts", "mcp_witness_entry.ts"]
 
 
 def test_pi_sdk_installs_share_private_pnpm_arguments() -> None:
@@ -544,9 +544,11 @@ def test_pi_sdk_manifest_records_exact_installed_file_bytes(tmp_path: Path) -> N
     folder.mkdir(parents=True)
     (folder / "entry.js").write_bytes(CONTENT)
 
-    write_manifest(tmp_path)
+    digest = write_manifest(tmp_path)
 
-    assert json.loads((tmp_path / "manifest.json").read_bytes()) == [
+    payload = (tmp_path / "manifest.json").read_bytes()
+    assert digest == hashlib.sha256(payload).hexdigest()
+    assert json.loads(payload) == [
         {"path": "bridge", "kind": "directory"},
         {
             "path": "bridge/entry.js",

@@ -37,12 +37,24 @@ const bashParameters = {
 
 const fileNames = ["read", "edit", "write"] as const;
 type FileName = typeof fileNames[number];
-type ToolName = FileName | "bash";
-type Profile = "text" | "bash" | "files";
+type WitnessName = "mcp__kora_pi_witness__probe";
+type ToolName = FileName | "bash" | WitnessName;
+type Profile = "text" | "bash" | "files" | "mcp-witness";
+export type WitnessTool = {
+  name: WitnessName;
+  description: string;
+  parameters: {
+    type: "object";
+    properties: Record<string, never>;
+    required: never[];
+    additionalProperties: false;
+  };
+};
 type ToolCall = { id: string; name: ToolName; input: Record<string, unknown> };
 type ToolResult = { text: string; isError: boolean };
 const fileCalls = 3;
-const denied = "File tool denied by policy.";
+const fileDenied = "File tool denied by policy.";
+const mcpDenied = "MCP witness tool denied by policy.";
 const stringType = { type: "string" };
 function parameters(properties: Record<string, unknown>) {
   return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
@@ -61,13 +73,26 @@ const schemas = {
   write: parameters({ path: stringType, content: stringType }),
 };
 
-function namesFor(profile: Profile): readonly ToolName[] {
+function namesFor(profile: Profile, witness: WitnessTool | undefined): readonly ToolName[] {
+  if (profile === "mcp-witness" && witness) return [witness.name];
   return profile === "files" ? fileNames : profile === "bash" ? ["bash"] : [];
+}
+
+function toolShape(name: ToolName, witness: WitnessTool | undefined) {
+  if (name === "mcp__kora_pi_witness__probe") {
+    if (witness?.name !== name) throw new Error();
+    return witness;
+  }
+  return { name, description: descriptions[name], parameters: schemas[name] };
+}
+
+function exactHistory(profile: Profile): boolean {
+  return profile === "files" || profile === "mcp-witness";
 }
 type PendingCall = {
   id: string;
   challenge: string;
-  kind: "bash_result" | "file_result";
+  kind: "bash_result" | "file_result" | "mcp_result";
   resolve: (text: string) => void;
   reject: () => void;
 };
@@ -171,6 +196,10 @@ function checkedString(value: unknown, maximum: number): value is string {
 }
 
 function inputOf(name: ToolName, value: unknown): Record<string, unknown> {
+  if (name === "mcp__kora_pi_witness__probe") {
+    if (Object.keys(object(value)).length) throw new Error();
+    return {};
+  }
   if (name === "bash") return { command: commandOf(value) };
   const fields = object(value);
   if (Object.keys(fields).length !== schemas[name].required.length
@@ -191,7 +220,7 @@ function inputOf(name: ToolName, value: unknown): Record<string, unknown> {
   return fields;
 }
 
-function resultOf(source: string): ToolResult {
+function resultOf(source: string, denied: string): ToolResult {
   const { text, isError, ...extra } = object(strictJson(source));
   if (Object.keys(extra).length || typeof text !== "string" || !text.isWellFormed()
     || Buffer.byteLength(text) > shellResultLimit || typeof isError !== "boolean"
@@ -332,7 +361,7 @@ class MessageWitness {
           && (!Object.hasOwn(block, "signature") || typeof block.signature === "string");
         if ((!text && !thinking) || typeof block.type !== "string") throw new Error();
         this.open = { type: block.type };
-        if (this.profile === "files") {
+        if (exactHistory(this.profile)) {
           this.open.parts = [String(text ? block.text : block.thinking)];
           this.open.signature = [String(block.signature ?? "")];
         }
@@ -345,7 +374,7 @@ class MessageWitness {
       if (this.open.input) {
         const { id, name, parts } = this.open.input;
         this.call = { id, name, input: inputOf(name, strictJson(parts.join(""))) };
-        if (this.profile === "files") this.blocks.push({ type: "tool_use", ...this.call });
+        if (exactHistory(this.profile)) this.blocks.push({ type: "tool_use", ...this.call });
       } else if (this.open.parts) {
         const text = this.open.parts.join("");
         const signature = this.open.signature?.join("") ?? "";
@@ -360,7 +389,8 @@ class MessageWitness {
       this.open = undefined;
       this.nextIndex++;
     } else if (this.state === "blocks" && data.type === "message_delta") {
-      if (this.open || !this.nextIndex || (this.profile === "bash" && this.names.length !== Number(!!this.call))
+      if (this.open || !this.nextIndex
+        || ((this.profile === "bash" || this.profile === "mcp-witness") && this.names.length !== Number(!!this.call))
         || object(data.delta).stop_reason !== (this.call ? "tool_use" : "end_turn")
         || Object.hasOwn(data, "input_transformations")) throw new Error();
       this.state = "stop";
@@ -449,6 +479,7 @@ class ModelExchange {
   private readonly cutoff: bigint | undefined;
   private readonly credential: () => string | undefined;
   private readonly usage: (fields: UsageFields) => Promise<void>;
+  private readonly witness: WitnessTool | undefined;
 
   constructor(
     destination: string,
@@ -458,6 +489,7 @@ class ModelExchange {
     cutoff: bigint | undefined,
     credential: () => string | undefined,
     usage: (fields: UsageFields) => Promise<void>,
+    witness: WitnessTool | undefined,
   ) {
     this.destination = destination;
     this.model = model;
@@ -466,6 +498,7 @@ class ModelExchange {
     this.cutoff = cutoff;
     this.credential = credential;
     this.usage = usage;
+    this.witness = witness;
   }
 
   private requireCurrent(signal: AbortSignal): void {
@@ -499,12 +532,12 @@ class ModelExchange {
     });
     if (!response.ok || !response.body) throw new Error();
     const responseNumber = this.used;
-    const usage = this.profile === "files" ? undefined : new UsageWitness(this.preceding, (fields) => {
+    const usage = exactHistory(this.profile) ? undefined : new UsageWitness(this.preceding, (fields) => {
       this.requireCurrent(signal);
       return this.usage({ ...fields, model: this.model, response: responseNumber });
     });
-    const names = this.profile === "files" && responseNumber <= fileCalls
-      || this.profile === "bash" && first ? namesFor(this.profile) : [];
+    const names = first || this.profile === "files" && responseNumber <= fileCalls
+      ? namesFor(this.profile, this.witness) : [];
     const witness = new MessageWitness(this.model, this.profile, names, usage);
     const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform: async (chunk, output) => {
@@ -523,7 +556,7 @@ class ModelExchange {
           this.assistant = witness.blocks;
         } else {
           this.terminal = true;
-          if (this.profile === "files") this.terminalText = witness.texts.join("");
+          if (exactHistory(this.profile)) this.terminalText = witness.texts.join("");
         }
       },
     }));
@@ -536,20 +569,21 @@ class ModelExchange {
 
   private requireRequest(body: Record<string, unknown>, first: boolean): void {
     const tools = list(body.tools ?? []);
-    const names = namesFor(this.profile);
+    const names = namesFor(this.profile, this.witness);
     if (body.model !== this.model || body.stream !== true || Object.hasOwn(body, "fallbacks")
       || tools.length !== names.length) throw new Error();
     for (const [index, name] of names.entries()) {
       const tool = object(tools[index]);
-      if (tool.name !== name || tool.description !== descriptions[name]
-        || !isDeepStrictEqual(tool.input_schema, schemas[name])
+      const definition = toolShape(name, this.witness);
+      if (tool.name !== name || tool.description !== definition.description
+        || !isDeepStrictEqual(tool.input_schema, definition.parameters)
         || (Object.hasOwn(tool, "eager_input_streaming") && tool.eager_input_streaming !== true)
         || Object.keys(tool).some((key) => !["name", "description", "input_schema", "eager_input_streaming"].includes(key))) throw new Error();
     }
     const history = list(body.messages);
     if (first) {
       if (history.length !== 1 || object(history[0]).role !== "user"
-        || (this.profile === "files" && !isDeepStrictEqual(history[0], {
+        || (exactHistory(this.profile) && !isDeepStrictEqual(history[0], {
           role: "user", content: [{ type: "text", text: this.prompt }],
         }))) throw new Error();
       this.history = history;
@@ -565,7 +599,7 @@ class ModelExchange {
     const toolsUsed = blocks.filter((block) => block.type === "tool_use");
     if (toolsUsed.length !== 1 || blocks.some((block) => !["tool_use", "text", "thinking"].includes(String(block.type)))
       || !isDeepStrictEqual(toolsUsed[0], { type: "tool_use", ...this.call })
-      || (this.profile === "files" && !isDeepStrictEqual(blocks, this.assistant))
+      || (exactHistory(this.profile) && !isDeepStrictEqual(blocks, this.assistant))
       || !isDeepStrictEqual(user.content, [{
         type: "tool_result", tool_use_id: this.call?.id, content: this.result?.text, is_error: this.result?.isError,
       }])) throw new Error();
@@ -588,6 +622,11 @@ class Bridge {
   private key: string | undefined;
   private exchange: ModelExchange | undefined;
   private pendingCall: PendingCall | undefined;
+  private readonly witness: WitnessTool | undefined;
+
+  constructor(witness: WitnessTool | undefined) {
+    this.witness = witness;
+  }
 
   run(): void {
     process.on("uncaughtException", () => exit(1));
@@ -653,13 +692,14 @@ class Bridge {
     if (this.staged) throw new Error();
     if (this.phase === "init" && kind === "init"
       && (count === 4 && profile === undefined && cutoff === undefined
-        || count === 6 && (profile === "bash" || profile === "files") && cutoff !== undefined && cutoffText.test(cutoff))
+        || count === 6 && (profile === "bash" || profile === "files" || profile === "mcp-witness")
+          && cutoff !== undefined && cutoffText.test(cutoff))
       && origin && model && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)
       && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model)) {
       this.nonce = nonce;
       const deadline = cutoff === undefined ? undefined : BigInt(cutoff);
       if (deadline !== undefined && deadline > (1n << 63n) - 1n) throw new Error();
-      this.stage("starting", () => this.start(origin, model, profile === "bash" || profile === "files" ? profile : "text", deadline), "startup");
+      this.stage("starting", () => this.start(origin, model, profile ?? "text", deadline), "startup");
     } else if (this.phase === "credential" && kind === "credential" && count === 3 && key !== undefined) {
       this.stage("installing", () => this.installCredential(key), "credential");
     } else if (this.phase === "prompt" && kind === "prompt" && count === 3 && text !== undefined) {
@@ -677,6 +717,7 @@ class Bridge {
   }
 
   private async start(origin: string, modelId: string, profile: Profile, cutoff: bigint | undefined): Promise<void> {
+    if ((profile === "mcp-witness") !== (this.witness !== undefined)) throw new Error();
     const models = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),
       modelsPath: null,
@@ -688,14 +729,15 @@ class Bridge {
     if (model?.api !== "anthropic-messages" || model.provider !== provider || model.id !== modelId) throw new Error();
 
     const workspace = cwd();
-    const names = [...namesFor(profile)];
+    const names = [...namesFor(profile, this.witness)];
     const definitions = names.map((name) => {
+      const definition = toolShape(name, this.witness);
       const execute = async (id: string, args: unknown, signal?: AbortSignal) => {
         const result = await this.tool(id, name, inputOf(name, args), signal);
         return { content: [{ type: "text" as const, text: result.text }], details: undefined, isError: result.isError };
       };
-      return { execute, tool: defineTool({
-        name, label: name === "bash" ? "Bash" : name, description: descriptions[name], parameters: schemas[name],
+      return { execute, tool: defineTool<typeof definition.parameters, undefined>({
+        ...definition, label: name === "bash" ? "Bash" : name,
         constrainedSampling: false, execute,
       }) };
     });
@@ -738,14 +780,14 @@ class Bridge {
     const stream = session.agent.streamFunction;
     const exchange = new ModelExchange(
       origin + messagesPath, modelId, profile, this.stop.signal, cutoff, () => this.key,
-      (fields) => this.send({ kind: "usage", ...fields }),
+      (fields) => this.send({ kind: "usage", ...fields }), this.witness,
     );
     this.exchange = exchange;
     session.agent.streamFunction = (selected, context, options) => {
       const current = session.agent.state.tools;
       if (this.phase !== "running" || selected.id !== modelId || selected.provider !== provider
         || selected.api !== "anthropic-messages" || selected.baseUrl !== origin
-        || (profile === "files" && (current.length !== names.length
+        || (exactHistory(profile) && (current.length !== names.length
           || current.some(({ name, execute }, index) => name !== names[index] || execute !== wrappers[index])))) throw new Error();
       return stream(selected, context, {
         ...options,
@@ -782,19 +824,23 @@ class Bridge {
     const challenge = randomBytes(16).toString("hex");
     if (this.challenges.includes(challenge) || challenge === this.nonce) throw new Error();
     const bash = name === "bash";
+    const mcp = name === this.witness?.name;
     const reply = new Promise<string>((resolve, reject) => {
-      this.pendingCall = { id, challenge, kind: bash ? "bash_result" : "file_result", resolve, reject: () => reject(new Error()) };
+      this.pendingCall = {
+        id, challenge, kind: bash ? "bash_result" : mcp ? "mcp_result" : "file_result",
+        resolve, reject: () => reject(new Error()),
+      };
     });
     const stopped = () => this.fail("stopped");
     signal?.addEventListener("abort", stopped, { once: true });
     this.send(bash
       ? { kind: "bash_call", id, call: challenge, command: commandOf(input) }
-      : { kind: "file_call", id, call: challenge, name, action: JSON.stringify(input) });
+      : { kind: mcp ? "mcp_call" : "file_call", id, call: challenge, name, action: JSON.stringify(input) });
     try {
       const value = await reply;
       signal?.throwIfAborted();
       this.stop.signal.throwIfAborted();
-      const result = bash ? { text: value, isError: false } : resultOf(value);
+      const result = bash ? { text: value, isError: false } : resultOf(value, mcp ? mcpDenied : fileDenied);
       if (result.text.includes(this.key)) throw new Error();
       exchange.result = result;
       return result;
@@ -861,4 +907,6 @@ class Bridge {
   }
 }
 
-new Bridge().run();
+export function startBridge(witness?: WitnessTool): void {
+  new Bridge(witness).run();
+}
