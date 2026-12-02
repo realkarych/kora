@@ -76,7 +76,7 @@ Under the original run guard, indexed exhaustion and the verified high-water mar
 
 ### Required runtime qualification
 
-These traces belong to the later runtime implementation. The separate installed Linux file-order evidence in [#1999](https://github.com/realkarych/kora/issues/1999#issuecomment-7355864590) remains required for the exact positioned artifact.
+These traces belong to the later runtime implementation. Qualification of the exact positioned artifact includes the [approved Linux file-operation trace for installed API and ordinary upgrade refusals](https://github.com/realkarych/kora/issues/1999#issuecomment-7247919033).
 
 | Trace | Evidence |
 | --- | --- |
