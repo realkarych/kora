@@ -22,10 +22,16 @@ COMMON_LOCKS = (
     "--lockfile=.github/osv/common-expression-language/Cargo.lock",
 )
 SCAN_ARGUMENTS = {
-    "pull-request": (*COMMON_LOCKS, "--recursive", "src/kora/plugins/harness"),
+    "pull-request": (
+        *COMMON_LOCKS,
+        "--recursive",
+        "src/kora/plugins/harness",
+        ".github",
+    ),
     "full-scan": (
         *COMMON_LOCKS,
         "--lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml",
+        "--lockfile=.github/mermaid/package-lock.json",
     ),
 }
 SCANNER_WORKFLOWS = "google/osv-scanner-action/.github/workflows"
@@ -143,7 +149,14 @@ def drop_the_crate_lock(document: dict[str, object]) -> None:
     )
 
 
-def require_the_new_lock_in_the_old_base(document: dict[str, object]) -> None:
+def drop_mermaid_discovery(document: dict[str, object]) -> None:
+    inputs = scan_inputs(document, "pull-request")
+    inputs["scan-args"] = "\n".join(
+        argument for argument in SCAN_ARGUMENTS["pull-request"] if argument != ".github"
+    )
+
+
+def require_the_new_locks_in_the_old_base(document: dict[str, object]) -> None:
     scan_inputs(document, "pull-request")["scan-args"] = "\n".join(
         SCAN_ARGUMENTS["full-scan"]
     )
@@ -155,7 +168,8 @@ def require_the_new_lock_in_the_old_base(document: dict[str, object]) -> None:
         pass_a_configuration_file,
         stop_failing_on_findings,
         drop_the_crate_lock,
-        require_the_new_lock_in_the_old_base,
+        drop_mermaid_discovery,
+        require_the_new_locks_in_the_old_base,
     ],
 )
 def test_osv_scan_check_refuses_a_mutated_workflow(
@@ -169,7 +183,7 @@ def test_osv_scan_check_refuses_a_mutated_workflow(
     assert scans != EXPECTED_SCANS
 
 
-def test_osv_scans_discover_new_harness_locks_and_fail_on_findings() -> None:
+def test_osv_scans_discover_new_locks_and_fail_on_findings() -> None:
     document = workflow_document("osv-scanner.yml")
 
     scans = scan_configurations(document)
