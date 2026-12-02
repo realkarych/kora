@@ -22,7 +22,7 @@ from kora.db.connection import (
     MIGRATION_LEASE,
     MIGRATION_LOCK_TIMEOUT,
     POSTGRESQL_MIGRATION_TIMEOUT_QUERY,
-    ordinary_sqlite_migration_driver,
+    is_ordinary_sqlite_driver,
 )
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_schema import (
@@ -145,15 +145,12 @@ ManagedPosition = tuple[tuple[str, str], Callable[[Connection], None]]
 
 
 def sqlite_custody_checkout(connection: Connection) -> bool:
-    if connection.dialect.name != SQLITE:
-        return False
-    driver: object = connection.connection.driver_connection
-    if ordinary_sqlite_migration_driver(driver):
+    if connection.dialect.name != SQLITE or is_ordinary_sqlite_driver(connection):
         return False
 
     from kora.db.custody_writer import CustodyDriverConnection
 
-    return isinstance(driver, CustodyDriverConnection)
+    return isinstance(connection.connection.driver_connection, CustodyDriverConnection)
 
 
 def upgrade_to_head(

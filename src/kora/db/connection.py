@@ -80,6 +80,7 @@ from kora.db.maintenance import (
     handle_native_read_error,
     postgresql_transaction_active,
     sqlite_checkout_worker,
+    sqlite_record_worker,
 )
 from kora.db.maintenance import PostgreSQLDurabilityError as PostgreSQLDurabilityError
 from kora.db.run_event_maintenance_admission import (
@@ -482,8 +483,9 @@ class _GuardedSqliteDriverConnection(SqliteDriverConnection):
                 await asyncio.to_thread(self._thread.join)
 
 
-def ordinary_sqlite_migration_driver(driver: object) -> bool:
-    return type(driver) is _GuardedSqliteDriverConnection
+def is_ordinary_sqlite_driver(connection: Connection) -> bool:
+    worker = sqlite_record_worker(connection.connection)
+    return type(worker) is _GuardedSqliteDriverConnection
 
 
 @dataclass(frozen=True)

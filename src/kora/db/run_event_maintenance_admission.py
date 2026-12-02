@@ -156,9 +156,9 @@ class PositionMigrationAuthority:
 
 
 def require_ordinary_position_sqlite_driver(connection: Connection) -> None:
-    from kora.db.connection import ordinary_sqlite_migration_driver
+    from kora.db.connection import is_ordinary_sqlite_driver
 
-    if not ordinary_sqlite_migration_driver(connection.connection.driver_connection):
+    if not is_ordinary_sqlite_driver(connection):
         raise PositionMaintenanceRefused
 
 
