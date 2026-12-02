@@ -1449,6 +1449,13 @@ class Database:
     def lifecycle(self) -> Lifecycle:
         return self._lifecycle
 
+    def require_sqlite_checkout_settled(self, loan: AsyncConnection | None) -> None:
+        if not self._sqlite_writer_usable:
+            raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.UNAVAILABLE)
+        if loan is not None and not (loan.closed or loan.invalidated):
+            raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.UNAVAILABLE)
+        self._snapshot_admission.require_current(self._reader, math.inf)
+
     def writer_is_free(self) -> bool:
         return self._writer is not None and not self._writer_lock.locked()
 

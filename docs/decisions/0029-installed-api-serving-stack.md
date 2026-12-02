@@ -42,6 +42,12 @@ The [installed selection specification](../../knowledge/specs/installed-executio
 
 The project owner reviewed this amendment line by line and accepted its wording on 2026-11-22 at `dc47762381846cd777a25a9b3f71de03df605961`. [Owner acceptance](https://github.com/realkarych/kora/issues/1774#issuecomment-7082460790)
 
+### Repository witness for private Worker registration
+
+[#2058](https://github.com/realkarych/kora/issues/2058) exercises private Worker registration on a prepared SQLite database in a disposable same-user test composition. The original API checks the actual accepted Unix peer against its separately observed Worker launch before admitting HTTP. The private path accepts one registration exchange at a time. Health and authenticated personal reads remain available on the loopback listener.
+
+The original request rechecks current authority inside the managed SQLite transaction before entering the registration writer. Observed Worker or launcher loss withdraws permission before that handoff. After entry, the original writer settles the transaction and releases its checkout before SQLite closes. The witness recovers a lost reply through one fresh authorized exchange with the same live Worker and launcher. The API checks current authority and the exact saved registration in a read-only snapshot. Installed activation remains governed by the installed selection specification.
+
 ## Alternatives considered
 
 - A mandatory Uvicorn dependency would add the server to every CLI and client installation.
