@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import sys
+from traceback import walk_tb
 from types import FrameType
 from typing import Literal, cast
 
@@ -10,6 +11,7 @@ from sqlalchemy import Row, insert, text
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.run_trigger_route import manual_start_preparation
 from kora.cel_eval.thread import Evaluator
+from kora.db.completion import complete
 from kora.db.connection import Database
 from kora.db.graph_resource_owner_reads import acquire_graph_resource_owners
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
@@ -53,6 +55,7 @@ async def test_trigger_owner_failure_releases_native_row_with_retained_failure(
                 )
             )
     row_ids: list[int] = []
+    acquisition_traceback_locals: list[set[str]] = []
     cancelled = False
     ledger = ConnectionLedger(database)
     caller = asyncio.current_task()
@@ -71,6 +74,25 @@ async def test_trigger_owner_failure_releases_native_row_with_retained_failure(
             assert isinstance(row, Row)
             assert gc.is_tracked(row)
             row_ids.append(id(cast(object, row)))
+        parent = frame.f_back
+        if (
+            event == "call"
+            and frame.f_code is complete.__code__
+            and parent is not None
+            and parent.f_code.co_name == "_native_snapshot"
+            and parent.f_globals.get("__name__") == "kora.db.connection"
+        ):
+            active_error = sys.exception()
+            if active_error is not None:
+                private_locals = {
+                    name
+                    for error in (active_error, active_error.__context__)
+                    if error is not None
+                    for retained, _ in walk_tb(error.__traceback__)
+                    if retained.f_code.co_name == "acquire_manual_start"
+                    for name in retained.f_locals
+                }
+                acquisition_traceback_locals.append(private_locals)
         in_guard = (
             cancel_phase == "guard" and frame.f_code is NativeReadGuard.close.__code__
         )
@@ -108,6 +130,11 @@ async def test_trigger_owner_failure_releases_native_row_with_retained_failure(
         )
 
     assert row_ids
+    assert acquisition_traceback_locals
+    assert all(
+        local.isdisjoint({"request", "candidate"})
+        for local in acquisition_traceback_locals
+    )
     assert cancelled is (cancel_phase != "none")
     if isinstance(failure.value, GraphValueRejected):
         assert failure.value.reason is GraphValueFailure.INVALID

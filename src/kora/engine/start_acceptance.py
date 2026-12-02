@@ -73,6 +73,15 @@ COMPLETED: EventSpec = CATALOG.register(
     )
 )
 
+SNAPSHOT_READ_FAILURES: tuple[type[BaseException], ...] = (
+    asyncio.CancelledError,
+    GraphValueRejected,
+    NativeReadExpired,
+    NativeReadUnavailable,
+    StartReadFailed,
+    StartRecordRejected,
+)
+
 
 class AcceptanceOutcome(StrEnum):
     ACCEPTED = "accepted"
@@ -208,11 +217,7 @@ async def select_manual_start(
                     candidate = await read_manual_start_candidate(
                         connection, principal, request, key
                     )
-                except (
-                    asyncio.CancelledError,
-                    NativeReadExpired,
-                    NativeReadUnavailable,
-                ) as error:
+                except SNAPSHOT_READ_FAILURES as error:
                     clear_snapshot_error(error)
                     raise
         except DatabaseSnapshotRejected as error:
@@ -289,9 +294,6 @@ async def _acquire(
         return await _read_acquisition(connection, candidate, limits)
     except SQLAlchemyError as error:
         raise_start_read_failure(connection, error)
-    except (asyncio.CancelledError, NativeReadExpired, NativeReadUnavailable) as error:
-        clear_snapshot_error(error)
-        raise
     except GraphValueRejected as rejection:
         reason = rejection.reason
         clear_snapshot_error(rejection)
@@ -310,12 +312,19 @@ async def acquire_manual_start(
 ) -> StartAcceptance | SelectedStartVersion:
     if not candidate.belongs_to(request):
         raise_safe(StartRecordRejected())
+    del request
     limits.admit()
     acquired: StartAcceptance | SelectedStartVersion | None = None
     try:
         try:
             async with database.read_snapshot(deadline=deadline) as connection:
-                acquired = await _acquire(connection, candidate, limits)
+                try:
+                    acquired = await _acquire(connection, candidate, limits)
+                except SNAPSHOT_READ_FAILURES as error:
+                    clear_snapshot_error(error)
+                    raise
+                finally:
+                    del candidate
         except DatabaseSnapshotRejected as error:
             return _snapshot_refusal(error)
         if isinstance(acquired, StartAcceptance):

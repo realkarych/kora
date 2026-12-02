@@ -1,5 +1,6 @@
 import asyncio
 import sys
+from collections.abc import Callable
 from types import FrameType
 from typing import cast
 
@@ -8,8 +9,9 @@ from pydantic import MISSING
 from sqlalchemy import insert, select, update
 
 from kora.api.run_trigger_limits import START_PREPARATION
-from kora.cel_eval.thread import Evaluator
-from kora.db.connection import Database, Dialect
+from kora.cel_eval.binding import load_binding
+from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import IdentifierGenerator
@@ -34,6 +36,7 @@ from kora.engine.start_acceptance import (
     StartCandidate,
     accept_manual_start,
     acquire_manual_start,
+    commit_manual_start,
     select_manual_start,
 )
 from kora.engine.start_facts import (
@@ -61,11 +64,13 @@ from tests.api.deployment_cases import (
     AT,
     OWNER,
     SELECTION,
+    evaluation_clock,
     evaluator,
     skeleton_ir,
     with_agent_secret,
 )
-from tests.db.closing import ConnectionLedger, until
+from tests.cel_eval.pattern_validation_scenarios import assert_settled
+from tests.db.closing import ConnectionLedger, WriterCutoffLoop, until
 from tests.db.seed import FakeClock, Seeder, fixed_randomness
 from tests.engine.graph_output_cases import child
 from tests.engine.lock_support import (
@@ -782,16 +787,37 @@ async def test_manual_start_refuses_an_unavailable_saved_binding(
 async def test_trigger_snapshot_budget_is_not_restarted(
     database: Database, evaluator: Evaluator, changes: int
 ) -> None:
+    await check_trigger_snapshot_budget(database, evaluator, changes)
+
+
+async def check_trigger_snapshot_budget(
+    database: Database,
+    evaluator: Evaluator,
+    changes: int,
+    expire_after_stale: Callable[[float], None] | None = None,
+) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
     published: list[str] = []
     observed_reads: list[tuple[str, float]] = []
+    stale_checkouts: list[int] = []
+    ledger = ConnectionLedger(database)
+    deadline = start_read_deadline()
 
     def observe(frame: FrameType, event: str, result: object) -> None:
         if event != "return":
             return
+        if (
+            expire_after_stale is not None
+            and frame.f_code is commit_manual_start.__code__
+            and isinstance(result, StartAcceptance)
+            and result.outcome is AcceptanceOutcome.STALE
+        ):
+            stale_checkouts.append(ledger.checkouts)
+            expire_after_stale(deadline)
+            return
         if frame.f_code is select_manual_start.__code__:
-            if not isinstance(result, StartCandidate):
+            if not isinstance(result, StartCandidate | StartAcceptance):
                 return
         elif frame.f_code is acquire_manual_start.__code__:
             if not isinstance(result, SelectedStartVersion):
@@ -819,7 +845,6 @@ async def test_trigger_snapshot_budget_is_not_restarted(
         return facts
 
     clock = FakeClock(AT)
-    deadline = start_read_deadline()
     original_profile = sys.getprofile()
     sys.setprofile(observe)
     try:
@@ -835,22 +860,46 @@ async def test_trigger_snapshot_budget_is_not_restarted(
         )
     finally:
         sys.setprofile(original_profile)
+    final_checkouts = ledger.checkouts
     rows = await start_rows(database)
 
-    assert (
-        observed_reads
-        == [
-            ("select_manual_start", deadline),
-            ("acquire_manual_start", deadline),
-        ]
-        * 2
-    )
-    if changes == 1:
+    first_pass = [
+        ("select_manual_start", deadline),
+        ("acquire_manual_start", deadline),
+    ]
+    if expire_after_stale is not None:
+        assert observed_reads == [*first_pass, ("select_manual_start", deadline)]
+        assert result == StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
+        assert stale_checkouts == [final_checkouts]
+        assert all(not table for table in rows.values())
+    elif changes == 1:
+        assert observed_reads == first_pass * 2
         assert accepted(result).graph_version_id == published[0]
         assert len(rows["run"]) == 1
     else:
+        assert observed_reads == first_pass * 2
         assert result == StartAcceptance(AcceptanceOutcome.STALE)
         assert all(not table for table in rows.values())
+
+
+def test_trigger_stale_retry_expires_before_checkout(
+    database_settings: DatabaseSettings,
+) -> None:
+    loop = WriterCutoffLoop()
+
+    async def exercise() -> None:
+        database = Database(database_settings)
+        owner = EvaluationThread(load_binding())
+        evaluator = Evaluator(evaluation_clock, owner)
+        try:
+            await check_trigger_snapshot_budget(database, evaluator, 1, loop.advance_to)
+        finally:
+            await evaluator.close()
+            await database.close()
+        assert_settled(owner)
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        runner.run(exercise())
 
 
 @pytest.mark.asyncio
