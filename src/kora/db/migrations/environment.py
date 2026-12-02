@@ -2,6 +2,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -21,13 +22,13 @@ from kora.db.connection import (
     MIGRATION_LEASE,
     MIGRATION_LOCK_TIMEOUT,
     POSTGRESQL_MIGRATION_TIMEOUT_QUERY,
+    ordinary_sqlite_migration_driver,
 )
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_schema import (
     ISOLATED_FRONTIER_REVISION,
     ISOLATED_PARTICIPANT_REVISION,
 )
-from kora.db.custody_writer import CustodyDriverConnection
 from kora.db.graph_publication_digest_v1 import INVALID_ID_INDEX
 from kora.db.graph_publication_ordinal_v1 import (
     ORDINAL_INVALID_INDEX,
@@ -54,6 +55,9 @@ from kora.db.run_queue_index_v1 import POSTGRES_QUEUE_INDEX, SQLITE_QUEUE_INDEX
 from kora.db.tables import GRAPH_VERSION_SCOPE_INDEX, metadata
 from kora.db.types import POSTGRESQL, SQLITE
 from kora.sqlite.driver import Connection as NativeConnection
+
+if TYPE_CHECKING:
+    from kora.db.custody_writer import CustodyDriverConnection
 
 MIGRATIONS_DIRECTORY: Path = Path(__file__).resolve().parent
 HEAD: str = "head"
@@ -141,9 +145,15 @@ ManagedPosition = tuple[tuple[str, str], Callable[[Connection], None]]
 
 
 def sqlite_custody_checkout(connection: Connection) -> bool:
-    return connection.dialect.name == SQLITE and isinstance(
-        connection.connection.driver_connection, CustodyDriverConnection
-    )
+    if connection.dialect.name != SQLITE:
+        return False
+    driver: object = connection.connection.driver_connection
+    if ordinary_sqlite_migration_driver(driver):
+        return False
+
+    from kora.db.custody_writer import CustodyDriverConnection
+
+    return isinstance(driver, CustodyDriverConnection)
 
 
 def upgrade_to_head(
@@ -198,7 +208,7 @@ def upgrade_to_head(
 @dataclass
 class IsolatedAncestry:
     connection: Connection
-    original: CustodyDriverConnection
+    original: "CustodyDriverConnection"
     attempt: NativeConnection
     transaction: RootTransaction
     expected: tuple[str, ...]
@@ -242,7 +252,7 @@ class IsolatedAncestry:
 def upgrade_isolated_sqlite(
     connection: Connection,
     scripts: Path,
-    original: CustodyDriverConnection,
+    original: "CustodyDriverConnection",
     attempt: NativeConnection,
     revision: str,
 ) -> None:
