@@ -176,6 +176,21 @@ GATE_JOBS = {
 }
 PROOF_ORIGINS = frozenset({"ci.yml:change-scope"})
 ALWAYS = "${{ always() }}"
+SCAFFOLD_IDENTITY_EXPRESSIONS = {
+    "KORA_SCAFFOLD_RUN": "github.run_id",
+    "KORA_SCAFFOLD_ATTEMPT": "github.run_attempt",
+    "KORA_WORKFLOW_REVISION": "github.sha",
+    "KORA_REQUESTED_REVISION": "github.event.pull_request.head.sha || github.sha",
+}
+SCAFFOLD_CONTEXT_VALUES = dict(
+    zip(
+        SCAFFOLD_IDENTITY_EXPRESSIONS.values(),
+        ("123", "2", "1" * 40, "2" * 40),
+        strict=True,
+    )
+)
+MACOS_OFFLINE_BUILD_OUTPUT = "needs.scaffold-tests-macos.outputs.offline_build"
+MACOS_OFFLINE_BUILD = ":".join(SCAFFOLD_CONTEXT_VALUES.values())
 FLIPPED = {
     "success": "skipped",
     "skipped": "success",
@@ -625,6 +640,8 @@ def passing_value(expression: object) -> str:
         return "true"
     if inner == "github.event_name":
         return "schedule"
+    if inner == MACOS_OFFLINE_BUILD_OUTPUT:
+        return MACOS_OFFLINE_BUILD
     return ""
 
 
@@ -684,6 +701,9 @@ def matrix_context(job: dict[str, object], scenario: dict[str, str]) -> dict[str
         reference = MATRIX_VALUE.fullmatch(str(expression))
         if reference is not None and reference[1] in scenario:
             context[str(name)] = scenario[reference[1]]
+        elif source := SCAFFOLD_IDENTITY_EXPRESSIONS.get(str(name)):
+            if expression == "${{ " + source + " }}":
+                context[str(name)] = SCAFFOLD_CONTEXT_VALUES[source]
     return context
 
 
@@ -706,7 +726,7 @@ def passing_values(
 def misbehaving_gate(
     location: str, job: dict[str, object], gate: dict[str, object], workspace: Path
 ) -> list[str]:
-    proof = "verified=true\n" if "verified" in table(job.get("outputs", {})) else ""
+    outputs = table(job.get("outputs", {}))
     scenarios = matrix_scenarios(location, job)
     if scenarios is None:
         return [f"{location}: computed matrix without reviewed rows"]
@@ -717,6 +737,9 @@ def misbehaving_gate(
         passing = passing_values(job, gate, scenario)
         complete = workspace / f"{label}-complete"
         result = run_gate(gate, {**context, **passing}, complete)
+        proof = "verified=true\n" if "verified" in outputs else ""
+        if "offline_build" in outputs and scenario.get("lane") == STATIC_CHECK_LANE:
+            proof = f"offline_build={MACOS_OFFLINE_BUILD}\n"
         if result.returncode != 0 or recorded(complete) != proof:
             violations.append(f"{label}: refuses complete success")
         for name, value in passing.items():
@@ -1926,17 +1949,16 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
     expected = {
         "preparation": fixture_only,
         "teardown": "${{ always() && matrix.lane == 'local-runtime' }}",
-        "distributions": fixture_only,
+        "distributions": STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP],
     }
     if job == "scaffold-tests":
-        expected["distributions"] = STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP]
         expected["unit_collisions"] = (
             "${{ matrix.lane == 'local-runtime' && runner.os == 'Linux' }}"
         )
     else:
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
-            "${{ matrix.lane == 'local-runtime' "
+            "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
             "|| matrix.lane == 'local-runtime-launch-1' "
             "|| matrix.lane == 'local-runtime-launch-2' }}"
         )
@@ -1948,6 +1970,28 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
             lane_job_step(workflows, job, "pi_sdk_stage")
         )
     assert conditions == expected
+
+
+def test_scaffold_join_binds_the_static_build_and_tests_to_the_same_identity() -> None:
+    workflows = repository_workflows()
+    macos = job_of(workflows, "ci.yml", "scaffold-tests-macos")
+    evidence = job_of(workflows, "ci.yml", "scaffold-evidence")
+    producer = step_list(macos)[-1]
+    consumer = step_list(evidence)[-1]
+    expected = {
+        name: "${{ " + source + " }}"
+        for name, source in SCAFFOLD_IDENTITY_EXPRESSIONS.items()
+    }
+
+    assert producer["id"] == "completion"
+    assert table(macos["outputs"]) == {
+        "offline_build": "${{ steps.completion.outputs.offline_build }}"
+    }
+    assert table(consumer["env"])["MACOS_OFFLINE_BUILD"] == (
+        "${{ " + MACOS_OFFLINE_BUILD_OUTPUT + " }}"
+    )
+    assert {name: table(macos["env"])[name] for name in expected} == expected
+    assert {name: table(evidence["env"])[name] for name in expected} == expected
 
 
 def stop_requiring_lanes(workflows: Workflows, job: str, result: str) -> None:
