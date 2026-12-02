@@ -46,7 +46,7 @@ The project owner reviewed this amendment line by line and accepted its wording 
 
 [#2058](https://github.com/realkarych/kora/issues/2058) exercises private Worker registration on a prepared SQLite database in a disposable same-user test composition. The original API checks the actual accepted Unix peer against its separately observed Worker launch before admitting HTTP. The private path accepts one registration exchange at a time. Health and authenticated personal reads remain available on the loopback listener.
 
-Before the original task enters the managed writer, observed Worker or launcher loss withdraws permission to start a registration. Once that task has entered the writer, the original owner settles the transaction and releases its checkout before closing SQLite. If the reply is lost, the same live originals can make one explicit request for the saved receipt. The API checks the current authority and the exact saved registration in a read-only snapshot. Installed activation remains governed by the installed selection specification.
+The original request rechecks current authority inside the managed SQLite transaction before entering the registration writer. Observed Worker or launcher loss withdraws permission before that handoff. After entry, the original writer settles the transaction and releases its checkout before SQLite closes. The witness recovers a lost reply through one fresh authorized exchange with the same live Worker and launcher. The API checks current authority and the exact saved registration in a read-only snapshot. Installed activation remains governed by the installed selection specification.
 
 ## Alternatives considered
 
