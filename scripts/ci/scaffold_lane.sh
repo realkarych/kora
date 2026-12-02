@@ -12,6 +12,7 @@ admit_lane() {
   case "$KORA_SCAFFOLD_LANE" in
     general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime|local-runtime-launch-[12]) ;;
     general-24) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17 ;;
+    managed-sqlite) test "$KORA_SCAFFOLD_OS" = macos-15 ;;
     *) exit 1 ;;
   esac
 }
@@ -102,12 +103,18 @@ preserve_ordinary_evidence() {
 }
 
 run_general_lane() {
+  local launch=(bash scripts/ci/ordinary_cohorts.sh)
   collect_complete "$KORA_SCAFFOLD_DIRECTORY/complete"
   open_ordinary_output
-  uv run --no-sync python -m tests.scaffold_evidence assign \
+  uv run --no-sync python -m tests.scaffold_evidence assign-for-ci \
     "$KORA_SCAFFOLD_DIRECTORY/complete.txt" "$KORA_SCAFFOLD_OS" "$KORA_SCAFFOLD_PYTHON" \
     "$KORA_SCAFFOLD_LANE" "$KORA_SCAFFOLD_LANES" "$KORA_ORDINARY_OUTPUT"
-  if bash scripts/ci/ordinary_cohorts.sh > "$KORA_SCAFFOLD_DIRECTORY/tests.stdout" 2> "$KORA_SCAFFOLD_DIRECTORY/tests.stderr"; then
+  case "$(cat "$KORA_ORDINARY_OUTPUT/run-event-predecessor")" in
+    required) launch=(uv run --no-sync python -m tests.support.run_event_predecessor "${launch[@]}") ;;
+    unused) ;;
+    *) exit 1 ;;
+  esac
+  if "${launch[@]}" > "$KORA_SCAFFOLD_DIRECTORY/tests.stdout" 2> "$KORA_SCAFFOLD_DIRECTORY/tests.stderr"; then
     KORA_EXIT=0
   else
     KORA_EXIT="$?"
@@ -121,6 +128,7 @@ run_special_lane() {
   KORA_TEST_LAUNCH=()
   case "$KORA_SCAFFOLD_LANE" in
     local-runtime|local-runtime-launch-[12]) KORA_TEST_LAUNCH=(bash scripts/ci/run-local-runtime-tests.sh) ;;
+    managed-sqlite) KORA_TEST_LAUNCH=(uv run --no-sync python -m tests.support.run_event_predecessor) ;;
   esac
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[12] ]]; then
     test "${#test_arguments[@]}" -eq 1
@@ -158,7 +166,7 @@ run_lane() {
   read -r -a KORA_SCAFFOLD_ARGUMENTS <<< "$KORA_PYTEST_ARGUMENTS"
   lane_selection
   case "$KORA_SCAFFOLD_LANE" in
-    storage|local-runtime|local-runtime-launch-[12]) run_special_lane ;;
+    storage|local-runtime|local-runtime-launch-[12]|managed-sqlite) run_special_lane ;;
     *) run_general_lane ;;
   esac
   printf '%s\n' "$KORA_EXIT" > "$KORA_SCAFFOLD_DIRECTORY/tests.exit"

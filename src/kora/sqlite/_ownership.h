@@ -67,6 +67,7 @@ typedef struct {
   KoraFd *shm;
   KoraFd *rollback;
   PyObject *observeMigration;
+  int snapshotOnly;
 } KoraOpen;
 
 static _Thread_local KoraOpen *koraOpen;

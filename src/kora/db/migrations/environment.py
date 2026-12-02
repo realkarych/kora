@@ -1,17 +1,20 @@
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext, MigrationInfo
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, Connection
+from sqlalchemy import Column, Connection, RootTransaction, inspect, text
 from sqlalchemy.schema import SchemaItem
 from sqlalchemy.types import TypeDecorator, TypeEngine
+from sqlalchemy.util import await_
 
+from kora.db import run_event_position_reads as position_reads
 from kora.db.admission_wait_v1 import SQLITE_OWNER_INDEX
 from kora.db.attempt_capacity_v1 import SQLITE_DEPLOYED_INDEX
 from kora.db.claim_sources_v1 import LOCATORS
@@ -19,6 +22,7 @@ from kora.db.connection import (
     MIGRATION_LEASE,
     MIGRATION_LOCK_TIMEOUT,
     POSTGRESQL_MIGRATION_TIMEOUT_QUERY,
+    is_ordinary_sqlite_driver,
 )
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_schema import (
@@ -30,7 +34,19 @@ from kora.db.graph_publication_ordinal_v1 import (
     ORDINAL_INVALID_INDEX,
     ORDINAL_VALID_INDEX,
 )
+from kora.db.run_event_maintenance_admission import (
+    POSITION_AUTHORITY,
+    POSITION_TARGET,
+    PREDECESSOR_REVISION,
+    PositionMaintenanceRefused,
+    PositionMigrationAuthority,
+    earlier_position_target,
+    fresh_position_authority,
+    predecessor_shape,
+)
 from kora.db.run_event_page_v1 import SQLITE_EVENT_PAGE_INDEX
+from kora.db.run_event_position_schema import position_schema_available
+from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.db.run_input_locator_v1 import (
     SQLITE_RUN_INPUT_LOCATOR_INDEX,
     SQLITE_RUN_LOCATOR_INDEX,
@@ -38,11 +54,23 @@ from kora.db.run_input_locator_v1 import (
 from kora.db.run_queue_index_v1 import POSTGRES_QUEUE_INDEX, SQLITE_QUEUE_INDEX
 from kora.db.tables import GRAPH_VERSION_SCOPE_INDEX, metadata
 from kora.db.types import POSTGRESQL, SQLITE
+from kora.sqlite.driver import Connection as NativeConnection
+
+if TYPE_CHECKING:
+    from kora.db.custody_writer import CustodyDriverConnection
 
 MIGRATIONS_DIRECTORY: Path = Path(__file__).resolve().parent
 HEAD: str = "head"
 CONNECTION_ATTRIBUTE: str = "connection"
 ISOLATED_ANCESTRY: str = "isolated_sqlite_ancestry"
+SQLITE_STAMPS = text(
+    "SELECT CASE WHEN octet_length(version_num) <= 64 THEN version_num END "
+    "FROM main.alembic_version LIMIT 2"
+)
+POSTGRES_STAMPS = text(
+    "SELECT CASE WHEN pg_catalog.octet_length(version_num) <= 64 THEN version_num END "
+    "FROM alembic_version LIMIT 2"
+)
 
 
 @dataclass(frozen=True)
@@ -69,7 +97,34 @@ def head_revision(config: Config) -> str:
 
 
 def current_revision(connection: Connection) -> str | None:
-    return MigrationContext.configure(connection).get_current_revision()
+    schema = "main" if connection.dialect.name == SQLITE else None
+    if not inspect(connection).has_table("alembic_version", schema=schema):
+        return None
+    stamps = connection.scalars(SQLITE_STAMPS if schema else POSTGRES_STAMPS).all()
+    match stamps:
+        case []:
+            return None
+        case [str(stamp)] if stamp != "base" and (
+            earlier_position_target(stamp) or stamp == POSITION_REVISION
+        ):
+            return stamp
+        case _:
+            raise PositionMaintenanceRefused
+
+
+def admitted_position_state(
+    connection: Connection,
+) -> position_reads.PositionTransition:
+    if not predecessor_shape(connection) or not position_schema_available(connection):
+        raise PositionMaintenanceRefused
+    return position_reads.read_position_transition_sync(connection)
+
+
+def prepared_position_catalog(
+    connection: Connection, binding: tuple[str, str] | None = None
+) -> bool:
+    state = admitted_position_state(connection)
+    return state.ready if binding is None else binding == (state.operation, state.proof)
 
 
 def pending_steps(config: Config, from_revision: str | None, head: str) -> int:
@@ -86,17 +141,59 @@ def bound_lock_waits(connection: Connection) -> None:
         )
 
 
-def upgrade_to_head(connection: Connection) -> MigrationReport:
+ManagedPosition = tuple[tuple[str, str], Callable[[Connection], None]]
+
+
+def sqlite_custody_checkout(connection: Connection) -> bool:
+    if connection.dialect.name != SQLITE or is_ordinary_sqlite_driver(connection):
+        return False
+
+    from kora.db.custody_writer import CustodyDriverConnection
+
+    return isinstance(connection.connection.driver_connection, CustodyDriverConnection)
+
+
+def upgrade_to_head(
+    connection: Connection,
+    target: str = HEAD,
+    managed: ManagedPosition | None = None,
+) -> MigrationReport:
+    if sqlite_custody_checkout(connection):
+        raise PositionMaintenanceRefused
     bound_lock_waits(connection)
     config = alembic_config(connection)
-    head = head_revision(config)
+    head = head_revision(config) if target == HEAD else target
     from_revision = current_revision(connection)
+    positioned = not earlier_position_target(target)
+    if positioned:
+        if connection.info.get(POSITION_TARGET) != target:
+            raise PositionMaintenanceRefused
+        if managed is not None:
+            managed[1](connection)
+        binding = None if managed is None else managed[0]
+        if from_revision == POSITION_REVISION and prepared_position_catalog(
+            connection, binding
+        ):
+            return MigrationReport(connection.dialect.name, from_revision, head, 0)
+        if managed is None and from_revision is None:
+            authority = fresh_position_authority(connection)
+        elif managed is not None and from_revision == PREDECESSOR_REVISION:
+            authority = PositionMigrationAuthority(connection, managed[1], managed[0])
+        else:
+            raise PositionMaintenanceRefused
+        connection.info[POSITION_AUTHORITY] = authority
     steps = pending_steps(config, from_revision, head)
-    if connection.info.get(MIGRATION_LEASE):
-        connection.commit()
-    elif connection.dialect.name == POSTGRESQL and steps:
-        raise RuntimeError("PostgreSQL upgrades require a dedicated migration lease")
-    command.upgrade(config, HEAD)
+    try:
+        if connection.info.get(MIGRATION_LEASE):
+            connection.commit()
+        elif connection.dialect.name == POSTGRESQL and steps:
+            raise RuntimeError(
+                "PostgreSQL upgrades require a dedicated migration lease"
+            )
+        command.upgrade(config, target)
+    finally:
+        if positioned:
+            connection.info.pop(POSITION_AUTHORITY, None)
     return MigrationReport(
         dialect=connection.dialect.name,
         from_revision=from_revision,
@@ -108,8 +205,26 @@ def upgrade_to_head(connection: Connection) -> MigrationReport:
 @dataclass
 class IsolatedAncestry:
     connection: Connection
+    original: "CustodyDriverConnection"
+    attempt: NativeConnection
+    transaction: RootTransaction
     expected: tuple[str, ...]
     applied: int = 0
+
+    def require_checkout(self, connection: Connection) -> None:
+        if (
+            connection is not self.connection
+            or connection.get_transaction() is not self.transaction
+            or not self.transaction.is_active
+            or connection.connection.driver_connection is not self.original
+            or self.original.native_candidate is not self.attempt
+            or not await_(
+                self.original.custody_worker(
+                    lambda: self.attempt.isolated_migration_active
+                )
+            )
+        ):
+            raise CustodyUnavailable
 
     def observe(
         self,
@@ -132,12 +247,17 @@ class IsolatedAncestry:
 
 
 def upgrade_isolated_sqlite(
-    connection: Connection, scripts: Path, revision: str = ISOLATED_FRONTIER_REVISION
+    connection: Connection,
+    scripts: Path,
+    original: "CustodyDriverConnection",
+    attempt: NativeConnection,
+    revision: str,
 ) -> None:
+    transaction = connection.get_transaction()
     if (
         revision not in (ISOLATED_FRONTIER_REVISION, ISOLATED_PARTICIPANT_REVISION)
         or connection.dialect.name != SQLITE
-        or not connection.in_transaction()
+        or transaction is None
     ):
         raise CustodyUnavailable
     config = alembic_config(connection)
@@ -172,10 +292,11 @@ def upgrade_isolated_sqlite(
         or current_revision(connection) is not None
     ):
         raise CustodyUnavailable
-    proof = IsolatedAncestry(connection, selected[::-1])
+    proof = IsolatedAncestry(connection, original, attempt, transaction, selected[::-1])
     config.attributes[ISOLATED_ANCESTRY] = proof
     command.upgrade(config, revision)
-    if proof.applied != len(proof.expected) or current_revision(connection) != revision:
+    stamps = connection.scalars(SQLITE_STAMPS).all()
+    if proof.applied != len(proof.expected) or stamps != [revision]:
         raise CustodyUnavailable
 
 

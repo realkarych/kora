@@ -29,11 +29,13 @@ from kora.api.serving import (
     PrivateSettlementUnproven,
     own_server_logs,
     settle_serving,
-    sqlite_schema_ready_for_serving,
+    sqlite_serving_admit,
 )
 from kora.api.worker_registration_route import WorkerRegistrationRoute
-from kora.db.connection import Database, DatabaseSnapshotRejected
+from kora.db.completion import complete
+from kora.db.connection import Database, DatabaseSettings, DatabaseSnapshotRejected
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.run_event_maintenance_admission import Admission
 from kora.db.tables import (
     api_token,
     worker,
@@ -93,8 +95,8 @@ def encode_value(value: object) -> str:
 
 
 class ServingDatabase(Database):
-    def __init__(self, db_path: Path) -> None:
-        super().__init__(sqlite_settings(db_path), observe_sqlite_serving=True)
+    def __init__(self, settings: DatabaseSettings, admit: Admission) -> None:
+        super().__init__(settings, observe_sqlite_serving=True, sqlite_admit=admit)
         self._writer_lock = ContendedLock()
         self.ledger = ConnectionLedger(self)
         self.closing_checks: tuple[int, int] | None = None
@@ -401,7 +403,9 @@ async def run(
     api_descriptor: int, root: Path, database_path: Path, variant: str
 ) -> None:
     os.set_blocking(0, False)
-    database = ServingDatabase(database_path)
+    settings = sqlite_settings(database_path)
+    admission = await complete(asyncio.to_thread(sqlite_serving_admit, settings, None))
+    database = ServingDatabase(settings, admission)
     clock = GateClock()
     diagnostics = configure_process(
         COMPONENT,
@@ -415,7 +419,6 @@ async def run(
         own_server_logs(),
     ):
         try:
-            assert await sqlite_schema_ready_for_serving(database)
             before = await registry_state(database)
             assert all(
                 not before[table.name]

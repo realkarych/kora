@@ -20,6 +20,7 @@ from kora.db.connection import Database, SQLiteSynchronizationError
 from tests.db.closing import (
     CONDITION_DEADLINE_SECONDS,
     ConnectionLedger,
+    admitted_migration_checkout,
     sqlite_companions,
     sqlite_contender,
 )
@@ -139,7 +140,6 @@ async def test_durable_writer_entry_refuses_native_drift_and_rolls_back(
     failure_type = (
         sqlite3.DatabaseError if mode_change is None else SQLiteSynchronizationError
     )
-    lease = database.migration_connection if migration else database.transaction
 
     def observe_mode_readback(
         action: int,
@@ -169,7 +169,12 @@ async def test_durable_writer_entry_refuses_native_drift_and_rolls_back(
 
     async def enter_refused_lease() -> None:
         nonlocal body_ran
-        async with lease() as writer:
+        lease = (
+            admitted_migration_checkout(database)
+            if migration
+            else database.transaction()
+        )
+        async with lease as writer:
             body_ran = True
             await writer.execute(text("INSERT INTO probe VALUES (7)"))
 

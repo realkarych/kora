@@ -196,6 +196,12 @@ jobs:
           SECONDS=0
           sudo --preserve-env=RUNNER_TEMP,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,KORA_RUNNER_UBUNTU_APT_NONCE scripts/ci/prepare-local-runtime-fixtures.sh prepare --runner-ubuntu-apt
           printf 'Host fixture preparation took %s s\n' "$SECONDS"
+      - name: Verify installed SQLite and native PostgreSQL maintenance
+        if: ${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}
+        run: |
+          uv run --no-sync python -m tests.support.run_event_predecessor \
+            uv run --no-sync pytest -q tests/db/run_event_maintenance_installed_fixture.py \
+            tests/db/run_event_postgres_qualification_fixture.py
       - name: Collect and execute the exact test lane
         id: tests
         if: ${{ matrix.lane != 'static-checks' }}
@@ -563,7 +569,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
         if: ${{ github.event_name == 'pull_request' }}
         with:

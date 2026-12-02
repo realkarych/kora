@@ -4,8 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.lane_plan import LOCAL_RUNTIME_LAUNCH_LANES, MAXIMUM_LANES
-from tests.support.workflows import table, workflow_document
+from scripts.ci.lane_plan import (
+    LOCAL_RUNTIME_LAUNCH_LANES,
+    MANAGED_SQLITE_LANE,
+    MAXIMUM_LANES,
+)
+from tests.support.workflows import step_list, table, workflow_document
 
 ROOT = Path(__file__).resolve().parents[2]
 GATES = ROOT / "scripts/ci/require_outcomes.sh"
@@ -45,8 +49,9 @@ LANE_OUTCOMES = {
     **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, TESTS_ONLY),
     "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
 }
-PLATFORM_LANES = tuple(
-    (platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES
+PLATFORM_LANES = (
+    *((platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES),
+    (MACOS, MANAGED_SQLITE_LANE),
 )
 UNPLANNED_LANES = (
     "general-0",
@@ -59,6 +64,7 @@ UNPLANNED_LANES = (
     "local-runtime-launch",
     "local-runtime-pi",
     "local-runtime-launch-3",
+    MANAGED_SQLITE_LANE,
 )
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
@@ -217,7 +223,7 @@ def test_outcome_gate_refuses_malformed_requirements(
 def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
-        **LANE_OUTCOMES[lane],
+        **(TESTS_ONLY if lane == MANAGED_SQLITE_LANE else LANE_OUTCOMES[lane]),
         "FRONTEND_OUTCOME": (
             "skipped" if (platform, lane) == (MACOS, "local-runtime") else "success"
         ),
@@ -601,3 +607,34 @@ def test_ci_has_a_daily_schedule_and_input_free_manual_dispatch() -> None:
     assert triggers["schedule"] == [{"cron": "17 2 * * *"}]
     assert "workflow_dispatch" in triggers
     assert triggers["workflow_dispatch"] is None
+
+
+def test_installed_migration_preflight_is_frozen_and_lane_scoped() -> None:
+    jobs = table(workflow_document()["jobs"])
+    wrapper = "uv run --no-sync python -m tests.support.run_event_predecessor"
+    frozen = "--frozen-lockfile --ignore-scripts --ignore-pnpmfile"
+    lane_script = (ROOT / "scripts/ci/scaffold_lane.sh").read_text()
+    setup = (ROOT / "scripts/ci/setup_run_event_predecessor.sh").read_text()
+
+    direct_calls = [
+        (name, step)
+        for name, job in jobs.items()
+        for step in step_list(table(job))
+        if wrapper in str(step.get("run", ""))
+    ]
+
+    assert len(direct_calls) == 1
+    job, step = direct_calls[0]
+    assert job == "scaffold-tests"
+    assert step["if"] == "${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}"
+    assert str(step["run"]).splitlines()[0].removesuffix(" \\") == wrapper
+    assert lane_script.count(wrapper) == 2
+    assert f"managed-sqlite) KORA_TEST_LAUNCH=({wrapper}) ;;" in lane_script
+    assert lane_script.index("scaffold_evidence assign-for-ci") < lane_script.index(
+        '"${launch[@]}" >'
+    )
+    assert (
+        'git archive "$revision" web/package.json web/pnpm-lock.yaml '
+        "web/pnpm-workspace.yaml" in setup
+    )
+    assert setup.count(frozen) == 2

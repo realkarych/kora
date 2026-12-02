@@ -21,6 +21,7 @@ from kora.db.custody_schema import (
     ISOLATED_PARTICIPANT_REVISION,
 )
 from kora.db.migrations.environment import MIGRATIONS_DIRECTORY
+from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.standalone.custody import (
     isolated_marker_checkpoints,
     isolated_marker_owner_retained,
@@ -93,10 +94,10 @@ def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
         "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
     )
     graph = ScriptDirectory.from_config(config)
-    if graph.get_current_head() != ISOLATED_PARTICIPANT_REVISION or revision not in (
-        ISOLATED_FRONTIER_REVISION,
+    if set(graph.get_heads()) != {
+        POSITION_REVISION,
         ISOLATED_PARTICIPANT_REVISION,
-    ):
+    } or revision not in (ISOLATED_FRONTIER_REVISION, ISOLATED_PARTICIPANT_REVISION):
         raise CustodyUnavailable
     participant = graph.get_revision(ISOLATED_PARTICIPANT_REVISION)
     if (

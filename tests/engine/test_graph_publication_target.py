@@ -271,10 +271,10 @@ async def check_native_projection(database: Database) -> None:
 
 @pytest.mark.asyncio
 async def test_publication_target_masks_bad_native_values_before_driver(
-    empty_database_settings: DatabaseSettings, tmp_path: Path
+    fresh_database_settings: DatabaseSettings, tmp_path: Path
 ) -> None:
-    if empty_database_settings.dialect is Dialect.POSTGRESQL:
-        settings = (empty_database_settings,)
+    if fresh_database_settings.dialect is Dialect.POSTGRESQL:
+        settings = (fresh_database_settings,)
     else:
         settings = tuple(
             sqlite_settings(tmp_path / f"graph-target-{encoding}.db")

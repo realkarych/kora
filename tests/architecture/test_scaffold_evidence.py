@@ -9,7 +9,7 @@ from xml.parsers.expat import ExpatError
 import pytest
 from pydantic import ValidationError
 
-from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.json import JsonObject, JsonValue, parse_json_object
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
     MAXIMUM_LANES,
@@ -21,12 +21,14 @@ from scripts.ci.lane_plan import (
     assign,
     identity,
     module_of,
+    recorded_table,
 )
 from tests.measurements.storage_evidence_common import EvidenceFailure
 from tests.measurements.storage_evidence_fixture import write_junit
 from tests.scaffold_evidence import (
     CHILD_NAMES,
     ENVIRONMENTS,
+    MANAGED_SQLITE_NODE,
     SCHEDULED_LANES,
     STORAGE_ARGUMENTS,
     ChildTiming,
@@ -38,6 +40,7 @@ from tests.scaffold_evidence import (
     general_nodes,
     lane_arguments,
     launch_selection_bytes,
+    main,
     matrix_rows,
     observed_timings,
     plan_outputs,
@@ -46,6 +49,8 @@ from tests.scaffold_evidence import (
     refresh_durations,
     required_host_fixtures,
     timing_lines,
+    validate_managed_sqlite_timing_lane,
+    validated_collection,
     verify_scaffold,
     verify_scheduled,
     write_assignment,
@@ -57,6 +62,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REVISION = "a" * 40
 REQUESTED = "b" * 40
 ATTEMPT = "2"
+MANAGED_SQLITE_LANE = "managed-sqlite"
 GENERAL_NODES = (
     "tests/test_general.py::TestCase::test_value[sqlite-a::b/c]",
     "tests/test_second.py::test_value",
@@ -183,13 +189,16 @@ def lane_files(directory: Path, lane: str, operating_system: str) -> None:
         assigned = LAUNCH_ASSIGNMENTS[lane]
         (directory / "selection.txt").write_text(selection_text(assigned))
         write_junit(directory / "junit.xml", identities(assigned))
+    elif lane == MANAGED_SQLITE_LANE:
+        write_junit(directory / "junit.xml", identities((MANAGED_SQLITE_NODE,)))
     else:
         general_files(directory, lane, complete_nodes(operating_system))
 
 
-def complete_evidence(root: Path) -> None:
-    for operating_system, python, databases in ENVIRONMENTS:
-        for lane in environment_lanes(LANES):
+def complete_evidence(root: Path, requested_revision: str = REQUESTED) -> None:
+    for environment in ENVIRONMENTS:
+        operating_system, python, databases = environment
+        for lane in environment_lanes(environment, LANES):
             directory = lane_directory(root, operating_system, python, lane)
             lane_files(directory, lane, operating_system)
             record_lane(
@@ -197,7 +206,7 @@ def complete_evidence(root: Path) -> None:
                 "123",
                 ATTEMPT,
                 REVISION,
-                REQUESTED,
+                requested_revision,
                 operating_system,
                 python,
                 databases,
@@ -282,7 +291,7 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 
     assert current in selected
     assert previous not in selected
-    assert result.lanes == 18
+    assert result.lanes == 19
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
@@ -295,8 +304,8 @@ def test_scaffold_receipts_prove_complete_planned_execution(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        18,
-        30 + local_total(),
+        19,
+        31 + local_total(),
     )
 
 
@@ -311,8 +320,8 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        16,
-        30 - len(GENERAL_NODES) + local_total(),
+        17,
+        31 - len(GENERAL_NODES) + local_total(),
     )
 
 
@@ -340,6 +349,166 @@ def test_scaffold_evidence_requires_each_platform_lane_of_macos(
 
     with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
         verify(tmp_path, event=event)
+
+
+@pytest.mark.parametrize(
+    "event", ["pull_request", "push", "schedule", "workflow_dispatch"]
+)
+def test_full_scope_scaffold_requires_the_managed_sqlite_lane(
+    tmp_path: Path, event: str
+) -> None:
+    if event in {"pull_request", "push"}:
+        pull_request_evidence(tmp_path)
+    else:
+        complete_evidence(tmp_path)
+    shutil.rmtree(lane_directory(tmp_path, "macos-15", "3.11.17", MANAGED_SQLITE_LANE))
+
+    with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
+        verify(tmp_path, event=event)
+
+
+def managed_sqlite_directory(root: Path) -> Path:
+    return lane_directory(root, "macos-15", "3.11.17", MANAGED_SQLITE_LANE)
+
+
+def recorded_durations(root: Path) -> Table:
+    return recorded_table(
+        root,
+        validated_collection,
+        frozenset(COUNTS),
+        validate_managed_sqlite_timing_lane,
+    )
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "rehash_file", "match"),
+    [
+        ("tests.exit", "1\n", True, "execution did not succeed"),
+        ("tests.stdout", "changed", False, "hash differs from its receipt"),
+        (
+            "junit.xml",
+            '<testsuite><testcase classname="tests.db.other" name="test_value"/>'
+            "</testsuite>",
+            True,
+            "different JUnit identities",
+        ),
+        (
+            "junit.xml",
+            '<testsuite><testcase classname="tests.db.other" name="test_value">'
+            "<failure/></testcase></testsuite>",
+            True,
+            "test did not pass",
+        ),
+        (
+            "junit.xml",
+            '<testsuite><testcase classname="tests.db.other" name="test_value">'
+            "<skipped/></testcase></testsuite>",
+            True,
+            "test did not pass",
+        ),
+    ],
+)
+def test_managed_sqlite_evidence_requires_the_intact_passing_execution(
+    tmp_path: Path, filename: str, content: str, rehash_file: bool, match: str
+) -> None:
+    complete_evidence(tmp_path, REVISION)
+    directory = managed_sqlite_directory(tmp_path)
+    (directory / filename).write_text(content)
+    if rehash_file:
+        rehash(directory, [filename])
+
+    with pytest.raises(EvidenceFailure, match=match):
+        verify_scaffold(
+            tmp_path, "123", ATTEMPT, REVISION, REVISION, COUNTS, TABLE, "schedule"
+        )
+    with pytest.raises(EvidenceFailure, match=match):
+        recorded_durations(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("run_id", "124", "mismatched provenance|one green complete master run"),
+        ("run_attempt", "1", "mismatched provenance|one green complete master run"),
+        (
+            "checkout_revision",
+            "c" * 40,
+            "mismatched provenance|one green complete master run",
+        ),
+        (
+            "requested_revision",
+            "c" * 40,
+            "mismatched provenance|one green complete master run",
+        ),
+        ("operating_system", "ubuntu-24.04", "mismatched provenance"),
+        ("python", "3.15.0", "mismatched provenance"),
+        ("databases", "sqlite,postgresql", "mismatched provenance"),
+        ("lane", "storage", "mismatched provenance"),
+        (
+            "arguments",
+            ["tests/db/run_event_maintenance_installed_fixture.py"],
+            "different pytest arguments",
+        ),
+    ],
+)
+def test_managed_sqlite_evidence_requires_exact_provenance(
+    tmp_path: Path, field: str, value: JsonValue, match: str
+) -> None:
+    complete_evidence(tmp_path, REVISION)
+    receipt = managed_sqlite_directory(tmp_path) / "receipt.json"
+    data = parse_json_object(json.loads(receipt.read_text()))
+    data[field] = value
+    receipt.write_text(json.dumps(data))
+
+    with pytest.raises(EvidenceFailure, match=match):
+        verify_scaffold(
+            tmp_path, "123", ATTEMPT, REVISION, REVISION, COUNTS, TABLE, "schedule"
+        )
+    with pytest.raises((EvidenceFailure, PlanFailure), match=match):
+        recorded_durations(tmp_path)
+
+
+def test_duration_refresh_accepts_but_excludes_the_managed_sqlite_lane(
+    tmp_path: Path,
+) -> None:
+    complete_evidence(tmp_path, REVISION)
+
+    table = recorded_durations(tmp_path)
+
+    assert table == Table(
+        "123",
+        REVISION,
+        dict.fromkeys(COUNTS, {module: Record(10, 1) for module in DURATIONS}),
+    )
+
+
+def test_duration_refresh_refuses_a_managed_sqlite_lane_from_another_attempt(
+    tmp_path: Path,
+) -> None:
+    complete_evidence(tmp_path, REVISION)
+    directory = managed_sqlite_directory(tmp_path)
+    receipt = directory / "receipt.json"
+    data = parse_json_object(json.loads(receipt.read_text()))
+    data["run_attempt"] = "1"
+    receipt.write_text(json.dumps(data))
+    directory.rename(
+        lane_directory(tmp_path, "macos-15", "3.11.17", MANAGED_SQLITE_LANE, "1")
+    )
+
+    with pytest.raises(PlanFailure, match="one green complete master run"):
+        recorded_durations(tmp_path)
+
+
+def test_duration_refresh_refuses_a_managed_sqlite_receipt_in_the_storage_artifact(
+    tmp_path: Path,
+) -> None:
+    complete_evidence(tmp_path, REVISION)
+    storage = lane_directory(tmp_path, "macos-15", "3.11.17", "storage")
+    shutil.rmtree(storage)
+    managed_sqlite_directory(tmp_path).rename(storage)
+
+    with pytest.raises(PlanFailure, match="mismatched artifact name"):
+        recorded_durations(tmp_path)
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
@@ -565,7 +734,7 @@ def test_launch_selection_preserves_each_native_collection_order(
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 18, 30 + local_total())
+    assert result == Verification(3, 19, 31 + local_total())
 
 
 @pytest.mark.parametrize(
@@ -775,7 +944,7 @@ def test_general_lanes_may_collect_the_same_tests_in_another_order(
 
     result = verify(tmp_path)
 
-    assert result.tests == 30 + local_total()
+    assert result.tests == 31 + local_total()
 
 
 def test_observed_timings_cover_every_general_child(tmp_path: Path) -> None:
@@ -1241,7 +1410,7 @@ def test_linux_pull_request_lanes_keep_unscheduled_neighbours(
 
     result = verify(tmp_path)
 
-    assert result.tests == 31 + local_total()
+    assert result.tests == 32 + local_total()
 
 
 def test_macos_storage_receipt_requires_the_scheduled_ignores(tmp_path: Path) -> None:
@@ -1313,6 +1482,38 @@ def test_lane_assignment_refuses_a_lane_outside_its_plan(
     assert not any(tmp_path.glob("*.args"))
 
 
+def test_ci_assignment_requires_preflight_only_for_an_assigned_consumer(
+    tmp_path: Path,
+) -> None:
+    consumer = (
+        "tests/db/test_run_event_metadata_migration.py"
+        "::test_run_event_upgrade_refuses_exact_private_0034_and_preserves_database"
+    )
+    expected = {f"{consumer}[sqlite]": "required", f"{consumer}_other": "unused"}
+    complete = tmp_path / "complete.txt"
+
+    for node, selection in expected.items():
+        complete.write_text(collection_text(complete_nodes("macos-15", node)))
+        output = tmp_path / selection
+        output.mkdir()
+        main(
+            [
+                "assign-for-ci",
+                str(complete),
+                "macos-15",
+                "3.11.17",
+                "general-1",
+                "1",
+                str(output),
+            ]
+        )
+
+    for selection in expected.values():
+        assert (
+            tmp_path / selection / "run-event-predecessor"
+        ).read_text() == f"{selection}\n"
+
+
 def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     linux, macos = tmp_path / "linux.txt", tmp_path / "macos.txt"
     linux.write_text(collection_text(complete_nodes("ubuntu-24.04")))
@@ -1335,11 +1536,33 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         "local-runtime",
         FIRST_LAUNCH,
         SECOND_LAUNCH,
+        MANAGED_SQLITE_LANE,
     ]
     assert [row["lane"] for row in rows["macos_general"]] == ["general-1"]
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
     assert rows["macos"][0]["pytest-arguments"] == ""
     assert rows["macos"][1]["pytest-arguments"] == " ".join(STORAGE_ARGUMENTS)
+    assert [
+        (matrix, row)
+        for matrix, included in rows.items()
+        for row in included
+        if row["lane"] == MANAGED_SQLITE_LANE
+    ] == [
+        (
+            "macos",
+            {
+                "os": "macos-15",
+                "python": "3.11.17",
+                "databases": "sqlite",
+                "lane": "managed-sqlite",
+                "lanes": 1,
+                "pytest-arguments": (
+                    "tests/db/run_event_maintenance_installed_fixture.py"
+                    "::test_installed_sqlite_managed_transition"
+                ),
+            },
+        )
+    ]
     for matrix, environments in (("linux", 2), ("macos", 1)):
         assert [
             row["pytest-arguments"]
@@ -1485,7 +1708,9 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 1 + len(ENVIRONMENTS) * 4
+    linux_receipts = 24 + 1 + 2 * 4
+    macos_receipts = 5
+    assert verify_scaffold(*arguments).lanes == linux_receipts + macos_receipts
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from sqlalchemy import Connection, event, func, insert, select, update
+from sqlalchemy import Connection, bindparam, event, func, insert, select, update
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlalchemy.util.concurrency import await_
 
@@ -232,12 +232,11 @@ async def test_run_input_read_uses_the_exact_main_partial_side_index(
         binding = await seed(database)
         async with database.transaction() as writer:
             for key in ("0" * (4 * 1024 * 1024), b"0" * (4 * 1024 * 1024)):
-                neighbor = await Seeder(writer).run(
+                values = Seeder(writer).run_values(
                     binding.namespace_id, binding.graph_id, binding.version_id
                 )
-                await writer.exec_driver_sql(
-                    "UPDATE main.run SET id = ? WHERE id = ?", (key, neighbor)
-                )
+                values["id"] = bindparam("legacy_run_id", key)
+                await writer.execute(insert(run).values(**values))
                 await writer.exec_driver_sql(
                     "INSERT INTO main.run_inputs (run_id, cel_projection, params) "
                     "VALUES (?, ?, ?)",

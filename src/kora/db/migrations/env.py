@@ -5,13 +5,26 @@ from alembic import context
 from alembic.autogenerate.api import AutogenContext
 from sqlalchemy import Connection
 
+from kora.db.custody_schema import (
+    ISOLATED_FRONTIER_REVISION,
+    ISOLATED_PARTICIPANT_REVISION,
+)
 from kora.db.migrations.environment import (
     CONNECTION_ATTRIBUTE,
+    HEAD,
     ISOLATED_ANCESTRY,
     IsolatedAncestry,
     column_types_differ,
     include_schema_object,
+    sqlite_custody_checkout,
 )
+from kora.db.run_event_maintenance_admission import (
+    POSITION_AUTHORITY,
+    PositionMaintenanceRefused,
+    earlier_position_target,
+    position_migration_authority,
+)
+from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.db.tables import metadata
 from kora.db.types import (
     CollatedText,
@@ -71,6 +84,31 @@ def run_migrations() -> None:
         transaction_per_migration=connection.dialect.name == "postgresql",
         on_version_apply=proof.observe if isinstance(proof, IsolatedAncestry) else None,
     )
+    destination: object = context.get_context().opts.get("destination_rev")
+    private_destination = destination in (
+        ISOLATED_FRONTIER_REVISION,
+        ISOLATED_PARTICIPANT_REVISION,
+    )
+    if proof is not None or private_destination or sqlite_custody_checkout(connection):
+        if (
+            not isinstance(proof, IsolatedAncestry)
+            or not private_destination
+            or proof.expected[-1:] != (destination,)
+            or POSITION_AUTHORITY in connection.info
+            or context.is_offline_mode()
+        ):
+            raise PositionMaintenanceRefused
+        proof.require_checkout(connection)
+    elif destination is not None and not (
+        isinstance(destination, str) and earlier_position_target(destination)
+    ):
+        if context.is_offline_mode() or not (
+            destination == POSITION_REVISION
+            or destination == HEAD
+            and context.script.get_heads() == [POSITION_REVISION]
+        ):
+            raise PositionMaintenanceRefused
+        position_migration_authority(connection)
     with context.begin_transaction():
         context.run_migrations()
 

@@ -14,13 +14,15 @@ from sqlalchemy.exc import DBAPIError
 
 from kora.db.connection import Database, DatabaseSettings, Dialect, parse_database_url
 from kora.db.migrations import current_revision, upgrade_database
-from kora.db.tables import namespace, price_table
-from tests.db.closing import legacy_preparation
+from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
+from kora.db.run_event_position_v1 import POSITION_REVISION
+from kora.db.tables import namespace, price_table, run_event_position_transition
+from tests.db.closing import legacy_preparation, sqlite_companions
+from tests.db.predecessor import PredecessorDbUpgrade
 from tests.db.seed import START, Seeder, seed_predecessor
 from tests.db.test_pricing_migration import price_check, retained_index_progress
 from tests.observability.conftest import ProcessResult, run_kora
 
-HEAD_REVISION: str = "run_event_metadata_0034"
 HIDDEN_MARKER: str = "PASSWORD-MARKER-4471"
 USER_MARKER: str = "usermarker4472"
 HOST_MARKER: str = "hostmarker4473.invalid"
@@ -48,15 +50,24 @@ def events(result: ProcessResult) -> list[str]:
     return [str(record["event"]) for record in records(result)]
 
 
-def test_db_upgrade_succeeds_and_reruns_as_a_no_op(tmp_path: Path) -> None:
+@pytest.mark.parametrize("initial", ["missing", "empty-file", "empty-catalog"])
+def test_db_upgrade_succeeds_and_reruns_as_a_no_op(
+    tmp_path: Path, initial: str
+) -> None:
     path = tmp_path / "kora.db"
+    if initial == "empty-file":
+        path.touch(mode=0o600)
+    if initial == "empty-catalog":
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute("VACUUM").close()
+        path.chmod(0o600)
     environment = {"KORA_DATABASE_URL": sqlite_url(path)}
 
     first = upgrade(environment)
     second = upgrade(environment)
 
-    assert (first.code, first.stdout) == (0, f"{HEAD_REVISION}\n".encode())
-    assert (second.code, second.stdout) == (0, f"{HEAD_REVISION}\n".encode())
+    assert (first.code, first.stdout) == (0, f"{POSITION_REVISION}\n".encode())
+    assert (second.code, second.stdout) == (0, f"{POSITION_REVISION}\n".encode())
     assert "db.migration.started" in events(first)
     assert "db.migration.finished" in events(first)
     first_finished = [
@@ -69,14 +80,72 @@ def test_db_upgrade_succeeds_and_reruns_as_a_no_op(tmp_path: Path) -> None:
         for record in records(second)
         if record["event"] == "db.migration.finished"
     ]
-    assert first_finished[0]["steps"] == 34
+    assert first_finished[0]["steps"] == 35
     assert second_finished[0]["steps"] == 0
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     with closing(sqlite3.connect(path)) as connection:
         version = connection.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchall()
-    assert version == [(HEAD_REVISION,)]
+    assert version == [(POSITION_REVISION,)]
+
+
+@pytest.mark.asyncio
+async def test_db_upgrade_refuses_multiple_revision_stamps_without_effects(
+    database_settings: DatabaseSettings,
+) -> None:
+    settings = database_settings
+    database = Database(settings)
+    try:
+        async with database.transaction() as writer:
+            assert await writer.run_sync(current_revision) == POSITION_REVISION
+            (
+                await writer.execute(
+                    text("INSERT INTO alembic_version (version_num) VALUES ('0033')")
+                )
+            ).close()
+            with await writer.execute(run_event_position_transition.select()) as rows:
+                transition = rows.one()
+    finally:
+        await database.close()
+
+    environment = {
+        "KORA_DATABASE_URL": settings.url.render_as_string(hide_password=False)
+    }
+    sqlite = settings.dialect is Dialect.SQLITE
+    image = settings.sqlite_path.read_bytes() if sqlite else None
+    result = await asyncio.to_thread(upgrade, environment)
+    assert (result.code, result.stdout) == (78, b"")
+    failures = [
+        record for record in records(result) if record["event"] == "db.migration.failed"
+    ]
+    (failure,) = failures
+    chain = cast(list[dict[str, object]], failure["exception"])
+    assert [error["type"] for error in chain] == ["RunEventPositionRejected"]
+    assert "db.migration.started" not in events(result)
+    assert "db.migration.finished" not in events(result)
+
+    if sqlite:
+        serving = await asyncio.to_thread(run_kora, ["api", "--port", "0"], environment)
+        assert (serving.code, serving.stdout) == (78, b"")
+        assert [
+            r["reason"] for r in records(serving) if r["event"] == "api.serving_refused"
+        ] == ["sqlite_unprepared"]
+        assert "api.serving_bound" not in events(serving)
+        assert settings.sqlite_path.read_bytes() == image
+        assert not sqlite_companions(database)
+
+    reopened = Database(settings)
+    try:
+        async with reopened.read_snapshot() as reader:
+            with await reader.execute(
+                text("SELECT version_num FROM alembic_version")
+            ) as rows:
+                assert sorted(rows.scalars()) == ["0033", POSITION_REVISION]
+            with await reader.execute(run_event_position_transition.select()) as rows:
+                assert rows.one() == transition
+    finally:
+        await reopened.close()
 
 
 @pytest.mark.parametrize(
@@ -185,6 +254,7 @@ async def companion_modes_during_a_write(path: Path) -> dict[str, int]:
 @pytest.mark.asyncio
 async def test_db_upgrade_partial_failure_is_content_free(
     empty_database_settings: DatabaseSettings,
+    predecessor_db_upgrade: PredecessorDbUpgrade,
 ) -> None:
     database = Database(empty_database_settings)
     marker = "PRIVATE-ACCOUNTING-MARKER"
@@ -224,7 +294,7 @@ async def test_db_upgrade_partial_failure_is_content_free(
             )
         }
 
-        failed = await asyncio.to_thread(upgrade, environment)
+        failed = await asyncio.to_thread(predecessor_db_upgrade, environment)
         database = Database(empty_database_settings)
         async with database.transaction() as connection:
             revision = await connection.run_sync(current_revision)
@@ -235,7 +305,7 @@ async def test_db_upgrade_partial_failure_is_content_free(
             else:
                 await connection.exec_driver_sql("DROP TABLE pricing_blocker")
         await database.close()
-        recovered = await asyncio.to_thread(upgrade, environment)
+        recovered = await asyncio.to_thread(predecessor_db_upgrade, environment)
 
         assert revision == "0001"
         assert failed.code == 70
@@ -254,6 +324,7 @@ async def test_db_upgrade_partial_failure_is_content_free(
 @pytest.mark.asyncio
 async def test_db_upgrade_index_failure_is_content_free_and_recoverable(
     empty_database_settings: DatabaseSettings,
+    predecessor_db_upgrade: PredecessorDbUpgrade,
 ) -> None:
     marker = "PRIVATE-INDEX-SCOPE-213"
     index_name = "ix_price_table_namespace_effective"
@@ -299,7 +370,7 @@ async def test_db_upgrade_index_failure_is_content_free_and_recoverable(
         }
 
         with pytest.raises(DBAPIError) as server_failure:
-            await upgrade_database(empty_database_settings)
+            await upgrade_database(empty_database_settings, target=RUN_EVENT_REVISION)
         server_details: list[str] = []
         cause: BaseException | None = server_failure.value
         while cause is not None:
@@ -307,7 +378,7 @@ async def test_db_upgrade_index_failure_is_content_free_and_recoverable(
             if isinstance(detail, str):
                 server_details.append(detail)
             cause = cause.__cause__
-        failed = await asyncio.to_thread(upgrade, environment)
+        failed = await asyncio.to_thread(predecessor_db_upgrade, environment)
         database = Database(empty_database_settings)
         async with database.transaction() as connection:
             failed_revision = await connection.run_sync(current_revision)
@@ -336,7 +407,7 @@ async def test_db_upgrade_index_failure_is_content_free_and_recoverable(
                     "DROP INDEX ix_price_table_namespace_effective"
                 )
         await database.close()
-        recovered = await asyncio.to_thread(upgrade, environment)
+        recovered = await asyncio.to_thread(predecessor_db_upgrade, environment)
         database = Database(empty_database_settings)
         async with database.transaction() as connection:
             recovered_revision = await connection.run_sync(current_revision)

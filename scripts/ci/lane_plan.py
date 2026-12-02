@@ -17,6 +17,7 @@ UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
 SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
 LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
+MANAGED_SQLITE_LANE = "managed-sqlite"
 TABLE = Path(__file__).with_name("lane_durations.json")
 MAXIMUM_INPUT = 67108864
 ARTIFACT = re.compile(
@@ -231,11 +232,13 @@ def receipt_field(
     return value
 
 
-def receipt_source(path: Path) -> tuple[str, str, str]:
+def receipt_source(path: Path, lane: str) -> tuple[str, str, str]:
     document: object = json.loads(bounded_bytes(path))
     if not isinstance(document, dict):
         raise PlanFailure("a lane receipt is not an object")
     fields = cast(dict[str, object], document)
+    if fields.get("lane") == MANAGED_SQLITE_LANE and lane != MANAGED_SQLITE_LANE:
+        raise PlanFailure("managed SQLite timing lane has a mismatched artifact name")
     checkout = receipt_field(fields, "checkout_revision", REVISION)
     if receipt_field(fields, "requested_revision", REVISION) != checkout:
         raise PlanFailure(COMPLETE_RUN_ONLY)
@@ -274,7 +277,10 @@ def environment_durations(
 
 
 def recorded_table(
-    root: Path, collection: Collection, expected_environments: frozenset[str]
+    root: Path,
+    collection: Collection,
+    expected_environments: frozenset[str],
+    validate_managed_sqlite: Callable[[Path, str, str, str], None],
 ) -> Table:
     environments: dict[str, list[Path]] = {}
     lanes: set[tuple[str, str]] = set()
@@ -291,11 +297,14 @@ def recorded_table(
         if (environment, lane) in lanes:
             raise PlanFailure("the timing input repeats a lane")
         lanes.add((environment, lane))
-        source = receipt_source(directory / "receipt.json")
+        source = receipt_source(directory / "receipt.json", lane)
         named_attempt = match["attempt"]
         if named_attempt is not None and named_attempt != source[1]:
             raise PlanFailure(COMPLETE_RUN_ONLY)
         sources.add(source)
+        if lane == MANAGED_SQLITE_LANE:
+            validate_managed_sqlite(directory, *source)
+            continue
         require_success(directory)
         if lane not in (*SPECIAL_LANES, *LEGACY_LAUNCH_LANES):
             environments.setdefault(environment, []).append(directory)

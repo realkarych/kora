@@ -15,6 +15,7 @@ from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
     CHILDREN,
     LOCAL_RUNTIME_LAUNCH_LANES,
+    MANAGED_SQLITE_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
     TABLE,
@@ -37,11 +38,17 @@ from tests.measurements.storage_evidence_common import (
     read_json,
     unique_object,
 )
+from tests.support.run_event_predecessor import (
+    PREDECESSOR_SELECTION,
+    requires_predecessor,
+)
 
-ENVIRONMENTS: tuple[tuple[str, str, str], ...] = (
+Environment = tuple[str, str, str]
+MANAGED_SQLITE_ENVIRONMENT: Environment = ("macos-15", "3.11.17", "sqlite")
+ENVIRONMENTS: tuple[Environment, ...] = (
     ("ubuntu-24.04", "3.11.17", "sqlite,postgresql"),
     ("ubuntu-24.04", "3.15.0", "sqlite,postgresql"),
-    ("macos-15", "3.11.17", "sqlite"),
+    MANAGED_SQLITE_ENVIRONMENT,
 )
 CHILD_NAMES = tuple(f"child-{index}" for index in range(1, CHILDREN + 1))
 STORAGE_ARGUMENTS = (
@@ -51,6 +58,10 @@ STORAGE_ARGUMENTS = (
 )
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
+MANAGED_SQLITE_NODE = (
+    "tests/db/run_event_maintenance_installed_fixture.py"
+    "::test_installed_sqlite_managed_transition"
+)
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
 LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_launcher.py",
@@ -68,6 +79,7 @@ SPECIAL_MATRIX_ARGUMENTS = {
         LOCAL_RUNTIME_PATH,
     ),
     **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, (LAUNCH_SELECTION_ARGUMENT,)),
+    MANAGED_SQLITE_LANE: (MANAGED_SQLITE_NODE,),
 }
 COLLECTION_FILES = frozenset({"complete.txt", "complete.stderr", "complete.exit"})
 MAXIMUM_EVIDENCE_BYTES = 16777216
@@ -146,8 +158,14 @@ def general_lanes(count: int) -> tuple[str, ...]:
     return tuple(f"general-{index}" for index in range(1, count + 1))
 
 
-def environment_lanes(count: int) -> tuple[str, ...]:
-    return (*SPECIAL_LANES, *general_lanes(count))
+def platform_lanes(environment: Environment) -> tuple[str, ...]:
+    if environment == MANAGED_SQLITE_ENVIRONMENT:
+        return (*SPECIAL_LANES, MANAGED_SQLITE_LANE)
+    return SPECIAL_LANES
+
+
+def environment_lanes(environment: Environment, count: int) -> tuple[str, ...]:
+    return (*platform_lanes(environment), *general_lanes(count))
 
 
 def evidenced_general_lanes(
@@ -160,10 +178,12 @@ def evidenced_general_lanes(
     return general_lanes(count)
 
 
-def evidenced_lanes(operating_system: str, count: int, event: str) -> tuple[str, ...]:
+def evidenced_lanes(
+    environment: Environment, count: int, event: str
+) -> tuple[str, ...]:
     return (
-        *SPECIAL_LANES,
-        *evidenced_general_lanes(operating_system, count, event),
+        *platform_lanes(environment),
+        *evidenced_general_lanes(environment[0], count, event),
     )
 
 
@@ -245,7 +265,9 @@ Revision = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}$")]
 Identifier = Annotated[StrictStr, Field(pattern=r"^[1-9][0-9]*$")]
 Lane = Annotated[
     StrictStr,
-    Field(pattern=r"^(?:general-[1-9][0-9]*|storage|local-runtime(?:-launch-[12])?)$"),
+    Field(
+        pattern=r"^(?:general-[1-9][0-9]*|storage|local-runtime(?:-launch-[12])?|managed-sqlite)$"
+    ),
 ]
 
 
@@ -426,7 +448,7 @@ def environment_durations(table: Table, key: str) -> Durations:
 
 def expected_files(lane: str) -> frozenset[str]:
     files = {"tests.stdout", "tests.stderr", "tests.exit"}
-    if lane in SPECIAL_LANES:
+    if lane in SPECIAL_MATRIX_ARGUMENTS:
         files.add("junit.xml")
         if lane in LOCAL_RUNTIME_LAUNCH_LANES:
             files.update(COLLECTION_FILES)
@@ -442,7 +464,7 @@ def expected_files(lane: str) -> frozenset[str]:
 
 
 def report_names(lane: str) -> tuple[str, ...]:
-    return ("junit",) if lane in SPECIAL_LANES else CHILD_NAMES
+    return ("junit",) if lane in SPECIAL_MATRIX_ARGUMENTS else CHILD_NAMES
 
 
 def validate_lane(directory: Path, receipt: LaneReceipt) -> dict[str, frozenset[str]]:
@@ -467,11 +489,15 @@ def validate_lane(directory: Path, receipt: LaneReceipt) -> dict[str, frozenset[
         nodes = junit_nodes(report, 16777216)
         if not nodes or any(nodes & other for other in reports.values()):
             raise EvidenceFailure("lane children overlap or are empty")
-        if receipt.lane not in SPECIAL_LANES:
+        if receipt.lane not in SPECIAL_MATRIX_ARGUMENTS:
             junit_milliseconds(report)
         reports[name] = nodes
     if receipt.lane == "local-runtime":
         validate_local_runtime(receipt.operating_system, reports["junit"])
+    if receipt.lane == MANAGED_SQLITE_LANE and reports["junit"] != frozenset(
+        {identity(MANAGED_SQLITE_NODE)}
+    ):
+        raise EvidenceFailure("managed SQLite evidence has different JUnit identities")
     return reports
 
 
@@ -487,9 +513,10 @@ def record_lane(
     lane: str,
     arguments: tuple[str, ...],
 ) -> LaneReceipt:
+    environment = (operating_system, python, databases)
     limit = general_lane_limit(environment_key(operating_system, python))
-    if (operating_system, python, databases) not in ENVIRONMENTS or (
-        lane not in environment_lanes(limit)
+    if environment not in ENVIRONMENTS or lane not in environment_lanes(
+        environment, limit
     ):
         raise EvidenceFailure("scaffold execution has an unknown environment or lane")
     receipt = LaneReceipt.model_validate(
@@ -557,9 +584,10 @@ def environment_counts(
 
 def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
     rows: dict[str, list[MatrixRow]] = {"linux": [], "macos": [], "macos_general": []}
-    for system, python, databases in ENVIRONMENTS:
+    for environment in ENVIRONMENTS:
+        system, python, databases = environment
         count = counts[environment_key(system, python)]
-        for lane in (STATIC_CHECK_LANE, *environment_lanes(count)):
+        for lane in (STATIC_CHECK_LANE, *environment_lanes(environment, count)):
             rows[matrix_of(system, lane)].append(
                 {
                     "os": system,
@@ -578,7 +606,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
 def matrix_of(operating_system: str, lane: str) -> str:
     if operating_system != MACOS:
         return "linux"
-    if lane in SPECIAL_LANES or lane == STATIC_CHECK_LANE:
+    if lane in SPECIAL_MATRIX_ARGUMENTS or lane == STATIC_CHECK_LANE:
         return "macos"
     return "macos_general"
 
@@ -796,9 +824,9 @@ def verify_scaffold(
 ) -> Verification:
     expected = {
         artifact_name(run_attempt, system, python, lane)
-        for system, python, _ in ENVIRONMENTS
+        for system, python, databases in ENVIRONMENTS
         for lane in evidenced_lanes(
-            system, counts[environment_key(system, python)], event
+            (system, python, databases), counts[environment_key(system, python)], event
         )
     }
     if {path.name for path in root.iterdir()} != expected:
@@ -806,10 +834,11 @@ def verify_scaffold(
             "scaffold evidence does not cover exactly the planned lanes"
         )
     total = 0
-    for system, python, databases in ENVIRONMENTS:
+    for environment in ENVIRONMENTS:
+        system, python, databases = environment
         count = counts[environment_key(system, python)]
         reports: dict[str, dict[str, frozenset[str]]] = {}
-        for lane in evidenced_lanes(system, count, event):
+        for lane in evidenced_lanes(environment, count, event):
             directory = root / artifact_name(run_attempt, system, python, lane)
             provenance = (
                 run_id,
@@ -833,7 +862,8 @@ def verify_scaffold(
             complete = verify_general_lanes(
                 root, run_attempt, system, python, count, table, reports
             )
-            if combined != complete:
+            auxiliary = reports.get(MANAGED_SQLITE_LANE, {}).get("junit", frozenset())
+            if combined - auxiliary != complete:
                 raise EvidenceFailure(
                     "scaffold lanes do not partition the complete suite"
                 )
@@ -855,6 +885,28 @@ def timing_lines(timing: ChildTiming) -> str:
     return line
 
 
+def validate_managed_sqlite_timing_lane(
+    directory: Path, run_id: str, attempt: str, revision: str
+) -> None:
+    system, python, _ = MANAGED_SQLITE_ENVIRONMENT
+    if directory.name != artifact_name(attempt, system, python, MANAGED_SQLITE_LANE):
+        raise EvidenceFailure(
+            "managed SQLite timing lane has a mismatched artifact name"
+        )
+    receipt = lane_receipt(
+        directory,
+        (
+            run_id,
+            attempt,
+            revision,
+            revision,
+            *MANAGED_SQLITE_ENVIRONMENT,
+            MANAGED_SQLITE_LANE,
+        ),
+    )
+    validate_lane(directory, receipt)
+
+
 def refresh_durations(artifacts: Path) -> Table:
     table = recorded_table(
         artifacts,
@@ -862,6 +914,7 @@ def refresh_durations(artifacts: Path) -> Table:
         frozenset(
             environment_key(system, python) for system, python, _ in ENVIRONMENTS
         ),
+        validate_managed_sqlite_timing_lane,
     )
     TABLE.write_text(table_text(table))
     return table
@@ -877,7 +930,15 @@ def main(arguments: list[str]) -> None:
             sys.stdout.write(
                 "".join(f"{name}={value}\n" for name, value in outputs.items())
             )
-        case ["assign", complete, operating_system, python, lane, lanes, output]:
+        case [
+            ("assign" | "assign-for-ci") as operation,
+            complete,
+            operating_system,
+            python,
+            lane,
+            lanes,
+            output,
+        ]:
             children = write_assignment(
                 Path(complete),
                 operating_system,
@@ -891,6 +952,13 @@ def main(arguments: list[str]) -> None:
                 sys.stdout.write(
                     f"{lane} {name}: {len(child.nodes)} tests, "
                     f"{child.milliseconds / 1000:.1f} s planned\n"
+                )
+            if operation == "assign-for-ci":
+                required = requires_predecessor(
+                    node for child in children for node in child.nodes
+                )
+                (Path(output) / PREDECESSOR_SELECTION).write_text(
+                    "required\n" if required else "unused\n"
                 )
         case ["select-launch", complete, lane, runner_temp]:
             selection_path = write_launch_selection(
