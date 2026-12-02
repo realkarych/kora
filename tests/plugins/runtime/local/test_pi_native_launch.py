@@ -5133,14 +5133,24 @@ async def test_pi_mcp_witness_cancellation_joins_original_launch(
             try:
                 async with asyncio.timeout(5):
                     await launch.started.wait()
-                assert launch.process is not None
-                assert peer.process is None
-                gate.stop()
-                with pytest.raises(
-                    McpWitnessRefused, match=r"^pi_mcp_witness_refused$"
-                ):
-                    await peer.close(gate.clock.monotonic_ns())
-                assert not peer.settled
+                    assert launch.process is not None
+                    assert launch.process.returncode is None
+                    assert launch.exited is not None
+                    assert launch.receipts_drained is not None
+                    assert peer.process is None
+                    assert peer.stdin is not None
+                    assert peer.stdin.descriptor is not None
+
+                    gate.stop()
+
+                    assert peer.stdin.descriptor is None
+                    with pytest.raises(
+                        McpWitnessRefused, match=r"^pi_mcp_witness_refused$"
+                    ):
+                        await peer.close(gate.clock.monotonic_ns())
+                    assert await asyncio.shield(launch.exited) == 0
+                    await asyncio.shield(launch.receipts_drained)
+                    assert not peer.settled
             finally:
                 launch.release.set()
         assert peer.process is launch.process
@@ -5148,6 +5158,7 @@ async def test_pi_mcp_witness_cancellation_joins_original_launch(
         assert peer.stdin is not None
         assert peer.stdin.written == []
         assert peer.receipt == b"SX"
+        assert not peer.invalid_receipt
         assert not peer.initialized
         assert not peer.result_observed.is_set()
         assert len(model.requests) == 1
