@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 from threading import Event
+from traceback import walk_tb
 from typing import cast
 
 import aiosqlite
@@ -8,6 +9,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from kora.cel_eval.thread import Evaluator
 from kora.db.connection import (
     Database,
     DatabaseSettings,
@@ -15,13 +17,21 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     Dialect,
 )
-from kora.engine.start_replay import raise_start_read_failure
+from kora.db.maintenance import NativeReadUnavailable
+from kora.engine.start_replay import (
+    raise_start_read_failure,
+    read_manual_start_candidate,
+)
+from tests.api.deployment_cases import evaluator
 from tests.db.closing import CONDITION_DEADLINE_SECONDS
 from tests.db.native_read_support import (
     NativeQuery,
     PostgresReadConnection,
     owned_reader,
 )
+from tests.engine.start_cases import KEY, deploy, request_for, start_read_deadline
+
+__all__ = ["evaluator"]
 
 
 async def run_trigger_snapshot(probe: NativeQuery, deadline: float) -> None:
@@ -97,3 +107,44 @@ async def test_trigger_native_snapshot_preserves_failure_attribution(
         else DatabaseSnapshotFailure.UNAVAILABLE
     )
     assert refused.value.__cause__ is refused.value.__context__ is None
+
+
+@pytest.mark.asyncio
+async def test_failed_trigger_receipt_discards_private_traceback_locals_before_cleanup(
+    database: Database, evaluator: Evaluator
+) -> None:
+    case = await deploy(database, evaluator)
+    request = request_for(case)
+    async with database.transaction() as writer:
+        await writer.exec_driver_sql("ALTER TABLE inbound_event RENAME TO saved_event")
+    locals_by_function: dict[str, set[str]] = {}
+    cleared_chains = False
+
+    async def fail_read() -> None:
+        nonlocal locals_by_function, cleared_chains
+        async with database.read_snapshot(deadline=start_read_deadline()) as reader:
+            try:
+                await read_manual_start_candidate(reader, case.user, request, KEY)
+            except NativeReadUnavailable as failure:
+                locals_by_function = {
+                    frame.f_code.co_name: set(frame.f_locals)
+                    for frame, _ in walk_tb(failure.__traceback__)
+                }
+                cleared_chains = failure.__context__ is failure.__cause__ is None
+                raise
+
+    with pytest.raises(DatabaseSnapshotRejected) as refused:
+        await fail_read()
+
+    assert cleared_chains
+    assert refused.value.reason is DatabaseSnapshotFailure.UNAVAILABLE
+    assert locals_by_function["_read_receipt"].isdisjoint(
+        {"identity", "key", "result", "row"}
+    )
+    assert locals_by_function["replay_manual_start"].isdisjoint(
+        {"principal", "identity", "key"}
+    )
+    assert locals_by_function["read_manual_start_candidate"].isdisjoint(
+        {"principal", "identity", "key", "request", "key_digest"}
+    )
+    assert database.units_in_flight() == 0

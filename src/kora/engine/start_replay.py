@@ -198,6 +198,8 @@ async def _read_receipt(
     identity: ManualStartIdentity,
     key: str,
 ) -> StartReplay:
+    result = None
+    row = None
     try:
         result = await connection.execute(
             select(inbound_event.c.start_outcome).where(
@@ -213,6 +215,7 @@ async def _read_receipt(
     except (ValueError, RecursionError):
         raise_safe(StartRecordRejected())
     except SQLAlchemyError as error:
+        del identity, result, row
         raise_start_read_failure(connection, error)
     finally:
         del key
@@ -384,19 +387,18 @@ async def read_manual_start_candidate(
         raise_safe(StartRecordRejected())
     identity, version_id = request.identity, request.graph_version_id
     del request
+    key_digest: bytes | None = None
     try:
-        replay = await replay_manual_start(connection, principal, identity, key)
-    except StartRecordRejected:
-        del key, principal
-        raise_safe(StartRecordRejected())
-    except StartReadFailed:
-        del key, principal
-        raise_safe(StartReadFailed())
-    if replay.outcome is not ReplayOutcome.ABSENT:
-        return ManualStartCandidate(_MANUAL_START_CANDIDATE, replay)
-    key_digest = _receipt_key_digest(key)
-    del key, principal
-    try:
+        try:
+            try:
+                replay = await replay_manual_start(connection, principal, identity, key)
+            except (StartRecordRejected, StartReadFailed) as error:
+                raise_safe(type(error)())
+            if replay.outcome is not ReplayOutcome.ABSENT:
+                return ManualStartCandidate(_MANUAL_START_CANDIDATE, replay)
+            key_digest = _receipt_key_digest(key)
+        finally:
+            del key, principal
         candidate = await _read_candidate_version(connection, identity, version_id)
         diagnostics = current_diagnostics()
         if diagnostics is not None:
@@ -412,4 +414,4 @@ async def read_manual_start_candidate(
             key_digest,
         )
     finally:
-        del key_digest
+        del connection, identity, version_id, key_digest

@@ -3,7 +3,7 @@ import sys
 import threading
 from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from threading import Lock
 from types import FrameType
 from typing import Literal
@@ -21,6 +21,7 @@ from kora.db.connection import Database, DatabaseSettings
 from kora.engine.start_acceptance import acquire_manual_start, select_manual_start
 from kora.engine.start_facts import SelectedStartVersion
 from kora.engine.start_records import prepare_manual_start_request
+from kora.engine.start_replay import ManualStartCandidate, read_manual_start_candidate
 from kora.ir.json import JsonObject
 from kora.models.errors import EmptyDetails
 from tests.api.deployment_cases import GRAPH, HARNESS, skeleton_ir
@@ -41,7 +42,7 @@ from tests.support.parameter_bindings import parameter_binding
 
 __all__ = ["api_capture"]
 
-ExpiryStage = Literal["selection", "source"]
+ExpiryStage = Literal["selection", "replay", "source"]
 TRIGGER_KEY: str = "private-ordinary-deadline-request-key"
 
 
@@ -88,6 +89,12 @@ async def check_trigger_expiry(
         ledger = ConnectionLedger(database)
         expired_reads: list[tuple[int, int]] = []
         request_headers = keyed(headers, TRIGGER_KEY)
+        original = None
+        if stage == "replay":
+            original = await client.post(
+                RUNS, json={"params": {}}, headers=request_headers
+            )
+            assert original.status_code == 201
         before = await start_rows(database)
 
         def advance_at_read(frame: FrameType, event: str, value: object) -> None:
@@ -96,6 +103,12 @@ async def check_trigger_expiry(
             if stage == "selection":
                 matched = (
                     event == "call" and frame.f_code is select_manual_start.__code__
+                )
+            elif stage == "replay":
+                matched = (
+                    event == "return"
+                    and frame.f_code is read_manual_start_candidate.__code__
+                    and isinstance(value, ManualStartCandidate)
                 )
             else:
                 matched = (
@@ -137,10 +150,12 @@ async def check_trigger_expiry(
     assert before == after
     assert_retryable_unavailable(expired)
     assert (retry.status_code, replay.status_code, replay.json()) == (
-        201,
+        201 if original is None else 200,
         200,
         retry.json(),
     )
+    if original is not None:
+        assert replay.json() == original.json()
     records = capture.finish()
     assert any(
         record["event"] == "api.request.completed"
@@ -165,7 +180,7 @@ async def expiry_on_database(
         await database.close()
 
 
-@pytest.mark.parametrize("stage", ["selection", "source"])
+@pytest.mark.parametrize("stage", ["selection", "replay", "source"])
 def test_trigger_snapshot_expiry_refuses_without_effect(
     database_settings: DatabaseSettings, api_capture: Capture, stage: ExpiryStage
 ) -> None:
@@ -296,8 +311,22 @@ async def check_selection_capacity(
             asyncio.Event(),
         )
         active: dict[object, Connection] = {}
+        queued: set[object] = set()
+        queue_full = asyncio.Event()
         requests: list[asyncio.Task[httpx.Response]] = []
         cancelled_connection: Connection | None = None
+
+        def observe_waiter(frame: FrameType, profile_event: str, _: object) -> None:
+            if (
+                profile_event == "call"
+                and frame.f_code.co_name == "_wait_for_capacity"
+                and frame.f_globals.get("__name__") == "kora.db.connection"
+            ):
+                task = asyncio.current_task()
+                assert task is not None
+                queued.add(task)
+                if len(queued) == capacity:
+                    queue_full.set()
 
         def pause_receipt(
             connection: Connection, _: object, statement: str, *args: object
@@ -332,15 +361,39 @@ async def check_selection_capacity(
             overflow_replay = request(saved_headers)
             await digests.wait_arrivals(1)
 
-            for permit in digests.permits[:capacity]:
-                permit.set()
+            async with AsyncExitStack() as pool_holders:
+                for _ in range(capacity):
+                    await pool_holders.enter_async_context(database.read_transaction())
+                before_wait = ledger.checkouts
+                original_profile = sys.getprofile()
+                sys.setprofile(observe_waiter)
+                observed_queue = asyncio.create_task(queue_full.wait())
+                try:
+                    for permit in digests.permits[:capacity]:
+                        permit.set()
+                    finished, _ = await asyncio.wait(
+                        (observed_queue, *blockers),
+                        timeout=CONDITION_DEADLINE_SECONDS,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    early_statuses = [
+                        task.result().status_code
+                        for task in blockers
+                        if task in finished
+                    ]
+                    assert observed_queue in finished, (len(queued), early_statuses)
+                finally:
+                    observed_queue.cancel()
+                    await asyncio.gather(observed_queue, return_exceptions=True)
+                    sys.setprofile(original_profile)
+                digests.permits[capacity].set()
+                fresh_refusal = await asyncio.wait_for(
+                    overflow_fresh, CONDITION_DEADLINE_SECONDS
+                )
+                refused_while_queued = not active and ledger.checkouts == before_wait
+
             await until(lambda: len(active) == capacity)
             checkouts = ledger.checkouts
-
-            digests.permits[capacity].set()
-            fresh_refusal = await asyncio.wait_for(
-                overflow_fresh, CONDITION_DEADLINE_SECONDS
-            )
 
             cancelled = blockers[0]
             cancelled_connection = active[cancelled]
@@ -377,6 +430,8 @@ async def check_selection_capacity(
         assert isinstance(response, httpx.Response)
         assert (response.status_code, response.json()) == (200, saved.json())
     assert len(active) == outstanding_during_rollback == capacity
+    assert queued == set(blockers)
+    assert refused_while_queued
     assert refused_without_checkout
     assert released
     assert before == after
@@ -393,7 +448,7 @@ async def capacity_on_database(settings: DatabaseSettings, capture: Capture) -> 
     size = database.snapshot_capacity + 2
     digests = TriggerDigestBarrier(loop, size)
     previous = threading.getprofile()
-    loop.set_default_executor(ThreadPoolExecutor(max_workers=size))
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=size + 1))
     threading.setprofile(digests.observe)
     try:
         await check_selection_capacity(database, capture, digests)

@@ -1,6 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -19,6 +18,7 @@ from kora.db.connection import (
 )
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
 from kora.db.tables import event, graph_version, inbound_event, run, run_inputs
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import normalise_timestamp
@@ -183,18 +183,6 @@ class StartCandidate:
         raise TypeError("a manual start candidate requires explicit access")
 
 
-@asynccontextmanager
-async def _manual_start_snapshot(
-    database: Database, deadline: float
-) -> AsyncGenerator[AsyncConnection, None]:
-    async with database.read_snapshot(deadline=deadline) as connection:
-        try:
-            yield connection
-        except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
-            raise
-
-
 def _snapshot_refusal(error: DatabaseSnapshotRejected) -> StartAcceptance:
     expired = error.reason is DatabaseSnapshotFailure.DEADLINE
     clear_snapshot_error(error)
@@ -215,10 +203,18 @@ async def select_manual_start(
     candidate: ManualStartCandidate | None = None
     try:
         try:
-            async with _manual_start_snapshot(database, deadline) as connection:
-                candidate = await read_manual_start_candidate(
-                    connection, principal, request, key
-                )
+            async with database.read_snapshot(deadline=deadline) as connection:
+                try:
+                    candidate = await read_manual_start_candidate(
+                        connection, principal, request, key
+                    )
+                except (
+                    asyncio.CancelledError,
+                    NativeReadExpired,
+                    NativeReadUnavailable,
+                ) as error:
+                    clear_snapshot_error(error)
+                    raise
         except DatabaseSnapshotRejected as error:
             return _snapshot_refusal(error)
         replay = candidate.replay
@@ -293,10 +289,15 @@ async def _acquire(
         return await _read_acquisition(connection, candidate, limits)
     except SQLAlchemyError as error:
         raise_start_read_failure(connection, error)
+    except (asyncio.CancelledError, NativeReadExpired, NativeReadUnavailable) as error:
+        clear_snapshot_error(error)
+        raise
     except GraphValueRejected as rejection:
         reason = rejection.reason
         clear_snapshot_error(rejection)
         raise_safe(GraphValueRejected(reason))
+    finally:
+        del connection, candidate, limits
 
 
 async def acquire_manual_start(
@@ -313,7 +314,7 @@ async def acquire_manual_start(
     acquired: StartAcceptance | SelectedStartVersion | None = None
     try:
         try:
-            async with _manual_start_snapshot(database, deadline) as connection:
+            async with database.read_snapshot(deadline=deadline) as connection:
                 acquired = await _acquire(connection, candidate, limits)
         except DatabaseSnapshotRejected as error:
             return _snapshot_refusal(error)
