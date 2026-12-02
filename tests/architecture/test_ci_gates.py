@@ -284,6 +284,34 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     assert (result.returncode == 0) is (upload == "success")
 
 
+@pytest.mark.parametrize(
+    ("system", "python", "lane", "upload", "admitted"),
+    [
+        (LINUX, "3.11.17", "general-24", "success", True),
+        (LINUX, "3.11.17", "general-24", "skipped", False),
+        (LINUX, "3.15.0", "general-24", "success", False),
+        (MACOS, "3.11.17", "general-24", "success", False),
+        (LINUX, "3.11.17", "general-25", "success", False),
+    ],
+)
+def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
+    tmp_path: Path, system: str, python: str, lane: str, upload: str, admitted: bool
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(system, "general-1"),
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": lane,
+            "UPLOAD_OUTCOME": upload,
+        },
+        tmp_path / "output",
+    )
+
+    assert (result.returncode == 0) is admitted
+
+
 @pytest.mark.parametrize(("platform", "lane"), PLATFORM_LANES)
 def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     tmp_path: Path, platform: str, lane: str

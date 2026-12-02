@@ -131,6 +131,36 @@ def test_lane_shell_admits_only_planned_lane_names(
     assert (result.stdout == b"admitted") is admitted
 
 
+@pytest.mark.parametrize(
+    ("system", "python", "lane", "admitted"),
+    [
+        ("ubuntu-24.04", "3.11.17", "general-24", True),
+        ("ubuntu-24.04", "3.15.0", "general-24", False),
+        ("macos-15", "3.11.17", "general-24", False),
+        ("ubuntu-24.04", "3.11.17", "general-25", False),
+    ],
+)
+def test_lane_shell_restricts_the_extra_lane_to_ubuntu_python_floor(
+    tmp_path: Path, system: str, python: str, lane: str, admitted: bool
+) -> None:
+    result = subprocess.run(
+        sourced(LANE_SCRIPT, "admit_lane\nprintf admitted\n"),
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": lane,
+        },
+        capture_output=True,
+        check=False,
+        timeout=5,
+    )
+
+    assert (result.returncode == 0) is admitted
+    assert (result.stdout == b"admitted") is admitted
+
+
 @pytest.mark.parametrize("system", ["ubuntu-24.04", "macos-15"])
 @pytest.mark.parametrize("lane", LOCAL_RUNTIME_LAUNCH_LANES)
 def test_native_launch_shell_selects_nonmeasurement_tests(

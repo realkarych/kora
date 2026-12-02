@@ -37,8 +37,11 @@ require_scaffold_lane() {
       ;;
     *) test "$DISTRIBUTIONS_OUTCOME" = skipped ;;
   esac
+  if test "$KORA_SCAFFOLD_LANE" = general-24; then
+    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17
+  fi
   case "$KORA_SCAFFOLD_LANE" in
-    general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime-launch-[12])
+    general-[1-9]|general-1[0-9]|general-2[0-4]|storage|local-runtime-launch-[12])
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
