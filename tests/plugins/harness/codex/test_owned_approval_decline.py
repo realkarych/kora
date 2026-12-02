@@ -7,7 +7,7 @@ from typing import Literal, cast
 import pytest
 
 from kora.conformance.capture import Capture
-from kora.plugins.harness.codex.app_server_rpc import RpcError, RpcFailure
+from kora.plugins.harness.codex.app_server_rpc import READ_SIZE, RpcError, RpcFailure
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.selected_startup import (
     SelectedStartupError,
@@ -268,6 +268,21 @@ async def test_decline_thread_acknowledges_untrusted_user_before_root_admission(
             id="malformed-file-change",
         ),
         pytest.param(
+            FILE_APPROVAL,
+            7,
+            {},
+            {
+                "changes": [
+                    {
+                        "path": "fixture.txt",
+                        "kind": {"type": "update", "move_path": 7},
+                        "diff": PRIVATE,
+                    }
+                ]
+            },
+            id="malformed-file-change-kind",
+        ),
+        pytest.param(
             "item/permissions/requestApproval", 7, {}, {}, id="unsupported-method"
         ),
     ],
@@ -377,6 +392,54 @@ assert source.read() == b""
     assert not owner.close_failed
     async with asyncio.timeout(5):
         assert await turn.stream.reader.read(1) == b""
+
+
+@pytest.mark.asyncio
+async def test_expiry_before_claim_retires_the_original_borrowed_app(
+    native_inputs: NativeInputs, kora_capture: Capture
+) -> None:
+    app = native_inputs.roles["app"]
+    script = "import sys; print('ready', flush=True); assert sys.stdin.read() == ''"
+    role = replace(app, argv=(app.argv[0], "-u", "-c", script))
+    roles = {"app-server": role}
+    owner = native_inputs.acquire_owner(
+        native_inputs.bind(kora_capture, roles={"app-server": role.environment}),
+        roles,
+        cutoff_ns=native_inputs.clock.monotonic_ns() + 10_000_000_000,
+        stdio_limit=FRAME_BUDGET,
+    )
+    try:
+        async with asyncio.timeout(5):
+            turn = await start_bound_app_turn(owner, {})
+            assert await turn.stream.reader.readline() == b"ready\n"
+            (gate,) = owner.gates
+            rpc = controller(turn)
+            expected = replace(SELECTED, workspace=turn.workspace)
+
+            native_inputs.clock.advance(10_000_000_000)
+            with pytest.raises(ChannelError) as expired:
+                await rpc.run_declining_turn(
+                    IDENTITY,
+                    expected,
+                    BEARER,
+                    prompt=PROMPT,
+                    deadline=future_deadline(),
+                    stop=asyncio.Event(),
+                )
+
+            assert expired.value.reason is ChannelFailure.DEADLINE
+            assert owner.failure is ChannelFailure.DEADLINE
+            assert owner.stopped
+            assert owner.gates == (gate,)
+            assert await turn.stream.reader.read(1) == b""
+    finally:
+        owner.stop()
+        cutoff = native_inputs.clock.monotonic_ns() + 5_000_000_000
+        for registered in owner.gates:
+            await close_gated(registered, cutoff, SystemClock(), natural=True)
+
+    assert gate.closed
+    assert not owner.close_failed
 
 
 @pytest.mark.asyncio
@@ -516,6 +579,47 @@ async def test_decline_discards_resolved_request_and_answers_only_next_live_item
         owner.stop()
 
 
+@pytest.mark.parametrize("following", [RESOLVED + TERMINAL, TERMINAL])
+@pytest.mark.asyncio
+async def test_decline_sees_ready_closure_after_an_exact_read_boundary(
+    native_inputs: NativeInputs, kora_capture: Capture, following: bytes
+) -> None:
+    owner = acquire_owner(native_inputs, kora_capture)
+    async with wire() as connection:
+        reader = ReadBarrier(connection.reader)
+        native = owned_wire(
+            connection,
+            owner,
+            future_deadline(),
+            stream=NativeLaunch(reader, connection.writer),
+        )
+        operation = native.start()
+        await native.acknowledge_root()
+        item, short_request = approval_frames(
+            native.selected, request_changes={"proposedExecpolicyAmendment": [""]}
+        )
+        _, request = approval_frames(
+            native.selected,
+            request_changes={
+                "proposedExecpolicyAmendment": [" " * (READ_SIZE - len(short_request))]
+            },
+        )
+        assert len(request) == READ_SIZE
+        await connection.send(item)
+        await native.observed_item.wait()
+        reader.armed = True
+
+        await connection.send(request + following)
+        await reader.arrived.wait()
+        reader.release.set()
+        terminal = await operation
+        trailing = await native.trailing_bytes()
+
+        assert terminal.status == "completed"
+        assert trailing == b""
+        owner.stop()
+
+
 @pytest.mark.asyncio
 async def test_decline_requires_the_physical_owner_workspace(
     native_inputs: NativeInputs, kora_capture: Capture
@@ -602,6 +706,7 @@ async def test_decline_replay_seals_the_original_owner(
     ("cause", "first_reason"),
     [
         ("stop", RpcFailure.DECLINE_STOPPED),
+        ("stop-at-eof", RpcFailure.DECLINE_STOPPED),
         ("expiry", ChannelFailure.DEADLINE),
         ("shutdown", ChannelFailure.CLOSED),
         ("eof", RpcFailure.DISCONNECTED),
@@ -616,7 +721,15 @@ async def test_codex_native_approval_stop_seals_pending_response(
     native_inputs: NativeInputs,
     kora_capture: Capture,
     cause: Literal[
-        "stop", "expiry", "shutdown", "eof", "cancel", "write", "drain", "ambiguous"
+        "stop",
+        "stop-at-eof",
+        "expiry",
+        "shutdown",
+        "eof",
+        "cancel",
+        "write",
+        "drain",
+        "ambiguous",
     ],
     first_reason: RpcFailure | ChannelFailure | None,
 ) -> None:
@@ -637,13 +750,17 @@ async def test_codex_native_approval_stop_seals_pending_response(
         await connection.send(item)
         await native.observed_item.wait()
 
+        held_read = cause in {"stop", "stop-at-eof", "expiry", "shutdown", "cancel"}
         if cause == "eof":
             connection.peer_writer.write_eof()
-        elif cause in {"stop", "expiry", "shutdown", "cancel"}:
+        elif held_read:
             reader.armed = True
-            await connection.send(request)
+            if cause == "stop-at-eof":
+                connection.peer_writer.write_eof()
+            else:
+                await connection.send(request)
             await reader.arrived.wait()
-            if cause == "stop":
+            if cause in {"stop", "stop-at-eof"}:
                 native.stop.set()
             elif cause == "expiry":
                 native_inputs.clock.advance(10_000_000_000)
@@ -684,9 +801,7 @@ async def test_codex_native_approval_stop_seals_pending_response(
             assert isinstance(refused.value, (RpcError, ChannelError))
             assert refused.value.reason is first_reason
             assert PRIVATE not in "".join(traceback.format_exception(refused.value))
-        assert reader.finished.is_set() == (
-            cause in {"stop", "expiry", "shutdown", "cancel"}
-        )
+        assert reader.finished.is_set() == held_read
         assert writer.finished.is_set() == (cause in {"drain", "ambiguous"})
         assert writer.writes == (
             [DECLINE] if cause in {"write", "drain", "ambiguous"} else []

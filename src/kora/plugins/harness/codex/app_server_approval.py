@@ -51,6 +51,17 @@ def _command_proposal(value: object) -> bool:
     )
 
 
+def _change_kind(kind: dict[str, object]) -> bool:
+    operation = kind.get("type")
+    if operation in ("add", "delete"):
+        return kind.keys() == {"type"}
+    return (
+        operation == "update"
+        and kind.keys() == {"type", "move_path"}
+        and (kind["move_path"] is None or isinstance(kind["move_path"], str))
+    )
+
+
 def _file_changes(value: object) -> bool:
     if not isinstance(value, list) or not value:
         return False
@@ -62,7 +73,7 @@ def _file_changes(value: object) -> bool:
             not isinstance(path, str)
             or not path
             or not isinstance(fields.get("diff"), str)
-            or kind.get("type") not in ("add", "delete", "update")
+            or not _change_kind(kind)
         ):
             return False
     return True

@@ -259,7 +259,12 @@ class BoundNativeLaunch:
 
     def claim_decline_turn(self, claim: object) -> float:
         loop_time = self._loop.time()
-        self._require_turn_open()
+        try:
+            self._require_turn_open()
+        except ChannelError as error:
+            if error.reason is ChannelFailure.DEADLINE:
+                self._fence.fail(error.reason)
+            raise
         if claim is None:
             raise ChannelError(ChannelFailure.MALFORMED)
         if self._root_turn_admitted or self._decline_turn_claim is not None:

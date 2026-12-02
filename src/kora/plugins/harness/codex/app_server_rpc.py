@@ -320,7 +320,9 @@ class AppServerRpc:
                 self._used_request_ids.clear()
         raise RpcError(RpcFailure.DEADLINE)
 
-    async def _read_line(self, deadline: float) -> bytes:
+    async def _read_line(
+        self, deadline: float, after_read: Callable[[], None] | None
+    ) -> bytes:
         frame = bytearray()
         chunk = self._lookahead
         self._lookahead = b""
@@ -328,10 +330,9 @@ class AppServerRpc:
             self.check_deadline(deadline)
             if not chunk:
                 allowance = self._max_frame_bytes - len(frame) + 1
-                try:
-                    chunk = await self._reader.read(min(self._read_size, allowance))
-                except OSError:
-                    raise RpcError(RpcFailure.DISCONNECTED) from None
+                chunk = await self._read_chunk(
+                    min(self._read_size, allowance), after_read
+                )
                 if not chunk:
                     raise RpcError(
                         RpcFailure.TRUNCATED if frame else RpcFailure.DISCONNECTED
@@ -346,15 +347,32 @@ class AppServerRpc:
                 raise RpcError(RpcFailure.FRAME_LIMIT)
             chunk = b""
 
+    async def _read_chunk(
+        self, size: int, after_read: Callable[[], None] | None
+    ) -> bytes:
+        try:
+            chunk = await self._reader.read(size)
+        except OSError:
+            chunk = None
+        if after_read is not None:
+            after_read()
+        if chunk is None:
+            raise RpcError(RpcFailure.DISCONNECTED)
+        return chunk
+
     def _require_observation_capacity(self) -> None:
         if not self._remaining_messages:
             raise RpcError(RpcFailure.MESSAGE_LIMIT)
 
     async def _receive_message(
-        self, deadline: float, *, allow_server_request: bool = False
+        self,
+        deadline: float,
+        *,
+        allow_server_request: bool = False,
+        after_read: Callable[[], None] | None = None,
     ) -> Notification | Reply | ServerRequest:
         self._require_observation_capacity()
-        frame = await self._read_line(deadline)
+        frame = await self._read_line(deadline, after_read)
         self.check_deadline(deadline)
         message = decode_message(frame, allow_server_request=allow_server_request)
         self.check_deadline(deadline)
@@ -498,17 +516,39 @@ class AppServerRpc:
             raise RpcError(RpcFailure.DECLINE_STOPPED)
         control.require_live()
 
-    async def _send_decline(
-        self, pending: ServerRequest, control: DeclineControl, deadline: float
-    ) -> None:
+    async def _decline_with_read_ahead(
+        self,
+        pending: ServerRequest,
+        control: DeclineControl,
+        deadline: float,
+        require_live: Callable[[], None],
+    ) -> bool:
         self._require_observation_capacity()
-        control.match(pending)
-        await self._send(
-            {"id": pending.request_id, "result": {"decision": "decline"}},
-            deadline,
-            lambda: self._require_decline_live(control),
+        ahead = asyncio.create_task(
+            self._read_chunk(
+                min(self._read_size, self._max_frame_bytes + 1), require_live
+            ),
+            name="codex-rpc-read-ahead",
         )
-        self._require_decline_live(control)
+        try:
+            await asyncio.wait({ahead}, timeout=0)
+            declined = not ahead.done()
+            if declined:
+                control.match(pending)
+                await self._send(
+                    {"id": pending.request_id, "result": {"decision": "decline"}},
+                    deadline,
+                    require_live,
+                )
+                require_live()
+            chunk = await ahead
+            if not chunk:
+                raise RpcError(RpcFailure.DISCONNECTED)
+            self._lookahead = chunk
+            return declined
+        finally:
+            ahead.cancel()
+            await asyncio.gather(ahead, return_exceptions=True)
 
     async def _receive_declining_turn(
         self,
@@ -518,20 +558,24 @@ class AppServerRpc:
         complete: Callable[[], bool],
         control: DeclineControl,
     ) -> None:
+        def require_live() -> None:
+            self._require_decline_live(control)
+
         async with self._operation(deadline):
             pending: ServerRequest | None = None
             declined = False
             while not complete():
-                self._require_decline_live(control)
+                require_live()
                 if pending is not None and not self._lookahead:
-                    response, pending = pending, None
-                    declined = True
-                    await self._send_decline(response, control, deadline)
-                    continue
+                    declined = await self._decline_with_read_ahead(
+                        pending, control, deadline, require_live
+                    )
+                    if declined:
+                        pending = None
                 message = await self._receive_message(
-                    deadline, allow_server_request=True
+                    deadline, allow_server_request=True, after_read=require_live
                 )
-                self._require_decline_live(control)
+                require_live()
                 if isinstance(message, ServerRequest):
                     if (
                         pending is not None
