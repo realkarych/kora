@@ -1708,7 +1708,9 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 1 + len(ENVIRONMENTS) * 4
+    linux_receipts = 24 + 1 + 2 * 4
+    macos_receipts = 5
+    assert verify_scaffold(*arguments).lanes == linux_receipts + macos_receipts
 
 
 @pytest.mark.parametrize(
