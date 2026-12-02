@@ -19,7 +19,7 @@ from tests.api.support import deployment_services
 from tests.api.test_graph_deployment_worker import preparation_threads
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.closing import until
-from tests.engine.start_cases import KEY, deploy, request_for
+from tests.engine.start_cases import KEY, deploy, request_for, start_read_deadline
 from tests.plugins.authentication.support import AuthorityClock
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
@@ -34,7 +34,10 @@ async def test_trigger_preparation_releases_snapshot_with_retained_failure(
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
-    candidate = await select_manual_start(database, case.user, request, KEY)
+    deadline = start_read_deadline()
+    candidate = await select_manual_start(
+        database, case.user, request, KEY, deadline=deadline
+    )
     assert isinstance(candidate, StartCandidate)
     if not cancelled:
         async with database.transaction() as writer:
@@ -70,7 +73,7 @@ async def test_trigger_preparation_releases_snapshot_with_retained_failure(
             prepare = manual_start_preparation(
                 deployment_services(database, preparer, HARNESS), request, KEY
             )
-            caller = asyncio.ensure_future(prepare(candidate))
+            caller = asyncio.ensure_future(prepare(candidate, deadline))
             try:
                 await until(entered.is_set)
                 if cancelled:

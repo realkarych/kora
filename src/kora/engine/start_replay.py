@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
 from kora.cel_eval.errors import raise_safe
+from kora.db.connection import clear_snapshot_error
 from kora.db.identifiers import is_identifier
+from kora.db.maintenance import native_snapshot_read_failure
 from kora.db.tables import graph, graph_version, inbound_event
 from kora.db.types import IDENTIFIER_LENGTH, NAME_LENGTH, POSTGRESQL, SQLITE
 from kora.engine.locks import COMPONENT, TransitionLocks
@@ -145,6 +147,15 @@ class StartReadFailed(RuntimeError):
         super().__init__("the manual start metadata read failed")
 
 
+def raise_start_read_failure(
+    connection: AsyncConnection, error: SQLAlchemyError
+) -> Never:
+    failure = native_snapshot_read_failure(connection, error)
+    clear_snapshot_error(error)
+    del connection, error
+    raise_safe(StartReadFailed() if failure is None else failure)
+
+
 def replay_result(
     outcome: ReplayOutcome, response: StartOutcome | None = None
 ) -> StartReplay:
@@ -187,6 +198,8 @@ async def _read_receipt(
     identity: ManualStartIdentity,
     key: str,
 ) -> StartReplay:
+    result = None
+    row = None
     try:
         result = await connection.execute(
             select(inbound_event.c.start_outcome).where(
@@ -201,8 +214,9 @@ async def _read_receipt(
             result.close()
     except (ValueError, RecursionError):
         raise_safe(StartRecordRejected())
-    except SQLAlchemyError:
-        raise_safe(StartReadFailed())
+    except SQLAlchemyError as error:
+        del identity, result, row
+        raise_start_read_failure(connection, error)
     finally:
         del key
     if row is None:
@@ -347,8 +361,8 @@ async def _read_candidate_version(
                 row = result.one_or_none()
             finally:
                 result.close()
-        except SQLAlchemyError:
-            raise_safe(StartReadFailed())
+        except SQLAlchemyError as error:
+            raise_start_read_failure(connection, error)
         except UnicodeError:
             raise_safe(StartRecordRejected())
         if row is None:
@@ -373,19 +387,18 @@ async def read_manual_start_candidate(
         raise_safe(StartRecordRejected())
     identity, version_id = request.identity, request.graph_version_id
     del request
+    key_digest: bytes | None = None
     try:
-        replay = await replay_manual_start(connection, principal, identity, key)
-    except StartRecordRejected:
-        del key, principal
-        raise_safe(StartRecordRejected())
-    except StartReadFailed:
-        del key, principal
-        raise_safe(StartReadFailed())
-    if replay.outcome is not ReplayOutcome.ABSENT:
-        return ManualStartCandidate(_MANUAL_START_CANDIDATE, replay)
-    key_digest = _receipt_key_digest(key)
-    del key, principal
-    try:
+        try:
+            try:
+                replay = await replay_manual_start(connection, principal, identity, key)
+            except (StartRecordRejected, StartReadFailed) as error:
+                raise_safe(type(error)())
+            if replay.outcome is not ReplayOutcome.ABSENT:
+                return ManualStartCandidate(_MANUAL_START_CANDIDATE, replay)
+            key_digest = _receipt_key_digest(key)
+        finally:
+            del key, principal
         candidate = await _read_candidate_version(connection, identity, version_id)
         diagnostics = current_diagnostics()
         if diagnostics is not None:
@@ -401,4 +414,4 @@ async def read_manual_start_candidate(
             key_digest,
         )
     finally:
-        del key_digest
+        del connection, identity, version_id, key_digest
