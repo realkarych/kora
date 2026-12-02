@@ -1,5 +1,9 @@
 # Development
 
+Under [issue #2100](https://github.com/realkarych/kora/issues/2100#issuecomment-7351416132), the existing macOS static-checks job owns the required offline distribution build. The macOS LocalRuntime job retains its complete native test selection and fixture lifecycle without preparing the frontend. Scaffold requires both jobs to succeed on the same checkout and requested revision within the same CI run and attempt. The ten-minute limits and number of jobs stay in force. This supersedes the macOS build placement under #1033 and #2063.
+
+On 2026-12-02, the project owner authorized up to twenty-four general Scaffold lanes for Ubuntu 24.04 with Python 3.11.17 under [issue #2093](https://github.com/realkarych/kora/issues/2093). The other Linux profile and macOS retain the twenty-three-lane maximum. The planner still selects the fewest eligible lanes. The 210-second estimated child target, singleton exception, three children per lane, ten-minute job deadline, timing-source policy, event coverage, macOS concurrency and complete same-attempt evidence remain in force.
+
 Under [issue #2065](https://github.com/realkarych/kora/issues/2065), each Scaffold environment runs both native launcher jobs described below. This replaces the Linux launcher job and the separate macOS launcher and Pi jobs under #2063. The ten-minute job deadlines, the limit of two concurrent macOS jobs and the protected Scaffold status names remain in force. The project owner reviewed this wording line by line on 2026-12-01.
 
 On 2026-12-01, the project owner approved the Scaffold placement change under [issue #2063](https://github.com/realkarych/kora/issues/2063). The Ubuntu static-check jobs run their required offline distribution builds. The macOS LocalRuntime job retains its build after fixture teardown. At that point the macOS Scaffold join required separate native launch and Pi receipts in addition to the storage and ordinary LocalRuntime receipts and successful static checks. This updates the Linux build placement under #1033 and the macOS receipt list under #1972. The project owner [reviewed this wording line by line](https://github.com/realkarych/kora/issues/2063#issuecomment-7308613721) on 2026-12-01.
@@ -379,19 +383,28 @@ The first sync installs the locked dependencies without the project; the editabl
 
 ### Local Pi SDK launch qualification
 
-Both native launcher lanes in each environment stage the Pi SDK witness before collecting or running tests. `Changed test repetition` prepares the same setup when the witness module changes. The setup uses the committed Pi lockfile and verified Node and pnpm archives. The frozen installs ignore enclosing pnpm workspaces. It builds the bridge and produces an inventory of the installed files in a private temporary directory. The installation stays separate from the candidate checkout. Dependency acquisition and TypeScript checks finish before the witness. The test uses a scripted loopback model. [Staging script](../scripts/ci/setup_pi_sdk_witness.sh) · [Pi lockfile](../src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml)
+Both native launcher lanes in each environment stage the Pi SDK witness before collecting or running tests. `Changed test repetition` uses the same setup when the Pi launch test module changes. The setup uses the committed Pi lockfile and verified Node and pnpm archives. The frozen installs ignore enclosing pnpm workspaces. The setup builds the bridge once and writes two sibling installations in a private temporary directory outside the checkout. Each installation has its own inventory. The setup passes the ordinary stage path and the SHA-256 of the MCP witness inventory to the test job through `GITHUB_ENV`. The Linux test wrapper forwards both values. The MCP witness verifies the inventory against that supplied digest before launching Pi. The tests use a scripted loopback model, and the MCP case also starts its fixed local stdio peer. [Staging script](../scripts/ci/setup_pi_sdk_witness.sh) · [Pi lockfile](../src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml)
 
 Stage and run the witness from the repository root after setting up the project's Python environment.
 
 ```sh
-RUNNER_TEMP="$(mktemp -d)"
-export RUNNER_TEMP
-KORA_PI_SDK_STAGE="$(bash scripts/ci/setup_pi_sdk_witness.sh)"
-export KORA_PI_SDK_STAGE
-uv run --no-sync pytest -q tests/plugins/runtime/local/test_pi_native_launch.py
+(
+  set -eu
+  umask 077
+  RUNNER_TEMP="$(mktemp -d)"
+  export RUNNER_TEMP
+  trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
+  pi_setup_env="$(mktemp "$RUNNER_TEMP/pi-setup-env.XXXXXXXX")"
+  KORA_PI_SDK_STAGE="$(GITHUB_ENV="$pi_setup_env" bash scripts/ci/setup_pi_sdk_witness.sh)"
+  KORA_PI_MCP_WITNESS_MANIFEST_SHA256="$(
+    sed -n 's/^KORA_PI_MCP_WITNESS_MANIFEST_SHA256=//p' "$pi_setup_env"
+  )"
+  export KORA_PI_SDK_STAGE KORA_PI_MCP_WITNESS_MANIFEST_SHA256
+  uv run --no-sync pytest -q tests/plugins/runtime/local/test_pi_native_launch.py
+)
 ```
 
-The [approved plan](https://github.com/realkarych/kora/issues/1933#issuecomment-7205411939) records the acquisition and verification scope.
+The [launch plan](https://github.com/realkarych/kora/issues/1933#issuecomment-7205411939) and [MCP witness plan](https://github.com/realkarych/kora/issues/2033#issuecomment-7305297521) record the acquisition and verification scope.
 
 ### Local SQLite HTTPS
 
@@ -468,7 +481,7 @@ Each general-lane child uses pytest's `--exitfirst` option to stop after its fir
 
 On pull requests, the `Changed test repetition` job executes the changed test modules again as the 2026-11-13 paragraph at the top of this guide describes, and the protected Scaffold statuses require its success.
 
-Exact interpreters and runner images are in the workflow and dated research. An explicitly selected interpreter takes precedence over the repository default; local alternate-interpreter checks can set `UV_PYTHON` before the initial sync. Every execution job exports hashed build constraints and primes registry metadata online. All scaffold execution jobs install the locked frontend dependencies. Each static-check job runs and requires the source and frontend checks. Its guard requires the test step and evidence upload to be skipped. Each Linux static-check job first verifies the job-owned pnpm selection and requires the same isolated offline distribution build before source and frontend checks. On both systems the `local-runtime` job prepares host fixtures, runs its tests, uploads evidence and removes the fixtures. The macOS job then runs its required offline distribution build with its selected Xcode. Both native launcher jobs require successful Pi SDK staging, tests and evidence upload. Their guards require the fixture preparation, teardown and distribution steps to be skipped. The local-runtime jobs require the source and frontend check step to be skipped. The general lane jobs run their assigned children. Every scaffold execution job verifies its final environment and unchanged dependency files. Documentation, links, Mermaid diagrams, graph examples and GitHub templates remain separate required jobs.
+Exact interpreters and runner images are in the workflow and dated research. An explicitly selected interpreter takes precedence over the repository default; local alternate-interpreter checks can set `UV_PYTHON` before the initial sync. Every execution job exports hashed build constraints and primes registry metadata online. All scaffold execution jobs except macOS `local-runtime` install the locked frontend dependencies. Each static-check job requires the isolated offline distribution build before the source and frontend checks. The Linux jobs verify the job-owned pnpm selection first. The macOS build uses the selected Xcode. The static-check guard requires the test and test-evidence upload steps to be skipped. On both systems the `local-runtime` job prepares host fixtures, runs its tests, uploads evidence and removes the fixtures. The shared Scaffold gate requires native success and checks the macOS static job's build completion against the same run, attempt, checkout and requested revision used to verify the test evidence. Both native launcher jobs require successful Pi SDK staging, tests and evidence upload. Their guards require the fixture preparation, teardown and distribution steps to be skipped. The local-runtime jobs require the source and frontend check step to be skipped. The general lane jobs run their assigned children. Every scaffold execution job verifies its final environment and unchanged dependency files. Documentation, links, Mermaid diagrams, graph examples and GitHub templates remain separate required jobs.
 
 CI caches dependency stores using lockfile-derived keys, with separate uv cache suffixes for the static-check jobs and the storage, local-runtime, both native launcher and general lanes of each Python version, the evidence join and each documentation job; the general lanes of an interpreter share one suffix, which the planning job and the changed test repetition job share with the Python 3.11.17 lanes. Pinned tool archives use the separate acquisition cache described in the next paragraph, which the planning and scaffold execution jobs restore like every other job that sets up uv, Python or Node. These caches do not save virtual environments. Linux Scaffold verifies the native pnpm before using the pinned Node setup action to restore its dependency store. Cache discovery, the frozen install and the offline build share one job-owned store. Linux Scaffold admits only an exact cache hit or a still-empty store after a miss or unavailable cache service. Other jobs that cache pnpm keep the pnpm setup action. Check actual restore and save logs when comparing cold and warm stores. The ten-minute feedback target of [AGENTS.md](../AGENTS.md#testing) is measured from workflow creation to the latest job completion. Existing hard job/test/child/cleanup deadlines and mandatory check results remain unchanged.
 

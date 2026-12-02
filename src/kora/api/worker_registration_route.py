@@ -4,6 +4,7 @@ from starlette.responses import Response
 
 from kora.api.errors import definitive_error
 from kora.api.exchange import current_exchange
+from kora.api.private_registration import PRIVATE_EXCHANGE, PrivateRegistration
 from kora.api.responses import error_response
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
@@ -29,8 +30,11 @@ class WorkerRegistrationRoute:
         runtimes: Mapping[str, RuntimeCapabilities],
         clock: Clock,
         diagnostics: ProcessDiagnostics,
+        *,
+        private: PrivateRegistration | None = None,
     ) -> None:
         self.database = database
+        self.private = private
         self.runtimes = {
             name: capabilities.portable_handles
             for name, capabilities in runtimes.items()
@@ -57,14 +61,27 @@ class WorkerRegistrationRoute:
                 body.capacity,
                 body.process,
             )
-            async with self.database.transaction() as connection:
-                registered_at, replayed = await register_worker(
-                    connection,
+            if self.private is None:
+                async with self.database.transaction() as connection:
+                    registered_at, replayed = await register_worker(
+                        connection,
+                        registration,
+                        principal,
+                        portable=portable,
+                        now=self.clock.now(),
+                        event_id=self.identifiers.new(),
+                    )
+            else:
+                private = PRIVATE_EXCHANGE.get()
+                if private is None or private.owner is not self.private:
+                    raise RegistrationForbidden("private registration required")
+                registered_at, replayed = await private.register(
+                    self.database,
+                    self.clock,
+                    body,
                     registration,
-                    principal,
-                    portable=portable,
-                    now=self.clock.now(),
-                    event_id=self.identifiers.new(),
+                    portable,
+                    self.identifiers.new(),
                 )
         except (RegistrationForbidden, RegistrationConflict) as error:
             code = (

@@ -179,6 +179,7 @@ class BoundNativeLaunch:
         self._fence = BoundGateFence(self._slots)
         self._loop = loop
         self._root_turn_admitted = False
+        self._decline_turn_claim: object | None = None
         inputs: dict[str, _RoleGateInputs] = {}
         placements: set[tuple[int, int]] = set()
         for role, recipe in captured.items():
@@ -215,6 +216,10 @@ class BoundNativeLaunch:
         return frozenset(self._inputs)
 
     @property
+    def workspace(self) -> Path:
+        return self._checkout.path
+
+    @property
     def stopped(self) -> bool:
         return self._slots.stopped
 
@@ -241,12 +246,37 @@ class BoundNativeLaunch:
         await gate.acknowledge()
         return gate.borrow_stdio()
 
-    def admit_root_turn(self) -> None:
+    def _require_turn_open(self) -> None:
         if _current_loop() is not self._loop or self.stopped:
             raise ChannelError(ChannelFailure.CLOSED)
         if self._clock.monotonic_ns() >= self._cutoff_ns:
             raise ChannelError(ChannelFailure.DEADLINE)
-        if self._root_turn_admitted:
+
+    def require_live_root_turn(self) -> None:
+        self._require_turn_open()
+        if not self._root_turn_admitted:
+            raise ChannelError(ChannelFailure.CLOSED)
+
+    def claim_decline_turn(self, claim: object) -> float:
+        loop_time = self._loop.time()
+        try:
+            self._require_turn_open()
+        except ChannelError as error:
+            if error.reason is ChannelFailure.DEADLINE:
+                self._fence.fail(error.reason)
+            raise
+        if claim is None:
+            raise ChannelError(ChannelFailure.MALFORMED)
+        if self._root_turn_admitted or self._decline_turn_claim is not None:
+            raise ChannelError(ChannelFailure.BUSY)
+        self._decline_turn_claim = claim
+        return (
+            loop_time + (self._cutoff_ns - self._clock.monotonic_ns()) / 1_000_000_000
+        )
+
+    def admit_root_turn(self, claim: object | None = None) -> None:
+        self._require_turn_open()
+        if self._root_turn_admitted or claim is not self._decline_turn_claim:
             raise ChannelError(ChannelFailure.BUSY)
         self._root_turn_admitted = True
 

@@ -7,6 +7,7 @@ from scripts.ci.lane_plan import (
     MAXIMUM_LANES,
     TABLE,
     TARGET_MILLISECONDS,
+    UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES,
     Plan,
     PlanFailure,
     Record,
@@ -240,12 +241,22 @@ def test_a_single_test_above_the_target_gets_a_child_of_its_own() -> None:
     ]
 
 
-@pytest.mark.parametrize("required_lanes", [MAXIMUM_LANES - 1, MAXIMUM_LANES])
-def test_lane_count_accepts_the_lanes_at_the_bound(required_lanes: int) -> None:
+@pytest.mark.parametrize(
+    ("required_lanes", "limit"),
+    [
+        (MAXIMUM_LANES - 1, MAXIMUM_LANES),
+        (MAXIMUM_LANES, MAXIMUM_LANES),
+        (MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES),
+        (UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES),
+    ],
+)
+def test_lane_count_accepts_the_lanes_at_the_bound(
+    required_lanes: int, limit: int
+) -> None:
     nodes, durations = uniform_suite(3 * required_lanes)
 
-    lanes = lane_count(nodes, durations, 3, 100)
-    plan = assign(nodes, durations, lanes, 3, 100)
+    lanes = lane_count(nodes, durations, 3, 100, maximum_lanes=limit)
+    plan = assign(nodes, durations, lanes, 3, 100, maximum_lanes=limit)
 
     assert lanes == required_lanes
     assert len(plan) == required_lanes
@@ -254,11 +265,12 @@ def test_lane_count_accepts_the_lanes_at_the_bound(required_lanes: int) -> None:
     assert sorted(placed(plan)) == sorted(nodes)
 
 
-def test_lane_count_refuses_more_than_the_lane_bound() -> None:
-    nodes, durations = uniform_suite(3 * (MAXIMUM_LANES + 1))
+@pytest.mark.parametrize("limit", [MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES])
+def test_lane_count_refuses_more_than_the_lane_bound(limit: int) -> None:
+    nodes, durations = uniform_suite(3 * (limit + 1))
 
-    with pytest.raises(PlanFailure, match=f"more than {MAXIMUM_LANES} lanes"):
-        lane_count(nodes, durations, 3, 100)
+    with pytest.raises(PlanFailure, match=f"more than {limit} lanes"):
+        lane_count(nodes, durations, 3, 100, maximum_lanes=limit)
 
 
 @pytest.mark.parametrize(

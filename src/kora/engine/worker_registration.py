@@ -1,13 +1,17 @@
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import insert, select, update
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.tables import event, worker, worker_execution_domain, worker_incarnation
+from kora.db.transactions import writer_transaction
 from kora.db.worker_registration import (
+    current_registration,
     insert_registration_row,
     locked_worker,
     registered_incarnation,
@@ -75,6 +79,7 @@ async def register_worker(
     portable: bool,
     now: datetime,
     event_id: str,
+    after_handoff: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[datetime, bool]:
     if (
         principal.kind != "service"
@@ -82,6 +87,9 @@ async def register_worker(
         or principal.runtime != registration.runtime
     ):
         raise RegistrationForbidden("worker registration authority is required")
+    if after_handoff is not None:
+        writer_transaction(connection).require_active()
+        await after_handoff()
     domain = registration.execution_domain_id
     values: dict[str, object] = {
         "incarnation_id": registration.incarnation_id,
@@ -132,12 +140,7 @@ async def register_worker(
         connection, registration.name, registration.incarnation_id
     )
     if previous is not None:
-        if previous["request_digest"] != digest:
-            raise RegistrationConflict("incarnation registration conflicts")
-        registered: object = previous["registered_at"]
-        if not isinstance(registered, datetime):
-            raise RuntimeError("invalid registration timestamp")
-        return registered, True
+        return receipt_time(previous, digest), True
     inserted = await insert_registration_row(
         connection,
         worker_incarnation,
@@ -176,6 +179,31 @@ async def register_worker(
         )
     )
     return now, False
+
+
+def receipt_time(previous: RowMapping, digest: str) -> datetime:
+    if previous["request_digest"] != digest:
+        raise RegistrationConflict("incarnation registration conflicts")
+    registered: object = previous["registered_at"]
+    if not isinstance(registered, datetime):
+        raise RuntimeError("invalid registration timestamp")
+    return registered
+
+
+async def recover_registration(
+    connection: AsyncConnection, registration: Registration, principal: Principal
+) -> datetime:
+    receipt = await current_registration(
+        connection,
+        registration.name,
+        principal.token_id,
+        registration.runtime,
+        registration.execution_domain_id,
+        registration.incarnation_id,
+    )
+    if receipt is None:
+        raise RegistrationConflict("original registration is unavailable")
+    return receipt_time(receipt, registration.digest())
 
 
 def record_registration(logger: ComponentLogger, replayed: bool) -> None:

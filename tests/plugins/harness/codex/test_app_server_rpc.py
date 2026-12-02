@@ -22,6 +22,37 @@ PRIVATE_MESSAGE = "private error message canary"
 PRIVATE_DATA = "private error data canary"
 
 
+@pytest.mark.parametrize(
+    "method",
+    [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+    ],
+)
+@pytest.mark.asyncio
+async def test_direct_rpc_refuses_native_request_with_current_client_id(
+    method: str,
+) -> None:
+    async with wire() as connection:
+        operation = connection.start(
+            connection.rpc.call(
+                "turn/start", {}, deadline=future_deadline(), observe=lambda _: None
+            )
+        )
+        outbound = await connection.peer_reader.readline()
+        payload = json.dumps({"id": 1, "method": method, "params": {}})
+
+        await connection.send(payload.encode() + b"\n", b'{"id":1,"result":{}}\n')
+        with pytest.raises(RpcError) as refused:
+            await operation
+        connection.writer.write_eof()
+        trailing = await connection.peer_reader.read()
+
+        assert outbound == b'{"id":1,"method":"turn/start","params":{}}\n'
+        assert refused.value.reason is RpcFailure.SERVER_REQUEST
+        assert trailing == b""
+
+
 @pytest.mark.asyncio
 async def test_app_server_rpc_routes_replies_and_notifications() -> None:
     async with wire() as connection:

@@ -2,9 +2,9 @@
 set -eu
 
 case "$#:${1:-}" in
-    0:|1:--check-cleanup|1:--check-write-stdin|1:--check-provider-env-key|1:--check-shell-controls|1:--check-executor-shell|1:--check-selected-launch|1:--check-selected-sqlite-home|1:--check-selected-bash-startup|1:--check-selected-bash-trace|1:--check-selected-tls-roots|1:--check-selected-proxy|1:--check-selected-noise-registry|1:--check-selected-tool-inventory|1:--check-selected-tool-search|1:--check-selected-startup|1:--check-selected-hook-inventory|1:--check-selected-gated-stdio|1:--check-selected-native-context|1:--check-selected-root-admission|1:--check-selected-private-executor|1:--check-selected-bound-environment|1:--check-selected-bound-slots|1:--check-selected-bound-fence|1:--check-selected-bound-installation|1:--check-selected-bound-checkout|1:--check-selected-bound-configuration|1:--check-selected-bound-bash|1:--check-selected-turn|1:--check-selected-hook-failures|1:--check-selected-patch-hook-failures|1:--check-selected-shell-patch-policy|1:--check-selected-executor-guard|1:--check-selected-executor-peer|1:--check-app-server-rpc|1:--check-app-server-startup|1:--check-pre-tool-use|1:--check-app-server-usage|1:--check-app-server-interrupt|1:--check-app-server-errors|1:--check-app-server-messages|1:--check-app-server-output) ;;
+    0:|1:--check-cleanup|1:--check-write-stdin|1:--check-provider-env-key|1:--check-shell-controls|1:--check-executor-shell|1:--check-selected-launch|1:--check-selected-sqlite-home|1:--check-selected-bash-startup|1:--check-selected-bash-trace|1:--check-selected-tls-roots|1:--check-selected-proxy|1:--check-selected-noise-registry|1:--check-selected-tool-inventory|1:--check-selected-tool-search|1:--check-selected-startup|1:--check-selected-hook-inventory|1:--check-selected-gated-stdio|1:--check-selected-native-context|1:--check-selected-root-admission|1:--check-native-approval-decline|1:--check-selected-private-executor|1:--check-selected-bound-environment|1:--check-selected-bound-slots|1:--check-selected-bound-fence|1:--check-selected-bound-installation|1:--check-selected-bound-checkout|1:--check-selected-bound-configuration|1:--check-selected-bound-bash|1:--check-selected-turn|1:--check-selected-hook-failures|1:--check-selected-patch-hook-failures|1:--check-selected-shell-patch-policy|1:--check-selected-executor-guard|1:--check-selected-executor-peer|1:--check-app-server-rpc|1:--check-app-server-startup|1:--check-pre-tool-use|1:--check-app-server-usage|1:--check-app-server-interrupt|1:--check-app-server-errors|1:--check-app-server-messages|1:--check-app-server-output) ;;
     *)
-        printf '%s\n' 'usage: sh run_hook_probe.sh [--check-cleanup|--check-write-stdin|--check-provider-env-key|--check-shell-controls|--check-executor-shell|--check-selected-launch|--check-selected-sqlite-home|--check-selected-bash-startup|--check-selected-bash-trace|--check-selected-tls-roots|--check-selected-proxy|--check-selected-noise-registry|--check-selected-tool-inventory|--check-selected-tool-search|--check-selected-startup|--check-selected-hook-inventory|--check-selected-gated-stdio|--check-selected-native-context|--check-selected-root-admission|--check-selected-private-executor|--check-selected-bound-environment|--check-selected-bound-slots|--check-selected-bound-fence|--check-selected-bound-installation|--check-selected-bound-checkout|--check-selected-bound-configuration|--check-selected-bound-bash|--check-selected-turn|--check-selected-hook-failures|--check-selected-patch-hook-failures|--check-selected-shell-patch-policy|--check-selected-executor-guard|--check-selected-executor-peer|--check-app-server-rpc|--check-app-server-startup|--check-pre-tool-use|--check-app-server-usage|--check-app-server-interrupt|--check-app-server-errors|--check-app-server-messages|--check-app-server-output]' >&2
+        printf '%s\n' 'usage: sh run_hook_probe.sh [--check-cleanup|--check-write-stdin|--check-provider-env-key|--check-shell-controls|--check-executor-shell|--check-selected-launch|--check-selected-sqlite-home|--check-selected-bash-startup|--check-selected-bash-trace|--check-selected-tls-roots|--check-selected-proxy|--check-selected-noise-registry|--check-selected-tool-inventory|--check-selected-tool-search|--check-selected-startup|--check-selected-hook-inventory|--check-selected-gated-stdio|--check-selected-native-context|--check-selected-root-admission|--check-native-approval-decline|--check-selected-private-executor|--check-selected-bound-environment|--check-selected-bound-slots|--check-selected-bound-fence|--check-selected-bound-installation|--check-selected-bound-checkout|--check-selected-bound-configuration|--check-selected-bound-bash|--check-selected-turn|--check-selected-hook-failures|--check-selected-patch-hook-failures|--check-selected-shell-patch-policy|--check-selected-executor-guard|--check-selected-executor-peer|--check-app-server-rpc|--check-app-server-startup|--check-pre-tool-use|--check-app-server-usage|--check-app-server-interrupt|--check-app-server-errors|--check-app-server-messages|--check-app-server-output]' >&2
         exit 2
         ;;
 esac
@@ -106,11 +106,11 @@ prepare_locked_probe() {
             cd "$1"
             probe_python=$(uv --no-config --no-cache --no-python-downloads python find --system 3.11.17)
             probe_root=$1
-            if [ "$2" = codex-probe ]; then
-                set -- --only-group codex-probe
-            else
-                set -- --no-default-groups --extra conformance
-            fi
+            case "$2" in
+                codex-probe) set -- --only-group codex-probe ;;
+                native-approval) set -- --no-default-groups --group codex-probe --extra conformance ;;
+                *) set -- --no-default-groups --extra conformance ;;
+            esac
             uv --no-config --no-cache --no-python-downloads --offline export \
                 --locked --no-emit-project "$@" \
                 --project "$probe_root/source" --python "$probe_python" \
@@ -144,8 +144,13 @@ probe_context() {
             set -- "$@" -C "$probe_dir" selected_gated_stdio.py selected_bound_environment.py
             ;;
     esac
-    if [ "$variant" = selected-gated-bound ]; then
-        set -- "$@" -C "$probe_dir" selected_bash.py
+    case "$variant" in
+        selected-gated-bound|selected-gated-native-approval)
+            set -- "$@" -C "$probe_dir" selected_bash.py
+            ;;
+    esac
+    if [ "$variant" = selected-gated-native-approval ]; then
+        set -- "$@" -C "$probe_dir" native_approval_requirements.toml guarded_executor.py selected_executor_peer.py selected_native_approval.py
     fi
     env -i PATH="$PATH" tar -cf - "$@"
 }
@@ -154,8 +159,8 @@ run_variant() {
     variant=$1
     shift
     private_capture=no
-    case "${1:-}" in
-        --selected-bound-private-executor|--selected-bound-context-root) private_capture=yes ;;
+    case "$variant:${1:-}" in
+        *:--selected-bound-private-executor|*:--selected-bound-context-root|selected-gated-native-approval:*) private_capture=yes ;;
     esac
     image=$(
         probe_context |
@@ -324,6 +329,21 @@ case "${1:-}" in
             '{"level": "INFO", "event": "probe.selected_bound_workspace_removed", "detail": "context-root"}'; do
             test "$(grep -Fxc "$verdict" "$reservation/root-admission")" = 1
             printf '%s\n' "$verdict"
+        done
+        ;;
+    --check-native-approval-decline)
+        prepare_locked_probe native-approval
+        for route in bash direct-patch shell-patch; do
+            for decision in decline positive; do
+                run_variant selected-gated-native-approval "$route" "$decision" > "$reservation/native-approval" 2>&1
+                printf '%s\n' \
+                    '{"level": "INFO", "event": "probe.selected_bound_workspace_removed", "detail": "native-decline"}' \
+                    "{\"level\": \"INFO\", \"event\": \"probe.native_approval_closed\", \"detail\": \"$route:$decision\"}" \
+                    > "$reservation/expected-native-approval"
+                cmp -s "$reservation/native-approval" "$reservation/expected-native-approval"
+                cat "$reservation/native-approval"
+                release_container
+            done
         done
         ;;
     --check-selected-native-context)

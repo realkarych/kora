@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import unquote_to_bytes
 
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, RpcError, RpcFailure
@@ -175,7 +175,12 @@ def verify_executor_info(value: object, expected: SelectedEnvironment) -> None:
         raise SelectedStartupError(SelectedStartupFailure.EXECUTOR_CWD)
 
 
-def verify_thread(value: object, expected: SelectedEnvironment) -> str:
+def verify_thread(
+    value: object,
+    expected: SelectedEnvironment,
+    *,
+    approval_policy: Literal["never", "untrusted"] = "never",
+) -> str:
     response = fields(value)
     thread = fields(response.get("thread"))
     thread_id = thread.get("id")
@@ -189,7 +194,11 @@ def verify_thread(value: object, expected: SelectedEnvironment) -> str:
         not isinstance(thread_id, str)
         or THREAD_ID.fullmatch(thread_id) is None
         or response.get("runtimeWorkspaceRoots") != [workspace]
-        or response.get("approvalPolicy") != "never"
+        or response.get("approvalPolicy") != approval_policy
+        or (
+            approval_policy == "untrusted"
+            and response.get("approvalsReviewer") != "user"
+        )
         or any(
             entry.get("cwd") != workspace
             or entry.get("modelProvider") != MODEL_PROVIDER
@@ -207,7 +216,7 @@ def verify_thread(value: object, expected: SelectedEnvironment) -> str:
     return thread_id
 
 
-async def prepare_selected_thread(
+async def prepare_selected_environment(
     rpc: AppServerRpc,
     identity: StartupIdentity,
     expected: SelectedEnvironment,
@@ -215,7 +224,7 @@ async def prepare_selected_thread(
     *,
     deadline: float,
     before_write: Callable[[], None] | None = None,
-) -> str:
+) -> None:
     if identity.version != CODEX_VERSION:
         raise SelectedStartupError(SelectedStartupFailure.INVALID_EXPECTATION)
     if CAPABILITY_TOKEN.fullmatch(bearer) is None:
@@ -265,19 +274,57 @@ async def prepare_selected_thread(
     status = fields(await call("environment/status", selected))
     if status.get("status") != "ready" or status.get("error") is not None:
         raise SelectedStartupError(SelectedStartupFailure.EXECUTOR_STATUS)
+
+
+async def start_selected_thread(
+    rpc: AppServerRpc,
+    expected: SelectedEnvironment,
+    *,
+    deadline: float,
+    before_write: Callable[[], None] | None = None,
+    approval_policy: Literal["never", "untrusted"] = "never",
+) -> str:
     workspace = str(expected.workspace)
-    response = await call(
+    response = await rpc.call(
         "thread/start",
         {
             "cwd": workspace,
             "runtimeWorkspaceRoots": [workspace],
-            "environments": [{"environmentId": environment_id, "cwd": workspace}],
+            "environments": [
+                {"environmentId": expected.environment_id, "cwd": workspace}
+            ],
             "ephemeral": True,
         },
+        deadline=deadline,
+        observe=reject_premature_completion,
+        before_write=before_write,
     )
-    thread_id = verify_thread(response, expected)
+    return verify_thread(response, expected, approval_policy=approval_policy)
+
+
+async def prepare_selected_thread(
+    rpc: AppServerRpc,
+    identity: StartupIdentity,
+    expected: SelectedEnvironment,
+    bearer: str,
+    *,
+    deadline: float,
+    before_write: Callable[[], None] | None = None,
+) -> str:
+    await prepare_selected_environment(
+        rpc, identity, expected, bearer, deadline=deadline, before_write=before_write
+    )
+    thread_id = await start_selected_thread(
+        rpc, expected, deadline=deadline, before_write=before_write
+    )
     try:
-        inventory = await call("hooks/list", {"threadId": thread_id})
+        inventory = await rpc.call(
+            "hooks/list",
+            {"threadId": thread_id},
+            deadline=deadline,
+            observe=reject_premature_completion,
+            before_write=before_write,
+        )
     except RpcError as error:
         if error.reason is RpcFailure.REMOTE_ERROR:
             raise SelectedStartupError(SelectedStartupFailure.HOOK_INVENTORY) from None
