@@ -11,7 +11,7 @@ from typing import cast
 import pytest
 
 from scripts.ci import ci_recovery
-from scripts.ci.lane_plan import MAXIMUM_LANES
+from scripts.ci.lane_plan import MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
 from tests.scaffold_evidence import (
     ENVIRONMENTS,
     STATIC_CHECK_LANE,
@@ -237,7 +237,7 @@ STATIC_CHECK_CONDITIONS = {
 }
 STATIC_CHECK_STEP_KEYS = frozenset({"name", "id", "if", "run"})
 LANE_JOB_DEFAULTS = {"run": {"shell": "bash"}}
-PLANNED_LANE_COUNTS = range(1, MAXIMUM_LANES + 1)
+PLANNED_LANE_COUNTS = range(1, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES + 1)
 LANE_TEST_COMMAND = "scaffold_lane.sh tests"
 MACOS = "macos-15"
 MACOS_PARALLEL_LIMIT = 2
@@ -1627,9 +1627,16 @@ def sample_plan() -> Plan:
     return matrix_rows(SAMPLE_LANE_COUNTS)
 
 
-def uniform_plan(count: int) -> Plan:
+def bounded_plan(count: int) -> Plan:
     return matrix_rows(
-        {environment_key(system, python): count for system, python, _ in ENVIRONMENTS}
+        {
+            environment_key(system, python): (
+                count
+                if (system, python) == ("ubuntu-24.04", "3.11.17")
+                else min(count, MAXIMUM_LANES)
+            )
+            for system, python, _ in ENVIRONMENTS
+        }
     )
 
 
@@ -2045,7 +2052,7 @@ def test_static_check_placement_refuses_a_mutated_workflow(
 def test_each_protected_scaffold_join_requires_its_static_check_job(
     count: int,
 ) -> None:
-    workflows, plan = repository_workflows(), uniform_plan(count)
+    workflows, plan = repository_workflows(), bounded_plan(count)
 
     violations = static_check_violations(workflows, plan)
 
@@ -2180,7 +2187,7 @@ def test_macos_admission_check_refuses_a_mutated_workflow(
 def test_macos_scaffold_jobs_and_static_checks_run_at_most_two_at_a_time(
     count: int,
 ) -> None:
-    workflows, plan = repository_workflows(), uniform_plan(count)
+    workflows, plan = repository_workflows(), bounded_plan(count)
 
     violations = macos_admission_violations(workflows, plan)
 

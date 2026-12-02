@@ -12,6 +12,7 @@ from xml.parsers.expat import ParserCreate
 TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
+UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
 SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
@@ -130,8 +131,13 @@ def assign(
     lanes: int,
     children: int = CHILDREN,
     target: int = TARGET_MILLISECONDS,
+    *,
+    maximum_lanes: int = MAXIMUM_LANES,
 ) -> Plan:
-    if not 1 <= lanes <= MAXIMUM_LANES or children < 1:
+    if (
+        not 1 <= lanes <= maximum_lanes <= UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
+        or children < 1
+    ):
         raise PlanFailure("the lane plan has an invalid lane or child count")
     slots = lanes * children
     heap = [(0, slot) for slot in range(slots)]
@@ -158,13 +164,17 @@ def lane_count(
     durations: Durations,
     children: int = CHILDREN,
     target: int = TARGET_MILLISECONDS,
+    *,
+    maximum_lanes: int = MAXIMUM_LANES,
 ) -> int:
     selected = frozenset(nodes)
-    for lanes in range(1, MAXIMUM_LANES + 1):
-        plan = assign(selected, durations, lanes, children, target)
+    for lanes in range(1, maximum_lanes + 1):
+        plan = assign(
+            selected, durations, lanes, children, target, maximum_lanes=maximum_lanes
+        )
         if all(within_target(child, target) for lane in plan for child in lane):
             return lanes
-    raise PlanFailure(f"the collection needs more than {MAXIMUM_LANES} lanes")
+    raise PlanFailure(f"the collection needs more than {maximum_lanes} lanes")
 
 
 def within_target(child: Child, target: int) -> bool:

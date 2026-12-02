@@ -1,5 +1,7 @@
 # Development
 
+On 2026-12-02, the project owner authorized up to twenty-four general Scaffold lanes for Ubuntu 24.04 with Python 3.11.17 under [issue #2093](https://github.com/realkarych/kora/issues/2093). The other Linux profile and macOS retain the twenty-three-lane maximum. The planner still selects the fewest eligible lanes. The 210-second estimated child target, singleton exception, three children per lane, ten-minute job deadline, timing-source policy, event coverage, macOS concurrency and complete same-attempt evidence remain in force.
+
 Under [issue #1999](https://github.com/realkarych/kora/issues/1999#issuecomment-7247370670), full-scope Scaffold runs the installed managed SQLite transition in the `managed-sqlite` row of the existing macOS matrix, on macOS 15 with CPython 3.11.17 and SQLite. The same ten-minute job deadline and two-job limit apply. The join also requires this row's receipt from the current workflow attempt with exactly one passing result for `tests/db/run_event_maintenance_installed_fixture.py::test_installed_sqlite_managed_transition`. The join verifies the receipt before checking the ordinary collection separately. Duration refresh verifies an included `managed-sqlite` receipt before leaving its result out of the ordinary lane estimates.
 
 The project owner [reviewed and accepted this wording line by line](https://github.com/realkarych/kora/pull/2013#issuecomment-7254791870) on 2026-11-29.
