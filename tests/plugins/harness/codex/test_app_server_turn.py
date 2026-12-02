@@ -51,6 +51,48 @@ def completed(
     )
 
 
+@pytest.mark.parametrize("with_stop_source", [False, True])
+@pytest.mark.asyncio
+async def test_unowned_turn_refuses_approval_after_root_acknowledgement(
+    with_stop_source: bool,
+) -> None:
+    async with wire() as connection:
+        waiting = asyncio.Event()
+        operation = connection.start(
+            observe_app_server_turn(
+                connection.rpc,
+                thread_id=THREAD,
+                prompt=PROMPT,
+                deadline=future_deadline(),
+                on_waiting=waiting.set,
+                stop=asyncio.Event() if with_stop_source else None,
+            )
+        )
+        await connection.peer_reader.readline()
+        await connection.send(started())
+        await waiting.wait()
+        approval = frame(
+            {
+                "id": 1,
+                "method": "item/fileChange/requestApproval",
+                "params": {
+                    "threadId": THREAD,
+                    "turnId": TURN,
+                    "itemId": "fixture-item",
+                },
+            }
+        )
+
+        await connection.send(approval)
+        with pytest.raises(RpcError) as refused:
+            await operation
+        connection.writer.write_eof()
+        trailing = await connection.peer_reader.read()
+
+        assert refused.value.reason is RpcFailure.SERVER_REQUEST
+        assert trailing == b""
+
+
 @pytest.mark.parametrize(
     ("status", "error", "early"),
     [

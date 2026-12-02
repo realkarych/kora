@@ -1,20 +1,35 @@
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Protocol
 
 from kora.ir.json import parse_json_object
 from kora.observability.redaction import SecretRegistry
-from kora.plugins.harness.codex.app_server_rpc import AppServerRpc
+from kora.plugins.harness.codex.app_server_approval import ApprovalTurn
+from kora.plugins.harness.codex.app_server_rpc import (
+    AppServerRpc,
+    DeclineControl,
+    Notification,
+    RpcError,
+    RpcFailure,
+)
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
 from kora.plugins.harness.codex.app_server_startup import StartupIdentity
-from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
+from kora.plugins.harness.codex.app_server_turn import (
+    TurnCompletion,
+    TurnError,
+    TurnFailure,
+    observe_app_server_turn,
+)
 from kora.plugins.harness.codex.app_server_usage import UsageObserver
 from kora.plugins.harness.codex.selected_startup import (
     SelectedEnvironment,
+    prepare_selected_environment,
     prepare_selected_thread,
+    start_selected_thread,
 )
 from kora.plugins.harness.codex.terminal_result import (
     TerminalResult,
@@ -33,6 +48,19 @@ class BoundAppStream(Protocol):
     def stream_limit(self) -> int: ...
 
     def admit_root_turn(self) -> None: ...
+
+
+class BoundDeclineAppStream(BoundAppStream, Protocol):
+    @property
+    def workspace(self) -> Path: ...
+
+    def claim_decline_turn(self, claim: object) -> float: ...
+
+    def admit_decline_root_turn(self, claim: object) -> None: ...
+
+    def require_live_root_turn(self) -> None: ...
+
+    def retire_turn(self) -> None: ...
 
 
 @dataclass(frozen=True, repr=False, slots=True)
@@ -65,6 +93,9 @@ class BoundTurnRpc(AppServerRpc):
     def rpc(self) -> AppServerRpc:
         return self
 
+    def _admit_root_turn(self) -> None:
+        self._app.admit_root_turn()
+
     async def _send(
         self,
         message: dict[str, object],
@@ -78,9 +109,128 @@ class BoundTurnRpc(AppServerRpc):
         def admit_root_turn() -> None:
             if before_write is not None:
                 before_write()
-            self._app.admit_root_turn()
+            self._admit_root_turn()
 
         await super()._send(message, deadline, admit_root_turn)
+
+
+@dataclass(repr=False, slots=True)
+class _DeclineClaim:
+    seen_request_ids: set[int] = field(default_factory=set[int])
+
+
+class BoundDeclineTurnRpc(BoundTurnRpc):
+    def __init__(
+        self,
+        app: BoundDeclineAppStream,
+        *,
+        clock: Callable[[], float],
+        next_request_id: Callable[[], int],
+        max_messages: int,
+    ) -> None:
+        super().__init__(
+            app, clock=clock, next_request_id=next_request_id, max_messages=max_messages
+        )
+        self._decline_app = app
+        self._claim: _DeclineClaim | None = None
+
+    def _admit_root_turn(self) -> None:
+        if self._claim is None:
+            raise RpcError(RpcFailure.UNUSABLE)
+        self._decline_app.admit_decline_root_turn(self._claim)
+
+    async def run_declining_turn(
+        self,
+        identity: StartupIdentity,
+        expected: SelectedEnvironment,
+        bearer: str,
+        *,
+        prompt: str,
+        deadline: float,
+        stop: asyncio.Event,
+        observe: Callable[[Notification], bool | None] | None = None,
+        on_waiting: Callable[[], None] | None = None,
+    ) -> TurnCompletion:
+        claim = _DeclineClaim()
+        deadline = min(deadline, self._decline_app.claim_decline_turn(claim))
+        self._claim = claim
+
+        async def run() -> TurnCompletion:
+            workspace = self._decline_app.workspace
+            if workspace != expected.workspace:
+                raise TurnError(TurnFailure.IDENTITY_MISMATCH)
+
+            def require_running() -> None:
+                if stop.is_set():
+                    raise RpcError(RpcFailure.DECLINE_STOPPED)
+
+            await prepare_selected_environment(
+                self,
+                identity,
+                expected,
+                bearer,
+                deadline=deadline,
+                before_write=require_running,
+            )
+            thread_id = await start_selected_thread(
+                self,
+                expected,
+                deadline=deadline,
+                before_write=require_running,
+                approval_policy="untrusted",
+            )
+
+            async def decline_turn(
+                turn_id: str,
+                observe_pending: Callable[[Notification], bool | None],
+                complete: Callable[[], bool],
+            ) -> None:
+                approval = ApprovalTurn(
+                    thread_id, turn_id, str(workspace), expected.environment_id
+                )
+                await self._receive_declining_turn(
+                    deadline=deadline,
+                    observe=observe_pending,
+                    complete=complete,
+                    control=DeclineControl(
+                        stop,
+                        claim.seen_request_ids,
+                        approval.observe,
+                        approval.match,
+                        approval.resolve,
+                        self._decline_app.require_live_root_turn,
+                    ),
+                )
+
+            return await observe_app_server_turn(
+                self,
+                thread_id=thread_id,
+                prompt=prompt,
+                deadline=deadline,
+                observe=observe,
+                on_waiting=on_waiting,
+                before_start_write=require_running,
+                decline_turn=decline_turn,
+            )
+
+        stopping = asyncio.create_task(stop.wait(), name="codex-rpc-stop")
+        running = asyncio.create_task(run(), name="codex-rpc-turn")
+        completed = False
+        try:
+            await asyncio.wait({running, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if running.done():
+                result = running.result()
+                if not stop.is_set() and not stopping.done():
+                    completed = True
+                    return result
+            raise RpcError(RpcFailure.DECLINE_STOPPED)
+        finally:
+            self._unusable = True
+            if not completed:
+                self._decline_app.retire_turn()
+            stopping.cancel()
+            running.cancel()
+            await asyncio.gather(stopping, running, return_exceptions=True)
 
 
 @dataclass(frozen=True, repr=False)

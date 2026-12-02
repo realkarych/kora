@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, cast
@@ -18,6 +18,9 @@ from kora.plugins.harness.codex.app_server_rpc import (
 TerminalStatus = Literal["completed", "failed", "interrupted"]
 TERMINAL_METHOD = "turn/completed"
 MAX_FINAL_MESSAGE_BYTES = 1_048_576
+DeclineTurn = Callable[
+    [str, Callable[[Notification], bool | None], Callable[[], bool]], Awaitable[None]
+]
 
 
 class TurnFailure(StrEnum):
@@ -138,6 +141,7 @@ async def observe_app_server_turn(
     stop: asyncio.Event | None = None,
     output_schema: dict[str, object] | None = None,
     before_start_write: Callable[[], None] | None = None,
+    decline_turn: DeclineTurn | None = None,
 ) -> TurnCompletion:
     identifier(thread_id, TurnFailure.INVALID_START)
     params: dict[str, object] = {
@@ -183,7 +187,9 @@ async def observe_app_server_turn(
         on_started(turn_id)
     if completion is None and on_waiting is not None:
         on_waiting()
-    if completion is None and stop is not None:
+    if completion is None and decline_turn is not None:
+        await decline_turn(turn_id, observe_pending, lambda: completion is not None)
+    elif completion is None and stop is not None:
 
         def accept_interrupt(reply: object) -> None:
             if not isinstance(reply, dict) or reply:
