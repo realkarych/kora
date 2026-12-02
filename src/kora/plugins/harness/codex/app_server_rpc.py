@@ -35,6 +35,7 @@ class RpcFailure(StrEnum):
     REQUEST_ID = "rpc_request_id"
     OBSERVER_REFUSED = "rpc_observer_refused"
     SERVER_REQUEST = "rpc_server_request"
+    DECLINE_STOPPED = "rpc_decline_stopped"
     REMOTE_ERROR = "rpc_remote_error"
 
 
@@ -56,6 +57,23 @@ class Reply:
     request_id: int
     result: object
     refused: bool
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class ServerRequest:
+    request_id: int
+    method: str
+    params: dict[str, object]
+
+
+@dataclass(frozen=True, repr=False, slots=True)
+class DeclineControl:
+    stop: asyncio.Event
+    seen_request_ids: set[int]
+    observe: Callable[[Notification], None]
+    match: Callable[[ServerRequest], None]
+    resolve: Callable[[Notification], int | None]
+    require_live: Callable[[], None]
 
 
 @dataclass(frozen=True, repr=False)
@@ -144,13 +162,26 @@ def remote_error(value: object) -> bool:
     )
 
 
-def decode_message(frame: bytes) -> Notification | Reply:
+def decode_message(
+    frame: bytes, *, allow_server_request: bool = False
+) -> Notification | Reply | ServerRequest:
     fields = decode_object(frame)
     if fields is None or fields.get("jsonrpc", "2.0") != "2.0":
         raise RpcError(RpcFailure.INVALID_FRAME)
     method = fields.get("method")
     if isinstance(method, str) and method:
         if "id" in fields:
+            request_id = fields["id"]
+            params = fields.get("params")
+            if (
+                allow_server_request
+                and fields.keys() <= {"jsonrpc", "id", "method", "params"}
+                and rpc_integer(request_id)
+                and isinstance(params, dict)
+            ):
+                return ServerRequest(
+                    cast("int", request_id), method, cast("dict[str, object]", params)
+                )
             raise RpcError(RpcFailure.SERVER_REQUEST)
         emitted_at_ms = fields.get("emittedAtMs")
         if fields.keys() <= {"jsonrpc", "method", "params", "emittedAtMs"} and (
@@ -319,13 +350,21 @@ class AppServerRpc:
         if not self._remaining_messages:
             raise RpcError(RpcFailure.MESSAGE_LIMIT)
 
-    async def _receive(self, deadline: float) -> Notification | Reply:
+    async def _receive_message(
+        self, deadline: float, *, allow_server_request: bool = False
+    ) -> Notification | Reply | ServerRequest:
         self._require_observation_capacity()
         frame = await self._read_line(deadline)
         self.check_deadline(deadline)
-        message = decode_message(frame)
+        message = decode_message(frame, allow_server_request=allow_server_request)
         self.check_deadline(deadline)
         self._remaining_messages -= 1
+        return message
+
+    async def _receive(self, deadline: float) -> Notification | Reply:
+        message = await self._receive_message(deadline)
+        if isinstance(message, ServerRequest):
+            raise RpcError(RpcFailure.SERVER_REQUEST)
         return message
 
     async def _send(
@@ -453,6 +492,65 @@ class AppServerRpc:
                 for task in owned:
                     task.cancel()
                 await asyncio.gather(*owned, return_exceptions=True)
+
+    def _require_decline_live(self, control: DeclineControl) -> None:
+        if control.stop.is_set():
+            raise RpcError(RpcFailure.DECLINE_STOPPED)
+        control.require_live()
+
+    async def _send_decline(
+        self, pending: ServerRequest, control: DeclineControl, deadline: float
+    ) -> None:
+        self._require_observation_capacity()
+        control.match(pending)
+        await self._send(
+            {"id": pending.request_id, "result": {"decision": "decline"}},
+            deadline,
+            lambda: self._require_decline_live(control),
+        )
+        self._require_decline_live(control)
+
+    async def _receive_declining_turn(
+        self,
+        *,
+        deadline: float,
+        observe: Callable[[Notification], bool | None],
+        complete: Callable[[], bool],
+        control: DeclineControl,
+    ) -> None:
+        async with self._operation(deadline):
+            pending: ServerRequest | None = None
+            declined = False
+            while not complete():
+                self._require_decline_live(control)
+                if pending is not None and not self._lookahead:
+                    response, pending = pending, None
+                    declined = True
+                    await self._send_decline(response, control, deadline)
+                    continue
+                message = await self._receive_message(
+                    deadline, allow_server_request=True
+                )
+                self._require_decline_live(control)
+                if isinstance(message, ServerRequest):
+                    if (
+                        pending is not None
+                        or declined
+                        or message.request_id in control.seen_request_ids
+                    ):
+                        raise RpcError(RpcFailure.SERVER_REQUEST)
+                    control.match(message)
+                    control.seen_request_ids.add(message.request_id)
+                    pending = message
+                else:
+                    notification = self._notification(message)
+                    control.observe(notification)
+                    resolved = control.resolve(notification)
+                    if resolved is not None:
+                        control.seen_request_ids.add(resolved)
+                        if pending is not None and pending.request_id == resolved:
+                            pending = None
+                    self._dispatch(notification, observe)
 
     async def notify(
         self,

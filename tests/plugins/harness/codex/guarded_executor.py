@@ -67,17 +67,22 @@ class ExecutorGuard:
         backend_writer: asyncio.StreamWriter,
         token: str,
         action: GuardAction,
-        permit: Path,
+        permit: Path | None,
         deadline: float,
         max_frame_bytes: int,
         max_messages: int,
         hook_outcome: HookOutcome,
+        *,
+        bash: Path = Path("/bin/bash"),
+        command_lang: str | None = None,
     ) -> None:
         self._backend_reader = backend_reader
         self._backend_writer = backend_writer
         self._token = token
         self._action = action
         self._permit = permit
+        self._bash = bash
+        self._command_lang = command_lang
         self._deadline = deadline
         self._max_frame_bytes = max_frame_bytes
         self._max_messages = max_messages
@@ -181,6 +186,8 @@ class ExecutorGuard:
         )
 
     def permit_matches(self) -> bool:
+        if self._permit is None:
+            return False
         try:
             with self._permit.open("rb") as permit:
                 raw = permit.read(16_385)
@@ -223,29 +230,32 @@ class ExecutorGuard:
         ):
             return False
         self._process_id = process_id
+        environment = {
+            "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS": "1",
+            "CODEX_CI": "1",
+            "CODEX_SESSION_ID": self._thread,
+            "CODEX_THREAD_ID": self._thread,
+            "CODEX_TOOL_CALL_ID": self._action.call_id,
+            "CODEX_VERSION": CODEX_VERSION,
+            "COLORTERM": "",
+            "GH_PAGER": "cat",
+            "GIT_PAGER": "cat",
+            "LC_ALL": "C.UTF-8",
+            "LC_CTYPE": "C.UTF-8",
+            "NO_COLOR": "1",
+            "PAGER": "cat",
+            "TERM": "dumb",
+        }
+        if self._command_lang is not None:
+            environment["LANG"] = self._command_lang
         return exact_fields(
             values,
             {
                 "arg0": None,
-                "argv": ["/bin/bash", "-c", self._action.command],
+                "argv": [str(self._bash), "-c", self._action.command],
                 "cwd": self._action.workspace.as_uri(),
                 "enforceManagedNetwork": False,
-                "env": {
-                    "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS": "1",
-                    "CODEX_CI": "1",
-                    "CODEX_SESSION_ID": self._thread,
-                    "CODEX_THREAD_ID": self._thread,
-                    "CODEX_TOOL_CALL_ID": self._action.call_id,
-                    "CODEX_VERSION": CODEX_VERSION,
-                    "COLORTERM": "",
-                    "GH_PAGER": "cat",
-                    "GIT_PAGER": "cat",
-                    "LC_ALL": "C.UTF-8",
-                    "LC_CTYPE": "C.UTF-8",
-                    "NO_COLOR": "1",
-                    "PAGER": "cat",
-                    "TERM": "dumb",
-                },
+                "env": environment,
                 "envPolicy": {
                     "inherit": "all",
                     "ignoreDefaultExcludes": True,
