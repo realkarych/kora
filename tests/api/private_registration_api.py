@@ -16,6 +16,7 @@ from typing import Literal, Protocol, TypeVar, runtime_checkable
 
 from sqlalchemy import delete, update
 from sqlalchemy import event as sql_event
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.util.concurrency import await_
 from starlette.types import Message, Receive, Scope, Send
 from uvicorn.protocols.http.h11_impl import H11Protocol
@@ -104,6 +105,7 @@ class ServingDatabase(Database):
         self.entry_statement: str | None = None
         self.entry_started = asyncio.Event()
         self.entry_release = asyncio.Event()
+        self.registration_settled = asyncio.Event()
         for engine in {self.writer_engine, self.reader_engine}:
             sql_event.listen(
                 engine.sync_engine, "before_cursor_execute", self.capture_sql
@@ -163,6 +165,10 @@ class ServingDatabase(Database):
         async with self.transaction():
             self.barrier_started.set()
             await self.barrier_release.wait()
+
+    def require_sqlite_checkout_settled(self, loan: AsyncConnection | None) -> None:
+        super().require_sqlite_checkout_settled(loan)
+        self.registration_settled.set()
 
     async def close_sqlite_serving(self, deadline_seconds: float = 5.0) -> None:
         self.closing_checks = self.ledger.outstanding, self.ledger.closed
@@ -546,7 +552,23 @@ async def run(
                         elif action == "wait_entry":
                             await database.entry_started.wait()
                         elif action == "release_entry":
+                            job = private.job
+                            assert job is not None
+                            assert not job.done()
+                            database.registration_settled.clear()
                             database.entry_release.set()
+                            async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):
+                                await database.registration_settled.wait()
+                            task_completed = job.done()
+                            await private.join()
+                            publish(
+                                kind=action,
+                                task_completed=task_completed,
+                                occupied=private.job is not None,
+                                exchange_present=private.exchange is not None,
+                                database=database.report(),
+                            )
+                            continue
                         elif action == "freeze":
                             actual_loop = asyncio.get_running_loop()
                             assert isinstance(actual_loop, FragmentClock)
