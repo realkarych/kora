@@ -228,17 +228,30 @@ def owned_wire(
 
 
 class ReadBarrier:
-    def __init__(self, reader: asyncio.StreamReader) -> None:
+    def __init__(self, reader: asyncio.StreamReader, *, ready_after: int = 0) -> None:
         self.reader = reader
+        self._ready_after = ready_after
+        self._buffered = b""
+        self.held_size = 0
         self.armed = False
         self.arrived = asyncio.Event()
         self.release = asyncio.Event()
         self.finished = asyncio.Event()
 
     async def read(self, size: int, /) -> bytes:
+        if self._buffered:
+            data = self._buffered[:size]
+            self._buffered = self._buffered[size:]
+            return data
         data = await self.reader.read(size)
         if self.armed:
             self.armed = False
+            if self._ready_after:
+                combined = data + await self.reader.readexactly(
+                    size + self._ready_after - len(data)
+                )
+                data, self._buffered = combined[:size], combined[size:]
+            self.held_size = len(data)
             self.arrived.set()
             try:
                 await self.release.wait()

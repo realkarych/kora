@@ -586,7 +586,7 @@ async def test_decline_sees_ready_closure_after_an_exact_read_boundary(
 ) -> None:
     owner = acquire_owner(native_inputs, kora_capture)
     async with wire() as connection:
-        reader = ReadBarrier(connection.reader)
+        reader = ReadBarrier(connection.reader, ready_after=len(following))
         native = owned_wire(
             connection,
             owner,
@@ -611,6 +611,7 @@ async def test_decline_sees_ready_closure_after_an_exact_read_boundary(
 
         await connection.send(request + following)
         await reader.arrived.wait()
+        assert reader.held_size == READ_SIZE
         reader.release.set()
         terminal = await operation
         trailing = await native.trailing_bytes()
