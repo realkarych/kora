@@ -55,7 +55,9 @@ EXPECTED_SCANS: dict[str, tuple[object, ...]] = {
     )
     for identity, (condition, workflow) in SCANNING_JOBS.items()
 }
-UNSCANNED_DIRECTORIES = frozenset({".git", ".venv", "web/node_modules"})
+UNSCANNED_DIRECTORIES = frozenset(
+    {".git", ".venv", ".github/mermaid/node_modules", "web/node_modules"}
+)
 
 
 @dataclass(frozen=True)
@@ -220,6 +222,16 @@ def test_osv_override_is_scoped_to_the_binding_root_crate() -> None:
     assert not OVERRIDE.is_symlink()
     assert not CRATE_LOCK.is_symlink()
     assert copy_files == [CRATE_LOCK.name, OVERRIDE.name]
+
+
+def test_scanner_configuration_search_skips_installed_mermaid(tmp_path: Path) -> None:
+    dependency_override = tmp_path / ".github/mermaid/node_modules" / OVERRIDE.name
+    dependency_override.parent.mkdir(parents=True)
+    dependency_override.touch()
+
+    configurations = list(scanner_configurations(tmp_path))
+
+    assert configurations == []
 
 
 def test_osv_ignore_is_only_the_expiring_chrono_advisory() -> None:
