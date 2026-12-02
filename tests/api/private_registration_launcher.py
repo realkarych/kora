@@ -35,6 +35,7 @@ if __name__ == "__main__":
 from tests.api.private_registration_support import (
     ROLE,
     publish,
+    record,
     registration,
 )
 from tests.client.private_worker_unix_child import receive_line
@@ -64,7 +65,7 @@ async def incomplete_bootstrap(original: OriginalWorker) -> None:
     await original.writer.wait_closed()
 
 
-async def main(descriptor: int, root: Path, token: str, variant: str) -> None:
+async def main(descriptor: int, root: Path, variant: str) -> None:
     os.set_blocking(0, False)
     cutoff = CLOCK.monotonic_ns() + STARTUP_NS
     endpoint = socket.socket(fileno=descriptor)
@@ -80,7 +81,10 @@ async def main(descriptor: int, root: Path, token: str, variant: str) -> None:
                 site=bound.site.model_dump(mode="json"),
                 worker=original.process.model_dump(mode="json"),
             )
-            assert await receive_line(0) == b"enroll"
+            enrollment = await record(0)
+            assert enrollment["kind"] == "enroll"
+            token = enrollment["token"]
+            assert isinstance(token, str)
             enroll = Enrollment(
                 version=1,
                 kind="enroll",
@@ -98,7 +102,15 @@ async def main(descriptor: int, root: Path, token: str, variant: str) -> None:
                 assert await original.reap() == 0
                 publish(kind="enrollment_refused")
                 return
-            listening = await read(control, Marker.model_validate, cutoff)
+            try:
+                listening = await read(control, Marker.model_validate, cutoff)
+            except ChannelError:
+                if variant not in ("directory_mode", "path_replaced"):
+                    raise
+                await incomplete_bootstrap(original)
+                assert await original.reap() == 0
+                publish(kind="enrollment_refused")
+                return
             assert listening.kind == "listening"
             assert listening.generation == bound.site.generation
             endpoint_stdio: object = original.writer.get_extra_info("socket")
@@ -128,19 +140,27 @@ async def main(descriptor: int, root: Path, token: str, variant: str) -> None:
                 answer = asyncio.create_task(
                     stale_observation(owner) if variant == "stale" else owner.answer()
                 )
+            reaped: int | None = None
             try:
                 while True:
                     command = await receive_line(0)
                     if command == b"stop":
                         await owner.stop()
                         publish(kind="stopped")
-                    elif command == b"worker_exit":
+                    elif command in (b"worker_exit", b"worker_exit_keep"):
+                        assert reaped is None
                         original.owner.signal(signal.SIGKILL)
-                        break
+                        reaped = await original.reap()
+                        if command == b"worker_exit":
+                            break
+                        publish(kind="worker_exited", status=reaped)
                     else:
                         assert command == b"reap"
                         break
-                publish(kind="reaped", status=await original.reap())
+                publish(
+                    kind="reaped",
+                    status=await original.reap() if reaped is None else reaped,
+                )
             finally:
                 control.close()
                 if answer is not None:
@@ -149,7 +169,7 @@ async def main(descriptor: int, root: Path, token: str, variant: str) -> None:
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]))
+        asyncio.run(main(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]))
     except (ChannelError, EOFError, OSError, TimeoutError):
         publish(kind="refused")
         raise SystemExit(1) from None

@@ -516,10 +516,8 @@ class PrivateRegistrationListener:
         finally:
             if not unresolved:
                 endpoint.close()
-        checkout = exchange.checkout
-        if checkout is not None and not (checkout.closed or checkout.invalidated):
-            raise PrivateSettlementUnproven("private checkout settlement unavailable")
-        await self.registration.phase("released")
+        if exchange.database is not None:
+            exchange.database.require_sqlite_checkout_settled(exchange.checkout)
 
     @staticmethod
     def expire_unparsed(protocol: _PrivateHttpConnection) -> None:

@@ -19,7 +19,7 @@ from kora.observability import (
     configure_process,
 )
 from kora.runner.channels import ChannelError
-from kora.runner.filesystem import DirectoryAnchor
+from kora.runner.filesystem import DirectoryAnchor, FilesystemError
 from kora.runner.native_io import NativeExecutor
 from kora.standalone.private_worker_unix import (
     CLOCK,
@@ -33,11 +33,14 @@ if __name__ == "__main__":
 
 from tests.api.private_registration_support import (
     PHASE_TIMEOUT,
+    WORKER_STDERR,
     WorkerCall,
+    registration_http,
     worker_fifos,
 )
 from tests.client.private_worker_unix_child import (
     DIAGNOSTICS,
+    REFUSAL,
     Connected,
     advance_tcp_selector,
     descriptor_closed,
@@ -69,29 +72,37 @@ async def raw_request(
     body: WorkerRegistration,
     bearer: str,
     destination: UnixDestination,
+    command: int,
 ) -> JsonObject:
-    payload = body.model_dump_json().encode()
-    header = (
-        "POST /api/v1/workers HTTP/1.1\r\n"
-        "Host: 127.0.0.1\r\nContent-Type: application/json\r\n"
-        f"Authorization: Bearer {bearer}\r\nContent-Length: {len(payload)}\r\n\r\n"
-    ).encode()
+    header, payload = registration_http(body, bearer)
     stream = await DirectBackend(destination).connect_unix_socket(destination.path)
     try:
         async with asyncio.timeout(PHASE_TIMEOUT):
             match caller.operation:
                 case "pipeline":
                     await stream.write((header + payload) * 2)
+                case "bundled":
+                    await stream.write(header + payload)
                 case "partial_headers":
-                    await stream.write(header[:-3])
+                    await stream.write(b"POST /api/v1/workers")
+                    assert await receive_line(command) == b"fragment"
+                    await stream.write(b" HTTP/1.1")
                 case "partial_body":
                     await stream.write(header + payload[:1])
+                    assert await receive_line(command) == b"fragment"
+                    await stream.write(payload[1:2])
                 case _:
                     raise AssertionError("not a raw HTTP operation")
             incoming = bytearray()
             while chunk := await stream.read(65536):
                 incoming.extend(chunk)
-            return {"responses": incoming.count(b"HTTP/1.1 "), "eof": True}
+            result: JsonObject = {
+                "responses": incoming.count(b"HTTP/1.1 "),
+                "eof": True,
+            }
+            if caller.operation == "bundled":
+                result["forbidden"] = incoming.startswith(b"HTTP/1.1 403 ")
+            return result
     finally:
         await stream.aclose()
 
@@ -102,6 +113,7 @@ async def run_request(
     bearer: str,
     site: ApiSite,
     diagnostics: ProcessDiagnostics,
+    command: int,
 ) -> JsonObject:
     connected = Connected(caller.cancel)
     native = NativeExecutor(1, 1)
@@ -122,7 +134,7 @@ async def run_request(
             )
             try:
                 if caller.operation != "register":
-                    return await raw_request(caller, body, bearer, destination)
+                    return await raw_request(caller, body, bearer, destination, command)
                 request = asyncio.create_task(
                     client.register_worker(changed(body, caller.change))
                 )
@@ -173,6 +185,16 @@ async def main() -> None:
             dir_fd=anchor.descriptor,
         )
         owned.callback(os.close, descriptor)
+        stderr = os.open(
+            WORKER_STDERR,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=anchor.descriptor,
+        )
+        try:
+            os.dup2(stderr, 2, inheritable=False)
+        finally:
+            os.close(stderr)
         diagnostics = configure_process(
             COMPONENT,
             LoggingSettings(level=Level.DEBUG),
@@ -195,23 +217,42 @@ async def main() -> None:
         async with asyncio.timeout(PHASE_TIMEOUT * 2):
             for stage in ("first", "replay", "finish"):
                 incoming = await receive_line(command)
-                if incoming in (b"finish", b"stop"):
+                if incoming == b"finish" or (stage == "first" and incoming == b"stop"):
                     await send_line(output, b'{"kind":"worker_finished"}')
                     return
+                if incoming == b"stop":
+                    raise OSError("private worker control refused")
                 if stage == "finish":
                     raise OSError("private worker control refused")
                 call = WorkerCall.model_validate_json(incoming)
                 if call.stage != stage:
                     raise OSError("private worker control refused")
-                reply = await run_request(
-                    call, boot.worker, boot.bearer, boot.site, diagnostics
-                )
+                try:
+                    reply = await run_request(
+                        call, boot.worker, boot.bearer, boot.site, diagnostics, command
+                    )
+                except ClientError as error:
+                    if error.outcome.value != "not_sent":
+                        raise
+                    diagnostics.logger(COMPONENT).emit(REFUSAL)
+                    reply = {
+                        "code": error.code,
+                        "outcome": error.outcome.value,
+                        "sockets": 0,
+                    }
                 await send_line(output, json.dumps(reply).encode("utf-8"))
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except (ChannelError, EOFError, OSError, TimeoutError, ValidationError):
+    except (
+        ChannelError,
+        ClientError,
+        EOFError,
+        FilesystemError,
+        OSError,
+        ValidationError,
+    ):
         sys.stderr.write("private registration worker refused\n")
         raise SystemExit(1) from None

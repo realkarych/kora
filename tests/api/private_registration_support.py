@@ -26,6 +26,7 @@ LAUNCHER_ENTRY = Path(__file__).with_name("private_registration_launcher.py")
 API_ENTRY = Path(__file__).with_name("private_registration_api.py")
 OWNER = "private-authentication-owner-original-registration"
 PHASE_TIMEOUT = 20
+WORKER_STDERR = "worker.stderr"
 ROLE = FixtureRole(Path(sys.executable), WORKER_ENTRY)
 
 
@@ -47,7 +48,9 @@ class SocketSite(BaseModel):
 
 class WorkerCall(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    operation: Literal["register", "pipeline", "partial_headers", "partial_body"]
+    operation: Literal[
+        "register", "bundled", "pipeline", "partial_headers", "partial_body"
+    ]
     stage: Literal["first", "replay"] = "first"
     change: Literal["group", "domain", "capacity"] | None = None
     site: SocketSite | None = None
@@ -64,6 +67,20 @@ def registration(process: ProcessIdentity) -> WorkerRegistration:
         capacity=1,
         process=process,
     )
+
+
+def registration_http(
+    body: WorkerRegistration, bearer: str, *, close: bool = False
+) -> tuple[bytes, bytes]:
+    payload = body.model_dump_json().encode()
+    close_header = "Connection: close\r\n" if close else ""
+    header = (
+        "POST /api/v1/workers HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\nContent-Type: application/json\r\n"
+        f"{close_header}Authorization: Bearer {bearer}\r\n"
+        f"Content-Length: {len(payload)}\r\n\r\n"
+    ).encode()
+    return header, payload
 
 
 def publish(**record: object) -> None:

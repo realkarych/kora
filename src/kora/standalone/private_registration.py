@@ -6,7 +6,6 @@ import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import ExitStack, asynccontextmanager, closing
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
@@ -14,7 +13,7 @@ from uuid import uuid4
 from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.api.private_registration import Observation, PrivateRegistration
+from kora.api.private_registration import Authority, Observation, PrivateRegistration
 from kora.api.serving import PrivateRegistrationListener, PrivateSettlementUnproven
 from kora.db.completion import complete
 from kora.db.reads import token_by_digest
@@ -24,11 +23,10 @@ from kora.plugins.authentication.static_token import (
     checked_authority,
     credential_digest,
 )
-from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity_records import Identifier, ProcessIdentity
 from kora.runner.channels import BoundedChannel, ChannelError
-from kora.runner.filesystem import DirectoryAnchor
+from kora.runner.filesystem import DirectoryAnchor, identity_of
 from kora.runner.identity import ArgumentMatch, NativeIdentityReader
 from kora.runner.native_io import NativeExecutor, NativeIOUnresolved
 from kora.runner.peers import PeerRefused, kernel_source, live_identity
@@ -137,9 +135,8 @@ class LauncherLink:
         cutoff = min(deadline, loop.time() + 5)
         try:
             async with asyncio.timeout_at(cutoff):
-                native_now = CLOCK.monotonic_ns()
-                remaining_ns = int((cutoff - loop.time()) * 1e9)
-                await write(self.control, check, native_now + remaining_ns)
+                native_cutoff = CLOCK.monotonic_ns() + int((cutoff - loop.time()) * 1e9)
+                await write(self.control, check, native_cutoff)
                 return await reply
         except (ChannelError, TimeoutError, OSError):
             self.control.close()
@@ -260,9 +257,7 @@ def checked_original(
     )
 
 
-async def current_service(
-    connection: AsyncConnection, digest: str
-) -> tuple[Principal, datetime | None] | None:
+async def current_service(connection: AsyncConnection, digest: str) -> Authority | None:
     row = await token_by_digest(connection, digest)
     authority = None if row is None else checked_authority(row)
     return None if authority is None else (authority.principal, authority.expires_at)
@@ -289,20 +284,19 @@ async def registration_listener(
     async def join_native() -> None:
         try:
             await native.close()
-        except NativeIOUnresolved:
+        except (NativeIOUnresolved, RuntimeError, MemoryError):
             if not native.joined or not raw_closed:
-                raise
+                raise PrivateSettlementUnproven from None
 
     with (
         closing(DirectoryAnchor.open_path(root)) as directory,
         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint,
         ExitStack() as anchors,
     ):
+        descriptor = directory.descriptor
 
         def node() -> tuple[int, int, int]:
-            info = os.stat(
-                SOCKET_NAME, dir_fd=directory.descriptor, follow_symlinks=False
-            )
+            info = os.stat(SOCKET_NAME, dir_fd=descriptor, follow_symlinks=False)
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
                 raise OSError("private socket identity changed")
             return info.st_dev, info.st_ino, info.st_uid
@@ -311,16 +305,16 @@ async def registration_listener(
         original = node()
 
         def unlink() -> None:
-            directory.verify()
-            if node() != original:
+            held = identity_of(descriptor, root.name)
+            if held != directory.identity or node() != original:
                 raise OSError("private socket identity changed")
-            os.unlink(SOCKET_NAME, dir_fd=directory.descriptor)
+            os.unlink(SOCKET_NAME, dir_fd=descriptor)
 
         anchors.callback(unlink)
         try:
-            os.chmod(
-                SOCKET_NAME, 0o600, dir_fd=directory.descriptor, follow_symlinks=False
-            )
+            os.chmod(SOCKET_NAME, 0o600, dir_fd=descriptor, follow_symlinks=False)
+            if node() != original:
+                raise OSError("private socket identity changed")
             site = ApiSite(
                 generation=uuid4().hex,
                 api=live_identity(reader, os.getpid()),
@@ -374,9 +368,7 @@ async def registration_listener(
                 current_service,
                 link.observe,
                 phase,
-                lambda: (
-                    not (launcher_exit.readiness.done() or worker_exit.readiness.done())
-                ),
+                lambda: launcher_exit.live_now() and worker_exit.live_now(),
             )
 
             async def attest(connection: socket.socket, stamp: int) -> bool:
@@ -395,12 +387,7 @@ async def registration_listener(
                     return False
                 except NativeIOUnresolved:
                     listener.fence()
-                    try:
-                        await join_native()
-                    except NativeIOUnresolved:
-                        raise PrivateSettlementUnproven(
-                            "private peer settlement unavailable"
-                        ) from None
+                    await join_native()
                     return False
 
             async def listening() -> None:
@@ -420,8 +407,15 @@ async def registration_listener(
                 yield listener
             finally:
                 listener.fence()
-                await listener.join()
-                control.close()
-                await complete(monitor)
+                try:
+                    await listener.join()
+                finally:
+                    control.close()
+                    await complete(monitor)
         finally:
-            await join_native()
+            earlier = sys.exception()
+            try:
+                await join_native()
+            except PrivateSettlementUnproven:
+                if earlier is None:
+                    raise

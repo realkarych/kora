@@ -1,30 +1,38 @@
 import asyncio
 import json
+import math
 import os
+import select
 import socket
 import sys
 from collections import Counter
+from collections.abc import Callable
 from contextlib import closing
+from contextvars import Context
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from threading import get_ident
+from typing import Literal, Protocol, runtime_checkable
 
 from sqlalchemy import delete, update
 from sqlalchemy import event as sql_event
+from sqlalchemy.util.concurrency import await_
 from starlette.types import Message, Receive, Scope, Send
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from kora.api.application import create_application
 from kora.api.exchange import COMPONENT
 from kora.api.routes import RouteName
 from kora.api.serving import (
     ApiServer,
+    PrivateRegistrationListener,
     PrivateSettlementUnproven,
     own_server_logs,
     settle_serving,
     sqlite_schema_ready_for_serving,
 )
 from kora.api.worker_registration_route import WorkerRegistrationRoute
-from kora.db.connection import Database
+from kora.db.connection import Database, DatabaseSnapshotRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import (
     api_token,
@@ -38,6 +46,9 @@ from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.identity_records import ProcessIdentity
 from kora.runner.channels import ChannelError
+from kora.runner.filesystem import FilesystemError
+from kora.runner.native_io import NativeIOUnresolved
+from kora.runner.peers import PeerRefused
 from kora.standalone.private_registration import control_channel, registration_listener
 from kora.standalone.private_worker_unix import CLOCK, STARTUP_NS
 
@@ -53,7 +64,12 @@ from tests.api.private_registration_support import (
 )
 from tests.api.test_worker_registration import registry_state
 from tests.client.private_worker_unix_child import receive_line
-from tests.db.closing import ConnectionLedger, until
+from tests.db.closing import (
+    CONDITION_DEADLINE_SECONDS,
+    ConnectionLedger,
+    WriterCutoffLoop,
+    until,
+)
 from tests.db.seed import START
 from tests.plugins.authentication.support import AuthorityClock, seed_case
 from tests.support.databases import sqlite_settings
@@ -85,10 +101,14 @@ class ServingDatabase(Database):
         self.sql: Counter[str] = Counter()
         self.barrier_started = asyncio.Event()
         self.barrier_release = asyncio.Event()
+        self.entry_statement: str | None = None
+        self.entry_started = asyncio.Event()
+        self.entry_release = asyncio.Event()
         for engine in {self.writer_engine, self.reader_engine}:
             sql_event.listen(
                 engine.sync_engine, "before_cursor_execute", self.capture_sql
             )
+        sql_event.listen(self.writer_engine.sync_engine, "begin", self.writer_began)
         sql_event.listen(self.writer_engine.sync_engine, "commit", self.commit)
         sql_event.listen(
             self.writer_engine.sync_engine, "checkout", self.writer_checked_out
@@ -96,6 +116,16 @@ class ServingDatabase(Database):
         sql_event.listen(
             self.reader_engine.sync_engine, "checkout", self.reader_checked_out
         )
+
+    def writer_began(self, connection: object) -> None:
+        self.park_entry("writer")
+
+    def park_entry(self, name: str) -> None:
+        if name != self.entry_statement:
+            return
+        self.entry_statement = None
+        self.entry_started.set()
+        await_(self.entry_release.wait())
 
     def commit(self, connection: object) -> None:
         self.sql["COMMIT"] += 1
@@ -122,6 +152,7 @@ class ServingDatabase(Database):
     def capture_sql(
         self, connection: object, cursor: object, statement: str, *rest: object
     ) -> None:
+        self.park_entry(statement)
         words = statement.split()
         if words:
             self.sql[words[0].upper()] += 1
@@ -154,15 +185,22 @@ class FixtureDrainFailure(RuntimeError):
 
 
 class WitnessServer(ApiServer):
-    fail_drain: bool = False
-
-    async def wait_for_drain(self) -> None:
-        await self._drain_started.wait()
+    fail_drain: bool
+    drain_failed: asyncio.Event
 
     async def drain(self) -> None:
-        await super().drain()
-        if self.fail_drain:
+        if self.fail_drain and not self.drain_failed.is_set():
+            self.should_exit = True
+            self._publish_drain_start()
+            await self.seal_connections()
+            self.drain_failed.set()
             raise FixtureDrainFailure
+        await super().drain()
+
+    async def wait_for_drain(self, *, fail: bool) -> None:
+        await self._drain_started.wait()
+        if fail:
+            await self.drain_failed.wait()
 
 
 class Checkpoints:
@@ -183,12 +221,165 @@ class Checkpoints:
             await self.arrivals.setdefault(name, asyncio.Event()).wait()
 
 
+class GateClock(AuthorityClock):
+    def __init__(self) -> None:
+        super().__init__()
+        self._thread = get_ident()
+        self._pending: tuple[asyncio.Task[object], Callable[[], bool]] | None = None
+
+    def arm(self, fenced: Callable[[], bool]) -> None:
+        owner = asyncio.current_task()
+        assert owner is not None
+        assert self._pending is None
+        self._pending = owner, fenced
+
+    def now(self) -> datetime:
+        pending = self._pending
+        if (
+            pending is not None
+            and get_ident() == self._thread
+            and asyncio.current_task() is pending[0]
+        ):
+            self._pending = None
+            fenced = pending[1]
+            publish(kind="authority_checked", fenced=fenced())
+            readable, _, _ = select.select([0], [], [], 5)
+            assert readable == [0]
+            assert os.read(0, 64) == b"release\n"
+            publish(kind="authority_released", fenced=fenced())
+        return super().now()
+
+
+def observe_writer_authority(
+    database: Database, clock: GateClock, fenced: Callable[[], bool]
+) -> None:
+    def observe(
+        connection: object, cursor: object, statement: str, *arguments: object
+    ) -> None:
+        if statement.startswith("SELECT ") and "WHERE api_token.digest =" in statement:
+            clock.arm(fenced)
+
+    sql_event.listen(
+        database.writer_engine.sync_engine, "after_cursor_execute", observe
+    )
+
+
+@runtime_checkable
+class AbortableProtocol(Protocol):
+    def abort(self) -> None: ...
+
+
+class FragmentClock(WriterCutoffLoop):
+    def __init__(self) -> None:
+        super().__init__()
+        self.origin: float | None = None
+        self._held: float | None = None
+        self._schedules: list[
+            tuple[Callable[..., object], tuple[object, ...], asyncio.TimerHandle]
+        ] = []
+
+    def freeze(self) -> float:
+        assert self._held is None
+        origin = float(math.ceil(super().time()))
+        self.origin = self._held = origin
+        return origin
+
+    def time(self) -> float:
+        return super().time() if self._held is None else self._held
+
+    def advance_to(self, deadline: float) -> None:
+        if self._held is None:
+            super().advance_to(deadline)
+        else:
+            self._held = max(self._held, deadline)
+
+    def resume(self) -> None:
+        held = self._held
+        if held is not None:
+            self._held = self.origin = None
+            self._schedules.clear()
+            super().advance_to(held)
+
+    def call_at(
+        self,
+        when: float,
+        callback: Callable[..., object],
+        *args: object,
+        context: Context | None = None,
+    ) -> asyncio.TimerHandle:
+        handle = super().call_at(when, callback, *args, context=context)
+        if self.origin is not None:
+            self._schedules.append((callback, args, handle))
+        return handle
+
+    def scheduled(
+        self, owner: Callable[..., object], *arguments: object
+    ) -> tuple[float, ...]:
+        return tuple(
+            handle.when()
+            for callback, args, handle in self._schedules
+            if callback == owner and args == arguments and not handle.cancelled()
+        )
+
+
+async def observe_fragment(condition: Callable[[], bool]) -> None:
+    bound = CLOCK.monotonic_ns() + int(CONDITION_DEADLINE_SECONDS * 1e9)
+    await until(lambda: condition() or CLOCK.monotonic_ns() >= bound)
+    assert condition()
+
+
+async def timed_fragment(
+    private: PrivateRegistrationListener,
+    observed: Checkpoints,
+    stage: str,
+) -> float:
+    await observe_fragment(
+        lambda: private.exchange is not None and private.exchange.transport is not None
+    )
+    exchange = private.exchange
+    assert exchange is not None
+    transport = exchange.transport
+    assert transport is not None
+    protocol = transport.get_protocol()
+    assert isinstance(protocol, H11Protocol)
+    fragment = b"POST /api/v1/workers"
+    if stage == "headers_later":
+        fragment += b" HTTP/1.1"
+    if stage.startswith("headers"):
+        await observe_fragment(lambda: protocol.conn.trailing_data[0] == fragment)
+    else:
+        expected = 2 if stage == "body_first" else 3
+        await observe_fragment(lambda: observed.seen["asgi_receive"] >= expected)
+    assert private.exchange is exchange
+    assert not transport.is_closing()
+    loop = asyncio.get_running_loop()
+    assert isinstance(loop, FragmentClock)
+    origin = loop.origin
+    assert origin is not None
+    assert exchange.deadline == origin + 15
+    assert loop.scheduled(private.expire_unparsed, protocol) == (origin + 5,)
+    assert isinstance(protocol, AbortableProtocol)
+    assert loop.scheduled(protocol.abort) == (origin + 15,)
+    cutoff = origin + (5 if stage.startswith("headers") else 15)
+    if stage.endswith("first"):
+        loop.advance_to(cutoff - 2)
+        return exchange.deadline
+    marker = loop.create_future()
+    ordered = math.nextafter(cutoff, math.inf)
+    loop.call_at(ordered, marker.set_result, None)
+    loop.advance_to(ordered)
+    await marker
+    assert transport.is_closing()
+    loop.resume()
+    return exchange.deadline
+
+
 async def run(
     api_descriptor: int, root: Path, database_path: Path, variant: str
 ) -> None:
     os.set_blocking(0, False)
     database = ServingDatabase(database_path)
-    clock = AuthorityClock()
+    clock = GateClock()
     diagnostics = configure_process(
         COMPONENT,
         LoggingSettings(level=Level.DEBUG, queue_records=128, queue_bytes=262_144),
@@ -237,7 +428,6 @@ async def run(
                 str(LAUNCHER_ENTRY),
                 str(inherited),
                 str(root / "worker"),
-                enrolled.principal.token_id,
                 variant,
             )
             phases = Checkpoints()
@@ -253,6 +443,10 @@ async def run(
                 phases,
             ) as private:
                 private_started = True
+                if variant == "authority_kernel":
+                    observe_writer_authority(
+                        database, clock, lambda: private.registration.fenced
+                    )
                 app = create_application(
                     StaticTokenAuthenticator({}, database),
                     diagnostics,
@@ -285,6 +479,7 @@ async def run(
 
                 server = WitnessServer(observed, 0, log, private_registration=private)
                 server.fail_drain = variant == "drain_error"
+                server.drain_failed = asyncio.Event()
                 server.config.load()
                 server.lifespan = server.config.lifespan_class(server.config)
                 shutdown: asyncio.Task[bool] | None = None
@@ -315,6 +510,29 @@ async def run(
                             await database.contending()
                         elif action == "wait_fenced":
                             await until(lambda: private.registration.fenced)
+                        elif action == "park_entry":
+                            database.entry_statement = argument
+                        elif action == "wait_entry":
+                            await database.entry_started.wait()
+                        elif action == "release_entry":
+                            database.entry_release.set()
+                        elif action == "freeze":
+                            actual_loop = asyncio.get_running_loop()
+                            assert isinstance(actual_loop, FragmentClock)
+                            assert private.exchange is None
+                            publish(kind=action, origin=actual_loop.freeze())
+                            continue
+                        elif action == "fragment":
+                            deadline = await timed_fragment(private, phases, argument)
+                            publish(kind=action, deadline=deadline)
+                            continue
+                        elif action == "exchange_deadline":
+                            active = private.exchange
+                            active_loop = asyncio.get_running_loop()
+                            assert active is not None
+                            assert isinstance(active_loop, WriterCutoffLoop)
+                            active_loop.advance_to(active.deadline)
+                            await until(lambda active=active: active.closed)
                         elif action == "reset":
                             phases.seen.clear()
                             database.sql.clear()
@@ -351,6 +569,13 @@ async def run(
                                         incarnation_id="retired-fixture-incarnation"
                                     )
                                 )
+                        elif action == "contradict_domain":
+                            async with database.transaction() as connection:
+                                await connection.execute(
+                                    update(worker_execution_domain).values(
+                                        worker_id="other-fixture-owner"
+                                    )
+                                )
                         elif action == "remove_domain":
                             async with database.transaction() as connection:
                                 await connection.execute(
@@ -371,21 +596,31 @@ async def run(
                             shutdown = asyncio.create_task(
                                 settle_serving(database, server, log, None)
                             )
-                            await server.wait_for_drain()
+                            await server.wait_for_drain(fail=variant == "drain_error")
                         elif action == "finish":
                             break
                         else:
                             assert action == "stats"
                         publish(
                             kind=action,
+                            drain_failed=server.drain_failed.is_set(),
                             phases=dict(phases.seen),
                             ordinal=private.ordinal,
+                            deadline=private.exchange.deadline
+                            if private.exchange is not None
+                            else None,
                             occupied=private.job is not None,
+                            yielded_checkout=private.exchange is not None
+                            and private.exchange.checkout is not None,
                             fenced=private.registration.fenced,
                             database=database.report(),
                         )
                 finally:
+                    fixture_loop = asyncio.get_running_loop()
+                    assert isinstance(fixture_loop, FragmentClock)
+                    fixture_loop.resume()
                     database.barrier_release.set()
+                    database.entry_release.set()
                     for held in phases.holds.values():
                         held.set()
                     if shutdown is None:
@@ -413,9 +648,19 @@ async def run(
 
 if __name__ == "__main__":
     try:
-        asyncio.run(
-            run(int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
-        )
-    except (ChannelError, OSError, PrivateSettlementUnproven, TimeoutError):
+        with asyncio.Runner(loop_factory=FragmentClock) as runner:
+            runner.run(
+                run(int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+            )
+    except (
+        ChannelError,
+        DatabaseSnapshotRejected,
+        FilesystemError,
+        NativeIOUnresolved,
+        OSError,
+        PeerRefused,
+        PrivateSettlementUnproven,
+        TimeoutError,
+    ):
         publish(kind="refused")
         raise SystemExit(1) from None

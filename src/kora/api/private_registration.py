@@ -23,9 +23,8 @@ from kora.protocols.identity import utc_instant
 from kora.protocols.time import Clock
 
 Observation = Literal["peer", "writer", "recovery"]
-ReadAuthority = Callable[
-    [AsyncConnection, str], Awaitable[tuple[Principal, datetime | None] | None]
-]
+Authority = tuple[Principal, datetime | None]
+ReadAuthority = Callable[[AsyncConnection, str], Awaitable[Authority | None]]
 
 
 @dataclass(slots=True)
@@ -59,6 +58,7 @@ class RegistrationExchange:
     task: asyncio.Task[datetime] | None = field(init=False, default=None)
     transport: asyncio.Transport | None = field(init=False, default=None)
     checkout: AsyncConnection | None = field(init=False, default=None, repr=False)
+    database: Database | None = field(init=False, default=None, repr=False)
 
     def fence(self) -> None:
         if self.closed:
@@ -77,18 +77,16 @@ class RegistrationExchange:
         )
 
     def authorize(self, principal: Principal, request: RequestInfo) -> bool:
-        if (
-            self.digest is not None
-            or not self.live()
-            or not self.owner.matches(principal)
-        ):
+        if self.digest is not None or not self.live():
+            return False
+        if not self.owner.matches(principal):
             return False
         self.digest = self.owner.digest(request)
         return self.digest is not None
 
     async def authority(
         self, connection: AsyncConnection, digest: str, clock: Clock
-    ) -> tuple[Principal, datetime | None]:
+    ) -> Authority:
         current = await self.owner.read_authority(connection, digest)
         if current is None or not self.owner.matches(current[0]):
             raise RegistrationForbidden("private registration authority unavailable")
@@ -96,10 +94,10 @@ class RegistrationExchange:
         return current
 
     def check(self, clock: Clock, expires: datetime | None) -> None:
-        if not self.live() or (
-            expires is not None
-            and (expires == REVOKED or utc_instant(clock.now()) >= expires)
-        ):
+        expired = expires is not None and (
+            expires == REVOKED or utc_instant(clock.now()) >= expires
+        )
+        if expired or not self.live():
             raise RegistrationForbidden("private registration authority unavailable")
 
     async def register(
@@ -124,7 +122,7 @@ class RegistrationExchange:
             self.ordinal, "recovery" if replay else "writer", self.deadline
         ):
             raise RegistrationForbidden("private registration observation unavailable")
-        self.check(clock, None)
+        self.database = database
         if replay:
             await self.owner.phase("recovery_wait")
             self.check(clock, None)
@@ -170,8 +168,6 @@ class RegistrationExchange:
         async with database.transaction(admission_deadline=self.deadline) as connection:
             self.checkout = connection
             principal, _ = await self.authority(connection, digest, clock)
-            if self.owner.original_ordinal is not None:
-                raise RegistrationForbidden("private registration already dispatched")
             self.owner.original_ordinal = self.ordinal
             registered, _ = await register_worker(
                 connection,

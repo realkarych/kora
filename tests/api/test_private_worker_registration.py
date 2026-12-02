@@ -26,10 +26,12 @@ from tests.api.private_registration_launcher import ALTERNATE, SERVICE
 from tests.api.private_registration_support import (
     API_ENTRY,
     LAUNCHER_ENTRY,
+    WORKER_STDERR,
     SocketSite,
     WorkerCall,
     record,
     registration,
+    registration_http,
 )
 from tests.api.test_worker_registration import registry_state
 from tests.client.private_worker_unix_child import (
@@ -113,6 +115,7 @@ class Witness:
     commands: BinaryIO
     results: int
     worker_finished: bool = False
+    worker_killed: bool = False
     launcher_finished: bool = False
     api_finished: bool = False
     requests: int = 0
@@ -186,6 +189,21 @@ async def scenario(
         endpoints.enter_context(launcher_control)
         inherited = launcher_control.fileno()
         async with AsyncExitStack() as children:
+            launcher = await children.enter_async_context(
+                child(
+                    [
+                        sys.executable,
+                        "-I",
+                        str(LAUNCHER_ENTRY),
+                        str(inherited),
+                        str(worker_root),
+                        variant,
+                    ],
+                    inherited,
+                    root / "launcher.debug",
+                )
+            )
+            launcher_control.close()
             api = await children.enter_async_context(
                 child(
                     [
@@ -206,22 +224,6 @@ async def scenario(
             assert seeded["kind"] == "seeded"
             token = seeded["token"]
             assert isinstance(token, str)
-            launcher = await children.enter_async_context(
-                child(
-                    [
-                        sys.executable,
-                        "-I",
-                        str(LAUNCHER_ENTRY),
-                        str(inherited),
-                        str(worker_root),
-                        token,
-                        variant,
-                    ],
-                    inherited,
-                    root / "launcher.debug",
-                )
-            )
-            launcher_control.close()
             await api.write(
                 json.dumps(
                     {
@@ -239,19 +241,58 @@ async def scenario(
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as early:
                 with pytest.raises(ConnectionRefusedError):
                     early.connect(site.path)
-            await launcher.write(b"enroll")
+            foreign_inode: int | None = None
+            displaced = api_root / "displaced.sock"
+            if variant == "directory_mode":
+                api_root.chmod(0o755)
+            elif variant == "path_replaced":
+                Path(site.path).rename(displaced)
+                foreign = endpoints.enter_context(
+                    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                )
+                foreign.bind(site.path)
+                Path(site.path).chmod(0o600)
+                foreign_inode = Path(site.path).lstat().st_ino
+                assert foreign_inode != site.socket.inode
+            await launcher.write(
+                json.dumps({"kind": "enroll", "token": token}).encode()
+            )
             started = await api.read()
-            if variant in ("enrollment", "generation"):
+            if variant in (
+                "enrollment",
+                "generation",
+                "directory_mode",
+                "path_replaced",
+            ):
                 assert started == {"kind": "refused"}
                 assert await record(results) == {"kind": "bootstrap_refused"}
                 assert await launcher.read() == {"kind": "enrollment_refused"}
                 assert await api.wait() == 1
                 assert await launcher.wait() == 0
-                assert not Path(site.path).exists()
+                if foreign_inode is None:
+                    assert not Path(site.path).exists()
+                else:
+                    assert Path(site.path).lstat().st_ino == foreign_inode
+                    assert displaced.lstat().st_ino == site.socket.inode
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                        with pytest.raises(ConnectionRefusedError):
+                            probe.connect(str(displaced))
                 assert_no_disclosure(api.error, site, worker)
                 assert_no_disclosure(worker_root / DIAGNOSTICS, site, worker)
+                assert_no_disclosure(launcher.error, site, worker)
+                worker_stderr = (worker_root / WORKER_STDERR).read_text()
+                assert worker_stderr in ("", "private registration worker refused\n")
                 yield Witness(
-                    api, launcher, worker, site, 0, commands, results, True, True, True
+                    api,
+                    launcher,
+                    worker,
+                    site,
+                    0,
+                    commands,
+                    results,
+                    worker_finished=True,
+                    launcher_finished=True,
+                    api_finished=True,
                 )
                 return
             assert started["kind"] == "listening"
@@ -285,12 +326,19 @@ async def scenario(
                         pass
                 if not current.launcher_finished:
                     await launcher.write(b"reap")
-                    assert await launcher.read() == {"kind": "reaped", "status": 0}
+                    expected_exit = -9 if current.worker_killed else 0
+                    assert await launcher.read() == {
+                        "kind": "reaped",
+                        "status": expected_exit,
+                    }
                     assert await launcher.wait() == 0
                 if not current.api_finished:
                     await current.finish_api()
                 assert_no_disclosure(api.error, site, worker)
                 assert_no_disclosure(worker_root / DIAGNOSTICS, site, worker)
+                assert_no_disclosure(launcher.error, site, worker)
+                worker_stderr = (worker_root / WORKER_STDERR).read_text()
+                assert worker_stderr in ("", "private registration worker refused\n")
 
 
 async def fifo_started(results: int, identity: ProcessIdentity) -> None:
@@ -349,14 +397,21 @@ async def tcp_parity(current: Witness) -> None:
                 headers={"Authorization": f"Bearer {PERSONAL}"},
             )
         ).status_code == 200
-        before = await current.api_command("stats")
-        refusal = await tcp.post(
-            current.url("/api/v1/workers"),
-            headers={"Authorization": f"Bearer {SERVICE}"},
-            content=registration(current.worker).model_dump_json(),
-        )
-        assert refusal.status_code == 403
-        assert await current.api_command("stats") == before
+    before = await current.api_command("stats")
+    header, payload = registration_http(
+        registration(current.worker), SERVICE, close=True
+    )
+    loop = asyncio.get_running_loop()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer:
+        peer.setblocking(False)
+        await loop.sock_connect(peer, ("127.0.0.1", current.port))
+        await loop.sock_sendall(peer, header + payload)
+        response = bytearray()
+        async with asyncio.timeout(5):
+            while chunk := await loop.sock_recv(peer, 4096):
+                response.extend(chunk)
+        assert response.startswith(b"HTTP/1.1 403 ")
+    assert await current.api_command("stats") == before
 
 
 def receipt(value: JsonObject) -> RegisteredWorker:
@@ -465,7 +520,18 @@ async def recoverable_commit(current: Witness) -> JsonObject:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind",
-    ["pipeline", "wrong_api", "cancel", "generation", "enrollment", "stale", "missing"],
+    [
+        "pipeline",
+        "wrong_api",
+        "cancel",
+        "generation",
+        "enrollment",
+        "directory_mode",
+        "path_replaced",
+        "stale",
+        "missing",
+        "bad_site",
+    ],
 )
 async def test_private_registration_refuses_substituted_and_competing_peers(
     native_home: Path, sqlite_template: Path, kind: str
@@ -473,12 +539,22 @@ async def test_private_registration_refuses_substituted_and_competing_peers(
     from tests.client.test_private_worker_unix import api_child
 
     variant = (
-        kind if kind in ("generation", "enrollment", "stale", "missing") else "normal"
+        kind
+        if kind
+        in (
+            "generation",
+            "enrollment",
+            "directory_mode",
+            "path_replaced",
+            "stale",
+            "missing",
+        )
+        else "normal"
     )
     async with scenario(
         native_home / "peer", sqlite_template, variant=variant
     ) as current:
-        if kind in ("generation", "enrollment"):
+        if kind in ("generation", "enrollment", "directory_mode", "path_replaced"):
             assert current.api_finished
             return
         if kind in ("stale", "missing"):
@@ -507,6 +583,20 @@ async def test_private_registration_refuses_substituted_and_competing_peers(
             assert phases(admitted)["body"] == 1
             assert phases(admitted)["writer_handoff"] == 1
             positive_state(await current.api_command("state"))
+            return
+        if kind == "bad_site":
+            site = SocketSite(
+                path=str(native_home / "absent" / "registration.sock"),
+                directory=current.site.directory,
+                socket=current.site.socket,
+            )
+            assert await current.exchange(
+                WorkerCall(operation="register", site=site)
+            ) == {
+                "code": "CLT001",
+                "outcome": "not_sent",
+                "sockets": 0,
+            }
             return
         async with api_child(native_home / "substitute", "wrong") as substitute:
             site = SocketSite(
@@ -538,10 +628,13 @@ async def test_private_registration_refuses_a_different_valid_service_token(
     ) as current:
         before = await current.api_command("state")
         await current.api_command("reset")
-        failure = await current.exchange()
-        assert failure["code"] == "API005"
+        assert await current.exchange(WorkerCall(operation="bundled")) == {
+            "responses": 1,
+            "eof": True,
+            "forbidden": True,
+        }
         status = await current.api_command("stats")
-        assert phases(status) == {"parser": 1, "released": 1}
+        assert phases(status) == {"parser": 1}
         sql = parse_json_object(database_report(status)["sql"])
         assert sql.get("PROTECTED_READER") == 1
         assert not sql.get("WRITER_CHECKOUT")
@@ -574,6 +667,34 @@ async def withdraw(current: Witness, termination: str) -> None:
         assert await current.launcher.read() == {"kind": "stopped"}
 
 
+async def loss_before_selector(current: Witness, termination: str) -> None:
+    before = await current.api_command("state")
+    await current.api_command("reset")
+    await current.call()
+    assert await current.api.read() == {"kind": "authority_checked", "fenced": False}
+    if termination == "worker":
+        await current.launcher.write(b"worker_exit_keep")
+        assert await current.launcher.read() == {"kind": "worker_exited", "status": -9}
+        assert current.launcher.process.poll() is None
+        current.worker_finished = True
+        current.worker_killed = True
+    else:
+        await withdraw(current, termination)
+        assert (
+            live_identity(NativeIdentityReader(), current.worker.pid) == current.worker
+        )
+    await current.api.write(b"release")
+    assert await current.api.read() == {"kind": "authority_released", "fenced": False}
+    if termination != "worker":
+        assert (await current.response())["code"] in ("API005", "CLT004")
+    await current.api_command("wait_fenced")
+    settled = await current.api_command("idle")
+    assert not phases(settled).get("writer_handoff")
+    assert database_report(settled)["outstanding"] == 0
+    no_writes(settled)
+    assert await current.api_command("state") == before
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("termination", "stage"),
@@ -582,12 +703,19 @@ async def withdraw(current: Witness, termination: str) -> None:
         for termination in ("stop", "worker", "launcher")
         for stage in ("writer_wait", "writer_handoff", "committed")
     ]
-    + [("revocation", "authority"), ("expiry", "authority")],
+    + [("revocation", "authority"), ("expiry", "authority")]
+    + [("worker", "authority_kernel"), ("launcher", "authority_kernel")],
 )
 async def test_private_registration_orders_stop_and_owner_loss(
     native_home: Path, sqlite_template: Path, termination: str, stage: str
 ) -> None:
-    async with scenario(native_home / "loss", sqlite_template) as current:
+    variant = "authority_kernel" if stage == "authority_kernel" else "normal"
+    async with scenario(
+        native_home / "loss", sqlite_template, variant=variant
+    ) as current:
+        if stage == "authority_kernel":
+            await loss_before_selector(current, termination)
+            return
         before = await current.api_command("state")
         blocker: JsonObject | None = None
         phase = "writer_wait" if stage == "authority" else stage
@@ -672,6 +800,7 @@ async def recover_exact(current: Witness, committed: JsonObject) -> None:
         "expiry",
         "retired",
         "domain",
+        "contradict_domain",
     ],
 )
 async def test_private_registration_lost_reply_replays_only_the_original_result(
@@ -708,9 +837,12 @@ async def test_private_registration_lost_reply_replays_only_the_original_result(
             assert (await current.response())["code"] == "API005"
             await current.api_command("idle")
         else:
-            await current.api_command(
-                "retire" if change == "retired" else "remove_domain"
-            )
+            command = {
+                "retired": "retire",
+                "domain": "remove_domain",
+                "contradict_domain": "contradict_domain",
+            }[change]
+            await current.api_command(command)
             altered = await current.api_command("state")
             await current.api_command("reset")
             assert (await current.exchange())["code"] == "API002"
@@ -759,6 +891,7 @@ async def held_owner_settles(current: Witness, *, drain_error: bool) -> None:
     draining = await current.api_command("drain")
     assert draining["fenced"] is True
     assert draining["occupied"] is True
+    assert draining["drain_failed"] is drain_error
     assert database_report(draining)["closing"] is None
     assert database_report(draining)["outstanding"] == 1
     await current.api_command("release writer_handoff")
@@ -816,10 +949,65 @@ async def original_orphan_settles(current: Witness) -> None:
         assert not worker.unknown
 
 
+async def withdraw_during_sqlite_entry(current: Witness, *, recovering: bool) -> None:
+    before = (
+        await recoverable_commit(current)
+        if recovering
+        else await current.api_command("state")
+    )
+    await current.api_command("reset")
+    owner = "BEGIN DEFERRED" if recovering else "writer"
+    await current.api_command(f"park_entry {owner}")
+    await current.call()
+    parked = await current.api_command("wait_entry")
+    assert parked["occupied"] is True
+    assert parked["yielded_checkout"] is False
+    assert database_report(parked)["outstanding"] == 1
+    await current.api_command("exchange_deadline" if recovering else "abort")
+    expect_lost_reply(await current.response())
+    charged = await current.api_command("stats")
+    assert charged["fenced"] is False
+    assert charged["occupied"] is True
+    assert charged["yielded_checkout"] is False
+    assert database_report(charged)["outstanding"] == 1
+    await rejected_peer(current)
+    assert await current.api_command("stats") == charged
+    await current.api_command("release_entry")
+    settled = await current.api_command("idle")
+    assert settled["occupied"] is False
+    assert database_report(settled)["outstanding"] == 0
+    assert not phases(settled).get("writer_handoff")
+    no_writes(settled)
+    assert await current.api_command("state") == before
+
+
+async def reject_late_stop(current: Witness) -> None:
+    receipt(await current.exchange())
+    await send_line(current.commands.fileno(), b"stop")
+    await current.launcher.write(b"reap")
+    assert await current.launcher.read() == {"kind": "reaped", "status": 1}
+    assert await current.launcher.wait() == 0
+    current.worker_finished = True
+    current.launcher_finished = True
+    stderr = Path(current.site.path).parents[1] / "worker" / WORKER_STDERR
+    assert stderr.read_text() == "private registration worker refused\n"
+    positive_state(await current.api_command("state"))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "cause",
-    ["held", "drain_error", "orphan", "partial_headers", "partial_body", "short"],
+    [
+        "held",
+        "drain_error",
+        "orphan",
+        "partial_headers",
+        "partial_body",
+        "short",
+        "writer_entry",
+        "reader_entry",
+        "late_stop",
+    ],
 )
 async def test_private_registration_joins_private_owners(
     native_home: Path, sqlite_template: Path, cause: str
@@ -832,6 +1020,12 @@ async def test_private_registration_joins_private_owners(
             await held_owner_settles(current, drain_error=cause == "drain_error")
         elif cause == "orphan":
             await original_orphan_settles(current)
+        elif cause in ("writer_entry", "reader_entry"):
+            await withdraw_during_sqlite_entry(
+                current, recovering=cause == "reader_entry"
+            )
+        elif cause == "late_stop":
+            await reject_late_stop(current)
         elif cause == "short":
             settled = await current.api_command("wait_fenced")
             assert not phases(settled)
@@ -840,7 +1034,18 @@ async def test_private_registration_joins_private_owners(
             before = await current.api_command("state")
             await current.api_command("reset")
             call = WorkerCall.model_validate({"operation": cause})
-            result = await current.exchange(call)
+            frozen = await current.api_command("freeze")
+            origin = frozen["origin"]
+            assert isinstance(origin, float)
+            await current.call(call)
+            family = "headers" if cause == "partial_headers" else "body"
+            first = await current.api_command(f"fragment {family}_first")
+            await send_line(current.commands.fileno(), b"fragment")
+            later = await current.api_command(f"fragment {family}_later")
+            assert first["deadline"] == origin + 15
+            assert later["deadline"] == origin + 15
+            result = await current.response()
+            await current.api_command("idle")
             assert result["eof"] is True
             assert result["responses"] == 0
             status = await current.api_command("stats")
