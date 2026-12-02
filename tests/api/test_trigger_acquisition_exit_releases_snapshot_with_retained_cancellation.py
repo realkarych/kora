@@ -14,7 +14,7 @@ from kora.engine.start_facts import SelectedStartVersion
 from tests.api.deployment_cases import HARNESS, evaluator, preparer
 from tests.api.support import deployment_services
 from tests.db.closing import ConnectionLedger
-from tests.engine.start_cases import KEY, deploy, request_for
+from tests.engine.start_cases import KEY, deploy, request_for, start_read_deadline
 
 __all__ = ["evaluator", "preparer"]
 
@@ -25,7 +25,10 @@ async def test_trigger_acquisition_exit_releases_snapshot_with_retained_cancella
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
-    candidate = await select_manual_start(database, case.user, request, KEY)
+    deadline = start_read_deadline()
+    candidate = await select_manual_start(
+        database, case.user, request, KEY, deadline=deadline
+    )
     assert isinstance(candidate, StartCandidate)
     selected_ids: list[int] = []
     cancelled = False
@@ -59,7 +62,7 @@ async def test_trigger_acquisition_exit_releases_snapshot_with_retained_cancella
 
     sys.setprofile(observe)
     try:
-        caller = asyncio.ensure_future(prepare(candidate))
+        caller = asyncio.ensure_future(prepare(candidate, deadline))
         with pytest.raises(asyncio.CancelledError) as failure:
             await caller
     finally:

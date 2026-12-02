@@ -14,6 +14,8 @@ from kora.engine.start_preparation import (
 )
 from kora.engine.start_records import MAX_PARAMS_BYTES
 
+START_READ_SECONDS: float = 5.0
+
 PAIR = READ.identity.max_encoded_bytes
 PHYSICAL = READ.physical_input_bytes
 METADATA = 4096

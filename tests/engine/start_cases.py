@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import asdict, dataclass
 from datetime import timedelta
@@ -164,6 +165,10 @@ def request_for(
     )
 
 
+def start_read_deadline() -> float:
+    return asyncio.get_running_loop().time() + 15.0
+
+
 async def facts_for(
     database: Database,
     case: DeployedGraph,
@@ -171,11 +176,14 @@ async def facts_for(
     key: str = KEY,
     selection: DeploymentSelection = SELECTION,
 ) -> StartResult | ManualStartFacts:
-    candidate = await select_manual_start(database, case.user, request, key)
+    deadline = start_read_deadline()
+    candidate = await select_manual_start(
+        database, case.user, request, key, deadline=deadline
+    )
     if isinstance(candidate, StartAcceptance):
         return candidate
     selected = await acquire_manual_start(
-        database, request, candidate, limits=START_PREPARATION
+        database, request, candidate, limits=START_PREPARATION, deadline=deadline
     )
     if isinstance(selected, StartAcceptance):
         return selected

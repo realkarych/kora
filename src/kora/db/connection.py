@@ -1068,6 +1068,10 @@ class _SnapshotAdmission:
         self._verified: bool = True
         self._waiters: OrderedDict[asyncio.Future[None], None] = OrderedDict()
 
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
     def _notify(self) -> None:
         if self._waiters and (
             self._closing or not self._verified or self._claims < self._capacity
@@ -1380,6 +1384,11 @@ class Database:
     def reader_engine(self) -> AsyncEngine:
         self._require_ordinary_database()
         return self._reader
+
+    @property
+    def snapshot_capacity(self) -> int:
+        self._require_ordinary_database()
+        return self._snapshot_admission.capacity
 
     def _require_ordinary_database(self) -> None:
         if self._local_sqlite_writer is not None or self._private is not None:

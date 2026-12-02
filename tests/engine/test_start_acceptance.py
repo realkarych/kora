@@ -1,4 +1,6 @@
 import asyncio
+import sys
+from types import FrameType
 from typing import cast
 
 import pytest
@@ -26,6 +28,7 @@ from kora.engine.run_promotion import (
 from kora.engine.run_promotion_read import INPUT_SENTINEL
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
+    ManualStartSelection,
     StartAcceptance,
     StartAcceptanceFailed,
     StartCandidate,
@@ -84,6 +87,7 @@ from tests.engine.start_cases import (
     redeploy,
     request_for,
     start,
+    start_read_deadline,
     start_rows,
 )
 from tests.engine.test_graph_execution_contract import LIMITS
@@ -505,7 +509,9 @@ async def test_manual_start_refuses_unauthorized_principals(
     facts = await facts_for(database, case, request)
     assert isinstance(facts, ManualStartFacts)
 
-    selected = await select_manual_start(database, intruder, request, KEY)
+    selected = await select_manual_start(
+        database, intruder, request, KEY, deadline=start_read_deadline()
+    )
     committed = await commit(database, case, request, facts, principal=intruder)
     rows = await start_rows(database)
 
@@ -524,10 +530,13 @@ async def test_manual_start_facts_bind_their_request(
 
     newer = await redeploy(database, evaluator, case, "A newer prompt.")
     explicit = request_for(case, version=newer)
-    candidate = await select_manual_start(database, case.user, explicit, KEY)
+    deadline = start_read_deadline()
+    candidate = await select_manual_start(
+        database, case.user, explicit, KEY, deadline=deadline
+    )
     assert isinstance(candidate, StartCandidate)
     selected = await acquire_manual_start(
-        database, explicit, candidate, limits=START_PREPARATION
+        database, explicit, candidate, limits=START_PREPARATION, deadline=deadline
     )
     assert isinstance(selected, SelectedStartVersion)
 
@@ -537,7 +546,11 @@ async def test_manual_start_facts_bind_their_request(
         await commit(database, case, request_for(case), facts, key="another-key")
     with pytest.raises(StartRecordRejected):
         await acquire_manual_start(
-            database, request_for(case), candidate, limits=START_PREPARATION
+            database,
+            request_for(case),
+            candidate,
+            limits=START_PREPARATION,
+            deadline=deadline,
         )
     with pytest.raises(TypeError):
         StartCandidate(object(), explicit, candidate.original)
@@ -766,18 +779,34 @@ async def test_manual_start_refuses_an_unavailable_saved_binding(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changes", [1, 2])
-async def test_accept_manual_start_prepares_again_once(
+async def test_trigger_snapshot_budget_is_not_restarted(
     database: Database, evaluator: Evaluator, changes: int
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
     published: list[str] = []
+    observed_reads: list[tuple[str, float]] = []
+
+    def observe(frame: FrameType, event: str, result: object) -> None:
+        if event != "return":
+            return
+        if frame.f_code is select_manual_start.__code__:
+            if not isinstance(result, StartCandidate):
+                return
+        elif frame.f_code is acquire_manual_start.__code__:
+            if not isinstance(result, SelectedStartVersion):
+                return
+        else:
+            return
+        observed = frame.f_locals["deadline"]
+        assert type(observed) is float
+        observed_reads.append((frame.f_code.co_name, observed))
 
     async def prepare(
-        candidate: StartCandidate,
+        candidate: StartCandidate, deadline: float
     ) -> StartAcceptance | StartFactsResult | None:
         selected = await acquire_manual_start(
-            database, request, candidate, limits=START_PREPARATION
+            database, request, candidate, limits=START_PREPARATION, deadline=deadline
         )
         assert isinstance(selected, SelectedStartVersion)
         facts = read_manual_start_facts(
@@ -790,17 +819,32 @@ async def test_accept_manual_start_prepares_again_once(
         return facts
 
     clock = FakeClock(AT)
-    result = await accept_manual_start(
-        database,
-        case.user,
-        request,
-        KEY,
-        prepare,
-        identifiers=IdentifierGenerator(clock.now),
-        clock=clock.now,
-    )
+    deadline = start_read_deadline()
+    original_profile = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        result = await accept_manual_start(
+            ManualStartSelection(database),
+            case.user,
+            request,
+            KEY,
+            prepare,
+            deadline=deadline,
+            identifiers=IdentifierGenerator(clock.now),
+            clock=clock.now,
+        )
+    finally:
+        sys.setprofile(original_profile)
     rows = await start_rows(database)
 
+    assert (
+        observed_reads
+        == [
+            ("select_manual_start", deadline),
+            ("acquire_manual_start", deadline),
+        ]
+        * 2
+    )
     if changes == 1:
         assert accepted(result).graph_version_id == published[0]
         assert len(rows["run"]) == 1
