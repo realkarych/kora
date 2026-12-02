@@ -455,7 +455,7 @@ class _WorkerLifespan(LifespanOn):
         if not self.should_exit:
             try:
                 await self._recover()
-            except (CustodyUnavailable, OSError, SchedulerFailure, TimeoutError):
+            except (SchedulerFailure, TimeoutError):
                 await self.shutdown()
                 raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
         stopped = self._stopped()
@@ -472,6 +472,28 @@ class _WorkerConfig(_ServingConfig):
         self.lifespan_class = partial(
             _WorkerLifespan, stopped=self.startup_stopped, recover=self.startup_recovery
         )
+
+
+class _PrivateLifespan(LifespanOn):
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+        self._finished = asyncio.Event()
+
+    async def main(self) -> None:
+        try:
+            await super().main()
+        finally:
+            self._finished.set()
+
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._finished.wait()
+
+
+class _PrivateConfig(_ServingConfig):
+    def load(self) -> None:
+        super().load()
+        self.lifespan_class = _PrivateLifespan
 
 
 class ApiServer(Server):
@@ -501,7 +523,11 @@ class ApiServer(Server):
     ) -> None:
         self._require_live = require_live
         self._bound = bound
-        config_type = _WorkerConfig if worker_startup else _ServingConfig
+        config_type: type[_ServingConfig] = _ServingConfig
+        if require_live is not None:
+            config_type = _PrivateConfig
+        elif worker_startup:
+            config_type = _WorkerConfig
         self._drain_started = asyncio.Event()
         config = config_type(
             app,
@@ -530,7 +556,8 @@ class ApiServer(Server):
         self._force_requested = asyncio.Event()
         self.drain_deadline = None
         self._lifespan_shutdown = None
-        self._startup_pending = worker_startup
+        self._startup_pending = worker_startup or require_live is not None
+        self._private_lifespan_started = False
         self._startup_timeout = None
         self._drain_unfinished = False
         self._scheduler = scheduler
@@ -557,8 +584,6 @@ class ApiServer(Server):
         return self._tls_listener is not None and self._tls_listener.failed
 
     async def _recover_scheduler(self) -> None:
-        if self._require_live is not None and not self.should_exit:
-            self._require_live()
         if self._scheduler is not None and not self.should_exit:
             await self._scheduler.recover()
 
@@ -603,7 +628,9 @@ class ApiServer(Server):
             raise ServingFailure(ServingRefusal.STARTUP_FAILED)
         if self.should_exit:
             return
-        if self._tls_listener is None:
+        if self._require_live is not None:
+            address = await self._start_private_http(self._require_live)
+        elif self._tls_listener is None:
             address = await self._start_http()
         else:
             address = await self._start_tls(self._tls_listener)
@@ -642,6 +669,42 @@ class ApiServer(Server):
         if len(listeners) != 1:
             raise ServingFailure(ServingRefusal.BIND_FAILED)
         return listeners[0].getsockname()
+
+    async def _start_private_http(self, require_live: Callable[[], None]) -> object:
+        self._private_lifespan_started = True
+        await complete(self.lifespan.startup())
+        if self.lifespan.should_exit:
+            raise ServingFailure(ServingRefusal.STARTUP_FAILED)
+        if self._startup_stopped():
+            return None
+        try:
+            require_live()
+        except (CustodyUnavailable, OSError):
+            raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
+        try:
+            with ExitStack() as unbound:
+                listener = unbound.enter_context(
+                    socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                )
+                if self.should_exit:
+                    return None
+                listener.bind((LOOPBACK, self.config.port))
+                address = listener.getsockname()
+                server = await self._loop.create_server(
+                    self._make_protocol,
+                    sock=listener,
+                    backlog=self.config.backlog,
+                    start_serving=False,
+                )
+                unbound.pop_all()
+            self.servers = [server]
+            if self.should_exit:
+                return None
+            await server.start_serving()
+        except OSError:
+            raise ServingFailure(ServingRefusal.BIND_FAILED) from None
+        self.started = True
+        return None if self.should_exit else address
 
     async def _start_tls(self, listener: _TlsListener) -> object:
         await self.lifespan.startup()
@@ -755,10 +818,9 @@ class ApiServer(Server):
         for listener in self.servers:
             await listener.wait_closed()
         if (
-            (self._tls_listener is not None or self._require_live is not None)
-            and self.started
-            and self._lifespan_shutdown is None
-        ):
+            self._private_lifespan_started
+            or (self._tls_listener is not None and self.started)
+        ) and self._lifespan_shutdown is None:
             self._lifespan_shutdown = asyncio.create_task(self.lifespan.shutdown())
         if self._lifespan_shutdown is not None:
             await self._lifespan_shutdown
@@ -906,7 +968,7 @@ async def serve_on_loop(
                     make_application(database),
                     port,
                     log,
-                    worker_startup=worker_startup or private,
+                    worker_startup=worker_startup,
                     scheduler=scheduler,
                     tls_context=tls_context,
                     require_live=require_live,

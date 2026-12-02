@@ -4,6 +4,7 @@ import signal
 import socket
 import sys
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -246,10 +247,21 @@ async def test_private_plain_http_forced_drain_finishes_lifespan_once(
     api_capture: Capture,
 ) -> None:
     live = asyncio.Event()
+    request_started = asyncio.Event()
+    request_disconnected = asyncio.Event()
+    release_request = asyncio.Event()
+    bound_ports: list[int] = []
     shutdowns = 0
 
     async def application(scope: Scope, receive: Receive, send: Send) -> None:
         nonlocal shutdowns
+        if scope["type"] == "http":
+            assert (await receive())["type"] == "http.request"
+            request_started.set()
+            assert (await receive())["type"] == "http.disconnect"
+            request_disconnected.set()
+            await release_request.wait()
+            return
         assert scope["type"] == "lifespan"
         assert (await receive())["type"] == "lifespan.startup"
         await send({"type": "lifespan.startup.complete"})
@@ -261,22 +273,111 @@ async def test_private_plain_http_forced_drain_finishes_lifespan_once(
         application,
         0,
         api_capture.diagnostics.logger(COMPONENT),
-        worker_startup=True,
         require_live=live.set,
+        bound=bound_ports.append,
     )
     owner.config.load()
     owner.lifespan = owner.config.lifespan_class(owner.config)
+    writer: asyncio.StreamWriter | None = None
+    stopping: asyncio.Task[None] | None = None
+
     async with asyncio.timeout(SERVER_WAIT):
         try:
             await owner.startup()
             assert owner.started
             assert live.is_set()
-            owner.force_exit = True
+            (port,) = bound_ports
+            reader, writer = await asyncio.open_connection(LOOPBACK, port)
+            writer.write(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            await writer.drain()
+            await request_started.wait()
+
+            owner.handle_exit(signal.SIGTERM, None)
+            owner.handle_exit(signal.SIGINT, None)
             await owner.shutdown()
+            stopping = asyncio.create_task(owner.drain())
+            await request_disconnected.wait()
+
+            assert await reader.read() == b""
             assert shutdowns == 0
         finally:
-            await owner.drain()
+            release_request.set()
+            if writer is not None:
+                writer.close()
+                await writer.wait_closed()
+            if stopping is None:
+                await owner.drain()
+            else:
+                await stopping
     assert shutdowns == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["signal", "cancel"])
+async def test_private_http_joins_interrupted_lifespan_without_binding(
+    api_capture: Capture, stop: Literal["signal", "cancel"]
+) -> None:
+    starting = asyncio.Event()
+    finish_startup = asyncio.Event()
+    shutdown_acknowledged = asyncio.Event()
+    finish_lifespan = asyncio.Event()
+    bound_ports: list[int] = []
+    live = asyncio.Event()
+
+    async def application(scope: Scope, receive: Receive, send: Send) -> None:
+        assert scope["type"] == "lifespan"
+        assert (await receive())["type"] == "lifespan.startup"
+        starting.set()
+        await finish_startup.wait()
+        await send({"type": "lifespan.startup.complete"})
+        assert (await receive())["type"] == "lifespan.shutdown"
+        await send({"type": "lifespan.shutdown.complete"})
+        shutdown_acknowledged.set()
+        await finish_lifespan.wait()
+
+    owner = ApiServer(
+        application,
+        0,
+        api_capture.diagnostics.logger(COMPONENT),
+        require_live=live.set,
+        bound=bound_ports.append,
+    )
+    owner.config.load()
+    owner.lifespan = owner.config.lifespan_class(owner.config)
+
+    async def run_and_drain() -> None:
+        try:
+            await owner.startup()
+        finally:
+            await owner.drain()
+            owner.finish_startup_watch()
+
+    original = asyncio.create_task(run_and_drain())
+    try:
+        async with asyncio.timeout(SERVER_WAIT):
+            await starting.wait()
+            if stop == "signal":
+                owner.handle_exit(signal.SIGTERM, None)
+            else:
+                original.cancel()
+            finish_startup.set()
+            await shutdown_acknowledged.wait()
+
+            assert not original.done()
+            assert not owner.servers
+            assert not bound_ports
+            assert not live.is_set()
+
+            finish_lifespan.set()
+            if stop == "signal":
+                await original
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await original
+    finally:
+        finish_startup.set()
+        finish_lifespan.set()
+        await asyncio.wait((original,), timeout=SERVER_WAIT)
 
 
 @pytest.mark.asyncio
