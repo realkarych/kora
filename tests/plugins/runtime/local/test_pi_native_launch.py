@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Final, cast
+from typing import Final, Protocol, cast
 
 import pytest
 
@@ -3232,11 +3232,39 @@ async def test_pi_bash_refuses_oversized_outbound_body_before_transfer(
         gate.assert_reaped()
 
 
+def shell_stop_observation(scoped: ScopedShell) -> str:
+    observation = scoped.retained_stop_observation()
+    report: JsonObject = {"original_call_retained": observation is not None}
+    if observation is not None:
+        report["wait_observed"] = observation.wait_observed
+        report["gate_released"] = observation.gate_released
+        report["capture_eofs"] = (
+            None if observation.capture_eofs is None else list(observation.capture_eofs)
+        )
+        ambiguity = observation.first_ambiguity
+        report["first_ambiguity"] = None
+        if ambiguity is not None:
+            conditions: list[JsonValue] | None = (
+                None
+                if ambiguity.census_conditions is None
+                else [
+                    condition.value for condition in sorted(ambiguity.census_conditions)
+                ]
+            )
+            report["first_ambiguity"] = {
+                "source": ambiguity.source.value,
+                "census_complete": ambiguity.census_complete,
+                "census_conditions": conditions,
+            }
+    return json.dumps(report, separators=(",", ":"))
+
+
 async def assert_stopped_shell(
     installation: PiInstallation,
     path: Path,
     capture: Capture,
     lose_sdk: bool,
+    diagnostic_item: pytest.Item | None = None,
 ) -> None:
     script = DESCENDANT.replace(
         "record('ready', 1)", "record('effect', 1)\nrecord('ready', 1)"
@@ -3278,7 +3306,16 @@ async def assert_stopped_shell(
             with pytest.raises(BridgeRefused) as refused:
                 await pending
             assert refused.value.code == "closed"
-            await witness_.require_shell_settled(capture)
+            try:
+                await witness_.require_shell_settled(capture)
+            finally:
+                if diagnostic_item is not None:
+                    diagnostic_item.user_properties.append(
+                        (
+                            "pi_original_shell_stop",
+                            shell_stop_observation(witness_.scoped),
+                        )
+                    )
             exit_status = await gate.release(natural=False)
         finally:
             if not pending.done():
@@ -3309,11 +3346,26 @@ async def test_pi_bash_stop_reaps_descendant_and_closes_io(
     await assert_stopped_shell(installation, tmp_path, kora_capture, lose_sdk=False)
 
 
+class _TestItemRequest(Protocol):
+    @property
+    def node(self) -> pytest.Item: ...
+
+
 @pytest.mark.asyncio
 async def test_pi_bash_lost_result_retains_original_owner(
-    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+    installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    request: _TestItemRequest,
 ) -> None:
-    await assert_stopped_shell(installation, tmp_path, kora_capture, lose_sdk=True)
+    diagnostic_item = request.node if sys.platform == "darwin" else None
+    await assert_stopped_shell(
+        installation,
+        tmp_path,
+        kora_capture,
+        lose_sdk=True,
+        diagnostic_item=diagnostic_item,
+    )
 
 
 BASH_IO_PROBE: Final[str] = """

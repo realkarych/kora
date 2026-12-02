@@ -23,6 +23,7 @@ from kora.plugins.runtime.local.command import COMMAND_STOP, COMPONENT
 from kora.plugins.runtime.local.command_stop import (
     GRACE_NS,
     CommandDomainStop,
+    ScopedStopAmbiguity,
     StopOutcome,
 )
 from kora.plugins.runtime.local.environment import candidate_environment
@@ -100,6 +101,14 @@ class ScopedShellAdmission:
 class ScopedShellResult:
     exit_code: int
     stdout: str
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedShellStopObservation:
+    wait_observed: bool | None
+    gate_released: bool | None
+    capture_eofs: tuple[bool, ...] | None
+    first_ambiguity: ScopedStopAmbiguity | None
 
 
 def _encoded(value: str | int | dict[str, str | int]) -> int:
@@ -228,6 +237,19 @@ class ScopedShell:
     def stdout_bytes(self) -> int:
         output = None if self._call is None else self._call.output
         return 0 if output is None else output.raw_bytes
+
+    def retained_stop_observation(self) -> ScopedShellStopObservation | None:
+        call = self._call
+        if call is None:
+            return None
+        gate = call.gate
+        stopper = call.stopper
+        return ScopedShellStopObservation(
+            wait_observed=None if gate is None else gate.returncode is not None,
+            gate_released=None if gate is None else gate.closed,
+            capture_eofs=None if gate is None else gate.capture_eofs,
+            first_ambiguity=None if stopper is None else stopper.first_scoped_ambiguity,
+        )
 
     def stop(self) -> None:
         if self._call is not None:
