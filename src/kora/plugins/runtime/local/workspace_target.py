@@ -222,6 +222,34 @@ class _OpenedTarget:
     freshness: tuple[int, int, int]
 
 
+class WorkspaceNameBudget:
+    def __init__(self) -> None:
+        self._remaining = MAX_OPERATION_NAMES
+
+    @property
+    def remaining(self) -> int:
+        return self._remaining
+
+    def exact(self, parent: int, name: str, check: Callable[[], None]) -> bool:
+        check()
+        if not self._remaining:
+            raise WorkspaceTargetError(TargetRefusal.CAPACITY)
+        scanner = os.open(".", DIRECTORY, dir_fd=parent)
+        try:
+            with os.scandir(scanner) as entries:
+                for _ in range(min(self._remaining, MAX_VISIT_NAMES)):
+                    check()
+                    entry = next(entries, None)
+                    if entry is None:
+                        return False
+                    self._remaining -= 1
+                    if entry.name == name:
+                        return True
+        finally:
+            os.close(scanner)
+        raise WorkspaceTargetError(TargetRefusal.CAPACITY)
+
+
 class WorkspaceTarget:
     def __init__(
         self,
@@ -237,7 +265,7 @@ class WorkspaceTarget:
         self._cutoff = cutoff_ns
         self._clock = clock
         self._check_live = check_live
-        self._remaining = MAX_OPERATION_NAMES
+        self._name_budget = WorkspaceNameBudget()
         self._attempted = False
         self._revalidated = False
         self._closed = False
@@ -262,23 +290,7 @@ class WorkspaceTarget:
             raise WorkspaceTargetError(TargetRefusal.DEADLINE)
 
     def _exact(self, parent: int, name: str) -> bool:
-        self._check()
-        if not self._remaining:
-            raise WorkspaceTargetError(TargetRefusal.CAPACITY)
-        scanner = os.open(".", DIRECTORY, dir_fd=parent)
-        try:
-            with os.scandir(scanner) as entries:
-                for _ in range(min(self._remaining, MAX_VISIT_NAMES)):
-                    self._check()
-                    entry = next(entries, None)
-                    if entry is None:
-                        return False
-                    self._remaining -= 1
-                    if entry.name == name:
-                        return True
-        finally:
-            os.close(scanner)
-        raise WorkspaceTargetError(TargetRefusal.CAPACITY)
+        return self._name_budget.exact(parent, name, self._check)
 
     def _observe_root(self) -> WorkspaceRootProof:
         self._check()

@@ -468,15 +468,19 @@ class PrivateRegistrationListener:
             )
             self.exchange = exchange
             self.job = self.loop.create_task(
-                self.serve(endpoint, stamp, make(exchange))
+                self.serve_and_release(endpoint, stamp, make(exchange))
             )
-            self.job.add_done_callback(self.released)
+            self.job.add_done_callback(self.fence_on_failure)
             cleanup.pop_all()
 
-    def released(self, task: asyncio.Task[None]) -> None:
+    def fence_on_failure(self, task: asyncio.Task[None]) -> None:
         if task.cancelled() or task.exception() is not None:
             self.fence()
-            return
+
+    async def serve_and_release(
+        self, endpoint: socket.socket, stamp: int, protocol: _PrivateHttpConnection
+    ) -> None:
+        await self.serve(endpoint, stamp, protocol)
         self.exchange = None
         self.job = None
 
