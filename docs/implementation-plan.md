@@ -240,7 +240,7 @@ Implemented foundations include logging, database tables/migrations/reads, CEL p
 **What it does not owe.**
 
 - The ten checks belong to the [scheduler-prototype milestone](../knowledge/specs/scheduler.md#18-scheduler-prototype-milestone-acceptance), which follows the pilot in the [roadmap](roadmap.md#next-steps-in-order).
-- The [canonical end-to-end MVP check](requirements/functional.md) with Git and Codex follows that milestone. The [December acceptance amendment](decisions/0001-own-control-plane.md#mvp-acceptance-amendment-of-2026-12-02) places the unchanged-graph run on the adopter runtime and non-Git VCS after MVP.
+- The [December canonical Git and Codex check](requirements/functional.md) has its own evidence. The [December acceptance amendment](decisions/0001-own-control-plane.md#mvp-acceptance-amendment-of-2026-12-02) preserves the wider release milestone sequence and places the unchanged-graph run on the adopter runtime and non-Git VCS after MVP.
 - The Docker and protected-runtime evidence that roadmap item 1 requires is needed before a protected runtime ships.
 
 The component gates of the specifications stay with the slice that implements each component, as the ADR-0001 amendment states. [First-slice.md](../knowledge/specs/first-slice.md) assigns every further exclusion an implementation trigger, without weakening active checks.
