@@ -166,6 +166,47 @@ async def test_usage_api_rolls_back_derived_money_overflow(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("five_minute_writes", "expected"),
+    [
+        pytest.param(0, "3", id="unused-period-unpriced"),
+        pytest.param(250_000, None, id="used-period-unpriced"),
+    ],
+)
+async def test_usage_api_reports_and_saves_cost_with_a_missing_cache_rate(
+    database: Database,
+    api_capture: Capture,
+    five_minute_writes: int,
+    expected: str | None,
+) -> None:
+    case = await usage_case(
+        database, {"cache_creation_5m": None, "cache_creation_1h": "2"}
+    )
+    app = usage_application(database, api_capture, case)
+    row = usage(
+        input_tokens=1_000_000,
+        cache_creation_tokens=five_minute_writes + 1_000_000,
+        cache_creation_by_ttl={"5m": five_minute_writes, "1h": 1_000_000},
+    )
+
+    async with KoraClient(
+        "http://127.0.0.1", case.bearer_token, asgi_app=app
+    ) as client:
+        accepted = await client.report_usage(case.attempt_id, report(case, rows=(row,)))
+    async with database.read_transaction() as connection:
+        result = await connection.execute(
+            select(usage_record.c.usd_estimate).where(
+                usage_record.c.attempt_id == case.attempt_id,
+                usage_record.c.model == row.model,
+            )
+        )
+        stored = result.scalar_one()
+
+    assert accepted.rows[0].usd_estimate == expected
+    assert stored == (None if expected is None else Decimal(expected))
+
+
+@pytest.mark.asyncio
 async def test_usage_api_retains_floor_through_null_and_accepts_final_correction(
     database: Database, api_capture: Capture
 ) -> None:

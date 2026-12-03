@@ -96,6 +96,26 @@ from tests.ir.test_cost_models import (
             dict(cache_creation_5m="2", cache_creation_1h=None),
             "2",
         ),
+        pytest.param(
+            dict(
+                input_tokens=1_000_000,
+                cache_creation_tokens=1_000_000,
+                cache_creation_by_ttl={"5m": 250_000, "1h": 750_000},
+            ),
+            dict(cache_creation_5m=None, cache_creation_1h="2"),
+            None,
+            id="missing-5m-cache-rate",
+        ),
+        pytest.param(
+            dict(
+                input_tokens=1_000_000,
+                cache_creation_tokens=1_000_000,
+                cache_creation_by_ttl={"5m": 250_000, "1h": 750_000},
+            ),
+            dict(cache_creation_5m="2", cache_creation_1h=None),
+            None,
+            id="missing-1h-cache-rate",
+        ),
         (
             dict(output_tokens=1000000, reasoning_tokens=250000),
             dict(output=None, reasoning="6"),
