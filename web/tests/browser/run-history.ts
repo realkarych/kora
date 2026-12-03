@@ -24,6 +24,7 @@ type PageSelection = 'earlier' | 'latest'
 type PaginationStep = 'start' | 'focus-reload' | 'tab-sign-out' | 'tab-earlier'
   | 'restored-focus' | 'append-event' | 'complete'
   | `${PageSelection}-${'enter' | 'response' | 'headers' | 'selector' | 'dom'}`
+type HeldReadDelivery = 'unobserved' | 'finished' | 'failed' | 'deadline'
 
 const browserTimeoutMs = 10000
 const pageByteLimit = 1024 * 1024
@@ -103,6 +104,7 @@ const evidence = {
     contextSettled: false,
     ownerSettled: false,
   },
+  sharedSession: { delivery: 'unobserved' as HeldReadDelivery, staleCheckReached: false },
   routes: {} as Partial<Record<RouteClass, number[]>>,
 }
 const cancellation = new AbortController()
@@ -602,10 +604,15 @@ async function withHeldRead(
   start: () => Promise<unknown>,
   check: string,
   use: (release: () => Promise<void>) => Promise<void>,
+  observation?: { delivery: HeldReadDelivery },
 ): Promise<void> {
   const devtools = await context.newCDPSession(page)
   const deadline = new AbortController()
   const timer = setTimeout(() => { deadline.abort() }, 10000)
+  let observing = true
+  const recordDelivery = (outcome: HeldReadDelivery): void => {
+    if (observing && observation?.delivery === 'unobserved') observation.delivery = outcome
+  }
   try {
     await devtools.send('Fetch.enable', {
       patterns: [{ urlPattern: origin + eventPath + '*', requestStage: 'Response' }],
@@ -613,8 +620,14 @@ async function withHeldRead(
     await devtools.send('Network.enable')
     const paused = new Promise<{ requestId: string; networkId: string }>((resolve, reject) => {
       devtools.once('Fetch.requestPaused', event => {
-        if (event.responseStatusCode === 200 && event.networkId !== undefined) {
-          resolve({ requestId: event.requestId, networkId: event.networkId })
+        const networkId = event.networkId
+        if (event.responseStatusCode === 200 && networkId !== undefined) {
+          if (observation !== undefined) {
+            devtools.on('Network.loadingFailed', failure => {
+              if (failure.requestId === networkId) recordDelivery('failed')
+            })
+          }
+          resolve({ requestId: event.requestId, networkId })
         } else reject(new Error('Unexpected paused status'))
       })
     })
@@ -628,16 +641,22 @@ async function withHeldRead(
     evidence.checks.push(`${check}-response-paused`)
     await use(async () => {
       const finished = new Promise<void>(resolve => {
-        devtools.on('Network.loadingFinished', event => { if (event.requestId === networkId) resolve() })
+        devtools.on('Network.loadingFinished', event => {
+          if (event.requestId !== networkId) return
+          recordDelivery('finished')
+          resolve()
+        })
       })
       const timeout = AbortSignal.timeout(10000)
       await devtools.send('Fetch.continueResponse', { requestId })
       await Promise.race([finished, once(timeout, 'abort').then(() => {
+        recordDelivery('deadline')
         throw new Error('Delivery deadline')
       })])
     })
     await devtools.send('Fetch.disable')
   } finally {
+    observing = false
     clearTimeout(timer)
     deadline.abort()
     await devtools.detach()
@@ -809,11 +828,13 @@ async function trustedJourney(): Promise<void> {
             await release()
             const response = await oldResponse
             assert.equal(response.status(), 200)
-                    await background.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
+            evidence.sharedSession.staleCheckReached = true
+            await background.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
             assert.equal(await rows(background).count(), 0)
             validatedReads.add(response.request())
             evidence.checks.push('shared-session-obsolete-response-refused')
           },
+          evidence.sharedSession,
         )
       } finally {
         await background.close()
