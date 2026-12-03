@@ -3,7 +3,9 @@ import json
 import os
 import sys
 from contextlib import AsyncExitStack, ExitStack, closing
+from dataclasses import replace
 from pathlib import Path
+from socket import socket
 
 from pydantic import ValidationError
 
@@ -32,6 +34,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tests.api.private_registration_support import (
+    API_PEER_VERIFIED,
     PHASE_TIMEOUT,
     WORKER_STDERR,
     WorkerCall,
@@ -107,6 +110,16 @@ async def raw_request(
         await stream.aclose()
 
 
+def report_peer_verification(
+    destination: UnixDestination, output: int
+) -> UnixDestination:
+    async def attest(endpoint: socket, stamp: int) -> None:
+        await destination.attest(endpoint, stamp)
+        await send_line(output, json.dumps({"kind": API_PEER_VERIFIED}).encode())
+
+    return replace(destination, attest=attest)
+
+
 async def run_request(
     caller: WorkerCall,
     body: WorkerRegistration,
@@ -114,6 +127,7 @@ async def run_request(
     site: ApiSite,
     diagnostics: ProcessDiagnostics,
     command: int,
+    output: int,
 ) -> JsonObject:
     connected = Connected(caller.cancel)
     native = NativeExecutor(1, 1)
@@ -124,6 +138,8 @@ async def run_request(
             native,
             connected.observe,
         ) as destination:
+            if caller.report_peer_verification:
+                destination = report_peer_verification(destination, output)
             client = await clients.enter_async_context(
                 KoraClient(
                     "http://127.0.0.1",
@@ -229,7 +245,13 @@ async def main() -> None:
                     raise OSError("private worker control refused")
                 try:
                     reply = await run_request(
-                        call, boot.worker, boot.bearer, boot.site, diagnostics, command
+                        call,
+                        boot.worker,
+                        boot.bearer,
+                        boot.site,
+                        diagnostics,
+                        command,
+                        output,
                     )
                 except ClientError as error:
                     if error.outcome.value != "not_sent":
