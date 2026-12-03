@@ -136,10 +136,9 @@ async def main(descriptor: int, root: Path, variant: str) -> None:
             publish(kind="bootstrapped")
             owner = Launcher(control, bound.site.generation, original)
             answer = None
-            if variant != "missing":
-                answer = asyncio.create_task(
-                    stale_observation(owner) if variant == "stale" else owner.answer()
-                )
+            stale_pending = variant == "stale"
+            if variant not in ("missing", "stale"):
+                answer = asyncio.create_task(owner.answer())
             reaped: int | None = None
             try:
                 while True:
@@ -147,6 +146,9 @@ async def main(descriptor: int, root: Path, variant: str) -> None:
                     if command == b"stop":
                         await owner.stop()
                         publish(kind="stopped")
+                    elif command == b"release_stale" and stale_pending:
+                        stale_pending = False
+                        await stale_observation(owner)
                     elif command in (b"worker_exit", b"worker_exit_keep"):
                         assert reaped is None
                         original.owner.signal(signal.SIGKILL)

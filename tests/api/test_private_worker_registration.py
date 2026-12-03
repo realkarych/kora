@@ -25,6 +25,7 @@ from kora.standalone.private_worker_unix import ApiSite
 from tests.api.private_registration_launcher import ALTERNATE, SERVICE
 from tests.api.private_registration_support import (
     API_ENTRY,
+    API_PEER_VERIFIED,
     LAUNCHER_ENTRY,
     WORKER_STDERR,
     SocketSite,
@@ -619,6 +620,48 @@ async def recoverable_commit(current: Witness) -> JsonObject:
     return state
 
 
+async def expect_stale_refusal(current: Witness, before: JsonObject) -> None:
+    await current.call(WorkerCall(operation="register", report_peer_verification=True))
+    result = await current.response()
+    verified = result == {"kind": API_PEER_VERIFIED}
+    if verified:
+        await current.launcher.write(b"release_stale")
+        result = await current.response()
+    settled = await current.api_command("idle")
+    unchanged = await current.api_command("state") == before
+
+    assert {
+        "peer_verified": verified,
+        "result": {
+            key: result[key]
+            for key in ("code", "reason", "outcome", "request_id", "sockets")
+            if key in result
+        },
+        "phases": phases(settled),
+        "fenced": settled["fenced"],
+        "occupied": settled["occupied"],
+        "yielded_checkout": settled["yielded_checkout"],
+        "outstanding_checkouts": database_report(settled)["outstanding"],
+        "unchanged_state": unchanged,
+    } == {
+        "peer_verified": True,
+        "result": {
+            "code": "CLT004",
+            "reason": "stream",
+            "outcome": "unknown",
+            "request_id": None,
+            "sockets": 1,
+        },
+        "phases": {"peer_refused": 1},
+        "fenced": True,
+        "occupied": False,
+        "yielded_checkout": False,
+        "outstanding_checkouts": 0,
+        "unchanged_state": True,
+    }
+    no_writes(settled)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind",
@@ -662,6 +705,9 @@ async def test_private_registration_refuses_substituted_and_competing_peers(
         if kind in ("stale", "missing"):
             before = await current.api_command("state")
             await current.api_command("reset")
+            if kind == "stale":
+                await expect_stale_refusal(current, before)
+                return
             failure = await current.exchange()
             assert failure["code"] == "CLT004"
             assert not phases(await current.api_command("stats")).get("parser")
