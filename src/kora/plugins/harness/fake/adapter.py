@@ -449,6 +449,7 @@ def exhausted(sink: EventSink) -> bool:
 def emit_event(step: EventStep, summary: FakeSummary, sink: EventSink) -> None:
     data = EVENT_DATA[step.event].model_validate(dict(step.data))
     if step.event == "turn" and exhausted(sink):
+        sink.observe_dropped("turn")
         return
     if step.event == "turn":
         summary.turns += 1

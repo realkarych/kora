@@ -29,6 +29,7 @@ from kora.protocols.harness import (
     ToolCallEvent,
     ToolResultEvent,
 )
+from kora.protocols.identity_records import MAX_COUNT
 from kora.protocols.time import Clock
 from kora.runner.calls import TRACKING_CEILING, EventCount
 from kora.runner.journal import BatchAppend, JournalAppendOutcome
@@ -52,6 +53,8 @@ ADAPTER_KINDS: Final[frozenset[str]] = frozenset(
         "error",
     }
 )
+MAX_ADAPTER_KIND_LENGTH: Final[int] = max(map(len, ADAPTER_KINDS))
+DROPPED_CATEGORIES: Final[tuple[str, ...]] = (*sorted(ADAPTER_KINDS), "other")
 TEXT_FIELDS: Final[dict[str, str]] = {
     "turn": "text",
     "tool_result": "content",
@@ -205,6 +208,7 @@ class RunnerSink:
         self._queued_bytes = 0
         self._cause: RunnerCause | None = None
         self._omitted = 0
+        self._dropped: dict[str, int] = dict.fromkeys(DROPPED_CATEGORIES, 0)
         self._errors = 0
         self._sequence = 0
         self._fenced = False
@@ -305,8 +309,20 @@ class RunnerSink:
                 self._state.notify_all()
 
     def observe_dropped(self, kind: str) -> None:
+        category = (
+            kind
+            if len(kind) <= MAX_ADAPTER_KIND_LENGTH and kind in ADAPTER_KINDS
+            else "other"
+        )
         with self._state:
             self._last_event_ns = self._clock.monotonic_ns()
+            self._dropped[category] = min(self._dropped[category] + 1, MAX_COUNT)
+
+    def dropped_observations(self) -> tuple[tuple[str, int], ...]:
+        with self._state:
+            return tuple(
+                (category, count) for category, count in self._dropped.items() if count
+            )
 
     def liveness(self) -> Liveness:
         with self._state:

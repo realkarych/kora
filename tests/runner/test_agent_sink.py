@@ -14,6 +14,7 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability.redaction import MASK, SecretRegistry
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import EVENT_ADAPTER, MAX_TEXT_BYTES, NormalisedEvent
+from kora.protocols.identity_records import MAX_COUNT
 from kora.protocols.secret_value import registered_forms
 from kora.protocols.time import SystemClock
 from kora.runner.calls import TRACKING_CEILING
@@ -466,6 +467,49 @@ async def test_liveness_advances_before_error_cap_and_ignores_invalid_events() -
     assert invalid == capped
     assert dropped.last_event_ns == 20
     assert not dropped.calls_open
+
+
+class NearSaturationSink(RunnerSink):
+    def seed_turn_before_saturation(self) -> None:
+        with self._state:
+            self._dropped["turn"] = MAX_COUNT - 1
+
+
+@pytest.mark.asyncio
+async def test_dropped_observations_use_bounded_non_journal_counters() -> None:
+    writer = HeldWriter()
+    writer.gate.set()
+    clock = SteppedClock()
+    sink = NearSaturationSink(writer, SecretRegistry(), clock, None, 60_000_000_000)
+
+    try:
+        assert sink.dropped_observations() == ()
+        for kind in ADAPTER_KINDS:
+            sink.observe_dropped(kind)
+        for index in range(256):
+            sink.observe_dropped(f"unknown-{index}")
+        await clock.advance_to(42)
+        sink.observe_dropped("discarded-observation" * 1000)
+        assert sink.liveness().last_event_ns == 42
+        observed = sink.dropped_observations()
+        assert len(observed) == 11
+        assert dict(observed) == {
+            **dict.fromkeys(ADAPTER_KINDS, 1),
+            "other": 257,
+        }
+
+        sink.seed_turn_before_saturation()
+        sink.observe_dropped("turn")
+        assert dict(sink.dropped_observations())["turn"] == MAX_COUNT
+        sink.observe_dropped("turn")
+        assert dict(sink.dropped_observations())["turn"] == MAX_COUNT
+        assert sink.omitted() == 0
+        assert sink.cause() is None
+    finally:
+        complete = await drained(sink)
+
+    assert complete == (True, True)
+    assert writer.appended == []
 
 
 @pytest.mark.parametrize("closed_by", ["tool_result", "permission_denied"])

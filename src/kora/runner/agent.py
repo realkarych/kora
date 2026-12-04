@@ -103,6 +103,15 @@ SESSION_FINISHED: Final[EventSpec] = CATALOG.register(
         },
     )
 )
+OBSERVATIONS_DROPPED: Final[EventSpec] = CATALOG.register(
+    EventSpec(
+        "runner.agent.observations_dropped",
+        COMPONENT,
+        Level.INFO,
+        "the adapter intentionally ignored observations",
+        {"category": FieldKind.STRING, "count": FieldKind.INTEGER},
+    )
+)
 SESSION_FAILED: Final[EventSpec] = CATALOG.register(
     EventSpec(
         "runner.agent.session_failed",
@@ -700,12 +709,13 @@ class AgentHost:
             stop_reason=prepared.stop_reason,
             journal_complete=prepared.journal_complete,
         )
-
         if measure:
             self._services.log.emit(
                 FINALIZATION,
                 outcome=self._seal_finalization(prepared.finalization),
             )
+        for category, count in sink.dropped_observations():
+            log.emit(OBSERVATIONS_DROPPED, category=category, count=count)
 
     def _seal_finalization(self, prepared: PreparedFinalization | None) -> str:
         with self._lock:
