@@ -28,9 +28,8 @@ from kora.runner.filesystem import (
     FilesystemError,
     open_created_directory,
 )
-from kora.runner.gate import LOCAL_SUPERVISOR_MODULE
+from kora.runner.gate import LOCAL_SUPERVISOR_MODULE, READINESS_DESCRIPTOR
 from kora.runner.registry import (
-    READINESS_DESCRIPTOR,
     READY,
     SOCKET_NAME_LENGTH,
     SOCKET_PATH_LENGTH,

@@ -63,6 +63,7 @@ from kora.runner.filesystem import (
     open_private_directory,
     open_private_file,
 )
+from kora.runner.gate import READINESS_DESCRIPTOR
 from kora.runner.identity import (
     IdentityState,
     NativeIdentityReader,
@@ -74,7 +75,6 @@ from kora.runner.registry import (
     FIRST_GRANT_ARGUMENT,
     LOCK_DEADLINE_NS,
     LOCK_RETRY_NS,
-    READINESS_DESCRIPTOR,
     READY,
     SOCKET_NAME_LENGTH,
     AttemptKey,

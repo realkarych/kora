@@ -21,13 +21,13 @@ from kora.runner.channels import (
     ChannelError,
     ChannelFailure,
 )
-from kora.runner.registry import READINESS_DESCRIPTOR
 
 EXECUTABLE_VALUE: TypeAdapter[str] = TypeAdapter(Executable)
 EXECUTION_VALUE: TypeAdapter[str] = TypeAdapter(ExecutionString)
 ENVIRONMENT_NAME: TypeAdapter[str] = TypeAdapter(EnvironmentName)
 GATE_DEADLINE_BYTES: int = 132
 MAX_GATE_DEADLINE_NS: int = int(sys.float_info.max) * 1_000_000_000 + (2**63 - 1)
+READINESS_DESCRIPTOR: int = 3
 LOCAL_SUPERVISOR_MODULE: str = "kora.plugins.runtime.local.supervisor"
 SUPERVISOR_READY_FD: str = "KORA_GATE_SUPERVISOR_READY_FD"
 SUPERVISOR_CONTROL_FD: str = "KORA_LOCAL_CONFORMANCE_FD"

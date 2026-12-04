@@ -115,6 +115,15 @@ def test_fixed_lifetime_helper_imports_no_parent_lifetime_or_launch_models() -> 
     assert set(found).isdisjoint(parent_modules)
 
 
+def test_ordinary_lifetime_imports_no_local_runtime_owner_or_registry() -> None:
+    found = loaded(
+        "kora.conformance.lifetime",
+        ("kora.conformance.local_runtime", "kora.runner.registry"),
+    )
+
+    assert found == []
+
+
 @pytest.mark.parametrize(
     "module",
     [

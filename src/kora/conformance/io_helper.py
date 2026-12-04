@@ -15,7 +15,6 @@ from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
 from kora.conformance.journal import JournalSnapshot
 from kora.protocols.boundary import BoundaryModel
-from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity_records import ProcessIdentity
 from kora.protocols.lifetime_records import (
     InvocationId,
@@ -47,19 +46,6 @@ from kora.runner.filesystem import (
     verify_private,
 )
 from kora.runner.identity import IdentityState, NativeIdentityReader, complete_identity
-from kora.runner.registry import (
-    Completed,
-    Entry,
-    LockOutcome,
-    Registry,
-    Running,
-    Starting,
-    Transition,
-    Unsubmitted,
-    bind_workspace,
-    read_domain,
-    retire_cell,
-)
 
 
 class BootstrapMutation(BoundaryModel):
@@ -603,6 +589,20 @@ def recover(mutation: RecoverMutation) -> tuple[MutationResult, tuple[int, ...]]
 
 
 def fence_runtime(directory: DirectoryAnchor, mutation: FenceRuntimeMutation) -> None:
+    from kora.runner.registry import (
+        Completed,
+        Entry,
+        LockOutcome,
+        Registry,
+        Running,
+        Starting,
+        Transition,
+        Unsubmitted,
+        bind_workspace,
+        read_domain,
+        retire_cell,
+    )
+
     binding = mutation.binding
     domain = read_domain(directory)
     if (
@@ -695,7 +695,12 @@ def mutate(
             descriptor_count=1,
         ), (child.descriptor,)
     if isinstance(mutation, FenceRuntimeMutation):
-        fence_runtime(directory, mutation)
+        from kora.protocols.errors import KoraProtocolError
+
+        try:
+            fence_runtime(directory, mutation)
+        except KoraProtocolError as error:
+            raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE) from error
         return MutationResult(reason=LifetimeReason.COMPLETE), ()
     if isinstance(mutation, CreateListenersMutation):
         os.fchdir(directory.descriptor)
@@ -731,7 +736,7 @@ async def respond_mutation(
             result = MutationResult(reason=LifetimeReason.OWNER_BUSY)
         except HelperError as error:
             result = MutationResult(reason=error.reason)
-        except (OSError, FilesystemError, KoraProtocolError, ValidationError):
+        except (OSError, FilesystemError, ValidationError):
             result = MutationResult(reason=LifetimeReason.JOURNAL_UNAVAILABLE)
         await channel.write_record(result.model_dump_json().encode(), deadline)
         if returned:

@@ -7,7 +7,7 @@ from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
-from typing import TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -30,7 +30,6 @@ from kora.conformance.io_helper import (
     RemoveTreeMutation,
 )
 from kora.conformance.journal import JournalEntry, JournalSnapshot
-from kora.conformance.local_runtime import LocalSupervisor, verified_registry
 from kora.protocols.common import BoundaryModel
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.lifetime import (
@@ -78,6 +77,9 @@ from kora.runner.processes import (
     complete_identity,
     start_gated,
 )
+
+if TYPE_CHECKING:
+    from kora.conformance.local_runtime import LocalSupervisor
 
 Request: TypeAlias = (
     ProcessLaunch | LocalRuntimeLaunch | TemporaryTreeRequest | BorrowedServiceRequest
@@ -179,7 +181,7 @@ class ResourceRecord:
     runtime_binding: LocalRuntimeBinding | None = None
     registry_identity: DirectoryIdentity | None = None
     registry_fenced: bool = False
-    supervisor: LocalSupervisor | None = None
+    supervisor: "LocalSupervisor | None" = None
     supervision: asyncio.Task[None] | None = None
     collected: ExitAnchor | None = None
 
@@ -785,6 +787,8 @@ class ParentLifetime:
             record.dependency = working.entry.resource_id
             directory = working.directory
             if isinstance(request, LocalRuntimeLaunch):
+                from kora.conformance.local_runtime import verified_registry
+
                 registry = verified_registry(request)
                 if (
                     request.binding != record.runtime_binding
@@ -847,6 +851,8 @@ class ParentLifetime:
                 record.registry_identity = registry
             record.member_capacity = self._reserve_process_members()
             if isinstance(request, LocalRuntimeLaunch):
+                from kora.conformance.local_runtime import LocalSupervisor
+
                 record.supervisor = LocalSupervisor(
                     self.clock, request.binding.request_digest
                 )
