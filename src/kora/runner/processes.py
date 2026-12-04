@@ -738,6 +738,10 @@ class GatedProcess:
     def capture_bytes(self) -> int:
         return sum(capture.bytes_discarded for capture in self._captures)
 
+    @property
+    def capture_eofs(self) -> tuple[bool, ...]:
+        return tuple(capture.eof for capture in self._captures)
+
     def readiness(self) -> tuple[asyncio.Future[None], ...]:
         pending = self._watches.pending()
         if self._anchor is not None and not self._anchor.readiness.done():

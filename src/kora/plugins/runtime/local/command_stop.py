@@ -4,6 +4,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Protocol
 
@@ -44,6 +45,18 @@ class StopOutcome(StrEnum):
     UNRESOLVED = "unresolved"
 
 
+class ScopedAmbiguitySource(StrEnum):
+    CENSUS = "census"
+    SIGNAL_VERIFICATION = "signal_verification"
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedStopAmbiguity:
+    source: ScopedAmbiguitySource
+    census_complete: bool | None
+    census_conditions: frozenset[CensusCondition] | None
+
+
 class DomainStop(Protocol):
     def stop(self, started_ns: int) -> StopOutcome: ...
 
@@ -78,6 +91,7 @@ class CommandDomainStop:
         self._owned: set[ProcessIdentity] = set()
         self.members: set[ProcessIdentity] = set() if leader is None else {leader}
         self.ambiguous_group = False
+        self.first_scoped_ambiguity: ScopedStopAmbiguity | None = None
         self.next_reap_wake = 0
         self.observed: set[CensusCondition] = set()
         self.last_census_complete: bool | None = None
@@ -149,6 +163,14 @@ class CommandDomainStop:
                     ),
                     scope=self._scope(),
                 )
+                if (
+                    census.ambiguous_group
+                    and not self.ambiguous_group
+                    and self._leader is not None
+                ):
+                    self.first_scoped_ambiguity = ScopedStopAmbiguity(
+                        ScopedAmbiguitySource.CENSUS, census.complete, census.observed
+                    )
                 self.ambiguous_group = self.ambiguous_group or census.ambiguous_group
                 self.observed.update(census.observed)
                 self.last_census_complete = census.complete
@@ -248,6 +270,10 @@ class CommandDomainStop:
             identity.pid, self.group, self.marker, scope=scope
         )
         if member is not None and member.overlap:
+            if not self.ambiguous_group and scope is not None:
+                self.first_scoped_ambiguity = ScopedStopAmbiguity(
+                    ScopedAmbiguitySource.SIGNAL_VERIFICATION, None, None
+                )
             self.ambiguous_group = True
         return (
             observation is CommandRead.VERIFIED
