@@ -283,12 +283,45 @@ def core_wheel_artifact(output: Path, pattern: str) -> Path:
     return artifacts[0]
 
 
+def core_wheel_environment(
+    temporary: Path, deadline: float, stop: Stop
+) -> dict[str, str]:
+    variables = {**os.environ, "KORA_BUILD_OFFLINE": "1", "TMPDIR": str(temporary)}
+    executable = variables.pop("KORA_CORE_WHEEL_PNPM_BIN", None)
+    store = variables.pop("KORA_CORE_WHEEL_PNPM_STORE", None)
+    if executable is None and store is None:
+        return variables
+    if (
+        executable is None
+        or store is None
+        or shutil.which("pnpm", path=variables["PATH"]) != executable
+    ):
+        raise ValueError("core wheel build did not retain the prepared pnpm")
+    variables["PNPM_CONFIG_STORE_DIR"] = store
+    selected = execute(
+        [executable, "--dir", "web", "store", "path", "--silent"],
+        REPOSITORY,
+        deadline,
+        stop,
+        variables=variables,
+        limit=4096,
+    )
+    require_core_wheel_build_current(deadline, stop)
+    if (
+        selected.reason != "completed"
+        or selected.code != 0
+        or selected.output != os.fsencode(store) + b"\n"
+    ):
+        raise ValueError("core wheel build did not retain the prepared pnpm store")
+    return variables
+
+
 def build_core_wheel(output: Path) -> Path:
     deadline = time.monotonic() + CORE_WHEEL_BUILD_SECONDS
     with core_wheel_build_stop() as stop:
         temporary = output / "temporary"
         temporary.mkdir()
-        variables = {**os.environ, "KORA_BUILD_OFFLINE": "1", "TMPDIR": str(temporary)}
+        variables = core_wheel_environment(temporary, deadline, stop)
         arguments = [
             "uv",
             "build",
