@@ -307,6 +307,8 @@ class MessageWitness {
     signature?: string[];
   } | undefined;
   private call: ToolCall | undefined;
+  private hasTextBlock = false;
+  private hasNonemptyText = false;
   readonly blocks: Record<string, unknown>[] = [];
   readonly texts: string[] = [];
 
@@ -336,6 +338,10 @@ class MessageWitness {
     return this.call;
   }
 
+  get hasExplicitEmptyText(): boolean {
+    return this.hasTextBlock && !this.hasNonemptyText;
+  }
+
   private async accept(event: ServerSentEvent): Promise<void> {
     const countFields = this.usage !== undefined && (event.event === "message_start" || event.event === "message_delta");
     const data = object(strictJson(event.data, countFields));
@@ -360,6 +366,7 @@ class MessageWitness {
         const thinking = block.type === "thinking" && typeof block.thinking === "string"
           && (!Object.hasOwn(block, "signature") || typeof block.signature === "string");
         if ((!text && !thinking) || typeof block.type !== "string") throw new Error();
+        if (text) this.hasNonemptyText ||= block.text !== "";
         this.open = { type: block.type };
         if (exactHistory(this.profile)) {
           this.open.parts = [String(text ? block.text : block.thinking)];
@@ -386,6 +393,7 @@ class MessageWitness {
           this.blocks.push({ type: "text", text });
         }
       }
+      this.hasTextBlock ||= this.open.type === "text";
       this.open = undefined;
       this.nextIndex++;
     } else if (this.state === "blocks" && data.type === "message_delta") {
@@ -410,6 +418,7 @@ class MessageWitness {
       if (open.input.bytes > commandLimit) throw new Error();
       open.input.parts.push(delta.partial_json);
     } else if (open.type === "text" && delta.type === "text_delta" && typeof delta.text === "string") {
+      this.hasNonemptyText ||= delta.text.length !== 0;
       open.parts?.push(delta.text);
     } else if (open.type === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       open.parts?.push(delta.thinking);
@@ -469,6 +478,7 @@ class ModelExchange {
   call: ToolCall | undefined;
   result: ToolResult | undefined;
   terminal = false;
+  terminalHasExplicitEmptyText = false;
   terminalText: string | undefined;
   prompt: string | undefined;
 
@@ -556,6 +566,7 @@ class ModelExchange {
           this.assistant = witness.blocks;
         } else {
           this.terminal = true;
+          this.terminalHasExplicitEmptyText = witness.hasExplicitEmptyText;
           if (exactHistory(this.profile)) this.terminalText = witness.texts.join("");
         }
       },
@@ -868,7 +879,8 @@ class Bridge {
     const segments = message.content.flatMap((part) => part.type === "text" ? [part.text] : []);
     if (segments.some((segment) => typeof segment !== "string" || !segment.isWellFormed())) throw new Error();
     const answer = segments.join("");
-    if (!answer.length || answer.includes(this.key)
+    const confirmedEmpty = segments.length > 0 && this.exchange.terminalHasExplicitEmptyText;
+    if ((!answer.length && !confirmedEmpty) || answer.includes(this.key)
       || (this.exchange.terminalText !== undefined && answer !== this.exchange.terminalText)) throw new Error();
     session.dispose();
     this.phase = "closed";
