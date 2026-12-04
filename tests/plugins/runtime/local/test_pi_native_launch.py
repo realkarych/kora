@@ -2775,6 +2775,73 @@ def leading_block(stream: bytes, block: dict[str, object]) -> bytes:
     )
 
 
+def terminal_text_stream(text: str) -> bytes:
+    return end_stream(MODEL).replace(b'"done"', json.dumps(text).encode())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    ["", '{"answer":true}', "null", '{"answer":'],
+    ids=["empty-blocks", "json-object", "json-null", "malformed-json"],
+)
+async def test_pi_sdk_preserves_confirmed_terminal_text(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, text: str
+) -> None:
+    response = terminal_text_stream(text)
+    if not text:
+        response = leading_block(response, {"type": "text", "text": ""})
+    async with (
+        model_peer(responses=(response,)) as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
+        await gate.start(peer.origin)
+        registration = gate.owner.registration
+        await gate.key(kora_capture)
+
+        answer = await gate.prompt(PROMPT)
+        result = await gate.release(natural=True)
+
+        assert (answer, result) == (text, 0)
+        assert registration is not None
+        assert gate.owner.registration == registration
+        assert len(peer.requests) == 1
+        gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True], ids=["no-text", "missing-eof"])
+async def test_pi_sdk_refuses_unconfirmed_empty_terminal(
+    installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    interrupted: bool,
+) -> None:
+    response = terminal_text_stream("")
+    if not interrupted:
+        start, _, _, _, *ending = response.split(b"\n\n")
+        response = leading_block(
+            b"\n\n".join((start, *ending)),
+            {"type": "thinking", "thinking": "considered", "signature": "fixture"},
+        )
+    async with (
+        model_peer(responses=(response,), interrupted=interrupted) as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
+        await gate.start(peer.origin)
+        registration = gate.owner.registration
+        await gate.key(kora_capture)
+
+        await assert_unadmitted_terminal_refused(gate)
+        result = await gate.release(natural=True)
+
+        assert result == 1
+        assert registration is not None
+        assert gate.owner.registration == registration
+        assert len(peer.requests) == 1
+        gate.assert_reaped()
+
+
 def pad_with_comments(response: bytes, size: int) -> bytes:
     padding = size - len(response)
     assert padding >= 4
@@ -4105,6 +4172,61 @@ def tool_result(request: Request) -> JsonObject:
     assert len(content) == 1
     assert isinstance(content[0], dict)
     return content[0]
+
+
+@pytest.mark.asyncio
+async def test_pi_files_preserve_empty_terminal_after_earlier_json(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    earlier: dict[str, object] = {"type": "text", "text": '{"earlier":true}'}
+    responses = (
+        leading_block(tool_stream(MODEL, "read", {"path": "fixture.txt"}), earlier),
+        terminal_text_stream(""),
+    )
+    allowed = policy(allow=("Read",))
+    chosen = layers(namespace=allowed, node=allowed)
+    async with (
+        files_witness(installation, tmp_path, kora_capture, chosen) as (
+            gate,
+            owner,
+            observed,
+        ),
+        model_peer(responses=responses) as peer,
+    ):
+        target = gate.checkout.path / "fixture.txt"
+        target.write_text("original file")
+        await gate.start(peer.origin)
+        registration = gate.owner.registration
+        await gate.key(kora_capture)
+
+        answer = await gate.prompt(PROMPT)
+        result = await gate.release(natural=True)
+
+        assert (answer, result) == ("", 0)
+        assert registration is not None
+        assert gate.owner.registration == registration
+        assert len(peer.requests) == 2
+        assert [request.tool for request in observed.requests] == ["Read"]
+        (decision,) = observed.decisions
+        assert decision.allow
+        messages = peer.requests[1].document["messages"]
+        assert isinstance(messages, list)
+        assistant = messages[1]
+        assert isinstance(assistant, dict)
+        content = assistant["content"]
+        assert isinstance(content, list)
+        assert content[0] == earlier
+        assert tool_result(peer.requests[1]) == {
+            "type": "tool_result",
+            "tool_use_id": "toolu_scripted_0",
+            "content": "original file",
+            "is_error": False,
+        }
+        (helper,) = owner.gates
+        assert helper.closed
+        assert not owner.occupied
+        assert target.read_text() == "original file"
+        gate.assert_reaped()
 
 
 @pytest.mark.asyncio
