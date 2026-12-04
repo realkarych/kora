@@ -77,17 +77,16 @@ def derive_native_output(
 
 
 def build_graph_native_output_contract(
-    ir_text: str, type_contracts: object, path: object, *, max_encoded_bytes: int
+    ir_text: str,
+    type_contracts: object,
+    path: object,
+    *,
+    max_encoded_bytes: int,
+    checked: CheckedInventorySources | None = None,
 ) -> GraphOutputContract:
     inputs = admit_output_inputs(
         ir_text, type_contracts, path, TextBudget(max_encoded_bytes)
     )
-    return native_output_contract(inputs)
-
-
-def native_output_contract(
-    inputs: OutputInputs, *, checked: CheckedInventorySources | None = None
-) -> GraphOutputContract:
     text = derive_native_output(inputs, checked=checked)
     return GraphOutputContract(text, hashlib.sha256(text.encode("ascii")).hexdigest())
 

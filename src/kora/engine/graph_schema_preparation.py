@@ -176,17 +176,15 @@ def prepare_graph_schema(
     candidate: object,
     *,
     max_encoded_bytes: int,
+    checked: CheckedInventorySources | None = None,
 ) -> PreparedStructuredSchemaInput | PreparedStandardOutput | GraphOutputRefusal:
-    return prepare_checked_graph_schema(
-        checked_graph_schema_input(
-            ir_text, type_contracts, candidate, max_encoded_bytes=max_encoded_bytes
-        )
+    value = checked_graph_schema_input(
+        ir_text,
+        type_contracts,
+        candidate,
+        max_encoded_bytes=max_encoded_bytes,
+        checked=checked,
     )
-
-
-def prepare_checked_graph_schema(
-    value: StandardOutputInput,
-) -> PreparedStructuredSchemaInput | PreparedStandardOutput | GraphOutputRefusal:
     binding = value.schema_validation
     if (
         type(binding) is dict

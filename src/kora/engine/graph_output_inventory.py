@@ -7,10 +7,7 @@ from kora.db.graph_value_json import (
     ObjectReader,
     TextBudget,
 )
-from kora.engine.graph_native_outputs import (
-    build_graph_native_output_contract,
-    native_output_contract,
-)
+from kora.engine.graph_native_outputs import build_graph_native_output_contract
 from kora.engine.graph_native_sources import VIEW_BYTES
 from kora.engine.graph_output_policy import (
     GraphOutputRefusal,
@@ -19,8 +16,8 @@ from kora.engine.graph_output_policy import (
 )
 from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_output_values import (
-    CheckedInventorySources,
     admit_output_inputs,
+    check_inventory_sources,
     read_output_source_records,
     saved_array,
 )
@@ -78,8 +75,11 @@ def derive_inventory(
     binding: OutputPublicationBinding | None,
     saved: list[JsonValue],
 ) -> str | GraphOutputRefusal:
-    checked = CheckedInventorySources(ir_text, types_text) if binding is None else None
-    records = read_output_source_records(ir_text, types_text, checked=checked)
+    if binding is None:
+        checked, records = check_inventory_sources(ir_text, types_text)
+    else:
+        checked = None
+        records = read_output_source_records(ir_text, types_text)
     source_size = len(ir_text) + len(types_text)
     raw = ObjectReader(ir_text).object()
     by_name = {cast(str, record["name"]): record for record in records}
@@ -119,15 +119,9 @@ def derive_inventory(
             prepaid += VIEW_BYTES
         limit = prepaid + budget.remaining
         if name in {"AgentSession", "CommandResult", "VcsRef"}:
-            if checked is None:
-                result = build_graph_native_output_contract(
-                    ir_text, records, selected, max_encoded_bytes=limit
-                )
-            else:
-                inputs = admit_output_inputs(
-                    ir_text, records, selected, TextBudget(limit)
-                )
-                result = native_output_contract(inputs, checked=checked)
+            result = build_graph_native_output_contract(
+                ir_text, records, selected, max_encoded_bytes=limit, checked=checked
+            )
         elif structured_ancestry(name, by_name):
             if binding is not None:
                 result = build_graph_output_contract(

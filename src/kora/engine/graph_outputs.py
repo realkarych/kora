@@ -30,8 +30,7 @@ from kora.engine.graph_output_values import (
     GraphOutputContract as GraphOutputContract,
 )
 from kora.engine.graph_schema_preparation import (
-    checked_graph_schema_input,
-    prepare_checked_graph_schema,
+    prepare_graph_schema,
     prepare_installed_graph_schema,
 )
 from kora.engine.graph_type_references import array_text, root_reference_text
@@ -192,14 +191,12 @@ def prepared_output(
         "schema_validation": saved["schema_validation"],
     }
     prepared = (
-        prepare_checked_graph_schema(
-            checked_graph_schema_input(
-                ir_text,
-                records,
-                candidate,
-                max_encoded_bytes=max_encoded_bytes,
-                checked=checked,
-            )
+        prepare_graph_schema(
+            ir_text,
+            records,
+            candidate,
+            max_encoded_bytes=max_encoded_bytes,
+            checked=checked,
         )
         if binding is None
         else prepare_installed_graph_schema(

@@ -12,6 +12,8 @@ from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.output_schemas import validate_output_schemas
 
+_CHECKED_INVENTORY_SOURCES = object()
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class GraphOutputContract:
@@ -32,10 +34,11 @@ class CheckedInventorySources:
     _ir_text: str
     _types_text: str
 
-    def __init__(self, ir_text: str, types_text: str) -> None:
+    def __init__(self, ir_text: str, types_text: str, *, issuer: object) -> None:
         if hasattr(self, "_ir_text"):
             raise AttributeError("checked inventory sources are immutable")
-        read_output_source_records(ir_text, types_text)
+        if issuer is not _CHECKED_INVENTORY_SOURCES:
+            raise TypeError("inventory sources require complete verification")
         object.__setattr__(self, "_ir_text", ir_text)
         object.__setattr__(self, "_types_text", types_text)
 
@@ -58,6 +61,15 @@ def read_output_source_records(
     if not validate_output_schemas(document).output_schemas_valid:
         raise GraphValueRejected(GraphValueFailure.INVALID)
     return records
+
+
+def check_inventory_sources(
+    ir_text: str, types_text: str
+) -> tuple[CheckedInventorySources, list[JsonObject]]:
+    records = read_output_source_records(ir_text, types_text)
+    return CheckedInventorySources(
+        ir_text, types_text, issuer=_CHECKED_INVENTORY_SOURCES
+    ), records
 
 
 def admit_output_inputs(
