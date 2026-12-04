@@ -36,6 +36,8 @@ for fd in (3, 4, 5):
     else:
         raise AssertionError(fd)
 assert "KORA_LOCAL_CONFORMANCE_FD" not in os.environ
+if sys.argv[2] == "resist-term":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 signal.signal(signal.SIGUSR1, lambda *_: sys.exit(0))
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reporter:
     reporter.connect(sys.argv[1])
@@ -81,7 +83,14 @@ async def local_runtime_case(
                     kind="command",
                     resolved_config=JsonObjectField(
                         {
-                            "cmd": [sys.executable, "-I", "-c", COMMAND, command_ready],
+                            "cmd": [
+                                sys.executable,
+                                "-I",
+                                "-c",
+                                COMMAND,
+                                command_ready,
+                                "resist-term" if exit_fixture else "complete",
+                            ],
                             "workspace": {"repo": "local"},
                         }
                     ),

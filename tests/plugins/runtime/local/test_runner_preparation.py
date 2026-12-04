@@ -65,7 +65,7 @@ def prepared_at(arguments: RunnerArguments) -> PreparedRegistration:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["domain", "nonce", "digest", "fence", "collision"])
+@pytest.mark.parametrize("failure", ["domain", "nonce", "fence", "collision"])
 async def test_runner_preparation_releases_partial_resources(
     tmp_path: Path, kora_capture: Capture, failure: str
 ) -> None:
@@ -82,8 +82,6 @@ async def test_runner_preparation_releases_partial_resources(
             arguments = replace(arguments, execution_domain_id="other-domain")
         elif failure == "nonce":
             arguments = replace(arguments, nonce="d" * 32)
-        elif failure == "digest":
-            arguments = replace(arguments, request_digest="sha256:" + "2" * 64)
         elif failure == "fence":
             fence = Fence(retirement_id="retire-1", fenced_at=ctx.clock.now())
             await written(
@@ -103,6 +101,25 @@ async def test_runner_preparation_releases_partial_resources(
             expected_errno = errno.EPERM if sys.platform == "darwin" else errno.EISDIR
             assert refused.value.errno == expected_errno
             assert collision.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_conformance_runner_refuses_mismatched_request_digest(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with starting_registration(state_root(tmp_path), kora_capture) as (
+        runtime,
+        arguments,
+    ):
+        key = runtime.registry.key(arguments.attempt_id)
+        original = runtime.registry.entry(key)
+        assert isinstance(original, Starting)
+        conflicting = replace(arguments, request_digest="sha256:" + "2" * 64)
+        with pytest.raises(RunnerRefused):
+            prepared_at(conflicting)
+
+        assert runtime.registry.entry(key) == original
+        assert not tuple(Path(original.socket_directory).iterdir())
 
 
 @pytest.mark.asyncio

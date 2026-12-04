@@ -1446,6 +1446,7 @@ class ParentLifetime:
         for record in reversed(records):
             process = record.process or record.recovered
             supervisor = record.supervisor
+            retain_reaper = supervisor is not None and supervisor.activated
             if (
                 supervisor is not None
                 and supervisor.activated
@@ -1485,6 +1486,7 @@ class ParentLifetime:
                 requested is not None
                 and record.signalled < escalation
                 and observed.condition is ProcessCondition.LIVE
+                and (not retain_reaper or now >= control.killed)
             ):
                 self.diagnostics.emit(
                     "escalated", LifetimeReason.RESOURCE_LIVE, len(records)

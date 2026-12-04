@@ -75,11 +75,6 @@ class ConformanceControl:
             task.cancel()
             raise ChannelError(ChannelFailure.DEADLINE) from None
 
-    async def confirm_socket_closed(self) -> None:
-        await self.channel.write_frame(
-            b"closed", self.clock.monotonic_ns() + 1_000_000_000
-        )
-
     async def close(self) -> None:
         self.channel.close()
         await cancel_task(self.reader)

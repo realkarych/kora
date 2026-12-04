@@ -491,10 +491,14 @@ async def conformance_completion(
         await asyncio.wait((completed, closed), return_when=asyncio.FIRST_COMPLETED)
         if completed.done():
             completed.result()
-        else:
-            await command.stop_conformance_command()
-        if server.close_control_socket():
-            await control.confirm_socket_closed()
+        try:
+            if server.close_control_socket():
+                await control.channel.write_frame(
+                    b"closed", control.clock.monotonic_ns() + 1_000_000_000
+                )
+        finally:
+            if not completed.done():
+                await command.stop_conformance_command()
     finally:
         await cancel_task(completed)
         await cancel_task(closed)
