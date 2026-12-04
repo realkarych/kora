@@ -1,17 +1,17 @@
 # ADR-0007: Explicit attempts with lineage, sub-graph iteration semantics, at-most-once submission and retention
 
 - Status: accepted, 2026-10-15; amended 2026-10-16 (result authority revoked by clear-downstream; [architecture critique of 2026-10-16, finding A06](../../knowledge/reviews/architecture-critique-2026-10-16.md#a06-result-authority), issue #13); amended 2026-10-16 (publication is idempotent on natural keys; [architecture critique of 2026-10-16, finding A08](../../knowledge/reviews/architecture-critique-2026-10-16.md#a08-durable-intent), issue #21); amended 2026-10-16 (a run's graph version is immutable and running again is a new linked run; [finding A09](../../knowledge/reviews/architecture-critique-2026-10-16.md#a09-graph-version-retry), issue #18); amended 2026-10-16 (the `local` and `docker` runtimes declare `supports_resume = False` and `fresh_with_feedback` is the strategy that works on every runtime; [finding A10](../../knowledge/reviews/architecture-critique-2026-10-16.md#a10-session-checkpoint), issue #19)
-- Reviewed: by the project owner, 2026-10-16; publication-boundary amendment dated 2026-10-17 pending owner review
 - Superseded in part by: [ADR-0016](0016-trusted-execution-and-publication.md) (control state, publication and recovery)
-- Amended by: [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md), 2026-10-17 (execution uncertainty, dispatch closure and retained reservations); wording pending owner review
-- Amended by: [ADR-0018](0018-immutable-attempt-history.md), 2026-10-17 (deployment contracts and attempt-owned history); wording pending owner review
-- Amended by: [ADR-0022](0022-inherited-execution-deadlines.md), 2026-10-17 (inherited lifecycle deadlines and expiry); wording pending owner review
-- Amendment: dependency-complete invalidation and input-name independence, 2026-10-17, issue #68; direction, implementation plan and final wording accepted by the project owner on 2026-10-17. Evidence: [retry dependency review](../../knowledge/reviews/retry-dependency-invalidation-review-2026-10-17.md).
-- Amendment: branch/invariant restriction from [ADR-0006](0006-graph-definition-dsl-and-yaml-representation.md), 2026-10-17, issue #69; direction and final wording accepted by the project owner on 2026-10-17.
-- Amendment: shared storage-address retention fence, 2026-11-14, issue #1341; approach approved by the project owner on 2026-11-11, final wording accepted by the project owner on 2026-11-14.
+- Amended by: [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md), 2026-10-17 (execution uncertainty, dispatch closure and retained reservations)
+- Amended by: [ADR-0018](0018-immutable-attempt-history.md), 2026-10-17 (deployment contracts and attempt-owned history)
+- Amended by: [ADR-0022](0022-inherited-execution-deadlines.md), 2026-10-17 (inherited lifecycle deadlines and expiry)
+- Amendment: dependency-complete invalidation and input-name independence, 2026-10-17, issue #68.
+- Amendment: branch/invariant restriction from [ADR-0006](0006-graph-definition-dsl-and-yaml-representation.md), 2026-10-17, issue #69.
+- Amendment: shared storage-address retention fence, 2026-11-14, issue #1341.
 - Deciders: project owner, after an external review of the requirements and the design review of 2026-10-15
 - Absorbs: requirements decisions 2, 3, 8, 9 and 10 (the downstream-invalidation part), DD-4
 - Related: ADR-0001, ADR-0003, ADR-0008, ADR-0010
+- Review history: [Documentation review ledger](../review-ledger.md#attempt-retry-and-content-bound-approval-decisions)
 
 ## Context
 
