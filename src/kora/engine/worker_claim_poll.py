@@ -1,6 +1,8 @@
 import asyncio
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated
@@ -87,6 +89,28 @@ from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Identifier
 from kora.protocols.runtime import RuntimeCapabilities
 from kora.protocols.time import Clock
+
+
+@dataclass(slots=True)
+class ClaimReceiptLookupTiming:
+    entered_at: float | None = None
+    settled: tuple[float, bool] | None = None
+
+
+_CLAIM_RECEIPT_LOOKUP: ContextVar[ClaimReceiptLookupTiming | None] = ContextVar(
+    "claim_receipt_lookup", default=None
+)
+
+
+@contextmanager
+def observe_claim_receipt_lookup() -> Generator[ClaimReceiptLookupTiming]:
+    timing = ClaimReceiptLookupTiming()
+    token = _CLAIM_RECEIPT_LOOKUP.set(timing)
+    try:
+        yield timing
+    finally:
+        _CLAIM_RECEIPT_LOOKUP.reset(token)
+
 
 RECOVERY_FINISHED: EventSpec = CATALOG.register(
     EventSpec(
@@ -592,6 +616,9 @@ class WorkerClaimPoll:
         async with self.database.read_transaction() as reader:
             await claim_worker(reader, query, principal, self.limits.worker_bytes)
             cursor = await self._cursor(reader, query)
+            timing = _CLAIM_RECEIPT_LOOKUP.get()
+            if timing is not None:
+                timing.entered_at = asyncio.get_running_loop().time()
             receipt = await claim_receipt(
                 reader, query, self.limits.history.dispatcher_row
             )
@@ -619,6 +646,8 @@ class WorkerClaimPoll:
                     )
                 )
             )
+        if timing is not None:
+            timing.settled = (asyncio.get_running_loop().time(), receipt is not None)
         if receipt is not None:
             return await self.replay(query, principal, admit=admit)
         position = cursor.claim_cursor if unknown is not None else None

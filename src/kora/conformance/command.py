@@ -20,6 +20,7 @@ from kora.conformance.lifetime import LifetimeError, ParentLifetime, resume_clos
 from kora.conformance.result import ChildInput, ChildResult
 from kora.conformance.transport import LifetimeEndpoint
 from kora.observability import ProcessDiagnostics
+from kora.plugins.runtime.local.pi_read_stage import PI_READ_FIXTURES, PiReadInputs
 from kora.protocols.lifetime import (
     CleanupOutcome,
     CleanupReference,
@@ -40,6 +41,7 @@ from kora.protocols.loading import (
     PROVIDER_LOADED,
     PROVIDER_UNAVAILABLE,
 )
+from kora.protocols.metadata import ProtocolName
 from kora.protocols.time import Clock
 from kora.runner.channels import BoundedChannel, ChannelError, wait_future
 from kora.runner.child_wait import ChildWatch, DirectChildProbe
@@ -58,6 +60,7 @@ class ConformanceCommand:
         identities: IdentityReader | None = None,
         child_probe: DirectChildProbe | None = None,
         child_watch: Callable[[int], ChildWatch] | None = None,
+        pi_stage: PiReadInputs | None = None,
     ) -> None:
         self.diagnostics = diagnostics
         self.owner = ParentLifetime(
@@ -67,6 +70,7 @@ class ConformanceCommand:
             child_probe=child_probe,
             child_watch=child_watch,
             await_command_outcome=True,
+            pi_stage=pi_stage,
         )
         self.startup: DirectoryAnchor | None = None
         self.process: GatedProcess | None = None
@@ -301,6 +305,12 @@ class ConformanceCommand:
         return serving
 
     async def _execute(self, request: ChildInput) -> None:
+        if self.owner.pi_stage is not None and (
+            request.protocol is not ProtocolName.HARNESS
+            or request.name != "launching"
+            or request.fixtures != PI_READ_FIXTURES
+        ):
+            raise ValueError("staged_selector")
         deadline = self.owner.deadline()
         startup = asyncio.create_task(self._start(request, deadline))
         self.tasks.append(startup)

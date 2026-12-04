@@ -133,9 +133,15 @@ def lane_of(path: str) -> str:
 def lane_command(path: str) -> Command:
     lane = lane_of(path)
     if lane == "local-runtime":
+        build_inputs = (
+            ("--core-wheel-pnpm",)
+            if path == "tests/plugins/runtime/local/test_pi_native_launch.py"
+            else ()
+        )
         return (
             "bash",
             "scripts/ci/run-local-runtime-tests.sh",
+            *build_inputs,
             "uv",
             "run",
             "--no-sync",

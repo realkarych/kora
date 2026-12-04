@@ -130,6 +130,10 @@ run_special_lane() {
       uv run --no-sync pytest --collect-only -q "${KORA_SCAFFOLD_SELECTION[@]}" tests/plugins/runtime/local
     selection="$(uv run --no-sync python -m tests.scaffold_evidence select-launch \
       "$KORA_SCAFFOLD_DIRECTORY/complete.txt" "$KORA_SCAFFOLD_LANE" "$RUNNER_TEMP")"
+    if [[ $KORA_SCAFFOLD_OS == ubuntu-24.04 ]] && grep -Fxq \
+      'tests/plugins/runtime/local/test_pi_native_launch.py::test_installed_pi_read_closes_the_original_sdk_and_file_helper' "$selection"; then
+      KORA_TEST_LAUNCH+=(--core-wheel-pnpm)
+    fi
     test_arguments=("@$selection")
   fi
   if [[ $KORA_SCAFFOLD_LANE == storage-source ]]; then
