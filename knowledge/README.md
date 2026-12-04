@@ -4,8 +4,6 @@ Start every task with the [current architecture](architecture/current.md). It sa
 
 This is the section-by-section reference behind [human-facing documentation](../docs/README.md). For the designed core, read the [technical introduction](../docs/technical-introduction.md), then the component sections and cited ADRs below. ADRs govern when a specification disagrees. Research and review records supply evidence and disposition, not new decisions. Design requirements are not evidence that the corresponding implementation exists.
 
-<a id="which-file-to-load-for-which-task"></a>
-
 ## Proposed raw-crash storage
 
 The [separate raw-crash storage proposal](research/separate-raw-crash-storage-2026-11-06.md) records the diagnostic-only FSKit boundary, preserved state-root restrictions, qualification gaps and size/dependency blockers under #778. It is not an active storage contract or evidence of native support.
@@ -15,6 +13,8 @@ The [installed VCS Git step timing record](research/installed-vcs-git-timing-202
 The [aiosqlite failed-connect thread record](research/aiosqlite-failed-connect-thread-2026-11-07.md) holds the failed CI runs, the cause, the reproduction and the thread-count reading rule for the SQLite connection lifecycle under #918.
 
 The [macOS eject refusal record](research/storage-pressure-eject-refusal-2026-11-06.md) holds the failure table, Apple source citations, decision and reading rule for refused storage-pressure fixture releases under #302 and #886.
+
+<a id="which-file-to-load-for-which-task"></a>
 
 ## Current contracts by task
 

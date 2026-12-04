@@ -35,7 +35,7 @@ For contributions and local checks, use [development.md](development.md): tool s
 
 - Everything in the repository is in English and must be understandable without the conversation that produced it; identifiers that resolve inside the repository (`FR-6.3`, `NFR-5.5`, `ADR-0007`, `DD-12`) are fine, labels that exist only in a session are not.
 - Decisions are made by the owners and recorded here; the specifications in `knowledge/specs/` apply them and never contradict them. When the two disagree, the decision record wins and the specification is fixed.
-- Every statement in this folder has been reviewed and accepted by an owner; each file says when. A change lands only through a pull request an owner reviews line by line. Material produced by agents without that review (research, analyses, review records, drafts) belongs in [`knowledge/`](../knowledge/README.md).
+- The [documentation review ledger](review-ledger.md) records which wording has been reviewed, the exact text covered, and where evidence is pending or incomplete. A change lands only through a pull request an owner reviews line by line. Material produced by agents without that review (research, analyses, review records, drafts) belongs in [`knowledge/`](../knowledge/README.md).
 - Volatile external facts (versions, popularity, prices, release dates) live in `knowledge/research/` with the date they were checked; this folder states them qualitatively and links there.
 - Research and analyses are evidence, not decisions. They are cited from a decision record or from positioning, never the other way round.
 
