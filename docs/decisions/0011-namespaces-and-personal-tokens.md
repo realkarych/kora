@@ -1,17 +1,14 @@
 # ADR-0011: Namespaces and personal tokens with two flags; no roles in the MVP
 
 - Status: accepted, 2026-10-15
-- Reviewed: by the project owner, 2026-10-16
+- Wording evidence: [First-graph API and credential decisions](../review-ledger.md#first-graph-api-and-credential-decisions)
 - Deciders: project owner, after the design review of 2026-10-15 (both cycles)
 - Absorbs: requirements decision 15 (its "single token" part is superseded by requirements decision 20), DD-32, DD-19, DD-6
 - Related: [0002-ai-first-api-and-thin-clients.md](0002-ai-first-api-and-thin-clients.md), [0003-scheduler-and-workers-over-http.md](0003-scheduler-and-workers-over-http.md), [0008-content-bound-approvals.md](0008-content-bound-approvals.md), [0009-target-repository-trust-boundary.md](0009-target-repository-trust-boundary.md)
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
-
-- Token separation amendment dated 2026-10-23: reviewed and accepted by the project owner under [issue #141](https://github.com/realkarych/kora/issues/141) on 2026-10-23.
-
-- API error and authorization amendment dated 2026-10-23: reviewed and accepted by the project owner under [issue #135](https://github.com/realkarych/kora/issues/135) on 2026-10-23.
-
-Retained dispatcher-history amendment dated 2026-10-23: the project owner approved the [contract plan and exact documentation wording](https://github.com/realkarych/kora/issues/226#issuecomment-6368198702), [approval recorded](https://github.com/realkarych/kora/issues/226#issuecomment-6368236030).
+- Navigation amendment dated 2026-10-17 under [issue #76](https://github.com/realkarych/kora/issues/76).
+- Token separation amendment dated 2026-10-23 under [issue #141](https://github.com/realkarych/kora/issues/141).
+- API error and authorization amendment dated 2026-10-23 under [issue #135](https://github.com/realkarych/kora/issues/135).
+- Retained dispatcher-history amendment dated 2026-10-23 under [issue #226](https://github.com/realkarych/kora/issues/226).
 
 The project owner reviewed and accepted the installed browser amendment line by line on 2026-11-26. [Owner approval](https://github.com/realkarych/kora/issues/1896#issuecomment-7198632426).
 
