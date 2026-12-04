@@ -7,6 +7,11 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_STAGE,
+    PI_READ_STAGE_ENV,
+    PiReadBootstrap,
+)
 from kora.plugins.runtime.local.spawn import (
     Readiness,
     read_readiness,
@@ -21,11 +26,15 @@ from kora.runner.gate import LOCAL_SUPERVISOR_MODULE, SupervisorDescriptors
 from kora.runner.registry import CONFORMANCE_REGISTRY_ENV, READY
 
 
-def verified_registry(request: LocalRuntimeLaunch) -> DirectoryIdentity | None:
+def verified_registry(
+    request: LocalRuntimeLaunch, *, staged: bool = False
+) -> DirectoryIdentity | None:
     launch = request.launch
     binding = request.binding
     environment = {item.name: item.value for item in launch.environment}
     supplied_registry = environment.pop(CONFORMANCE_REGISTRY_ENV, None)
+    if staged and environment.pop(PI_READ_STAGE_ENV, None) != PI_READ_STAGE:
+        return None
     if not (
         launch.executable == sys.executable
         and launch.argv[:4] == (sys.executable, "-I", "-m", LOCAL_SUPERVISOR_MODULE)
@@ -47,8 +56,11 @@ def verified_registry(request: LocalRuntimeLaunch) -> DirectoryIdentity | None:
 
 
 class LocalSupervisor:
-    def __init__(self, clock: Clock, request_digest: str) -> None:
+    def __init__(
+        self, clock: Clock, request_digest: str, stage: PiReadBootstrap | None
+    ) -> None:
         self.clock = clock
+        self.stage = stage
         self.request_digest = request_digest
         self.reader: int | None = None
         self.channel: BoundedChannel | None = None
@@ -69,7 +81,12 @@ class LocalSupervisor:
             self.channel = BoundedChannel(outside, self.clock)
             self.reader = reading
             parent.pop_all()
-            yield SupervisorDescriptors(writing, inside.fileno(), self.request_digest)
+            yield SupervisorDescriptors(
+                writing,
+                inside.fileno(),
+                self.request_digest,
+                None if self.stage is None else PI_READ_STAGE,
+            )
 
     async def ready(self, deadline: int) -> None:
         reader, self.reader = self.reader, None

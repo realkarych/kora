@@ -398,8 +398,10 @@ class BoundedChannel:
             raise ChannelError(ChannelFailure.CAPACITY)
         return await self._read_exact(length, deadline_ns)
 
-    async def _write_frame(self, value: bytes, deadline_ns: int) -> None:
-        await self._write(struct.pack("!I", len(value)) + value, deadline_ns)
+    async def _write_frame(
+        self, value: bytes, deadline_ns: int, guard: SendGuard | None = None
+    ) -> None:
+        await self._write(struct.pack("!I", len(value)) + value, deadline_ns, guard)
 
     async def read_frame(
         self, deadline_ns: int, reservation: int = MAX_FRAME_BYTES
@@ -417,14 +419,16 @@ class BoundedChannel:
         finally:
             self._reading = False
 
-    async def write_frame(self, value: bytes, deadline_ns: int) -> None:
+    async def write_frame(
+        self, value: bytes, deadline_ns: int, *, guard: SendGuard | None = None
+    ) -> None:
         if len(value) > MAX_FRAME_BYTES:
             raise ChannelError(ChannelFailure.CAPACITY)
         if self._writing:
             raise ChannelError(ChannelFailure.BUSY)
         self._writing = True
         try:
-            await self._write_frame(value, deadline_ns)
+            await self._write_frame(value, deadline_ns, guard)
         except (ChannelError, asyncio.CancelledError, OSError):
             self._close_after_failure()
             raise

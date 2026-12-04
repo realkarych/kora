@@ -12,7 +12,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.time import Clock
-from kora.runner.filesystem import DirectoryAnchor, FilesystemError
+from kora.runner.filesystem import DirectoryAnchor, DirectoryIdentity, FilesystemError
 
 MAX_ENTRIES = 20_000
 MAX_RECEIPT = 4 * 1024 * 1024
@@ -207,6 +207,7 @@ class PiInstallation:
     entries: dict[str, _Directory | _File]
     stamps: dict[str, Stamp]
     witness_digest: str | None
+    manifest_digest: str | None
 
     @property
     def node(self) -> Path:
@@ -218,7 +219,9 @@ class PiInstallation:
         return self.root / "installed" / entry
 
     def recheck(self, cutoff_ns: int, clock: Clock) -> None:
-        _verify(self.root, cutoff_ns, clock, self.witness_digest, self)
+        _verify(
+            self.root, cutoff_ns, clock, self.witness_digest, self.manifest_digest, self
+        )
 
     def recheck_mcp_peer(self, cutoff_ns: int, clock: Clock) -> Path:
         if self.witness_digest is None:
@@ -266,8 +269,28 @@ class PiInstallation:
             raise InstallationRefused() from None
 
 
-def verify_pi_installation(root: Path, cutoff_ns: int, clock: Clock) -> PiInstallation:
-    return _verify(root, cutoff_ns, clock, None, None)
+def verify_pi_installation(
+    root: Path,
+    cutoff_ns: int,
+    clock: Clock,
+    *,
+    expected_digest: str | None = None,
+    expected_directory: DirectoryIdentity | None = None,
+) -> PiInstallation:
+    if (
+        expected_digest is not None
+        and re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None
+    ):
+        raise InstallationRefused()
+    return _verify(
+        root,
+        cutoff_ns,
+        clock,
+        None,
+        expected_digest,
+        None,
+        expected_directory=expected_directory,
+    )
 
 
 def verify_mcp_witness_installation(
@@ -275,7 +298,7 @@ def verify_mcp_witness_installation(
 ) -> PiInstallation:
     if re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None:
         raise InstallationRefused()
-    return _verify(root, cutoff_ns, clock, expected_digest, None)
+    return _verify(root, cutoff_ns, clock, expected_digest, expected_digest, None)
 
 
 def _verify(
@@ -283,12 +306,17 @@ def _verify(
     cutoff_ns: int,
     clock: Clock,
     witness_digest: str | None,
+    manifest_digest: str | None,
     previous: PiInstallation | None,
+    *,
+    expected_directory: DirectoryIdentity | None = None,
 ) -> PiInstallation:
     anchor: DirectoryAnchor | None = None
     try:
         _before(cutoff_ns, clock)
         anchor = DirectoryAnchor.open_path(root)
+        if expected_directory is not None and anchor.identity != expected_directory:
+            raise InstallationRefused()
         stamp = _stamp(os.fstat(anchor.descriptor))
         if previous is not None and stamp != previous.stamp:
             raise InstallationRefused()
@@ -296,8 +324,8 @@ def _verify(
             if os.path.lexists(parent / "node_modules"):
                 raise InstallationRefused()
         payload = (
-            _manifest(anchor.descriptor, witness_digest)
-            if previous is None or witness_digest is not None
+            _manifest(anchor.descriptor, manifest_digest)
+            if previous is None or manifest_digest is not None
             else b""
         )
         captured = _entries(payload) if previous is None else previous.entries
@@ -339,7 +367,9 @@ def _verify(
         ):
             raise InstallationRefused()
         _before(cutoff_ns, clock)
-        return PiInstallation(root, stamp, installed, captured, stamps, witness_digest)
+        return PiInstallation(
+            root, stamp, installed, captured, stamps, witness_digest, manifest_digest
+        )
     except (OSError, FilesystemError, ValueError):
         raise InstallationRefused() from None
     finally:

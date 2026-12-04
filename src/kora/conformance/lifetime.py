@@ -30,6 +30,14 @@ from kora.conformance.io_helper import (
     RemoveTreeMutation,
 )
 from kora.conformance.journal import JournalEntry, JournalSnapshot
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_ATTEMPT,
+    PI_READ_STAGE_ENV,
+    PiReadBootstrap,
+    PiReadInputs,
+    PiReadIntent,
+    PiReadRole,
+)
 from kora.protocols.common import BoundaryModel
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.lifetime import (
@@ -62,7 +70,7 @@ from kora.protocols.lifetime import (
     new_operation_id,
 )
 from kora.protocols.time import Clock, SystemClock
-from kora.runner.channels import ChannelError, cancel_task
+from kora.runner.channels import BoundedChannel, ChannelError, cancel_task
 from kora.runner.child_wait import ChildWatch, DirectChildProbe
 from kora.runner.filesystem import DirectoryAnchor, DirectoryIdentity, FilesystemError
 from kora.runner.gate import ExecutionConfig
@@ -224,6 +232,7 @@ class ParentLifetime:
         child_watch: Callable[[int], ChildWatch] | None = None,
         recovery: CleanupReference | None = None,
         await_command_outcome: bool = False,
+        pi_stage: PiReadInputs | None = None,
     ) -> None:
         self.limits = limits if limits is not None else LifetimeLimits()
         self.clock = clock if clock is not None else SystemClock()
@@ -250,6 +259,8 @@ class ParentLifetime:
         self.revision = 1
         self.original_outcome = OriginalOutcome.COMPLETE
         self._await_command_outcome = await_command_outcome
+        self.pi_stage = pi_stage
+        self._pi_stage_leased = False
         self._command_outcome_pending = await_command_outcome
         self.admission_open = True
         self.bootstrap_succeeded = False
@@ -778,6 +789,7 @@ class ParentLifetime:
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         directory: DirectoryAnchor | None = None
         registry: DirectoryIdentity | None = None
+        stage: PiReadBootstrap | None = None
         launch = request.launch if isinstance(request, LocalRuntimeLaunch) else request
         if isinstance(launch, ProcessLaunch):
             working = self.records.get(launch.working_directory_resource_id)
@@ -789,7 +801,23 @@ class ParentLifetime:
             if isinstance(request, LocalRuntimeLaunch):
                 from kora.conformance.local_runtime import verified_registry
 
-                registry = verified_registry(request)
+                staged = any(
+                    item.name == PI_READ_STAGE_ENV for item in launch.environment
+                )
+                if staged:
+                    if (
+                        self.pi_stage is None
+                        or self._pi_stage_leased
+                        or request.binding.attempt_id != PI_READ_ATTEMPT
+                    ):
+                        raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+                    stage = PiReadBootstrap(
+                        inputs=self.pi_stage,
+                        binding=request.binding,
+                        invocation=self.invocation_id,
+                        cutoff_ns=deadline,
+                    )
+                registry = verified_registry(request, staged=staged)
                 if (
                     request.binding != record.runtime_binding
                     or registry is None
@@ -854,8 +882,12 @@ class ParentLifetime:
                 from kora.conformance.local_runtime import LocalSupervisor
 
                 record.supervisor = LocalSupervisor(
-                    self.clock, request.binding.request_digest
+                    self.clock, request.binding.request_digest, stage
                 )
+            if stage is not None:
+                if self._pi_stage_leased:
+                    raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+                self._pi_stage_leased = True
             with (
                 nullcontext(None)
                 if record.supervisor is None
@@ -964,71 +996,132 @@ class ParentLifetime:
         try:
             await channel.wait_readable()
             deadline = self.deadline()
-            payload = await channel.read_frame(deadline, 64)
+            stage = controller.stage
+            payload = await channel.read_frame(deadline, 64 if stage is None else 256)
+            if stage is None:
+                if payload != b"closed":
+                    operation = OPERATION_ID.validate_json(payload)
+                    await self._register_managed(
+                        runtime, supervisor, channel, operation, deadline
+                    )
+                    await channel.wait_readable()
+                    deadline = self.deadline()
+                    payload = await channel.read_frame(deadline, 6)
+            else:
+                for role in ("sdk", "read"):
+                    if payload == b"closed":
+                        break
+                    await self._register_pi_role(
+                        runtime, supervisor, channel, role, payload, stage.cutoff_ns
+                    )
+                    await channel.wait_readable()
+                    deadline = self.deadline()
+                    payload = await channel.read_frame(deadline, 256)
             if payload != b"closed":
-                operation = OPERATION_ID.validate_json(payload)
-                with self._ordinary_call(deadline):
-                    self._admit(runtime)
-                    if runtime.entry.state is not ResourceState.ACTIVE:
-                        raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
-                    if len(self.records) >= self.limits.max_resource_records:
-                        raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
-                    resource = self.identity_source()
-                    if resource == self.invocation_id or resource in self.records:
-                        raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
-                    if any(
-                        record.entry.acquisition_id == operation
-                        for record in self.records.values()
-                    ):
-                        raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
-                    self._admit_effect()
-                    self._reserve_cleanup_control()
-                    command = ResourceRecord(
-                        JournalEntry(
-                            resource_id=resource,
-                            parent_resource_id=runtime.entry.resource_id,
-                            kind=ResourceKind.PROCESS_DOMAIN,
-                            state=ResourceState.ACQUIRING,
-                            revision=self.revision + 1,
-                            acquisition_id=operation,
-                        ),
-                        ReservationToken(
-                            invocation_id=self.invocation_id,
-                            resource_id=resource,
-                            owner=runtime.token.owner,
-                            generation=runtime.token.generation,
-                        ),
-                        cleanup=CleanupControl(),
-                    )
-                    self.records[resource] = command
-                    await self._persist(deadline)
-                    self._admit(runtime)
-                    await channel.write_frame(b"owned", deadline)
-                    registration = ProcessRegistration.model_validate_json(
-                        await channel.read_frame(deadline, 4096)
-                    )
-                    if registration.acquisition_operation_id != operation:
-                        raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
-                    self._watch_managed_command(command, supervisor, registration)
-                    command.entry = JournalEntry.model_validate(
-                        {
-                            **command.entry.model_dump(),
-                            "state": ResourceState.ACTIVE,
-                            "revision": self.revision + 1,
-                            "registration": registration,
-                        }
-                    )
-                    await self._persist(deadline)
-                    self._admit(runtime)
-                    await channel.write_frame(b"owned", deadline)
-                await channel.wait_readable()
-                deadline = self.deadline()
-                if await channel.read_frame(deadline, 6) != b"closed":
-                    raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
             await channel.expect_eof(deadline)
             controller.confirmed = True
         except (ChannelError, LifetimeError, OSError, ValidationError):
             controller.close()
+
+    def _stage_admission(self, runtime: ResourceRecord) -> nullcontext[bool]:
+        return nullcontext(
+            self.admission_open
+            and not runtime.fenced
+            and runtime.entry.state is ResourceState.ACTIVE
+        )
+
+    async def _register_pi_role(
+        self,
+        runtime: ResourceRecord,
+        supervisor: ProcessRegistration,
+        channel: BoundedChannel,
+        role: PiReadRole,
+        payload: bytes,
+        deadline: int,
+    ) -> None:
+        intent = PiReadIntent.model_validate_json(payload)
+        if intent.role != role:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+        await self._register_managed(
+            runtime, supervisor, channel, intent.operation, deadline, intent=intent
+        )
+
+    async def _register_managed(
+        self,
+        runtime: ResourceRecord,
+        supervisor: ProcessRegistration,
+        channel: BoundedChannel,
+        operation: OperationId,
+        deadline: int,
+        *,
+        intent: PiReadIntent | None = None,
+    ) -> None:
+        with self._ordinary_call(deadline):
+            self._admit(runtime)
+            if runtime.entry.state is not ResourceState.ACTIVE:
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            if len(self.records) >= self.limits.max_resource_records:
+                raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
+            resource = self.identity_source()
+            if (
+                resource == self.invocation_id
+                or resource in self.records
+                or any(
+                    record.entry.acquisition_id == operation
+                    for record in self.records.values()
+                )
+            ):
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._admit_effect()
+            self._reserve_cleanup_control()
+            command = ResourceRecord(
+                JournalEntry(
+                    resource_id=resource,
+                    parent_resource_id=runtime.entry.resource_id,
+                    kind=ResourceKind.PROCESS_DOMAIN,
+                    state=ResourceState.ACQUIRING,
+                    revision=self.revision + 1,
+                    acquisition_id=operation,
+                ),
+                ReservationToken(
+                    invocation_id=self.invocation_id,
+                    resource_id=resource,
+                    owner=runtime.token.owner,
+                    generation=runtime.token.generation,
+                ),
+                cleanup=CleanupControl(),
+            )
+            self.records[resource] = command
+            guard = None if intent is None else lambda: self._stage_admission(runtime)
+            await self._persist(deadline)
+            self._admit(runtime)
+            await channel.write_frame(
+                b"owned" if intent is None else intent.acknowledgement("intent"),
+                deadline,
+                guard=guard,
+            )
+            registration = ProcessRegistration.model_validate_json(
+                await channel.read_frame(deadline, 4096)
+            )
+            if registration.acquisition_operation_id != operation:
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._watch_managed_command(command, supervisor, registration)
+            command.entry = JournalEntry.model_validate(
+                {
+                    **command.entry.model_dump(),
+                    "state": ResourceState.ACTIVE,
+                    "revision": self.revision + 1,
+                    "registration": registration,
+                }
+            )
+            await self._persist(deadline)
+            self._admit(runtime)
+            await channel.write_frame(
+                b"owned" if intent is None else intent.acknowledgement("registration"),
+                deadline,
+                guard=guard,
+            )
 
     def _watch_managed_command(
         self,
@@ -1121,6 +1214,14 @@ class ParentLifetime:
         if record.supervisor is not None:
             try:
                 await record.supervisor.ready(deadline)
+                stage = record.supervisor.stage
+                channel = record.supervisor.channel
+                if stage is not None and channel is not None:
+                    await channel.write_frame(
+                        stage.model_dump_json().encode(),
+                        min(deadline, stage.cutoff_ns),
+                        guard=lambda: self._stage_admission(record),
+                    )
             except (ChannelError, OSError):
                 self.request_close(record.entry.resource_id)
                 raise self._refuse(LifetimeReason.ACQUISITION_FAILED) from None
