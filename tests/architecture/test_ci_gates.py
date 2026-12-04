@@ -219,6 +219,11 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **LANE_OUTCOMES[lane],
+        **(
+            dict.fromkeys(WITHOUT_TESTS, "success")
+            if (platform, lane) == (MACOS, "static-checks")
+            else {}
+        ),
         "FRONTEND_OUTCOME": (
             "skipped" if (platform, lane) == (MACOS, "local-runtime") else "success"
         ),

@@ -8,10 +8,13 @@ import pytest
 from tests.architecture.test_ordinary_ci import selected_files
 from tests.scaffold_evidence import (
     ENVIRONMENTS,
+    INSTALLED_CONFORMANCE,
+    MACOS_STORAGE_SOURCE_LANE,
     SCHEDULED_LANES,
     SCHEDULED_LIFETIME_MODULES,
     SCHEDULED_MACOS_STORAGE_MODULES,
     STORAGE_ARGUMENTS,
+    STORAGE_SOURCE_ARGUMENTS,
     lane_arguments,
 )
 from tests.support.workflows import job_of, repository_workflows, table
@@ -77,13 +80,13 @@ def complete_arguments(operating_system: str) -> tuple[str, ...]:
     )
 
 
-def storage_selection(operating_system: str) -> tuple[str, ...]:
+def storage_selection(operating_system: str, lane: str) -> tuple[str, ...]:
     return printed(
         shell_array(
             LANE_SCRIPT,
             "lane_selection",
             "KORA_SCAFFOLD_SELECTION",
-            {"KORA_SCAFFOLD_OS": operating_system, "KORA_SCAFFOLD_LANE": "storage"},
+            {"KORA_SCAFFOLD_OS": operating_system, "KORA_SCAFFOLD_LANE": lane},
         )
     )
 
@@ -176,22 +179,32 @@ def test_pull_request_and_daily_selections_partition_every_test_module(
     assert pull_request | scheduled == every_module
 
 
-@pytest.mark.parametrize(
-    ("operating_system", "keeps_pressure"),
-    [("ubuntu-24.04", True), ("macos-15", False)],
-)
-def test_storage_lane_selection_matches_its_receipt_arguments(
-    operating_system: str, keeps_pressure: bool
-) -> None:
-    arguments = lane_arguments(operating_system, "storage")
-    pressure = frozenset(SCHEDULED_MACOS_STORAGE_MODULES)
+def test_linux_storage_keeps_its_complete_selection() -> None:
+    arguments = lane_arguments("ubuntu-24.04", "storage")
 
-    selection = storage_selection(operating_system)
+    assert (
+        *storage_selection("ubuntu-24.04", "storage"),
+        *STORAGE_ARGUMENTS,
+    ) == arguments
+    assert frozenset(SCHEDULED_MACOS_STORAGE_MODULES) <= selected_files(list(arguments))
 
-    assert (*selection, *STORAGE_ARGUMENTS) == arguments
-    selected = selected_files(list(arguments))
-    assert (pressure <= selected) is keeps_pressure
-    assert selected.isdisjoint(pressure) is not keeps_pressure
+
+def test_macos_storage_partitions_the_original_selection() -> None:
+    source = lane_arguments("macos-15", MACOS_STORAGE_SOURCE_LANE)
+    installed = lane_arguments("macos-15", "storage")
+    ignores = storage_selection("macos-15", MACOS_STORAGE_SOURCE_LANE)
+    expected_ignores = tuple(
+        f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES
+    )
+
+    assert ignores == expected_ignores
+    assert (*ignores, *STORAGE_SOURCE_ARGUMENTS) == source
+    assert installed == (INSTALLED_CONFORMANCE,)
+    assert storage_selection("macos-15", "storage") == ()
+    assert selected_files(list(source)).isdisjoint(selected_files(list(installed)))
+    assert selected_files([*source, *installed]) == selected_files(
+        [*expected_ignores, *STORAGE_ARGUMENTS]
+    )
 
 
 def test_measurement_jobs_run_only_in_the_daily_workflow() -> None:

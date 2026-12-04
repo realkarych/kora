@@ -454,6 +454,15 @@ def test_refresh_records_milliseconds_and_tests_per_module(
             "one green complete master run",
         ),
         ("local-runtime-pi", "macos-15", "0", "2", None),
+        ("storage-source", "macos-15", "0", "2", None),
+        ("storage-source", "macos-15", "1", "2", "one green complete master run"),
+        (
+            "storage-source",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
         ("local-runtime-pi", "macos-15", "1", "2", "one green complete master run"),
         ("local-runtime-pi", "macos-15", "0", "1", "one green complete master run"),
         (
@@ -465,7 +474,7 @@ def test_refresh_records_milliseconds_and_tests_per_module(
         ),
     ],
 )
-def test_timing_refresh_validates_and_excludes_current_and_archived_launcher_work(
+def test_timing_refresh_validates_current_and_archived_special_lanes(
     tmp_path: Path,
     lane: str,
     system: str,

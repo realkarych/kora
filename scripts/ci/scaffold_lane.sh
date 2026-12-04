@@ -12,6 +12,7 @@ admit_lane() {
   case "$KORA_SCAFFOLD_LANE" in
     general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime|local-runtime-launch-[12]) ;;
     general-24) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17 ;;
+    storage-source) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.17 ;;
     *) exit 1 ;;
   esac
 }
@@ -79,7 +80,7 @@ lane_selection() {
   KORA_SCAFFOLD_SELECTION=()
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
     *:local-runtime|*:local-runtime-launch-[12]) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
-    macos-15:storage)
+    macos-15:storage-source)
       for path in "${KORA_SCHEDULED_MACOS_STORAGE_MODULES[@]}"; do
         KORA_SCAFFOLD_SELECTION+=("--ignore=$path")
       done
@@ -131,6 +132,10 @@ run_special_lane() {
       "$KORA_SCAFFOLD_DIRECTORY/complete.txt" "$KORA_SCAFFOLD_LANE" "$RUNNER_TEMP")"
     test_arguments=("@$selection")
   fi
+  if [[ $KORA_SCAFFOLD_LANE == storage-source ]]; then
+    collect_tests "$KORA_SCAFFOLD_DIRECTORY/complete" uv run --no-sync pytest --collect-only -q \
+      "${KORA_SCAFFOLD_SELECTION[@]}" "${test_arguments[@]}" tests/conformance/test_installed_conformance.py
+  fi
   if "${KORA_TEST_LAUNCH[@]}" uv run --no-sync pytest -q "${KORA_SCAFFOLD_SELECTION[@]}" "${test_arguments[@]}" --junitxml="$KORA_SCAFFOLD_DIRECTORY/junit.xml" > "$KORA_SCAFFOLD_DIRECTORY/tests.stdout" 2> "$KORA_SCAFFOLD_DIRECTORY/tests.stderr"; then
     KORA_EXIT=0
   else
@@ -158,7 +163,7 @@ run_lane() {
   read -r -a KORA_SCAFFOLD_ARGUMENTS <<< "$KORA_PYTEST_ARGUMENTS"
   lane_selection
   case "$KORA_SCAFFOLD_LANE" in
-    storage|local-runtime|local-runtime-launch-[12]) run_special_lane ;;
+    storage|storage-source|local-runtime|local-runtime-launch-[12]) run_special_lane ;;
     *) run_general_lane ;;
   esac
   printf '%s\n' "$KORA_EXIT" > "$KORA_SCAFFOLD_DIRECTORY/tests.exit"

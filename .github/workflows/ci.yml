@@ -314,7 +314,7 @@ jobs:
     env:
       KORA_TEST_DATABASES: ${{ matrix.databases }}
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      KORA_SCAFFOLD_DIRECTORY: ${{ github.workspace }}/scaffold-evidence/scaffold-tests-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
+      KORA_SCAFFOLD_DIRECTORY: ${{ github.workspace }}/scaffold-evidence/scaffold-tests-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}
       KORA_SCAFFOLD_RUN: ${{ github.run_id }}
       KORA_SCAFFOLD_ATTEMPT: ${{ github.run_attempt }}
       KORA_WORKFLOW_REVISION: ${{ github.sha }}
@@ -428,7 +428,8 @@ jobs:
           printf 'Host fixture preparation took %s s\n' "$SECONDS"
       - name: Collect and execute the exact test lane
         id: tests
-        if: ${{ matrix.lane != 'static-checks' }}
+        env:
+          KORA_SCAFFOLD_LANE: ${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}
         run: bash scripts/ci/scaffold_lane.sh tests
       - name: Preserve general lane evidence
         id: cohort_evidence
@@ -436,9 +437,9 @@ jobs:
         run: bash scripts/ci/scaffold_lane.sh preserve
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         id: evidence_upload
-        if: ${{ always() && matrix.lane != 'static-checks' && steps.frontend_prepared.outcome != 'failure' }}
+        if: ${{ always() && steps.frontend_prepared.outcome != 'failure' }}
         with:
-          name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
+          name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}
           path: ${{ env.KORA_SCAFFOLD_DIRECTORY }}
           if-no-files-found: error
       - name: Remove local runtime host fixtures
