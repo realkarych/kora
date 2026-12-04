@@ -1,11 +1,10 @@
 # ADR-0022: Inherit execution deadlines across managed lifecycle phases
 
-- Status: direction and implementation plan accepted, 2026-10-17; document pending owner review
-- Reviewed: implementation plan by the project owner, 2026-10-17; document wording pending review
+- Status: direction and implementation plan accepted, 2026-10-17
+- Wording review: [documentation review ledger](../review-ledger.md#priority-decision-records)
 - Deciders: project owner
 - Absorbs: issue #57
 - Supersedes in part: [ADR-0003](0003-scheduler-and-workers-over-http.md) and [ADR-0010](0010-cost-accounting-and-limits.md) (node-only local deadline), [ADR-0007](0007-attempt-model-and-retries.md), [ADR-0016](0016-trusted-execution-and-publication.md) and [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md) (publication recovery subject to expiry)
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
 
 ## Context
 
