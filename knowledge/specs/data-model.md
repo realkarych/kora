@@ -2202,9 +2202,18 @@ Pass 8 resolves the row by attempt key and checks the typed references with boun
 
 The active/recovery `(runtime, id)` partial index supplies at most 32 scalar keys before namespace, lease, domain or current-node eligibility checks. A live legacy slot uses one inspection from that budget and is the only candidate of its reconciliation poll. Ordinary refusal and contention advance traversal. An empty page wraps the cursor; a source-preparation refusal first performs the fresh worker-guarded receipt check and cursor decision, then remains an explicit content-free error. A concurrently committed matching receipt takes the read-only replay branch before any cursor write. The caller never continues selection after a maintenance, expiry or cursor-only commit. Migration 0032 initializes existing worker generations and preserves all previous worker fields; building the index and initializing workers are migration work, outside the per-poll bound.
 
-Nullable `attempt_dispatcher.claim_id` and `claim_digest` retain a successful Claim request. The digest covers the complete closed request and the path worker identity. The unique `(worker_id, incarnation_id, claim_id)` index permits legacy NULL receipts and serializes one learnable grant per request. The grant, receipt, immutable history prefix and original timing commit together. The polling caller (#1450) adds its cursor update in that same transaction before commit; the selected-attempt transition owns no independent commit. An admitted response lost after commit leaves that receipt available to replay.
+`attempt_dispatcher.claim_id` and `claim_digest` are nullable receipt fields.
+The digest binds the complete closed request and path worker identity.
+The unique `(worker_id, incarnation_id, claim_id)` index allows legacy NULL receipts and one grant per request.
+The poll commits the grant, receipt, immutable history prefix, original timing and cursor together before response encoding.
 
-A detached legacy-reconciliation selection is only a hint. After the final worker guard, receipt, target and time checks, an unprepared selection that no longer needs reconciliation returns ineligible without writes. If an authorized live receipt won the race, the transition redirects the caller to prepare that original replay after releasing the current unit. It never prepares response material while holding the worker guard, and stale or unauthorized receipts retain their ordinary refusal.
+A matching receipt, including after reply loss, precedes [worker capacity and reconciliation](#worker-claim-slot-projection).
+Replay returns the original attempt's saved grant without writes after the [current authority and receipt checks](api-and-agent-surface.md#worker-route-bodies-issue-139).
+A guarded writer that finds the receipt rolls back and releases its checkout before replay preparation.
+Without a receipt, an unprepared legacy candidate is ineligible without writes if the guarded target and time checks find it no longer needs reconciliation.
+
+In [installed SQLite Worker staging](api-and-agent-surface.md#installed-sqlite-worker-staging), the API checks authority and any known receipt before refusing even an exact replay for a busy process slot, with retryable `503 API011`, empty details and no Claim effects.
+An admitted request holds that slot through any replay redirect until its ASGI exchange settles.
 
 ### Original first-Claim basis
 
