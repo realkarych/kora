@@ -284,7 +284,8 @@ async def test_runtime_registry_fence_refuses_the_resumed_writer(
                 (path / "registry").mkdir(mode=0o700)
             scoped = owner.request_close(record.entry.resource_id)
             if existing == "empty":
-                await until(closed_slot)
+                await until(lambda: record.registry_fenced)
+                assert closed_slot()
                 assert path.is_dir()
                 assert not scoped.done()
                 writer_clock.advance(LOCK_RETRY_NS)
@@ -309,6 +310,9 @@ async def test_runtime_registry_fence_refuses_the_resumed_writer(
                 await until(lambda: owner.mutations.failed)
                 assert await local.entry(key) == foreign
                 writer_clock.advance(LOCK_RETRY_NS)
+                process = record.process
+                assert process is not None
+                await until(lambda: process.closed)
                 clock.advance(10_000_000_000)
                 with pytest.raises(KoraProtocolError) as mismatch:
                     await asyncio.wait_for(submission, 5)
