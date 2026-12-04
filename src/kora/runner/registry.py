@@ -70,7 +70,7 @@ PREFIX_ARGUMENTS: Final[int] = 64
 PREFIX_BYTES: Final[int] = 16384
 SOCKET_PATH_LENGTH: Final[int] = 103
 SOCKET_NAME_LENGTH: Final[int] = 16
-READINESS_DESCRIPTOR: Final[int] = 3
+CONFORMANCE_REGISTRY_ENV: Final[str] = "KORA_LOCAL_CONFORMANCE_REGISTRY"
 READY: Final[bytes] = b"R"
 NAME_LENGTH: Final[int] = 32
 RUNTIME_NAME: Final[str] = "local"
@@ -843,6 +843,8 @@ class Registry:
         except OSError:
             raise refusal("registry_unavailable") from None
         head = self.read(key)
+        if check is not None:
+            check(head)
         transition = decide(None if head is None else head.entry)
         if transition.entry is None:
             return Applied(head, transition)

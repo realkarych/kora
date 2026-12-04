@@ -135,6 +135,12 @@ async def dispose_test_owner(
                 if isinstance(process, GatedProcess):
                     await process.drain(deadline)
                 process.release(deadline)
+            if record.supervision is not None:
+                await record.supervision
+            if record.supervisor is not None:
+                record.supervisor.close()
+            if record.collected is not None:
+                record.collected.close()
             if record.directory is not None:
                 record.directory.close()
         assert owner.inventory().retained_processes == 0

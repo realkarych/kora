@@ -25,10 +25,10 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.runtime import Workload
 from kora.runner.filesystem import RELEASE_ENTRIES
+from kora.runner.gate import READINESS_DESCRIPTOR
 from kora.runner.identity import IdentityReader, IdentityState, NativeIdentityReader
 from kora.runner.peers import PeerSource
 from kora.runner.registry import (
-    READINESS_DESCRIPTOR,
     Entry,
     Fence,
     Starting,

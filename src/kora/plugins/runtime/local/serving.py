@@ -362,6 +362,7 @@ class ControlServer:
         session: WorkloadSession | None = None,
         agent: WorkloadSession | None = None,
         launches: Callable[[], LocalLaunches | None] | None = None,
+        conformance: bool = False,
     ) -> None:
         bound.listener.setblocking(False)
         self._bound = bound
@@ -375,6 +376,7 @@ class ControlServer:
         self._session = session
         self._launches = launches
         self._agent = agent
+        self._conformance = conformance
         self._sessions = tuple(item for item in (session, agent) if item is not None)
         self._deadline_closed = False
         self._registry = registry
@@ -727,6 +729,12 @@ class ControlServer:
                         ):
                             raise delivery_error("workload_conflict")
                         if self._workload is None:
+                            if self._conformance and (
+                                decoded.kind != "command"
+                                or decoded.checkout_request is not None
+                                or decoded.publish is not None
+                            ):
+                                raise delivery_error("workload_kind_unavailable")
                             if decoded.kind == "agent" and self._agent is not None:
                                 self._session = self._agent
                             command = self._session
@@ -1210,6 +1218,11 @@ class ControlServer:
         finally:
             unlink_bound(self._bound, self._name)
 
+    def close_control_socket(self) -> bool:
+        self._bound.listener.close()
+        unlink_bound(self._bound, self._name)
+        return socket_entry(self._bound.directory, self._name) is None
+
     async def _linger(self) -> None:
         deadline = self._completed_at + LINGER_NS
         while True:
@@ -1469,7 +1482,7 @@ class ControlServer:
             await self._reverify()
 
     async def _reverify(self) -> None:
-        if self._completed.is_set():
+        if self._conformance or self._completed.is_set():
             return
         bound = self._bound
         name = self._name

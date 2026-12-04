@@ -10,7 +10,7 @@ import sys
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -30,6 +30,10 @@ from kora.plugins.runtime.local.agent import (
     AgentSources,
 )
 from kora.plugins.runtime.local.command import CommandSession
+from kora.plugins.runtime.local.conformance_control import (
+    ConformanceControl,
+    inherited_conformance_socket,
+)
 from kora.plugins.runtime.local.installation import (
     InstallationConfiguration,
     read_installation,
@@ -42,6 +46,7 @@ from kora.plugins.runtime.local.serving import (
     BoundSocket,
     ControlServer,
     bound_socket,
+    unlink_bound,
 )
 from kora.plugins.runtime.local.spawn import completion_frame
 from kora.plugins.runtime.local.workload_session import WorkloadSession
@@ -49,13 +54,16 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.secret_value import SecretScope
 from kora.protocols.time import Clock, SystemClock
+from kora.runner.channels import cancel_task
 from kora.runner.filesystem import (
     DirectoryAnchor,
+    DirectoryIdentity,
     FilesystemError,
     open_local_directory,
     open_private_directory,
     open_private_file,
 )
+from kora.runner.gate import READINESS_DESCRIPTOR
 from kora.runner.identity import (
     IdentityState,
     NativeIdentityReader,
@@ -63,10 +71,10 @@ from kora.runner.identity import (
 )
 from kora.runner.peers import PeerRefused, kernel_source, same_process
 from kora.runner.registry import (
+    CONFORMANCE_REGISTRY_ENV,
     FIRST_GRANT_ARGUMENT,
     LOCK_DEADLINE_NS,
     LOCK_RETRY_NS,
-    READINESS_DESCRIPTOR,
     READY,
     SOCKET_NAME_LENGTH,
     AttemptKey,
@@ -136,6 +144,8 @@ class RunnerArguments:
     execution_domain_id: str
     nonce: str
     first_grant: bool = False
+    request_digest: str | None = None
+    registry_identity: DirectoryIdentity | None = None
 
 
 def parsed_arguments(argv: Sequence[str]) -> RunnerArguments:
@@ -291,6 +301,7 @@ class PreparedRegistration:
         log: ComponentLogger,
         session: WorkloadSession | None = None,
         agent: AgentSession | None = None,
+        conformance: bool = False,
     ) -> ControlServer:
         bound = self.bound
         if bound is None:
@@ -311,6 +322,7 @@ class PreparedRegistration:
             session=session,
             agent=agent,
             launches=None if agent is None else agent.launches,
+            conformance=conformance,
         )
         self.bound = None
         return server
@@ -334,7 +346,9 @@ def registration_head(
     if entry.nonce != arguments.nonce or entry.fence:
         raise RunnerRefused("fenced")
     if not arguments.first_grant:
-        return entry, None
+        if arguments.request_digest not in (None, entry.request_digest):
+            raise RunnerRefused("fenced")
+        return entry, None if arguments.request_digest is None else model_bytes(head)
     if (
         not isinstance(head, FirstGrantHead)
         or head.first_grant.closure is not None
@@ -361,8 +375,13 @@ def prepare_registration(arguments: RunnerArguments) -> PreparedRegistration:
             or domain.execution_domain_id != arguments.execution_domain_id
         ):
             raise RunnerRefused("domain")
+        directory = (
+            open_private_directory(root, "registry")
+            if arguments.registry_identity is None
+            else root.open_child(arguments.registry_identity)
+        )
         registry = Registry(
-            open_private_directory(root, "registry"),
+            directory,
             arguments.execution_domain_id,
             lambda: secrets.token_hex(16),
             first_grant=arguments.first_grant,
@@ -394,6 +413,7 @@ async def supervise(
     log: ComponentLogger,
     diagnostics: ProcessDiagnostics,
     sources: AgentSources,
+    conformance_socket: socket.socket | None = None,
 ) -> None:
     clock = SystemClock()
     reader = NativeIdentityReader()
@@ -401,6 +421,11 @@ async def supervise(
     attempt = attempt_directory(arguments)
     server: ControlServer | None = None
     reaper = AdoptedReaper()
+    control = (
+        None
+        if conformance_socket is None
+        else ConformanceControl(conformance_socket, clock)
+    )
     try:
         prepared = prepare_registration(arguments)
         try:
@@ -416,21 +441,31 @@ async def supervise(
                 clock,
                 diagnostics.logger(COMPONENT),
                 reaper,
+                conformance=control,
             )
-            agent = AgentSession(
-                attempt,
-                candidate,
-                diagnostics,
-                clock,
-                reaper,
-                sources,
-                reader,
-                registration=None if sources.scripts is None else (key, identity),
+            agent = (
+                None
+                if control is not None
+                else AgentSession(
+                    attempt,
+                    candidate,
+                    diagnostics,
+                    clock,
+                    reaper,
+                    sources,
+                    reader,
+                    registration=None if sources.scripts is None else (key, identity),
+                )
             )
-            server = prepared.server(clock, reader, identity, log, command, agent)
+            server = prepared.server(
+                clock, reader, identity, log, command, agent, control is not None
+            )
             try:
                 server.start()
-                await server.completed()
+                if control is None:
+                    await server.completed()
+                else:
+                    await conformance_completion(server, command, control)
             finally:
                 try:
                     await server.close()
@@ -439,14 +474,42 @@ async def supervise(
                         await reaper.stop()
         finally:
             if server is None or server.resources_settled:
+                if control is not None and prepared.bound is not None:
+                    unlink_bound(prepared.bound, prepared.name)
                 prepared.close()
     finally:
-        if server is None or server.resources_settled:
-            attempt.close()
+        try:
+            if control is not None:
+                await control.close()
+        finally:
+            if server is None or server.resources_settled:
+                attempt.close()
     if server is not None and server.resources_settled:
         head = server.completion_head
         if head is not None:
             signal_pipe(completion_frame(arguments.nonce, head), close=True)
+
+
+async def conformance_completion(
+    server: ControlServer, command: CommandSession, control: ConformanceControl
+) -> None:
+    completed = asyncio.create_task(server.completed())
+    closed = asyncio.create_task(control.stopped.wait())
+    try:
+        await asyncio.wait((completed, closed), return_when=asyncio.FIRST_COMPLETED)
+        if completed.done():
+            completed.result()
+        try:
+            if server.close_control_socket():
+                await control.channel.write_frame(
+                    b"closed", control.clock.monotonic_ns() + 1_000_000_000
+                )
+        finally:
+            if not completed.done():
+                await command.stop_conformance_command()
+    finally:
+        await cancel_task(completed)
+        await cancel_task(closed)
 
 
 def attempt_directory(arguments: RunnerArguments) -> DirectoryAnchor:
@@ -469,6 +532,17 @@ def run(
     harden()
     try:
         arguments = parsed_arguments(argv)
+        conformance = inherited_conformance_socket()
+        if conformance is not None:
+            registry = DirectoryIdentity.model_validate_json(
+                os.environ.pop(CONFORMANCE_REGISTRY_ENV, "")
+            )
+            if registry.name != "registry":
+                raise RunnerRefused("fenced")
+            arguments = replace(
+                arguments, request_digest=conformance[1], registry_identity=registry
+            )
+            os.set_inheritable(READINESS_DESCRIPTOR, False)
         if arguments.first_grant:
             os.set_inheritable(READINESS_DESCRIPTOR, False)
             os.set_blocking(READINESS_DESCRIPTOR, False)
@@ -500,7 +574,7 @@ def run(
             log_descriptor = append_only(attempt, "runner.log")
         finally:
             attempt.close()
-    except (RunnerRefused, OSError, FilesystemError, KoraProtocolError):
+    except (RunnerRefused, OSError, FilesystemError, KoraProtocolError, ValueError):
         return EXIT_FAILED
     diagnostics = configure_process(
         COMPONENT,
@@ -518,7 +592,13 @@ def run(
         finally:
             root.close()
         asyncio.run(
-            supervise(arguments, log, diagnostics, compose(diagnostics, installation))
+            supervise(
+                arguments,
+                log,
+                diagnostics,
+                compose(diagnostics, installation),
+                None if conformance is None else conformance[0],
+            )
         )
         log.emit(COMPLETED)
     except RunnerRefused as refusal:
