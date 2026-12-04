@@ -1,14 +1,11 @@
 # ADR-0018: Immutable deployment contracts and attempt-owned execution history
 
-Bounded-read amendment dated 2026-10-23: the project owner approved the contract plan and exact wording under [issue #227](https://github.com/realkarych/kora/issues/227#issuecomment-6371188973).
-
-- Status: direction and implementation plan accepted, 2026-10-17; document wording pending owner review
-- Reviewed: pending line-by-line project-owner review
+- Status: direction and implementation plan accepted, 2026-10-17
+- Wording review: [documentation review ledger](../review-ledger.md#priority-decision-records)
 - Deciders: project owner
 - Amends: [ADR-0006](0006-graph-definition-dsl-and-yaml-representation.md) (compiled type contracts), [ADR-0007](0007-attempt-model-and-retries.md) (historical configuration, lineage and retention)
 - Related: ADR-0002, ADR-0008, ADR-0011, ADR-0016, ADR-0017
 - Resolves: issue #53
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
 
 ## Context
 
