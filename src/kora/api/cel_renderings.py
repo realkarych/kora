@@ -8,6 +8,7 @@ from kora.cel import CheckedExpression
 from kora.cel_eval.errors import EvaluatorUnavailable, Fault
 from kora.cel_eval.thread import Evaluator
 from kora.ir.expression_fields import FieldPath
+from kora.observability.errors import clear_traceback
 
 PathT = TypeVar("PathT", bound=FieldPath)
 PathT_co = TypeVar("PathT_co", bound=FieldPath, covariant=True)
@@ -66,7 +67,7 @@ async def compile_rendering_sites(
             site = None
         return CompiledRenderings(compiled)
     except (EvaluatorUnavailable, CancelledError) as error:
-        error.__traceback__ = None
+        clear_traceback(error)
         raise
     finally:
         pending.clear()

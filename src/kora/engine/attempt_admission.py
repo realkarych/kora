@@ -14,7 +14,6 @@ from kora.db.claim_sources import (
     ClaimSourceReadLimits,
     verify_claim_source_binding,
 )
-from kora.db.connection import clear_snapshot_error
 from kora.db.dependency_reads import read_dependency_node
 from kora.db.native_values import native_value_bound
 from kora.db.tables import attempt, namespace, node_instance, price_table, wait
@@ -45,6 +44,7 @@ from kora.engine.readiness import ReadinessNode
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -365,7 +365,7 @@ async def admit_attempt(
             periodic_recheck,
         )
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except AttemptCapSourceChanged:
         del context, prepared, limits, caps

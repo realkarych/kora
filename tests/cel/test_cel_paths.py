@@ -146,3 +146,14 @@ def test_cel_paths_walker_follows_cel_indexing() -> None:
     assert resolve(DOCUMENT, missing.steps) is ABSENT
     assert resolve([True, False], (Position(1),)) is False
     assert resolve({"a": [1, 2]}, (Field("a"), Position(-1))) is ABSENT
+
+
+def test_cel_paths_resolve_first_index_and_refuse_past_end() -> None:
+    first = parsed_path("items[0].name")
+    past_end = parsed_path("items[3].name")
+
+    first_value = resolve(DOCUMENT, first.steps)
+    past_end_value = resolve(DOCUMENT, past_end.steps)
+
+    assert first_value == "first"
+    assert past_end_value is ABSENT

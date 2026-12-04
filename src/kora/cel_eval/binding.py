@@ -21,8 +21,8 @@ from kora.cel.parser import RENDERING_LIMITS, parse
 from kora.cel.render import render_string
 from kora.cel.tree import Call, StringLiteral
 from kora.cel_eval import BINDING_LOADED, CEL_COMPONENT, CEL_LOGGER_NAME
-from kora.cel_eval.errors import raise_safe
 from kora.observability import current_diagnostics
+from kora.observability.errors import raise_safe
 
 DISTRIBUTION: str = "common-expression-language"
 MODULE: str = "cel"

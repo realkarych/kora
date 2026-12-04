@@ -11,14 +11,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import ClaimSourcesRejected, ClaimWriterFailed
 from kora.db.connection import (
     WRITER_ENTRY_NATIVE_ERRORS,
     Database,
     DatabaseSnapshotRejected,
     DatabaseWriterRejected,
-    clear_snapshot_error,
     complete,
 )
 from kora.db.deadline_discovery import RunningRunSweep
@@ -83,6 +81,7 @@ from kora.engine.locks import COMPONENT, LockError, TransitionLocks
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, Level, ProcessDiagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Identifier
@@ -353,7 +352,7 @@ class WorkerClaimPoll:
         try:
             await self._recover_run_expiries()
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             raise
         except (
             *WRITER_ENTRY_NATIVE_ERRORS,
@@ -631,7 +630,7 @@ class WorkerClaimPoll:
             except (ClaimWriterFailed, HistoryWriterFailed):
                 raise
             except (ClaimSourcesRejected, GrantHistoryRejected) as error:
-                clear_snapshot_error(error)
+                clear_exception_details(error)
                 result = None
             if result is None:
                 try:
@@ -664,7 +663,7 @@ class WorkerClaimPoll:
         except ClaimAccessRejected:
             raise
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             raise
         except (
             DatabaseSnapshotRejected,

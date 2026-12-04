@@ -192,7 +192,7 @@ Reference table for [ADR-0026](../../docs/decisions/0026-package-layers.md), whi
 | package | holds | may import |
 |---|---|---|
 | `kora` | the package root, which imports no kora package at module level; `kora.plugins` is a namespace package that imports nothing | — |
-| `observability` | the logging bootstrap and bound loggers ([observability](../specs/observability.md)) | — |
+| `observability` | the logging bootstrap, bound loggers and shared safe exception handling ([observability](../specs/observability.md)) | — |
 | `cel` | CEL parser, schema-driven checker and canonical rendering, without the binding | `observability` |
 | `ir` | IR models, validator, engine-neutral StructuredOutput schema preparation and internal exact numerical primitives; planned complete schema evaluation (ADR-0027) | `cel`, `observability` |
 | `protocols` | provider protocols, their data types and provider loading, including the recovery, dispatcher, publication and credential types, the workload descriptors that worker routes carry, the local deadline thresholds, `Clock` and `ActivityReporter`, `SecretValue` with its scope and transfer field, `ProtocolContext`, the authentication-only `AuthenticationContext` with logger and clock (#534), process identity and the boundary-model base (issue #204); planned pure effective-artifact composition over bound behavior and the IR evaluator (ADR-0027) | `ir`, `observability` |

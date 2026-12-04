@@ -6,7 +6,6 @@ from sqlalchemy import event, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.admission_snapshot_reads import (
     AdmissionCandidateBinding,
     read_admission_candidate,
@@ -54,6 +53,7 @@ from kora.engine.graph_snapshot import (
 from kora.engine.locks import COMPONENT
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 
 ACQUIRED: EventSpec = CATALOG.register(
     EventSpec(

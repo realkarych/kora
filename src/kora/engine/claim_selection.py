@@ -1,12 +1,12 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.engine.claim_snapshot import PreparedClaimSnapshot
 from kora.engine.claim_timing import ClaimTimeout, prepare_claim_timeout
 from kora.engine.deadline_records import DecodedDeadline, decode_deadline_record
 from kora.engine.grant_history import PreparedHistory
+from kora.observability.errors import raise_safe
 from kora.protocols.identity import Handle
 from kora.protocols.worker_claim_system import (
     ClaimRequestDescriptor,

@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from typing import Never, cast
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_resource_owner_reads import AcquiredGraphResourceOwners
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.graph_version_reads import AcquiredGraphVersion, transport_limit
@@ -46,6 +45,7 @@ from kora.ir.standard_parameter_preparation import PreparedStandardParameters
 from kora.ir.standard_schema_policy import LIMITS as STANDARD_SCHEMA_LIMITS
 from kora.ir.standard_schema_policy import SourceDecision
 from kora.ir.structured_schema_work import PARAMETERS as SCHEMA_PREPARATION_LIMITS
+from kora.observability.errors import clear_traceback, raise_safe
 
 MEMBERS = (
     "semantics",
@@ -437,10 +437,10 @@ def _checked_result(
             issuer=_CHECKED_EXECUTION_CONTRACT,
         )
     except GraphValueRejected as rejected:
-        rejected.__traceback__ = None
+        clear_traceback(rejected)
         return rejected.reason
     except ParameterSchemaSourceRejected as rejected:
-        rejected.__traceback__ = None
+        clear_traceback(rejected)
         return (
             GraphValueFailure.BUDGET
             if rejected.reason is ParameterSchemaSourceFailure.CAPACITY

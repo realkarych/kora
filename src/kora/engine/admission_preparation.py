@@ -2,7 +2,6 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_snapshot_reads import PRICE_NATIVE_BYTES
 from kora.db.claim_source_values import decode_claim_source
 from kora.db.connection import (
@@ -10,7 +9,6 @@ from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
     DatabaseSnapshotRejected,
-    clear_snapshot_error,
     require_snapshot_time,
 )
 from kora.db.native_values import NAMESPACE_POLICY_NATIVE_LIMIT
@@ -37,6 +35,7 @@ from kora.engine.run_input_values import decode_run_input_value
 from kora.ir.cost import PriceRevision
 from kora.ir.diagnostic_collection import MAX_DIAGNOSTIC_BYTES
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -247,7 +246,7 @@ async def prepare_admission_snapshot(
         completed = True
         return prepared
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (
         ValueError,

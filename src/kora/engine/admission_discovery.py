@@ -6,11 +6,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.admission_discovery_v1 import CANDIDATE_ROWS, INDEX_NAME
-from kora.db.connection import clear_snapshot_error
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import SQLITE
 from kora.engine.locks import COMPONENT
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 DISCOVERED: EventSpec = CATALOG.register(
     EventSpec(
@@ -80,7 +80,7 @@ class AdmissionSweep:
         try:
             page = await self._read(connection)
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             raise
         except SQLAlchemyError:
             del connection

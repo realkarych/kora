@@ -2,11 +2,11 @@ import asyncio
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.cel_eval.errors import raise_safe
 from kora.engine.admission_processing import AdmissionProcessor
 from kora.engine.graph_snapshot import GraphSnapshotLimits
 from kora.engine.pending_promotion import PendingPromotion
 from kora.engine.staging_maintenance import StagingMaintenance
+from kora.observability.errors import raise_safe
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 from kora.scheduler.discovery import Discovery
 from kora.scheduler.tick import LIFECYCLE, Tick, emit

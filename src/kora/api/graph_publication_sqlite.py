@@ -9,7 +9,6 @@ from kora.api.graph_publication_values import (
     PreparedGraphPublicationBinds,
     sqlite_graph_publication_record_measurement_statement,
 )
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import Dialect
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.sqlite_graph_version_bounds import (
@@ -24,6 +23,7 @@ from kora.db.transactions import (
     writer_transaction,
 )
 from kora.db.types import SQLITE
+from kora.observability.errors import clear_exception_details, raise_safe
 
 
 class SQLiteGraphPublicationMeasurementUnavailable(RuntimeError):
@@ -88,9 +88,7 @@ async def observe_sqlite_graph_publication(
     ):
         failure = SQLiteGraphPublicationMeasurementUnavailable()
     except CancelledError as error:
-        error.__traceback__ = None
-        error.__cause__ = None
-        error.__context__ = None
+        clear_exception_details(error)
         raise
     finally:
         del (

@@ -1,6 +1,5 @@
 import json
 
-from kora.cel_eval.errors import raise_safe
 from kora.engine.start_records import MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH, bounded_object
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import (
@@ -9,6 +8,7 @@ from kora.ir.vcs_ref_json import (
     refuse_constant,
     unique_object,
 )
+from kora.observability.errors import raise_safe
 
 MAX_INTEGER_TOKEN: int = 20
 MAX_FLOAT_TOKEN: int = 32

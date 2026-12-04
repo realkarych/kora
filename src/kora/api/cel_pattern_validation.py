@@ -34,6 +34,7 @@ from kora.ir.diagnostics import DiagnosticPath, from_cel, path_sequence
 from kora.ir.expression_fields import CheckedCelSite as CheckedPatternSite
 from kora.ir.expression_fields import FieldPath
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_traceback
 
 COMPLETED: EventSpec = CATALOG.register(
     EventSpec(
@@ -263,7 +264,7 @@ async def validate_prepared_patterns(
             prepared.probes[pattern] = result
         return announce(collect_pattern_findings(prepared))
     except (EvaluatorUnavailable, CancelledError) as error:
-        error.__traceback__ = None
+        clear_traceback(error)
         raise
     finally:
         pattern = None
