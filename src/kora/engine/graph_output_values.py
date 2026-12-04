@@ -8,7 +8,9 @@ from kora.db.graph_value_json import (
     TextBudget,
 )
 from kora.engine.graph_type_references import array_text
+from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.output_schemas import validate_output_schemas
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -23,6 +25,39 @@ class OutputInputs:
     types_text: str
     path_text: str
     remaining: int
+
+
+@dataclass(frozen=True, slots=True, repr=False, init=False)
+class CheckedInventorySources:
+    _ir_text: str
+    _types_text: str
+
+    def __init__(self, ir_text: str, types_text: str) -> None:
+        if hasattr(self, "_ir_text"):
+            raise AttributeError("checked inventory sources are immutable")
+        read_output_source_records(ir_text, types_text)
+        object.__setattr__(self, "_ir_text", ir_text)
+        object.__setattr__(self, "_types_text", types_text)
+
+    def require_match(self, ir_text: str, types_text: str) -> None:
+        if ir_text != self._ir_text or types_text != self._types_text:
+            raise GraphValueRejected(GraphValueFailure.INVALID)
+
+
+def read_output_source_records(
+    ir_text: str, types_text: str, *, checked: CheckedInventorySources | None = None
+) -> list[JsonObject]:
+    if checked is not None:
+        checked.require_match(ir_text, types_text)
+        return cast(list[JsonObject], saved_array(types_text))
+    document = read_document(ir_text, TextBudget(len(ir_text)))
+    records = cast(list[JsonObject], saved_array(types_text))
+    read_graph_type_contracts(
+        ir_text, records, max_encoded_bytes=len(ir_text) + len(types_text)
+    )
+    if not validate_output_schemas(document).output_schemas_valid:
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return records
 
 
 def admit_output_inputs(

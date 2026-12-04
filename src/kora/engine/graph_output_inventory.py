@@ -7,7 +7,10 @@ from kora.db.graph_value_json import (
     ObjectReader,
     TextBudget,
 )
-from kora.engine.graph_native_outputs import build_graph_native_output_contract
+from kora.engine.graph_native_outputs import (
+    build_graph_native_output_contract,
+    native_output_contract,
+)
 from kora.engine.graph_native_sources import VIEW_BYTES
 from kora.engine.graph_output_policy import (
     GraphOutputRefusal,
@@ -15,16 +18,19 @@ from kora.engine.graph_output_policy import (
     read_output_policy,
 )
 from kora.engine.graph_output_sources import object_at
-from kora.engine.graph_output_values import admit_output_inputs, saved_array
+from kora.engine.graph_output_values import (
+    CheckedInventorySources,
+    admit_output_inputs,
+    read_output_source_records,
+    saved_array,
+)
 from kora.engine.graph_outputs import (
     build_graph_output_contract,
     derive_output,
     prepared_output,
 )
 from kora.engine.graph_type_references import array_text
-from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.output_schemas import validate_output_schemas
 
 
 def capture_inventory_types(
@@ -72,12 +78,9 @@ def derive_inventory(
     binding: OutputPublicationBinding | None,
     saved: list[JsonValue],
 ) -> str | GraphOutputRefusal:
-    document = read_document(ir_text, TextBudget(len(ir_text)))
-    records = cast(list[JsonObject], saved_array(types_text))
+    checked = CheckedInventorySources(ir_text, types_text) if binding is None else None
+    records = read_output_source_records(ir_text, types_text, checked=checked)
     source_size = len(ir_text) + len(types_text)
-    read_graph_type_contracts(ir_text, records, max_encoded_bytes=source_size)
-    if not validate_output_schemas(document).output_schemas_valid:
-        raise GraphValueRejected(GraphValueFailure.INVALID)
     raw = ObjectReader(ir_text).object()
     by_name = {cast(str, record["name"]): record for record in records}
     paths: list[str] = []
@@ -114,15 +117,18 @@ def derive_inventory(
         if name == "AgentSession":
             budget.reserve(VIEW_BYTES)
             prepaid += VIEW_BYTES
+        limit = prepaid + budget.remaining
         if name in {"AgentSession", "CommandResult", "VcsRef"}:
-            result = build_graph_native_output_contract(
-                ir_text,
-                records,
-                selected,
-                max_encoded_bytes=prepaid + budget.remaining,
-            )
+            if checked is None:
+                result = build_graph_native_output_contract(
+                    ir_text, records, selected, max_encoded_bytes=limit
+                )
+            else:
+                inputs = admit_output_inputs(
+                    ir_text, records, selected, TextBudget(limit)
+                )
+                result = native_output_contract(inputs, checked=checked)
         elif structured_ancestry(name, by_name):
-            limit = prepaid + budget.remaining
             if binding is not None:
                 result = build_graph_output_contract(
                     ir_text,
@@ -142,8 +148,10 @@ def derive_inventory(
                 inputs = admit_output_inputs(
                     ir_text, records, selected, TextBudget(limit)
                 )
-                text, checked = derive_output(inputs, policy)
-                result = prepared_output(ir_text, checked, text, limit)
+                text, leaf_records = derive_output(inputs, policy, checked=checked)
+                result = prepared_output(
+                    ir_text, leaf_records, text, limit, checked=checked
+                )
         else:
             raise GraphValueRejected(GraphValueFailure.VERSION)
         if isinstance(result, GraphOutputRefusal):

@@ -19,22 +19,23 @@ from kora.engine.graph_output_sources import (
     output_path,
 )
 from kora.engine.graph_output_values import (
-    GraphOutputContract as GraphOutputContract,
-)
-from kora.engine.graph_output_values import (
+    CheckedInventorySources,
     OutputInputs,
     admit_output_inputs,
     general_closure,
+    read_output_source_records,
     saved_array,
 )
+from kora.engine.graph_output_values import (
+    GraphOutputContract as GraphOutputContract,
+)
 from kora.engine.graph_schema_preparation import (
-    prepare_graph_schema,
+    checked_graph_schema_input,
+    prepare_checked_graph_schema,
     prepare_installed_graph_schema,
 )
 from kora.engine.graph_type_references import array_text, root_reference_text
-from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.output_schemas import validate_output_schemas
 
 
 def declared_chain(name: str, records: dict[str, JsonObject]) -> list[str]:
@@ -148,17 +149,14 @@ def effective_text(
 
 
 def derive_output(
-    inputs: OutputInputs, policy: JsonObject
+    inputs: OutputInputs,
+    policy: JsonObject,
+    *,
+    checked: CheckedInventorySources | None = None,
 ) -> tuple[str, list[JsonObject]]:
-    document = read_document(inputs.ir_text, TextBudget(len(inputs.ir_text)))
-    records = cast(list[JsonObject], saved_array(inputs.types_text))
-    read_graph_type_contracts(
-        inputs.ir_text,
-        records,
-        max_encoded_bytes=len(inputs.ir_text) + len(inputs.types_text),
+    records = read_output_source_records(
+        inputs.ir_text, inputs.types_text, checked=checked
     )
-    if not validate_output_schemas(document).output_schemas_valid:
-        raise GraphValueRejected(GraphValueFailure.INVALID)
     selected = output_path(saved_array(inputs.path_text))
     roots = {
         cast(str, record["name"]): cast(JsonObject, record["schema"])
@@ -176,6 +174,8 @@ def prepared_output(
     text: str,
     max_encoded_bytes: int,
     binding: OutputPublicationBinding | None = None,
+    *,
+    checked: CheckedInventorySources | None = None,
 ) -> GraphOutputContract | GraphOutputRefusal:
     saved = ObjectReader(text).object()
     inline = saved["inline_schema"]
@@ -192,8 +192,14 @@ def prepared_output(
         "schema_validation": saved["schema_validation"],
     }
     prepared = (
-        prepare_graph_schema(
-            ir_text, records, candidate, max_encoded_bytes=max_encoded_bytes
+        prepare_checked_graph_schema(
+            checked_graph_schema_input(
+                ir_text,
+                records,
+                candidate,
+                max_encoded_bytes=max_encoded_bytes,
+                checked=checked,
+            )
         )
         if binding is None
         else prepare_installed_graph_schema(

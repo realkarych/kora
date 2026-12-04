@@ -11,15 +11,16 @@ from kora.db.graph_value_json import (
 from kora.engine.graph_native_sources import VIEW_BYTES, agent_session_checker
 from kora.engine.graph_output_sources import object_at, output_path
 from kora.engine.graph_output_values import (
+    CheckedInventorySources,
     GraphOutputContract,
     OutputInputs,
     admit_output_inputs,
     general_closure,
+    read_output_source_records,
     saved_array,
 )
-from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject
-from kora.ir.output_schemas import is_native_output_role, validate_output_schemas
+from kora.ir.output_schemas import is_native_output_role
 
 
 def native_output_type(raw: JsonObject, path: list[str]) -> str:
@@ -37,16 +38,15 @@ def native_output_type(raw: JsonObject, path: list[str]) -> str:
     return name
 
 
-def derive_native_output(inputs: OutputInputs, saved_size: int = 0) -> str:
-    document = read_document(inputs.ir_text, TextBudget(len(inputs.ir_text)))
-    records = cast(list[JsonObject], saved_array(inputs.types_text))
-    read_graph_type_contracts(
-        inputs.ir_text,
-        records,
-        max_encoded_bytes=len(inputs.ir_text) + len(inputs.types_text),
+def derive_native_output(
+    inputs: OutputInputs,
+    saved_size: int = 0,
+    *,
+    checked: CheckedInventorySources | None = None,
+) -> str:
+    records = read_output_source_records(
+        inputs.ir_text, inputs.types_text, checked=checked
     )
-    if not validate_output_schemas(document).output_schemas_valid:
-        raise GraphValueRejected(GraphValueFailure.INVALID)
     path = output_path(saved_array(inputs.path_text))
     name = native_output_type(ObjectReader(inputs.ir_text).object(), path)
     by_name = {cast(str, record["name"]): record for record in records}
@@ -82,7 +82,13 @@ def build_graph_native_output_contract(
     inputs = admit_output_inputs(
         ir_text, type_contracts, path, TextBudget(max_encoded_bytes)
     )
-    text = derive_native_output(inputs)
+    return native_output_contract(inputs)
+
+
+def native_output_contract(
+    inputs: OutputInputs, *, checked: CheckedInventorySources | None = None
+) -> GraphOutputContract:
+    text = derive_native_output(inputs, checked=checked)
     return GraphOutputContract(text, hashlib.sha256(text.encode("ascii")).hexdigest())
 
 
