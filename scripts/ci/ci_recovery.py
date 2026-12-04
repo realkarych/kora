@@ -30,6 +30,8 @@ GATE_INPUTS = (
     "scripts/ci/require_outcomes.sh",
     "tests/scaffold_evidence.py",
     "scripts/ci/lane_plan.py",
+    "scripts/ci/macos_storage_frontend.py",
+    "scripts/ci/macos_storage_frontend.sh",
 )
 ROOT_JOBS = frozenset(
     {
@@ -54,6 +56,9 @@ GROUPS: Mapping[str, Callable[[str], bool]] = {
     "change-scope": lambda name: name == "Classify verification scope",
     "changed-test-repetition": lambda name: name == "Changed test repetition",
     "scaffold-plan": lambda name: name == "Plan scaffold lanes",
+    "scaffold-macos-storage-prepare": lambda name: (
+        name == "Prepare macOS storage frontend"
+    ),
     "scaffold-lanes": lambda name: name.startswith("Scaffold tests ("),
     "scaffold-evidence": lambda name: name == "Scaffold evidence",
     "cel-producer": lambda name: name == "CEL lifetime and representative cost",
@@ -70,6 +75,7 @@ CEL_PRODUCER_STEPS = frozenset(
         "Verify exact CEL evidence and both source receipts",
     }
 )
+STORAGE_PREPARATION_CHECK = "Require successful macOS storage preparation job"
 
 Verdict = Literal["rerun", "no_rerun", "skip"]
 JobClass = Literal["no_runner", "dependent", "kora"]
@@ -80,12 +86,24 @@ class Join:
     names: frozenset[str]
     needs: tuple[str, ...]
     checks: frozenset[str]
+    required_failure: str | None = None
 
 
 JOINS = (
     Join(
+        frozenset({"Scaffold tests (macos-15, Python 3.11.17, storage)"}),
+        ("scaffold-macos-storage-prepare",),
+        frozenset({STORAGE_PREPARATION_CHECK, "Require complete lane execution"}),
+        required_failure=STORAGE_PREPARATION_CHECK,
+    ),
+    Join(
         frozenset({"Scaffold evidence"}),
-        ("change-scope", "scaffold-plan", "scaffold-lanes"),
+        (
+            "change-scope",
+            "scaffold-plan",
+            "scaffold-macos-storage-prepare",
+            "scaffold-lanes",
+        ),
         frozenset({"Require all test lanes and collection evidence"}),
     ),
     Join(
@@ -341,6 +359,10 @@ def dependent(
 ) -> bool:
     failures = [step.name for step in job.steps if step_failed(step.conclusion)]
     if not failures:
+        return False
+    if join.required_failure is not None and (
+        job.conclusion != "failure" or join.required_failure not in failures
+    ):
         return False
     if not set(failures) <= allowed_steps(join, jobs, kinds, logs.get(job.id, "")):
         return False
