@@ -10,10 +10,12 @@ import sys
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
+
+from pydantic import ValidationError
 
 from kora.observability import (
     CATALOG,
@@ -29,12 +31,27 @@ from kora.plugins.runtime.local.agent import (
     AgentSession,
     AgentSources,
 )
+from kora.plugins.runtime.local.channel import workload_digest
 from kora.plugins.runtime.local.command import CommandSession
+from kora.plugins.runtime.local.conformance_control import (
+    ConformanceControl,
+    inherited_conformance_socket,
+)
 from kora.plugins.runtime.local.installation import (
     InstallationConfiguration,
     read_installation,
 )
 from kora.plugins.runtime.local.installation import RunnerRefused as RunnerRefused
+from kora.plugins.runtime.local.pi_read_session import (
+    pi_read_session,
+    report_pi_read_complete,
+)
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_ATTEMPT,
+    PI_READ_STAGE,
+    PI_READ_STAGE_ENV,
+    pi_read_workload,
+)
 from kora.plugins.runtime.local.production import production_sources
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.runtime.local.serving import (
@@ -42,6 +59,8 @@ from kora.plugins.runtime.local.serving import (
     BoundSocket,
     ControlServer,
     bound_socket,
+    socket_entry,
+    unlink_bound,
 )
 from kora.plugins.runtime.local.spawn import completion_frame
 from kora.plugins.runtime.local.workload_session import WorkloadSession
@@ -49,13 +68,16 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.secret_value import SecretScope
 from kora.protocols.time import Clock, SystemClock
+from kora.runner.channels import ChannelError, cancel_task
 from kora.runner.filesystem import (
     DirectoryAnchor,
+    DirectoryIdentity,
     FilesystemError,
     open_local_directory,
     open_private_directory,
     open_private_file,
 )
+from kora.runner.gate import READINESS_DESCRIPTOR
 from kora.runner.identity import (
     IdentityState,
     NativeIdentityReader,
@@ -63,10 +85,10 @@ from kora.runner.identity import (
 )
 from kora.runner.peers import PeerRefused, kernel_source, same_process
 from kora.runner.registry import (
+    CONFORMANCE_REGISTRY_ENV,
     FIRST_GRANT_ARGUMENT,
     LOCK_DEADLINE_NS,
     LOCK_RETRY_NS,
-    READINESS_DESCRIPTOR,
     READY,
     SOCKET_NAME_LENGTH,
     AttemptKey,
@@ -74,6 +96,7 @@ from kora.runner.registry import (
     LifecycleHead,
     LockOutcome,
     Registry,
+    Running,
     Starting,
     model_bytes,
     original_submitter,
@@ -136,6 +159,8 @@ class RunnerArguments:
     execution_domain_id: str
     nonce: str
     first_grant: bool = False
+    request_digest: str | None = None
+    registry_identity: DirectoryIdentity | None = None
 
 
 def parsed_arguments(argv: Sequence[str]) -> RunnerArguments:
@@ -291,6 +316,7 @@ class PreparedRegistration:
         log: ComponentLogger,
         session: WorkloadSession | None = None,
         agent: AgentSession | None = None,
+        conformance: bool = False,
     ) -> ControlServer:
         bound = self.bound
         if bound is None:
@@ -311,6 +337,7 @@ class PreparedRegistration:
             session=session,
             agent=agent,
             launches=None if agent is None else agent.launches,
+            conformance=conformance,
         )
         self.bound = None
         return server
@@ -334,7 +361,9 @@ def registration_head(
     if entry.nonce != arguments.nonce or entry.fence:
         raise RunnerRefused("fenced")
     if not arguments.first_grant:
-        return entry, None
+        if arguments.request_digest not in (None, entry.request_digest):
+            raise RunnerRefused("fenced")
+        return entry, None if arguments.request_digest is None else model_bytes(head)
     if (
         not isinstance(head, FirstGrantHead)
         or head.first_grant.closure is not None
@@ -361,8 +390,13 @@ def prepare_registration(arguments: RunnerArguments) -> PreparedRegistration:
             or domain.execution_domain_id != arguments.execution_domain_id
         ):
             raise RunnerRefused("domain")
+        directory = (
+            open_private_directory(root, "registry")
+            if arguments.registry_identity is None
+            else root.open_child(arguments.registry_identity)
+        )
         registry = Registry(
-            open_private_directory(root, "registry"),
+            directory,
             arguments.execution_domain_id,
             lambda: secrets.token_hex(16),
             first_grant=arguments.first_grant,
@@ -394,6 +428,7 @@ async def supervise(
     log: ComponentLogger,
     diagnostics: ProcessDiagnostics,
     sources: AgentSources,
+    conformance_socket: socket.socket | None = None,
 ) -> None:
     clock = SystemClock()
     reader = NativeIdentityReader()
@@ -401,6 +436,11 @@ async def supervise(
     attempt = attempt_directory(arguments)
     server: ControlServer | None = None
     reaper = AdoptedReaper()
+    control = (
+        None
+        if conformance_socket is None
+        else ConformanceControl(conformance_socket, clock)
+    )
     try:
         prepared = prepare_registration(arguments)
         try:
@@ -416,21 +456,31 @@ async def supervise(
                 clock,
                 diagnostics.logger(COMPONENT),
                 reaper,
+                conformance=control,
             )
-            agent = AgentSession(
-                attempt,
-                candidate,
-                diagnostics,
-                clock,
-                reaper,
-                sources,
-                reader,
-                registration=None if sources.scripts is None else (key, identity),
+            agent = (
+                None
+                if control is not None
+                else AgentSession(
+                    attempt,
+                    candidate,
+                    diagnostics,
+                    clock,
+                    reaper,
+                    sources,
+                    reader,
+                    registration=None if sources.scripts is None else (key, identity),
+                )
             )
-            server = prepared.server(clock, reader, identity, log, command, agent)
+            server = prepared.server(
+                clock, reader, identity, log, command, agent, control is not None
+            )
             try:
                 server.start()
-                await server.completed()
+                if control is None:
+                    await server.completed()
+                else:
+                    await conformance_completion(server, command, control)
             finally:
                 try:
                     await server.close()
@@ -439,14 +489,124 @@ async def supervise(
                         await reaper.stop()
         finally:
             if server is None or server.resources_settled:
+                if control is not None and prepared.bound is not None:
+                    unlink_bound(prepared.bound, prepared.name)
                 prepared.close()
     finally:
-        if server is None or server.resources_settled:
-            attempt.close()
+        try:
+            if control is not None:
+                await control.close()
+        finally:
+            if server is None or server.resources_settled:
+                attempt.close()
     if server is not None and server.resources_settled:
         head = server.completion_head
         if head is not None:
             signal_pipe(completion_frame(arguments.nonce, head), close=True)
+
+
+async def supervise_pi_read(
+    arguments: RunnerArguments,
+    identity: ProcessIdentity,
+    diagnostics: ProcessDiagnostics,
+    log: ComponentLogger,
+    endpoint: socket.socket,
+    clock: Clock,
+) -> None:
+    control = ConformanceControl(endpoint, clock, staged=True)
+    reaper = AdoptedReaper()
+    try:
+        prepared = prepare_registration(arguments)
+        try:
+            await prepared.register(identity, clock)
+            log.emit(REGISTERED)
+            signal_pipe(READY, close=True)
+            stage = await control.bootstrap(clock.monotonic_ns() + 30_000_000_000)
+            binding = stage.binding
+            start = prepared.entry
+            running = prepared.registry.read(prepared.key)
+            workload = pi_read_workload(
+                arguments.state_root,
+                arguments.execution_domain_id,
+                start.submitter.process,
+            )
+            if (
+                arguments.attempt_id != PI_READ_ATTEMPT
+                or binding.attempt_id != arguments.attempt_id
+                or binding.execution_domain_id != arguments.execution_domain_id
+                or binding.launch_nonce != arguments.nonce
+                or binding.request_digest != arguments.request_digest
+                or binding.request_digest != workload.execution_request_digest
+                or binding.state_root_resource_id != arguments.state_root.name
+                or stage.invocation != arguments.state_root.parent.name
+                or start.workload_digest != workload_digest(workload)
+                or start.submitter.dispatcher_id != workload.dispatcher_id
+                or start.gate_closed
+                or start.deadline is not None
+                or running is None
+                or not isinstance(running.entry, Running)
+                or running.entry.runner != identity
+                or running.entry.submitter != start.submitter
+                or running.entry.request_digest != start.request_digest
+                or running.entry.workload_digest != start.workload_digest
+                or running.entry.socket_path != prepared.path
+                or running.entry.gate_closed
+                or prepared.bound is None
+            ):
+                raise RunnerRefused("fenced")
+            reaper.start()
+            try:
+                complete = await pi_read_session(
+                    arguments.state_root,
+                    stage,
+                    workload,
+                    diagnostics,
+                    control,
+                    reaper,
+                    clock,
+                )
+            finally:
+                await reaper.stop()
+            if control.stopped.is_set() and not control.clean_stop:
+                raise RunnerRefused("ownership")
+            prepared.bound.listener.close()
+            unlink_bound(prepared.bound, prepared.name)
+            if socket_entry(prepared.bound.directory, prepared.name) is not None:
+                raise RunnerRefused("ownership")
+        finally:
+            prepared.close()
+        await control.channel.write_frame(
+            b"closed", clock.monotonic_ns() + 1_000_000_000
+        )
+        endpoint.shutdown(socket.SHUT_WR)
+        if complete:
+            await report_pi_read_complete(stage, clock)
+    except (ChannelError, ValidationError, TimeoutError, ValueError):
+        raise RunnerRefused("fenced") from None
+    finally:
+        await control.close()
+
+
+async def conformance_completion(
+    server: ControlServer, command: CommandSession, control: ConformanceControl
+) -> None:
+    completed = asyncio.create_task(server.completed())
+    closed = asyncio.create_task(control.stopped.wait())
+    try:
+        await asyncio.wait((completed, closed), return_when=asyncio.FIRST_COMPLETED)
+        if completed.done():
+            completed.result()
+        try:
+            if server.close_control_socket():
+                await control.channel.write_frame(
+                    b"closed", control.clock.monotonic_ns() + 1_000_000_000
+                )
+        finally:
+            if not completed.done():
+                await command.stop_conformance_command()
+    finally:
+        await cancel_task(completed)
+        await cancel_task(closed)
 
 
 def attempt_directory(arguments: RunnerArguments) -> DirectoryAnchor:
@@ -469,6 +629,22 @@ def run(
     harden()
     try:
         arguments = parsed_arguments(argv)
+        conformance = inherited_conformance_socket()
+        stage_marker = os.environ.pop(PI_READ_STAGE_ENV, None)
+        if stage_marker != (
+            PI_READ_STAGE if conformance is not None and conformance[2] else None
+        ):
+            raise RunnerRefused("fenced")
+        if conformance is not None:
+            registry = DirectoryIdentity.model_validate_json(
+                os.environ.pop(CONFORMANCE_REGISTRY_ENV, "")
+            )
+            if registry.name != "registry":
+                raise RunnerRefused("fenced")
+            arguments = replace(
+                arguments, request_digest=conformance[1], registry_identity=registry
+            )
+            os.set_inheritable(READINESS_DESCRIPTOR, False)
         if arguments.first_grant:
             os.set_inheritable(READINESS_DESCRIPTOR, False)
             os.set_blocking(READINESS_DESCRIPTOR, False)
@@ -500,7 +676,7 @@ def run(
             log_descriptor = append_only(attempt, "runner.log")
         finally:
             attempt.close()
-    except (RunnerRefused, OSError, FilesystemError, KoraProtocolError):
+    except (RunnerRefused, OSError, FilesystemError, KoraProtocolError, ValueError):
         return EXIT_FAILED
     diagnostics = configure_process(
         COMPONENT,
@@ -512,14 +688,34 @@ def run(
     log = diagnostics.logger(COMPONENT).bind(attempt_id=arguments.attempt_id)
     log.emit(STARTED)
     try:
-        root = open_local_directory(arguments.state_root)
-        try:
-            installation = read_installation(root, diagnostics, arguments.state_root)
-        finally:
-            root.close()
-        asyncio.run(
-            supervise(arguments, log, diagnostics, compose(diagnostics, installation))
-        )
+        if conformance is not None and conformance[2]:
+            asyncio.run(
+                supervise_pi_read(
+                    arguments,
+                    own_identity(NativeIdentityReader()),
+                    diagnostics,
+                    log,
+                    conformance[0],
+                    SystemClock(),
+                )
+            )
+        else:
+            root = open_local_directory(arguments.state_root)
+            try:
+                installation = read_installation(
+                    root, diagnostics, arguments.state_root
+                )
+            finally:
+                root.close()
+            asyncio.run(
+                supervise(
+                    arguments,
+                    log,
+                    diagnostics,
+                    compose(diagnostics, installation),
+                    None if conformance is None else conformance[0],
+                )
+            )
         log.emit(COMPLETED)
     except RunnerRefused as refusal:
         log.emit(REFUSED, reason=str(refusal.args[0]))

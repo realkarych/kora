@@ -30,7 +30,9 @@ from kora.protocols.lifetime import (
     EnvironmentVariable,
     LifetimeLimits,
     LifetimeReason,
+    LocalRuntimeBinding,
     LocalRuntimeLaunch,
+    LocalRuntimeRegistration,
     OperationId,
     ProcessDomain,
     ProcessLaunch,
@@ -75,6 +77,7 @@ class ProcessCall(BoundaryModel):
     stderr: ProcessOutput | None
     domain: ProcessDomain
     execution_bytes: Annotated[StrictInt, Field(ge=0, le=1048576)]
+    runtime_binding: LocalRuntimeBinding | None = None
 
 
 class AcknowledgeCall(BoundaryModel):
@@ -332,6 +335,14 @@ class LifetimeClient:
             valid = (
                 value.token == call.token and value.operation_id == call.operation_id
             )
+            if isinstance(call, ProcessCall):
+                registration = value.registration
+                valid = valid and (
+                    registration.binding == call.runtime_binding
+                    if isinstance(registration, LocalRuntimeRegistration)
+                    else call.runtime_binding is None
+                    and isinstance(registration, ProcessRegistration)
+                )
         elif isinstance(call, AcknowledgeCall) and isinstance(
             value, ActivationAcknowledgement
         ):
@@ -459,20 +470,23 @@ class LifetimeClient:
     async def acquire(
         self, token: ReservationToken, operation_id: OperationId, request: Request
     ) -> Acquisition:
-        if isinstance(request, LocalRuntimeLaunch):
-            raise LifetimeError(LifetimeReason.ACQUISITION_FAILED)
-        if isinstance(request, ProcessLaunch):
-            _, payload = ExecutionConfig.from_launch(request).encode()
+        if isinstance(request, ProcessLaunch | LocalRuntimeLaunch):
+            if isinstance(request, LocalRuntimeLaunch):
+                launch, binding = request.launch, request.binding
+            else:
+                launch, binding = request, None
+            _, payload = ExecutionConfig.from_launch(launch).encode()
             call = ProcessCall(
                 token=token,
                 operation_id=operation_id,
-                working_directory_resource_id=request.working_directory_resource_id,
-                stdout=request.stdout,
-                stderr=request.stderr,
-                domain=request.domain,
+                working_directory_resource_id=launch.working_directory_resource_id,
+                stdout=launch.stdout,
+                stderr=launch.stderr,
+                domain=launch.domain,
                 execution_bytes=len(payload),
+                runtime_binding=binding,
             )
-            return cast(Acquisition, await self._request(call, request))
+            return cast(Acquisition, await self._request(call, launch))
         return cast(
             Acquisition,
             await self._request(
@@ -840,7 +854,13 @@ class LifetimeEndpoint:
                 self._check_resource(call.working_directory_resource_id)
                 if launch is None:
                     raise LifetimeError(LifetimeReason.ACQUISITION_FAILED)
-                return await self.owner.acquire(call.token, call.operation_id, launch)
+                binding = call.runtime_binding
+                request = (
+                    launch
+                    if binding is None
+                    else LocalRuntimeLaunch(binding=binding, launch=launch)
+                )
+                return await self.owner.acquire(call.token, call.operation_id, request)
             return await self.owner.acquire(call.token, call.operation_id, call.request)
         if isinstance(call, AcknowledgeCall):
             self._check_resource(call.token.resource_id)

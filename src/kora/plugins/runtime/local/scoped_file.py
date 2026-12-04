@@ -27,6 +27,7 @@ from kora.plugins.runtime.local.bound_checkout import (
 )
 from kora.plugins.runtime.local.command import COMPONENT
 from kora.plugins.runtime.local.command_stop import GRACE_NS
+from kora.plugins.runtime.local.conformance_control import PiReadProcess
 from kora.plugins.runtime.local.environment import candidate_environment
 from kora.plugins.runtime.local.file_role_protocol import (
     MAX_CUTOFF,
@@ -388,6 +389,9 @@ class ScopedFile:
         clock: Clock,
         reaper: AdoptedReaper,
         identities: IdentityReader | None = None,
+        staged_process: PiReadProcess | None = None,
+        prepared_read: Callable[[ProcessRegistration], Awaitable[None]] | None = None,
+        staged_target: WorkspaceTargetProof | None = None,
     ) -> None:
         if not attempt_token.belongs_to(secrets):
             raise ScopedReadError(ReadFailure.REJECTED)
@@ -399,6 +403,9 @@ class ScopedFile:
         self._clock = clock
         self._reaper = reaper
         self._identities = identities
+        self._staged_process = staged_process
+        self._prepared_read = prepared_read
+        self._staged_target = staged_target
         self._generation = 0
         self._active: OwnedFile | None = None
         diagnostics = current_diagnostics()
@@ -462,6 +469,12 @@ class ScopedFile:
                         self._attempt, self._session, native, action, cutoff, current
                     )
                     prepared = await self.prepare(read)
+                    if (
+                        self._staged_target is not None
+                        and prepared.target != self._staged_target
+                    ):
+                        self.stop()
+                        raise PolicyFileRefused()
                     return await self.complete(
                         prepared.handle, ReadAdmission(read, prepared.target)
                     )
@@ -617,6 +630,8 @@ class ScopedFile:
         return retry.result() and self._clock.monotonic_ns() < cutoff
 
     def _check(self, owned: OwnedFile) -> None:
+        if self._staged_process is not None and not self._staged_process.current():
+            owned.stop(ReadFailure.STOPPED)
         self._observe_failure(owned)
         if owned.failure is not None:
             raise ScopedReadError(owned.failure)
@@ -783,6 +798,11 @@ class ScopedFile:
         child_cutoff = mapped_deadline_ns(cutoff, self._clock)
         if not 0 < child_cutoff <= MAX_CUTOFF:
             raise ScopedReadError(ReadFailure.REJECTED)
+        if self._staged_process is not None:
+            if owned.mutation is not None:
+                raise ScopedReadError(ReadFailure.REJECTED)
+            await self._staged_process.before_spawn(owned.correlation.operation, cutoff)
+            self._check(owned)
         gate = owned.gate = self._launch(owned, child_cutoff)
         registration = await gate.prepare()
 
@@ -794,6 +814,8 @@ class ScopedFile:
             )
 
         ready = await native.run(prove_checkout)
+        if self._staged_process is not None:
+            await self._staged_process.before_activation(registration, cutoff)
         self._check(owned)
         owned.activating = True
         await gate.acknowledge()
@@ -823,6 +845,8 @@ class ScopedFile:
             await owned.ready
             await send(channel, cutoff, Frame.PREPARE, prepare, guard=prepare_guard)
             prepared = await owned.admitted
+            if self._prepared_read is not None and owned.mutation is None:
+                await self._prepared_read(registration)
             await native.run(lambda: self._verify(cutoff))
             self._check(owned)
             owned.commit = Commit(

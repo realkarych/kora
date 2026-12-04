@@ -104,6 +104,52 @@ async def test_runner_preparation_releases_partial_resources(
 
 
 @pytest.mark.asyncio
+async def test_conformance_runner_refuses_mismatched_request_digest(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with starting_registration(state_root(tmp_path), kora_capture) as (
+        runtime,
+        arguments,
+    ):
+        key = runtime.registry.key(arguments.attempt_id)
+        original = runtime.registry.entry(key)
+        assert isinstance(original, Starting)
+        conflicting = replace(arguments, request_digest="sha256:" + "2" * 64)
+        with pytest.raises(RunnerRefused):
+            prepared_at(conflicting)
+
+        assert runtime.registry.entry(key) == original
+        assert not tuple(Path(original.socket_directory).iterdir())
+
+
+@pytest.mark.asyncio
+async def test_conformance_registration_checks_original_head_inside_attempt_lock(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with starting_registration(state_root(tmp_path), kora_capture) as (
+        runtime,
+        arguments,
+    ):
+        ctx = runtime_context(kora_capture)
+        key = runtime.registry.key(arguments.attempt_id)
+        original = runtime.registry.entry(key)
+        assert isinstance(original, Starting)
+        arguments = replace(arguments, request_digest=original.request_digest)
+        pending = prepared_at(arguments)
+        try:
+            replaced = Starting.model_validate(
+                {**original.model_dump(), "request_digest": "sha256:" + "2" * 64}
+            )
+            await written(runtime, arguments.attempt_id, replaced, ctx)
+            with pytest.raises(RunnerRefused):
+                await pending.register(own_identity(), ctx.clock)
+            assert runtime.registry.entry(key) == replaced
+            assert not Path(pending.path).exists()
+        finally:
+            pending.close()
+
+
+@pytest.mark.asyncio
 async def test_runner_preparation_registration_refusal_releases_socket(
     tmp_path: Path, kora_capture: Capture
 ) -> None:

@@ -1,4 +1,5 @@
 from decimal import ROUND_DOWN, Context, Inexact, localcontext
+from json import dumps, loads
 
 import pytest
 
@@ -135,6 +136,37 @@ def test_usage_pricing_avoids_double_counting(
     rate_values = rates_payload()
     rate_values.update(rates)
     revision = PriceRevision.model_validate(revision_payload({"model": rate_values}))
+
+    amount = estimate_usage_usd(row, revision)
+
+    assert amount == expected
+
+
+@pytest.mark.parametrize(
+    ("output_rate", "reasoning_rate", "expected"),
+    [
+        pytest.param("12.5", "12.5", "10", id="equal-rates"),
+        pytest.param("12.5", "10.25", None, id="unequal-rates"),
+        pytest.param("12.5", None, None, id="missing-reasoning-rate"),
+        pytest.param(None, None, None, id="missing-output-and-reasoning-rates"),
+    ],
+)
+def test_usage_pricing_with_unknown_reasoning_split(
+    output_rate: str | None, reasoning_rate: str | None, expected: str | None
+) -> None:
+    row = UsageRow.model_validate(
+        usage_payload(
+            completeness="partial",
+            output_tokens=800_000,
+            reasoning_tokens=200_000,
+            known_token_fields=[
+                field for field in TOKENS if field != "reasoning_tokens"
+            ],
+        )
+    )
+    rates = {**rates_payload(), "output": output_rate, "reasoning": reasoning_rate}
+    prices: object = loads(dumps({"model": rates}))
+    revision = PriceRevision.model_validate(revision_payload(prices))
 
     amount = estimate_usage_usd(row, revision)
 

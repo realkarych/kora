@@ -9,6 +9,7 @@ from kora.protocols.lifetime_records import (
     Generation,
     InvocationId,
     LifetimeReason,
+    LocalRuntimeRegistration,
     OperationId,
     OriginalOutcome,
     ProcessRegistration,
@@ -80,15 +81,26 @@ class JournalSnapshot(BoundaryModel):
                 or entry.state is ResourceState.RESERVED
             ):
                 raise ValueError("journal resource registration is incoherent")
-            if isinstance(registration, ProcessRegistration):
+            process = registration
+            if isinstance(registration, LocalRuntimeRegistration):
+                parent = seen.get(registration.binding.state_root_resource_id)
                 if (
-                    registration.acquisition_operation_id != entry.acquisition_id
-                    or registration.process in processes
-                    or not registration.process.leads_group
-                    or registration.process_group_id != registration.process.pid
+                    parent is None
+                    or parent.resource_id != entry.parent_resource_id
+                    or not isinstance(parent.registration, TemporaryTreeRegistration)
+                    or registration.runner.session_id != registration.runner.process.pid
+                ):
+                    raise ValueError("journal runtime registration is incoherent")
+                process = registration.runner
+            if isinstance(process, ProcessRegistration):
+                if (
+                    process.acquisition_operation_id != entry.acquisition_id
+                    or process.process in processes
+                    or not process.process.leads_group
+                    or process.process_group_id != process.process.pid
                 ):
                     raise ValueError("journal process registration is incoherent")
-                processes.add(registration.process)
+                processes.add(process.process)
             if isinstance(registration, TemporaryTreeRegistration):
                 if (
                     registration.resource_id != entry.resource_id
