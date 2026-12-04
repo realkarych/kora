@@ -49,7 +49,7 @@ def clear_preparation_error(error: BaseException, active: FrameType | None) -> b
                 seen.add(id(child))
                 pending.append(child)
         traceback = current.__traceback__
-        clear_exception_details(current)
+        clear_exception_details(cast(BaseException, current))
         while traceback is not None:
             frame = traceback.tb_frame
             if frame is not active:
