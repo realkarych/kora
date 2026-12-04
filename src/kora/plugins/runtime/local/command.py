@@ -1,4 +1,6 @@
 import asyncio
+import fcntl
+import json
 import os
 import secrets
 import select
@@ -42,6 +44,7 @@ from kora.plugins.runtime.local.command_stop import (
     DomainStopFactory,
     StopOutcome,
 )
+from kora.plugins.runtime.local.conformance_control import ConformanceControl
 from kora.plugins.runtime.local.environment import candidate_environment
 from kora.plugins.runtime.local.observation import (
     COMMAND_OBSERVED,
@@ -67,9 +70,11 @@ from kora.plugins.runtime.local.workspace import (
     checkout_admission,
 )
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.lifetime import ProcessRegistration, new_operation_id
 from kora.protocols.runtime import CommandObservation, TransferItem, Workload
 from kora.protocols.secret_value import SecretScope, SecretValue
 from kora.protocols.time import Clock
+from kora.runner.channels import ChannelError
 from kora.runner.filesystem import (
     MAX_SEAL_ENTRIES,
     DirectoryAnchor,
@@ -151,6 +156,11 @@ PREAMBLE: Final[str] = "\n".join(
         "import os, sys",
         "try:",
         "    os.setsid()",
+        "    if sys.argv[1] == '--conformance-gate':",
+        "        sys.argv.pop(1)",
+        "        os.write(4, b'R')",
+        "        if os.read(5, 1) != b'A':",
+        "            os._exit(127)",
         "    os.chdir(sys.argv[1])",
         "    os.set_inheritable(3, False)",
         "    os.closerange(4, os.sysconf('SC_OPEN_MAX'))",
@@ -213,9 +223,9 @@ def command_argv(workload: Workload) -> tuple[str, ...] | None:
     return config.cmd
 
 
-def parked(descriptor: int) -> int:
-    while descriptor < 4:
-        duplicate = os.dup(descriptor)
+def parked(descriptor: int, floor: int = 4) -> int:
+    if descriptor < floor:
+        duplicate = fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, floor)
         os.close(descriptor)
         descriptor = duplicate
     os.set_inheritable(descriptor, True)
@@ -289,6 +299,7 @@ class CommandSession:
         reaper: AdoptedReaper,
         capture_io: CaptureIO | None = None,
         stopper: DomainStopFactory = CommandDomainStop,
+        conformance: ConformanceControl | None = None,
     ) -> None:
         self._attempt = attempt
         self._candidate = candidate
@@ -310,6 +321,7 @@ class CommandSession:
         self._error: int | None = None
         self._capture_io = NativeCaptureIO() if capture_io is None else capture_io
         self._stopper = stopper
+        self._conformance = conformance
         self._capture: CommandCapture | None = None
         self._logs: tuple[LogFile | None, LogFile | None] | None = None
         self._capture_seal: asyncio.Task[None] | None = None
@@ -962,6 +974,12 @@ class CommandSession:
         if cancelled:
             raise asyncio.CancelledError
 
+    async def stop_conformance_command(self) -> None:
+        self.fence()
+        owner = self._owner
+        if owner is not None and owner.signal(signal.SIGTERM):
+            await owner.exited.wait()
+
     async def _release(self) -> None:
         self.fence()
         self.close_journal()
@@ -1147,7 +1165,7 @@ class CommandSession:
             for _ in range(3):
                 reading, writing = os.pipe()
                 reads.append(reading)
-                writes.append(parked(writing))
+                writes.append(parked(writing, 4 if self._conformance is None else 6))
             token = self._token
             if token is None:
                 raise delivery_error("command_not_started")
@@ -1160,7 +1178,12 @@ class CommandSession:
                 adapter={},
             )
             try:
-                owner.start(lambda: self._posix_spawn(argv, environment, writes))
+                if self._conformance is None:
+                    owner.start(lambda: self._posix_spawn(argv, environment, writes))
+                else:
+                    self._spawn_managed(
+                        owner, argv, environment, writes, self._conformance
+                    )
             finally:
                 environment.clear()
             self._stdout, self._stderr, self._error = reads
@@ -1168,6 +1191,63 @@ class CommandSession:
         finally:
             for descriptor in (*writes, *reads):
                 os.close(descriptor)
+
+    def _spawn_managed(
+        self,
+        owner: ChildOwner,
+        argv: tuple[str, ...],
+        environment: dict[str, str],
+        writes: list[int],
+        control: ConformanceControl,
+    ) -> None:
+        deadline = self._clock.monotonic_ns() + SYNC_DEADLINE_NS
+        operation = new_operation_id()
+        try:
+            control.exchange(json.dumps(operation).encode(), deadline)
+            ready, notice = os.pipe()
+            try:
+                release, activate = os.pipe()
+                try:
+                    notice, release = parked(notice, 6), parked(release, 6)
+                    pid = owner.start(
+                        lambda: self._posix_spawn(
+                            argv, environment, [*writes, notice, release]
+                        )
+                    )
+                    if (
+                        not select.select(
+                            [ready],
+                            [],
+                            [],
+                            max(
+                                0,
+                                (deadline - self._clock.monotonic_ns()) / 1_000_000_000,
+                            ),
+                        )[0]
+                        or os.read(ready, 1) != b"R"
+                    ):
+                        raise delivery_error("command_not_started")
+                    snapshot = NativeIdentityReader(clock=self._clock).read(pid).process
+                    if snapshot is None:
+                        raise delivery_error("command_not_started")
+                    registration = ProcessRegistration(
+                        process=snapshot.identity,
+                        acquisition_operation_id=operation,
+                        process_group_id=snapshot.process_group_id,
+                        session_id=snapshot.session_id,
+                    )
+                    control.exchange(registration.model_dump_json().encode(), deadline)
+                    if self._fenced.is_set():
+                        raise delivery_error("command_not_started")
+                    os.write(activate, b"A")
+                finally:
+                    os.close(release)
+                    os.close(activate)
+            finally:
+                os.close(ready)
+                os.close(notice)
+        except ChannelError:
+            raise delivery_error("command_not_started") from None
 
     def _posix_spawn(
         self,
@@ -1177,13 +1257,25 @@ class CommandSession:
     ) -> int:
         return os.posix_spawn(
             sys.executable,
-            [sys.executable, "-I", "-c", PREAMBLE, self._candidate, *argv],
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                PREAMBLE,
+                *(("--conformance-gate",) if len(writes) == 5 else ()),
+                self._candidate,
+                *argv,
+            ],
             environment,
             file_actions=[
                 (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
                 (os.POSIX_SPAWN_DUP2, writes[0], 1),
                 (os.POSIX_SPAWN_DUP2, writes[1], 2),
                 (os.POSIX_SPAWN_DUP2, writes[2], 3),
+                *(
+                    (os.POSIX_SPAWN_DUP2, descriptor, index)
+                    for index, descriptor in enumerate(writes[3:], 4)
+                ),
             ],
             setsigmask=(),
             setsigdef=DEFAULT_SIGNALS,

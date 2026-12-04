@@ -28,6 +28,7 @@ from kora.runner.filesystem import (
     FilesystemError,
     open_created_directory,
 )
+from kora.runner.gate import LOCAL_SUPERVISOR_MODULE
 from kora.runner.registry import (
     READINESS_DESCRIPTOR,
     READY,
@@ -44,7 +45,6 @@ READINESS_DEADLINE_NS: Final[int] = 30_000_000_000
 LAUNCHER_EXIT_NS: Final[int] = 5_000_000_000
 SYSTEM_PATH: Final[str] = "/usr/bin:/bin"
 DARWIN_USER_TEMP_DIR: Final[int] = 65537
-RUNNER_MODULE: Final[str] = "kora.plugins.runtime.local.supervisor"
 LAUNCHER: Final[str] = "\n".join(
     [
         "import os, sys",
@@ -110,7 +110,7 @@ def ensure_dispatch_group_leader() -> None:
 
 
 def runner_command() -> tuple[str, ...]:
-    return (sys.executable, "-I", "-m", RUNNER_MODULE)
+    return (sys.executable, "-I", "-m", LOCAL_SUPERVISOR_MODULE)
 
 
 def runner_environment(platform: str, home: Path) -> dict[str, str]:

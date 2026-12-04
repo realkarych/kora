@@ -37,7 +37,7 @@ from kora.runner.child_wait import (
     Readiness,
     native_direct_child_wait,
 )
-from kora.runner.gate import ExecutionConfig, encode_deadline
+from kora.runner.gate import ExecutionConfig, SupervisorDescriptors, encode_deadline
 from kora.runner.identity import (
     IdentityReader,
     IdentityState,
@@ -681,6 +681,7 @@ class GatedProcess:
         raw_stdio: bool = False,
         stdout_sink: Callable[[bytes], None] | None = None,
         wait_owner: DirectWaitOwner | None = None,
+        supervisor: SupervisorDescriptors | None = None,
     ) -> None:
         self._launch = launch
         self._operation_id = operation_id
@@ -711,7 +712,7 @@ class GatedProcess:
         self._gate_close_failed = False
         self._unstarted_capture_close_failed = False
         self._wait_owner = wait_owner
-        self._start(cwd_descriptor, stdio_limit, raw_stdio, stdout_sink)
+        self._start(cwd_descriptor, stdio_limit, raw_stdio, stdout_sink, supervisor)
 
     @property
     def registration(self) -> ProcessRegistration | None:
@@ -778,6 +779,7 @@ class GatedProcess:
         stdio_limit: int | None,
         raw_stdio: bool,
         stdout_sink: Callable[[bytes], None] | None,
+        supervisor: SupervisorDescriptors | None,
     ) -> None:
         asyncio.get_running_loop()
         header = encode_deadline(mapped_deadline_ns(self._deadline, self._clock))
@@ -817,6 +819,14 @@ class GatedProcess:
                     )
                 )
                 errors = self._output_descriptor(self._launch.stderr, child_descriptors)
+                environment = {
+                    "KORA_GATE_CONTROL_FD": str(child.fileno()),
+                    "KORA_GATE_CWD_FD": str(directory),
+                }
+                descriptors = (child.fileno(), directory)
+                if supervisor is not None:
+                    environment.update(supervisor.environment())
+                    descriptors += (supervisor.readiness, supervisor.control)
                 with (
                     self._wait_owner.protect_spawn()
                     if self._wait_owner is not None
@@ -828,12 +838,9 @@ class GatedProcess:
                         shell=False,
                         stdout=output,
                         stderr=errors,
-                        env={
-                            "KORA_GATE_CONTROL_FD": str(child.fileno()),
-                            "KORA_GATE_CWD_FD": str(directory),
-                        },
+                        env=environment,
                         close_fds=True,
-                        pass_fds=(child.fileno(), directory),
+                        pass_fds=descriptors,
                         process_group=(
                             0
                             if self._launch.domain is ProcessDomain.INVOCATION
@@ -1455,6 +1462,7 @@ def start_gated(
     raw_stdio: bool = False,
     stdout_sink: Callable[[bytes], None] | None = None,
     wait_owner: DirectWaitOwner | None = None,
+    supervisor: SupervisorDescriptors | None = None,
 ) -> GatedProcess:
     validated_operation = TypeAdapter(OperationId).validate_python(operation_id)
     if (
@@ -1487,5 +1495,6 @@ def start_gated(
         raw_stdio=raw_stdio,
         stdout_sink=stdout_sink,
         wait_owner=wait_owner,
+        supervisor=supervisor,
     )
     return owner

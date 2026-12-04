@@ -28,6 +28,8 @@ from kora.protocols.lifetime import (
 )
 from kora.protocols.vcs import WorkspaceTarget
 
+from .local_runtime_case import local_runtime_case
+
 T = TypeVar("T")
 
 
@@ -239,6 +241,20 @@ class ContextOwner:
                     reservation.token, acquisition.operation_id, acquisition.revision
                 )
                 assert activation.result is ActivationResult.ACTIVE
+                if (
+                    self.mode in {"runtime_complete", "runtime_fixture_exit"}
+                    and not self.reported
+                    and self.feedback is not None
+                ):
+                    self.reported = True
+                    await local_runtime_case(
+                        self.lifetime,
+                        registration,
+                        root,
+                        protocol,
+                        self.feedback,
+                        exit_fixture=self.mode == "runtime_fixture_exit",
+                    )
             current = CaseLaunches(root, self.mode, self.startup_pause)
             self.cases.append(current)
             self.active = current

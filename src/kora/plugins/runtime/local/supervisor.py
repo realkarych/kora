@@ -30,6 +30,10 @@ from kora.plugins.runtime.local.agent import (
     AgentSources,
 )
 from kora.plugins.runtime.local.command import CommandSession
+from kora.plugins.runtime.local.conformance_control import (
+    ConformanceControl,
+    inherited_conformance_socket,
+)
 from kora.plugins.runtime.local.installation import (
     InstallationConfiguration,
     read_installation,
@@ -42,6 +46,7 @@ from kora.plugins.runtime.local.serving import (
     BoundSocket,
     ControlServer,
     bound_socket,
+    unlink_bound,
 )
 from kora.plugins.runtime.local.spawn import completion_frame
 from kora.plugins.runtime.local.workload_session import WorkloadSession
@@ -49,6 +54,7 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.secret_value import SecretScope
 from kora.protocols.time import Clock, SystemClock
+from kora.runner.channels import cancel_task
 from kora.runner.filesystem import (
     DirectoryAnchor,
     FilesystemError,
@@ -291,6 +297,7 @@ class PreparedRegistration:
         log: ComponentLogger,
         session: WorkloadSession | None = None,
         agent: AgentSession | None = None,
+        conformance: bool = False,
     ) -> ControlServer:
         bound = self.bound
         if bound is None:
@@ -311,6 +318,7 @@ class PreparedRegistration:
             session=session,
             agent=agent,
             launches=None if agent is None else agent.launches,
+            conformance=conformance,
         )
         self.bound = None
         return server
@@ -394,6 +402,7 @@ async def supervise(
     log: ComponentLogger,
     diagnostics: ProcessDiagnostics,
     sources: AgentSources,
+    conformance_socket: socket.socket | None = None,
 ) -> None:
     clock = SystemClock()
     reader = NativeIdentityReader()
@@ -401,6 +410,11 @@ async def supervise(
     attempt = attempt_directory(arguments)
     server: ControlServer | None = None
     reaper = AdoptedReaper()
+    control = (
+        None
+        if conformance_socket is None
+        else ConformanceControl(conformance_socket, clock)
+    )
     try:
         prepared = prepare_registration(arguments)
         try:
@@ -416,21 +430,31 @@ async def supervise(
                 clock,
                 diagnostics.logger(COMPONENT),
                 reaper,
+                conformance=control,
             )
-            agent = AgentSession(
-                attempt,
-                candidate,
-                diagnostics,
-                clock,
-                reaper,
-                sources,
-                reader,
-                registration=None if sources.scripts is None else (key, identity),
+            agent = (
+                None
+                if control is not None
+                else AgentSession(
+                    attempt,
+                    candidate,
+                    diagnostics,
+                    clock,
+                    reaper,
+                    sources,
+                    reader,
+                    registration=None if sources.scripts is None else (key, identity),
+                )
             )
-            server = prepared.server(clock, reader, identity, log, command, agent)
+            server = prepared.server(
+                clock, reader, identity, log, command, agent, control is not None
+            )
             try:
                 server.start()
-                await server.completed()
+                if control is None:
+                    await server.completed()
+                else:
+                    await conformance_completion(server, command, control)
             finally:
                 try:
                     await server.close()
@@ -439,14 +463,36 @@ async def supervise(
                         await reaper.stop()
         finally:
             if server is None or server.resources_settled:
+                if control is not None and prepared.bound is not None:
+                    unlink_bound(prepared.bound, prepared.name)
                 prepared.close()
     finally:
-        if server is None or server.resources_settled:
-            attempt.close()
+        try:
+            if control is not None:
+                await control.close()
+        finally:
+            if server is None or server.resources_settled:
+                attempt.close()
     if server is not None and server.resources_settled:
         head = server.completion_head
         if head is not None:
             signal_pipe(completion_frame(arguments.nonce, head), close=True)
+
+
+async def conformance_completion(
+    server: ControlServer, command: CommandSession, control: ConformanceControl
+) -> None:
+    completed = asyncio.create_task(server.completed())
+    closed = asyncio.create_task(control.stopped.wait())
+    try:
+        await asyncio.wait((completed, closed), return_when=asyncio.FIRST_COMPLETED)
+        if completed.done():
+            completed.result()
+        else:
+            await command.stop_conformance_command()
+    finally:
+        await cancel_task(completed)
+        await cancel_task(closed)
 
 
 def attempt_directory(arguments: RunnerArguments) -> DirectoryAnchor:
@@ -469,6 +515,9 @@ def run(
     harden()
     try:
         arguments = parsed_arguments(argv)
+        conformance = inherited_conformance_socket()
+        if conformance is not None:
+            os.set_inheritable(READINESS_DESCRIPTOR, False)
         if arguments.first_grant:
             os.set_inheritable(READINESS_DESCRIPTOR, False)
             os.set_blocking(READINESS_DESCRIPTOR, False)
@@ -500,7 +549,7 @@ def run(
             log_descriptor = append_only(attempt, "runner.log")
         finally:
             attempt.close()
-    except (RunnerRefused, OSError, FilesystemError, KoraProtocolError):
+    except (RunnerRefused, OSError, FilesystemError, KoraProtocolError, ValueError):
         return EXIT_FAILED
     diagnostics = configure_process(
         COMPONENT,
@@ -517,9 +566,19 @@ def run(
             installation = read_installation(root, diagnostics, arguments.state_root)
         finally:
             root.close()
-        asyncio.run(
-            supervise(arguments, log, diagnostics, compose(diagnostics, installation))
-        )
+        try:
+            asyncio.run(
+                supervise(
+                    arguments,
+                    log,
+                    diagnostics,
+                    compose(diagnostics, installation),
+                    conformance,
+                )
+            )
+        finally:
+            if conformance is not None:
+                conformance.close()
         log.emit(COMPLETED)
     except RunnerRefused as refusal:
         log.emit(REFUSED, reason=str(refusal.args[0]))

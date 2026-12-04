@@ -362,6 +362,7 @@ class ControlServer:
         session: WorkloadSession | None = None,
         agent: WorkloadSession | None = None,
         launches: Callable[[], LocalLaunches | None] | None = None,
+        conformance: bool = False,
     ) -> None:
         bound.listener.setblocking(False)
         self._bound = bound
@@ -375,6 +376,7 @@ class ControlServer:
         self._session = session
         self._launches = launches
         self._agent = agent
+        self._conformance = conformance
         self._sessions = tuple(item for item in (session, agent) if item is not None)
         self._deadline_closed = False
         self._registry = registry
@@ -727,6 +729,12 @@ class ControlServer:
                         ):
                             raise delivery_error("workload_conflict")
                         if self._workload is None:
+                            if self._conformance and (
+                                decoded.kind != "command"
+                                or decoded.checkout_request is not None
+                                or decoded.publish is not None
+                            ):
+                                raise delivery_error("workload_kind_unavailable")
                             if decoded.kind == "agent" and self._agent is not None:
                                 self._session = self._agent
                             command = self._session
@@ -1568,6 +1576,8 @@ class ControlServer:
                         self._resources_settled = True
                         self._workload = None
                         self._workload_sha256 = None
+                        if self._conformance:
+                            unlink_bound(self._bound, self._name)
                         self._bound.directory.close()
                         self._flush()
         if self._unresolved_disposal is not None:

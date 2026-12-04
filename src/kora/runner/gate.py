@@ -21,12 +21,53 @@ from kora.runner.channels import (
     ChannelError,
     ChannelFailure,
 )
+from kora.runner.registry import READINESS_DESCRIPTOR
 
 EXECUTABLE_VALUE: TypeAdapter[str] = TypeAdapter(Executable)
 EXECUTION_VALUE: TypeAdapter[str] = TypeAdapter(ExecutionString)
 ENVIRONMENT_NAME: TypeAdapter[str] = TypeAdapter(EnvironmentName)
 GATE_DEADLINE_BYTES: int = 132
 MAX_GATE_DEADLINE_NS: int = int(sys.float_info.max) * 1_000_000_000 + (2**63 - 1)
+LOCAL_SUPERVISOR_MODULE: str = "kora.plugins.runtime.local.supervisor"
+SUPERVISOR_READY_FD: str = "KORA_GATE_SUPERVISOR_READY_FD"
+SUPERVISOR_CONTROL_FD: str = "KORA_LOCAL_CONFORMANCE_FD"
+
+
+@dataclass(frozen=True)
+class SupervisorDescriptors:
+    readiness: int
+    control: int
+
+    def environment(self) -> dict[str, str]:
+        return {
+            SUPERVISOR_READY_FD: str(self.readiness),
+            SUPERVISOR_CONTROL_FD: str(self.control),
+        }
+
+
+def supervisor_execution(config: "ExecutionConfig") -> "ExecutionConfig":
+    readiness = os.environ.get(SUPERVISOR_READY_FD)
+    control = os.environ.get(SUPERVISOR_CONTROL_FD)
+    if readiness is None and control is None:
+        return config
+    if (
+        readiness is None
+        or control is None
+        or config.executable != sys.executable
+        or config.argv[:4] != (sys.executable, "-I", "-m", LOCAL_SUPERVISOR_MODULE)
+        or any(name == SUPERVISOR_CONTROL_FD for name, _ in config.environment)
+    ):
+        raise ValueError("invalid local supervisor launch")
+    ready_fd, control_fd = int(readiness), int(control)
+    if min(ready_fd, control_fd) <= READINESS_DESCRIPTOR or ready_fd == control_fd:
+        raise ValueError("invalid local supervisor descriptors")
+    os.dup2(ready_fd, READINESS_DESCRIPTOR, inheritable=True)
+    os.close(ready_fd)
+    return ExecutionConfig(
+        config.executable,
+        config.argv,
+        (*config.environment, (SUPERVISOR_CONTROL_FD, control)),
+    )
 
 
 def encode_deadline(deadline_ns: object) -> bytes:
@@ -171,7 +212,7 @@ def main() -> int:
         return 71
     try:
         config = asyncio.run(receive_execution(endpoint, cwd_descriptor, deadline))
-        execute_workload(config)
+        execute_workload(supervisor_execution(config))
     except (ChannelError, OSError, ValueError):
         return 72
     return 73

@@ -35,7 +35,12 @@ from kora.protocols.lifetime import (
 )
 from kora.protocols.metadata import ProtocolName
 from kora.protocols.time import SystemClock
-from kora.runner.channels import BoundedChannel, ChannelError, ChannelFailure
+from kora.runner.channels import (
+    BoundedChannel,
+    ChannelError,
+    ChannelFailure,
+    cancel_task,
+)
 from tests.conformance.test_lifetime_cleanup_controls import dispose_test_owner
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.clock import ProbeClock
 from tests.support.configured_conformance import (
@@ -1015,9 +1020,21 @@ async def installed_launching_run(
             )
             process = asyncio.subprocess.Process(transport, protocol, loop)
             communication = asyncio.create_task(process.communicate())
+            feedback = asyncio.create_task(loop.sock_accept(listener))
             try:
                 async with asyncio.timeout(40):
-                    connection, _ = await loop.sock_accept(listener)
+                    await asyncio.wait(
+                        (feedback, communication), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if not feedback.done():
+                        assert communication.done()
+                        result = CommandResult.model_validate_json(
+                            communication.result()[0]
+                        )
+                        pytest.fail(
+                            f"conformance exited before its fixture reported: {result}"
+                        )
+                    connection, _ = feedback.result()
                     with connection:
                         connection.setblocking(False)
                         payload = bytearray()
@@ -1028,18 +1045,27 @@ async def installed_launching_run(
                             assert len(payload) <= 8192
                         evidence = json.loads(payload)
                         pid = evidence["pid"]
+                        command_pid = evidence.get("command_pid")
                         root = Path(evidence["root"])
                         assert isinstance(pid, int)
                         assert root.is_dir()
                         os.kill(pid, 0)
+                        if command_pid is not None:
+                            assert isinstance(command_pid, int)
+                            os.kill(command_pid, 0)
                         await loop.sock_sendall(connection, b"a")
                     if mode == "installed_cancel":
                         process.send_signal(signal.SIGINT)
                     stdout, stderr = await asyncio.shield(communication)
                     assert process.returncode is not None
                     report = CommandResult.model_validate_json(stdout)
+                    if command_pid is not None:
+                        with pytest.raises(ProcessLookupError):
+                            os.kill(command_pid, 0)
+                        assert not tuple((Path(temporary) / "sockets").iterdir())
                     return report, pid, root, process.returncode, stdout + stderr
             finally:
+                await cancel_task(feedback)
                 try:
                     if process.returncode is None:
                         process.send_signal(signal.SIGTERM)
@@ -1067,6 +1093,28 @@ async def test_installed_harness_uses_case_context(
     assert code == 0
     assert report.completed == report.expected == 10
     assert report.cleanup is not None
+    assert report.cleanup.state is CleanupOutcome.CLOSED
+    assert not root.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert str(root).encode() not in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["complete", "fixture_exit"])
+async def test_installed_local_runtime_parent_confirms_closure(
+    installed_conformance: InstalledTooling, tmp_path: Path, ending: str
+) -> None:
+    report, pid, root, code, output = await installed_launching_run(
+        installed_conformance, tmp_path, f"runtime_{ending}"
+    )
+
+    expected = (
+        OriginalOutcome.COMPLETE if ending == "complete" else OriginalOutcome.FAILED
+    )
+    assert (code == 0) is (ending == "complete")
+    assert report.cleanup is not None
+    assert report.cleanup.original_outcome is expected
     assert report.cleanup.state is CleanupOutcome.CLOSED
     assert not root.exists()
     with pytest.raises(ProcessLookupError):

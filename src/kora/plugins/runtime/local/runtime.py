@@ -7,6 +7,7 @@ import sys
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
+    Awaitable,
     Callable,
     Coroutine,
     Generator,
@@ -117,6 +118,19 @@ from kora.protocols.history import (
     GrantHistorySnapshot,
 )
 from kora.protocols.identity import GrantBinding, Handle, ProcessIdentity
+from kora.protocols.lifetime import (
+    ActivationResult,
+    EnvironmentVariable,
+    LocalLaunchAuthority,
+    LocalRuntimeBinding,
+    LocalRuntimeLaunch,
+    ProcessDomain,
+    ProcessLaunch,
+    ReservationRequest,
+    ResourceKind,
+    TemporaryTreeRegistration,
+    new_operation_id,
+)
 from kora.protocols.runtime import (
     CommandObservation,
     RuntimeCapabilities,
@@ -634,6 +648,12 @@ class LocalRuntime:
         self._root = root
         self._new_identifier = new_identifier
         self._launch = launch
+        self._conformance: (
+            tuple[LocalLaunchAuthority, TemporaryTreeRegistration] | None
+        ) = None
+        self._conformance_attempt: tuple[AttemptKey, str, asyncio.Task[None]] | None = (
+            None
+        )
         self._finalizations: WeakValueDictionary[AttemptKey, _FinalizationReceipt] = (
             WeakValueDictionary()
         )
@@ -656,6 +676,8 @@ class LocalRuntime:
         service_launcher: StepLauncher | None = None,
         release_entries: int = RELEASE_ENTRIES,
         first_grant: bool = False,
+        conformance: tuple[LocalLaunchAuthority, TemporaryTreeRegistration]
+        | None = None,
     ) -> "LocalRuntime":
         if first_grant and any(
             source is not None for source in (runner, peers, identities, scanner)
@@ -663,6 +685,8 @@ class LocalRuntime:
             raise ValueError(
                 "first-grant closure requires the production runner and native peers"
             )
+        if conformance is not None and (first_grant or runner is not None):
+            raise ValueError("conformance requires the ordinary local supervisor")
         if release_entries <= RELEASE_DEPTH:
             raise ValueError("the release bound must exceed its depth bound")
         executor = TransitionExecutor()
@@ -673,6 +697,22 @@ class LocalRuntime:
         def locate() -> tuple[Path, DirectoryAnchor] | None:
             nonlocal located
             located = anchored_root(configuration, environment, home)
+            if located is not None and conformance is not None:
+                root = located[1]
+                registration = conformance[1]
+                if (
+                    root.identity.name,
+                    root.identity.device,
+                    root.identity.inode,
+                    root.identity.owner_uid,
+                ) != (
+                    registration.name,
+                    registration.device,
+                    registration.inode,
+                    registration.owner_uid,
+                ):
+                    root.close()
+                    located = None
             return located
 
         def close_root() -> None:
@@ -824,6 +864,7 @@ class LocalRuntime:
             raise
         runtime.service_report = report
         runtime.release_entries = release_entries
+        runtime._conformance = conformance
         return runtime
 
     def capabilities(self) -> RuntimeCapabilities:
@@ -1087,6 +1128,8 @@ class LocalRuntime:
     async def workspace_target(
         self, attempt_id: str, ctx: ProtocolContext
     ) -> WorkspaceTarget:
+        if self._conformance is not None:
+            raise refusal("workload_conflict")
         key = self.key(attempt_id, ctx)
         deadline = ctx.deadline
         await self.transition(
@@ -2083,6 +2126,12 @@ class LocalRuntime:
         key = self.key(workload.attempt_id, ctx)
         if self._launch.first_grant and workload.kind != "command":
             raise refusal("workload_conflict")
+        if self._conformance is not None and (
+            workload.kind != "command"
+            or workload.checkout_request is not None
+            or workload.publish is not None
+        ):
+            raise refusal("workload_conflict")
         digest = await self.executor.run(lambda: self.checked_digest(workload, ctx))
         logical_digest = await self.executor.run(lambda: workload_digest(workload))
         launch = self._launch
@@ -2154,8 +2203,22 @@ class LocalRuntime:
             if await observed(task):
                 raise asyncio.CancelledError
             task.result()
-        else:
+        elif self._conformance is None:
             await submit_runner()
+        else:
+            attempt = self._conformance_attempt
+            if attempt is None:
+                task = self.own_delivery(
+                    self._launch_conformance(
+                        key, starting, submission, self._conformance
+                    )
+                )
+                self._conformance_attempt = (key, logical_digest, task)
+            elif attempt[:2] == (key, logical_digest):
+                task = attempt[2]
+            else:
+                raise refusal("workload_conflict")
+            await asyncio.shield(task)
         entry = await self.entry(key)
         if isinstance(entry, Running) and launch.first_grant:
             if pipe is None or pipe.reader is None:
@@ -2169,6 +2232,63 @@ class LocalRuntime:
             finally:
                 self._deliveries.discard(task)
         return key.handle()
+
+    async def _launch_conformance(
+        self,
+        key: AttemptKey,
+        starting: Starting,
+        submission: Callable[[], Awaitable[Applied]],
+        conformance: tuple[LocalLaunchAuthority, TemporaryTreeRegistration],
+    ) -> None:
+        authority, root = conformance
+        binding = LocalRuntimeBinding(
+            execution_domain_id=key.execution_domain_id,
+            state_root_resource_id=root.resource_id,
+            attempt_id=key.attempt_id,
+            launch_nonce=starting.nonce,
+            request_digest=starting.request_digest,
+        )
+        reservation = await authority.reserve(
+            ReservationRequest(
+                operation_id=new_operation_id(),
+                kind=ResourceKind.LOCAL_RUNTIME_DOMAIN,
+                parent_resource_id=root.resource_id,
+                runtime_binding=binding,
+            )
+        )
+        active = False
+        try:
+            acquisition = await authority.acquire(
+                reservation.token,
+                new_operation_id(),
+                LocalRuntimeLaunch(
+                    binding=binding,
+                    launch=ProcessLaunch(
+                        executable=self._launch.command[0],
+                        argv=runner_argv(starting.runner_prefix, key, starting.nonce),
+                        environment=tuple(
+                            EnvironmentVariable(name=name, value=value)
+                            for name, value in self._launch.environment.items()
+                        ),
+                        working_directory_resource_id=root.resource_id,
+                        stdin=None,
+                        stdout=None,
+                        stderr=None,
+                        domain=ProcessDomain.DETACHED,
+                    ),
+                ),
+            )
+            if (await submission()).transition.entry is not starting:
+                raise refusal("runner_starting")
+            accepted = await authority.acknowledge(
+                reservation.token, acquisition.operation_id, acquisition.revision
+            )
+            if accepted.result is not ActivationResult.ACTIVE:
+                raise refusal("runner_starting")
+            active = True
+        finally:
+            if not active:
+                await authority.close(reservation.token.resource_id)
 
     def submitter_gone(self, submitter: Submitter) -> bool:
         recorded = submitter.process
