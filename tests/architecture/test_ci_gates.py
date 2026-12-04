@@ -63,6 +63,7 @@ UNPLANNED_LANES = (
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
     "LANES_RESULT",
+    "MACOS_STORAGE_PREPARATION_RESULT",
     "MACOS_LANES_RESULT",
     "MACOS_GENERAL_LANES_RESULT",
     "DEPENDENCIES_OUTCOME",
@@ -220,6 +221,11 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
         **LANE_OUTCOMES[lane],
         "FRONTEND_OUTCOME": (
             "skipped" if (platform, lane) == (MACOS, "local-runtime") else "success"
+        ),
+        **(
+            {"FRONTEND_PREPARATION_OUTCOME": "success"}
+            if (platform, lane) == (MACOS, "storage")
+            else {}
         ),
         "DISTRIBUTIONS_OUTCOME": "success" if lane == "static-checks" else "skipped",
         "PI_SDK_STAGE_OUTCOME": (

@@ -257,6 +257,8 @@ LANE_TEST_COMMAND = "scaffold_lane.sh tests"
 MACOS = "macos-15"
 MACOS_PARALLEL_LIMIT = 2
 MACOS_PLATFORMS = frozenset({"macos", "macos_general"})
+MACOS_STORAGE_PREPARER = "scaffold-macos-storage-prepare"
+MACOS_PLATFORM_JOB = "ci.yml:scaffold-tests-macos"
 MACOS_GENERAL_JOB = "ci.yml:scaffold-tests-macos-general"
 MACOS_GENERAL_CONDITION = (
     "${{ !cancelled() && (github.event_name == 'schedule' "
@@ -277,7 +279,9 @@ COMPLETE_MACOS_ROWS = {
     "ci.yml:mutation-tooling": "os",
     "ci.yml:local-runtime-diagnostics": "include",
 }
-PULL_REQUEST_MACOS_JOBS = frozenset({"ci.yml:scaffold-tests-macos"})
+PULL_REQUEST_MACOS_JOBS = frozenset(
+    {MACOS_PLATFORM_JOB, f"ci.yml:{MACOS_STORAGE_PREPARER}"}
+)
 MATRIX_REFERENCE = re.compile(r"matrix\.([\w-]+)")
 MATRIX_VALUE = re.compile(r"\$\{\{ matrix\.([\w-]+) \}\}")
 STEP_OUTCOME = re.compile(r"steps\.([\w-]+)\.outcome")
@@ -1852,6 +1856,7 @@ def pull_request_macos_jobs(jobs: dict[str, dict[str, object]]) -> set[str]:
 
 def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
     jobs = ci_jobs(workflows)
+    preparer = jobs.get(f"ci.yml:{MACOS_STORAGE_PREPARER}", {})
     return [
         *(
             f"{platform} plan: {row['os']} {row['lane']}"
@@ -1875,6 +1880,15 @@ def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
             for location, job in jobs.items()
             if COMPUTED_MATRIX_ROWS.get(location) in MACOS_PLATFORMS
             and not admitted_macos_parallelism(job)
+        ),
+        *(
+            [f"{MACOS_STORAGE_PREPARER}: unsequenced preparation"]
+            if needs_of(preparer) != ["change-scope"]
+            or preparer.get("runs-on") != MACOS
+            or preparer.get("timeout-minutes") != 10
+            or "strategy" in preparer
+            or MACOS_STORAGE_PREPARER not in needs_of(jobs.get(MACOS_PLATFORM_JOB, {}))
+            else []
         ),
         *(
             [f"{MACOS_GENERAL_JOB}: runs beside the platform lanes"]
@@ -2163,6 +2177,13 @@ def run_the_general_macos_lanes_beside_the_platform_lanes(
     general_macos_job(workflows)["needs"] = ["change-scope", "scaffold-plan"]
 
 
+def run_storage_preparation_beside_the_macos_matrix(
+    workflows: Workflows, plan: Plan
+) -> None:
+    matrix = job_of(workflows, "ci.yml", "scaffold-tests-macos")
+    matrix["needs"] = ["change-scope", "scaffold-plan"]
+
+
 def run_the_general_macos_lanes_in_pull_requests(
     workflows: Workflows, plan: Plan
 ) -> None:
@@ -2205,6 +2226,7 @@ def add_a_macos_job_that_only_mentions_pushes(workflows: Workflows, plan: Plan) 
         drop_the_macos_parallel_limit,
         raise_the_general_macos_parallel_limit,
         run_the_general_macos_lanes_beside_the_platform_lanes,
+        run_storage_preparation_beside_the_macos_matrix,
         run_the_general_macos_lanes_in_pull_requests,
         plan_a_general_macos_lane_into_the_platform_matrix,
         run_the_macos_mutation_tooling_in_pull_requests,
@@ -2407,12 +2429,14 @@ def planned_lane_names() -> frozenset[str]:
 def test_recovery_tables_match_the_ci_workflow() -> None:
     jobs = recovery_ci_jobs()
     names = {identity: expanded_names(job) for identity, job in jobs.items()}
+    storage = frozenset({"Scaffold tests (macos-15, Python 3.11.17, storage)"})
     joins = {
         join.names: (
             frozenset(join.needs),
             join.checks,
         )
         for join in ci_recovery.JOINS
+        if join.names != storage
     }
     workflow_joins = {
         names[identity]: (
@@ -2456,3 +2480,77 @@ def test_recovery_tables_match_the_ci_workflow() -> None:
     assert ci_recovery.CEL_PRODUCER_STEPS <= step_names(jobs["cel-measurements"])
     assert ci_recovery.HOSTED_LABELS == runner_labels
     assert all((ROOT / path).is_file() for path in ci_recovery.GATE_INPUTS)
+
+
+def test_macos_storage_checks_and_consumes_only_its_same_attempt_preparation() -> None:
+    workflows = repository_workflows()
+    producer = job_of(workflows, "ci.yml", MACOS_STORAGE_PREPARER)
+    matrix = job_of(workflows, "ci.yml", "scaffold-tests-macos")
+    evidence = job_of(workflows, "ci.yml", "scaffold-evidence")
+    route = "${{ matrix.lane == 'storage' }}"
+    gate = lane_job_step(workflows, "scaffold-tests-macos", "frontend_prepared")
+    upload = lane_job_step(workflows, MACOS_STORAGE_PREPARER, "upload")
+    download = next(
+        step
+        for step in step_list(matrix)
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    )
+    check_id = next(
+        step
+        for step in step_list(matrix)
+        if step.get("name") == "Validate macOS storage artifact ID"
+    )
+    store = lane_job_step(workflows, "scaffold-tests-macos", "frontend_dependencies")
+    recovery = next(
+        join
+        for join in ci_recovery.JOINS
+        if "Scaffold tests (macos-15, Python 3.11.17, storage)" in join.names
+    )
+
+    assert producer["if"] == "${{ needs.change-scope.outputs.full != 'false' }}"
+    assert str(table(cache_steps(producer)[0]["with"])["key"]) == (
+        "kora-acquisitions-${{ runner.os }}-${{ runner.arch }}"
+        "-node-${{ hashFiles('scripts/ci/acquire.py') }}"
+    )
+    assert matrix["if"] == (
+        "${{ !cancelled() && needs.change-scope.outputs.full != 'false' "
+        "&& needs.scaffold-plan.result == 'success' }}"
+    )
+    assert gate["if"] == route
+    assert table(gate["env"]) == {
+        "PREPARATION_RESULT": "${{ needs.scaffold-macos-storage-prepare.result }}",
+    }
+    assert gate["run"] == 'test "$PREPARATION_RESULT" = success'
+    assert recovery.needs == (MACOS_STORAGE_PREPARER,)
+    assert recovery.required_failure == gate["name"]
+    assert recovery.checks == {str(gate["name"]), str(step_list(matrix)[-1]["name"])}
+    assert table(upload["with"])["name"] == (
+        "macos-storage-frontend-attempt-${{ github.run_attempt }}"
+    )
+    assert table(producer["outputs"]) == {
+        "artifact_id": "${{ steps.upload.outputs.artifact-id }}",
+        "payload_sha256": "${{ steps.prepare.outputs.payload_sha256 }}",
+    }
+    assert download["if"] == route
+    assert check_id["if"] == route
+    assert check_id["run"] == '[[ "$FRONTEND_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+    assert (
+        table(check_id["env"])["FRONTEND_ARTIFACT_ID"]
+        == (table(download["with"])["artifact-ids"])
+    )
+    assert step_list(matrix).index(check_id) < step_list(matrix).index(download)
+    assert table(download["with"]) == {
+        "artifact-ids": (
+            "${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}"
+        ),
+        "path": "${{ runner.temp }}/kora-macos-storage-download",
+    }
+    assert table(store["env"]) == {
+        "KORA_FRONTEND_PAYLOAD_SHA256": (
+            "${{ needs.scaffold-macos-storage-prepare.outputs.payload_sha256 }}"
+        ),
+    }
+    assert MACOS_STORAGE_PREPARER in needs_of(evidence)
+    assert table(step_list(evidence)[-1]["env"])[
+        "MACOS_STORAGE_PREPARATION_RESULT"
+    ] == ("${{ needs.scaffold-macos-storage-prepare.result }}")

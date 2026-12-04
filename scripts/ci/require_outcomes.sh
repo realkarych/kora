@@ -30,6 +30,11 @@ require_scaffold_lane() {
     macos-15:local-runtime) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac
+  if test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" = macos-15:storage; then
+    test "${FRONTEND_PREPARATION_OUTCOME:-}" = success
+  else
+    test "${FRONTEND_PREPARATION_OUTCOME-skipped}" = skipped
+  fi
   case "$KORA_SCAFFOLD_LANE" in
     local-runtime-launch-[12]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
     *) test "$PI_SDK_STAGE_OUTCOME" = skipped ;;
@@ -70,6 +75,7 @@ require_scaffold_evidence() {
   if test "$FULL_SCOPE" = false; then
     test "$PLAN_RESULT" = skipped
     test "$LANES_RESULT" = skipped
+    test "$MACOS_STORAGE_PREPARATION_RESULT" = skipped
     test "$MACOS_LANES_RESULT" = skipped
     test -z "$MACOS_OFFLINE_BUILD"
     test "$MACOS_GENERAL_LANES_RESULT" = skipped
@@ -82,6 +88,7 @@ require_scaffold_evidence() {
   test "$FULL_SCOPE" = true
   test "$PLAN_RESULT" = success
   test "$LANES_RESULT" = success
+  test "$MACOS_STORAGE_PREPARATION_RESULT" = success
   test "$MACOS_LANES_RESULT" = success
   if test "$MACOS_OFFLINE_BUILD" != \
     "$KORA_SCAFFOLD_RUN:$KORA_SCAFFOLD_ATTEMPT:$KORA_WORKFLOW_REVISION:$KORA_REQUESTED_REVISION"; then

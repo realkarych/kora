@@ -251,9 +251,54 @@ jobs:
           bash scripts/ci/require_outcomes.sh scaffold-lane
           bash scripts/ci/require_outcomes.sh check KORA_PNPM_CACHE_OUTCOME=success
 
-  scaffold-tests-macos:
-    needs: [change-scope, scaffold-plan]
+  scaffold-macos-storage-prepare:
+    needs: [change-scope]
     if: ${{ needs.change-scope.outputs.full != 'false' }}
+    name: Prepare macOS storage frontend
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      payload_sha256: ${{ steps.prepare.outputs.payload_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      KORA_REQUESTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/kora-acquisitions
+          key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-node-${{ hashFiles('scripts/ci/acquire.py') }}
+      - name: Prepare verified Scaffold Node cache
+        run: bash scripts/ci/setup_scaffold_node.sh
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        with:
+          package_json_file: web/package.json
+          run_install: false
+          cache: false
+      - name: Verify and pack locked frontend dependencies
+        id: prepare
+        run: bash scripts/ci/macos_storage_frontend.sh prepare
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: upload
+        with:
+          name: macos-storage-frontend-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kora-macos-storage/frontend.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  scaffold-tests-macos:
+    needs: [change-scope, scaffold-plan, scaffold-macos-storage-prepare]
+    if: ${{ !cancelled() && needs.change-scope.outputs.full != 'false' && needs.scaffold-plan.result == 'success' }}
     name: Scaffold tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.lane }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -282,6 +327,12 @@ jobs:
     steps:
       - name: Record lane job start
         run: printf 'KORA_LANE_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - name: Require successful macOS storage preparation job
+        id: frontend_prepared
+        if: ${{ matrix.lane == 'storage' }}
+        env:
+          PREPARATION_RESULT: ${{ needs.scaffold-macos-storage-prepare.result }}
+        run: test "$PREPARATION_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -302,7 +353,7 @@ jobs:
         with:
           package_json_file: web/package.json
           run_install: false
-          cache: true
+          cache: ${{ matrix.lane != 'storage' }}
           cache_dependency_path: web/pnpm-lock.yaml
       - name: Prepare verified uv and Python
         env:
@@ -318,10 +369,27 @@ jobs:
       - name: Install locked dependencies
         id: dependencies
         run: bash scripts/ci/scaffold_lane.sh dependencies
+      - name: Validate macOS storage artifact ID
+        if: ${{ matrix.lane == 'storage' }}
+        env:
+          FRONTEND_ARTIFACT_ID: ${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}
+        run: '[[ "$FRONTEND_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: ${{ matrix.lane == 'storage' }}
+        with:
+          artifact-ids: ${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/kora-macos-storage-download
       - name: Install locked frontend dependencies
         id: frontend_dependencies
         if: ${{ matrix.lane != 'local-runtime' }}
-        run: pnpm --dir web install --frozen-lockfile
+        env:
+          KORA_FRONTEND_PAYLOAD_SHA256: ${{ needs.scaffold-macos-storage-prepare.outputs.payload_sha256 }}
+        run: |
+          if test "$KORA_SCAFFOLD_LANE" = storage; then
+            bash scripts/ci/macos_storage_frontend.sh consume
+          else
+            pnpm --dir web install --frozen-lockfile
+          fi
       - name: Select an Xcode whose git meets the Git provider minimum
         if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
         run: |
@@ -368,7 +436,7 @@ jobs:
         run: bash scripts/ci/scaffold_lane.sh preserve
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         id: evidence_upload
-        if: ${{ always() && matrix.lane != 'static-checks' }}
+        if: ${{ always() && matrix.lane != 'static-checks' && steps.frontend_prepared.outcome != 'failure' }}
         with:
           name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
           path: ${{ env.KORA_SCAFFOLD_DIRECTORY }}
@@ -393,6 +461,7 @@ jobs:
         if: ${{ always() }}
         env:
           DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          FRONTEND_PREPARATION_OUTCOME: ${{ steps.frontend_prepared.outcome }}
           PREPARATION_OUTCOME: ${{ steps.preparation.outcome }}
           TEARDOWN_OUTCOME: ${{ steps.teardown.outcome }}
           FRONTEND_OUTCOME: ${{ steps.frontend_dependencies.outcome }}
@@ -612,7 +681,7 @@ jobs:
   scaffold-evidence:
     name: Scaffold evidence
     if: ${{ always() }}
-    needs: [change-scope, scaffold-plan, scaffold-tests, scaffold-tests-macos, scaffold-tests-macos-general]
+    needs: [change-scope, scaffold-plan, scaffold-tests, scaffold-macos-storage-prepare, scaffold-tests-macos, scaffold-tests-macos-general]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -691,6 +760,7 @@ jobs:
           FULL_SCOPE: ${{ needs.change-scope.outputs.full }}
           PLAN_RESULT: ${{ needs.scaffold-plan.result }}
           LANES_RESULT: ${{ needs.scaffold-tests.result }}
+          MACOS_STORAGE_PREPARATION_RESULT: ${{ needs.scaffold-macos-storage-prepare.result }}
           MACOS_LANES_RESULT: ${{ needs.scaffold-tests-macos.result }}
           MACOS_OFFLINE_BUILD: ${{ needs.scaffold-tests-macos.outputs.offline_build }}
           MACOS_GENERAL_LANES_RESULT: ${{ needs.scaffold-tests-macos-general.result }}
