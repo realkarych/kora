@@ -266,7 +266,7 @@ The same test-only resolver supplies an affirmative no-opaque-capture decision f
 
 | step | what it does |
 |---|---|
-| `event` | emits a `NormalisedEvent` of kind `turn`, `provider_limited`, `provider_retrying` or `error`, validated against the event rules of protocols.md section 3 |
+| `event` | validates a `NormalisedEvent` of kind `turn`, `provider_limited`, `provider_retrying` or `error` against the event rules of protocols.md section 3 before emitting it. After `max_events` a validated `turn` is reported with `observe_dropped("turn")` and produces no turn event (#2163). |
 | `tool_call {tool, input_shape, outcome?}` | first runs the adapter exception order of protocols.md section 3; once `max_events` is reached it denies the call and emits nothing counted. Otherwise it emits `tool_call` and asks the real `PolicyClient` (or takes the output channel), then emits `permission_denied`, or a `tool_result` from `outcome` (`is_error` and content, used only when allowed); an allowed call without `outcome` stays open, with no `tool_result` |
 | `undecided_tool_result {is_error}` | a tool result for a `tool_use_id` the policy never decided; a non-error result is a bypass at once, and an error result is held until the `result` step and classified by the shared bypass rule |
 | `harness_denial {tool}` | a `permission_denied` with `source: harness`, so the `denials` and `denials_complete` paths run |
