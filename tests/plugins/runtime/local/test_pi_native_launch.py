@@ -12,8 +12,9 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -29,7 +30,7 @@ from kora.conformance.common import (
     context_for,
     utc_now,
 )
-from kora.ir.cost import MAX_TOKEN, UsageCoverage, UsageRow
+from kora.ir.cost import MAX_TOKEN
 from kora.ir.globs import Fuel
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
@@ -72,6 +73,7 @@ from kora.plugins.runtime.local.bound_checkout import (
     BoundCheckoutError,
     CheckoutFailure,
 )
+from kora.plugins.runtime.local.pi_session import PiSession, PiSessionGrant
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.runtime.local.scoped_shell import (
     BASH_PATH,
@@ -88,11 +90,8 @@ from kora.protocols.common import (
 )
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import (
-    EnvironmentVariable,
     OperationId,
-    ProcessDomain,
     ProcessLaunch,
-    ProcessOutput,
     ProcessRegistration,
     new_operation_id,
 )
@@ -104,22 +103,22 @@ from kora.protocols.policy import (
     PolicyLayers,
     ToolCallRequest,
 )
+from kora.protocols.secret_value import SecretScope, SecretValue
 from kora.protocols.time import Clock, SystemClock
 from kora.runner.agent import BoundPolicy
 from kora.runner.calls import CallScope
 from kora.runner.channels import ChannelError, ChannelFailure, cancel_task, wait_future
 from kora.runner.child_wait import (
     ChildWatch,
-    DirectChildProbe,
     KernelChildWatch,
     Readiness,
     native_direct_child_wait,
 )
-from kora.runner.identity import IdentityState, NativeIdentityReader
+from kora.runner.identity import NativeIdentityReader
 from kora.runner.installed_executable import ExecutablePin, verify_installed_executable
 from kora.runner.native_io import observed
 from kora.runner.process_stdio import GatedStdio, StdioReader, StdioStreams
-from kora.runner.processes import GatedProcess, start_gated
+from kora.runner.processes import GatedProcess
 from tests.plugins.harness.claude.scripted_model import end_stream, sse, tool_stream
 from tests.plugins.harness.codex.selected_gated_stdio import native_environment
 from tests.plugins.policy.policy_support import layers, policy, workspace
@@ -413,72 +412,93 @@ class FixtureFiles:
             assert path.read_bytes() == content
 
 
-class PiGate:
+class PiGate(PiSession):
     def __init__(
         self,
         installation: PiInstallation,
-        checkout: BoundCheckout,
-        home: Path,
+        grant: PiSessionGrant,
+        reaper: AdoptedReaper,
         scan_clock: Clock | None,
-        clock: Clock | None,
-        reaper: AdoptedReaper | None = None,
+        capture: Capture | None,
     ) -> None:
-        self.installation: PiInstallation = installation
-        self.checkout: BoundCheckout = checkout
-        self.clock: Clock = SystemClock() if clock is None else clock
-        self._scan_clock: Clock = self.clock if scan_clock is None else scan_clock
-        self._installation_scan: asyncio.Task[None] | None = None
-        self._release_task: asyncio.Task[int] | None = None
-        self.identities = NativeIdentityReader(clock=self.clock)
-        self._child_probe, self._watch_child = native_direct_child_wait()
-        self.cutoff_ns: int = self.clock.monotonic_ns() + 10 * SECOND
-        self.nonce: str = new_operation_id()
-        self.stopped: bool = False
-        self.checkout.verify(self.checkout.path, self.cutoff_ns, self.clock)
-        installation.recheck(self.cutoff_ns, self.clock)
-        context = (checkout.path, home)
-        if any(
-            path.is_relative_to(installation.root)
-            or installation.root.is_relative_to(path)
-            for path in context
-        ):
-            raise InstallationRefused()
-        argv = (
-            str(installation.node),
-            "--no-global-search-paths",
-            str(installation.bridge),
-        )
-        self.recipe: ProcessLaunch = ProcessLaunch(
-            executable=argv[0],
-            argv=argv,
-            environment=(
-                EnvironmentVariable(name="HOME", value=str(home)),
-                EnvironmentVariable(name="TMPDIR", value=str(home)),
-                EnvironmentVariable(name="PI_OFFLINE", value="1"),
-            ),
-            working_directory_resource_id="1" * 32,
-            stdin=None,
-            stdout=None,
-            stderr=ProcessOutput.CAPTURE,
-            domain=ProcessDomain.DETACHED,
-        )
-        self.owner: GatedProcess = start_gated(
-            self.recipe,
-            self.nonce,
-            checkout.anchor.descriptor,
-            self.cutoff_ns,
-            self.clock,
-            self.identities,
-            stdio_limit=MAX_FRAME_BYTES - 1,
-            wait_owner=reaper,
-        )
+        self._barrier: tuple[asyncio.Event, asyncio.Event] | None = None
+        self._scan_clock = scan_clock
         self.shell: PiShellCall | None = None
         self.files: PiFileCalls | None = None
         self.mcp_call: PiMcpWitnessCall | None = None
         self.channel_type: type[BridgeChannel] = BridgeChannel
-        self.channel: BridgeChannel | None = None
-        self.streams: StdioStreams
-        self.pid: int
+        super().__init__(
+            installation,
+            grant,
+            reaper,
+            cleanup_ns=PROCESS_CLEANUP_NS,
+            term_ns=2 * SECOND,
+            log=capture.diagnostics.logger("runtime.local.runner") if capture else None,
+        )
+
+    def _require_ordinary_installation(self, installation: PiInstallation) -> None:
+        if installation.witness_digest is None:
+            super()._require_ordinary_installation(installation)
+
+    @property
+    def checkout(self) -> BoundCheckout:
+        return self._checkout
+
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
+    @property
+    def cutoff_ns(self) -> int:
+        return self._cutoff_ns
+
+    @property
+    def nonce(self) -> str:
+        return self._nonce
+
+    @property
+    def identities(self) -> NativeIdentityReader:
+        return self._identities
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
+    @property
+    def owner(self) -> GatedProcess:
+        return self._process()
+
+    @property
+    def pid(self) -> int:
+        registration = self.owner.registration
+        assert registration is not None
+        return registration.process.pid
+
+    @property
+    def recipe(self) -> ProcessLaunch:
+        return self._launch_recipe()
+
+    @property
+    def streams(self) -> StdioStreams:
+        assert self._streams is not None
+        return self._streams
+
+    @property
+    def channel(self) -> BridgeChannel | None:
+        return self._channel
+
+    def _scan_installation(self) -> None:
+        if self._scan_clock is None:
+            super()._scan_installation()
+        else:
+            self._installation.recheck(self._cutoff_ns, self._scan_clock)
+
+    async def _before_activation(self) -> None:
+        if self._barrier is not None:
+            appeared, approval = self._barrier
+            appeared.set()
+            await approval.wait()
+        await super()._before_activation()
 
     async def start(
         self,
@@ -486,24 +506,26 @@ class PiGate:
         model: str = MODEL,
         barrier: tuple[asyncio.Event, asyncio.Event] | None = None,
     ) -> None:
-        channel = await self.connect(barrier)
-        await channel.initialize(origin, model)
+        if barrier is None:
+            await super().start(origin, model)
+        else:
+            channel = await self.connect(barrier)
+            await channel.initialize(origin, model)
 
     async def connect(
         self, barrier: tuple[asyncio.Event, asyncio.Event] | None = None
     ) -> BridgeChannel:
-        registration = await self.owner.prepare()
-        self.pid = registration.process.pid
-        if barrier is not None:
-            appeared, approval = barrier
-            appeared.set()
-            await approval.wait()
-        await self.recheck_installation()
-        self.checkout.verify(self.checkout.path, self.cutoff_ns, self.clock)
-        await self.owner.acknowledge()
-        self.streams = self.owner.borrow_stdio()
-        self.channel = self.channel_type(
-            self.streams,
+        self._barrier = barrier
+        try:
+            return await self._connect()
+        finally:
+            self._barrier = None
+
+    def _new_channel(self, streams: StdioStreams) -> BridgeChannel:
+        if self.shell is None and self.files is None and self.mcp_call is None:
+            return super()._new_channel(streams)
+        return self.channel_type(
+            streams,
             self.nonce,
             self.cutoff_ns,
             self.clock,
@@ -511,137 +533,52 @@ class PiGate:
             self.recheck_installation,
             self.require_final_binding,
             self.shell,
-            self.release_revoked
-            if self.shell is not None
-            or self.files is not None
-            or self.mcp_call is not None
-            else None,
-            usage_exit=lambda: self.owner.returncode if self.owner.closed else None,
+            self.stop,
+            usage_exit=self._usage_exit,
             files=self.files,
             mcp_witness=self.mcp_call,
         )
-        return self.channel
 
-    def _binding_registration(self) -> ProcessRegistration:
-        if self.stopped:
-            raise BridgeRefused("stopped")
-        self.checkout.verify(self.checkout.path, self.cutoff_ns, self.clock)
-        self.owner.require_acquired()
-        registration = self.owner.registration
-        if registration is None:
-            raise BridgeRefused("stopped")
-        return registration
+    async def key(self, capture: Capture, key: str = FIXTURE_KEY) -> None:
+        await self.credential(lambda: capture.scope.admit(key))
 
-    def _matches_binding(
-        self, registration: ProcessRegistration, *, allow_exit: bool
-    ) -> bool:
-        observation = self.identities.read(self.pid)
-        process = observation.process
-        if (
-            process is not None
-            and process.identity == registration.process
-            and process.process_group_id == registration.process_group_id
-            and process.session_id == registration.session_id
-            and process.parent_pid == os.getpid()
-            and (allow_exit or not process.dead)
-        ):
-            return True
-        if observation.state is IdentityState.ABSENT and allow_exit:
-            return False
-        raise BridgeRefused("stopped")
-
-    def require_binding(self, allow_exit: bool = False) -> None:
-        registration = self._binding_registration()
-        probe = self._child_probe
-        if self._matches_binding(registration, allow_exit=allow_exit):
-            return
-        if probe is None or probe.read(registration) is not Readiness.READY:
-            raise BridgeRefused("stopped")
-
-    def _require_current_receipt(self, revoked: asyncio.Future[None]) -> None:
-        if revoked.done():
-            raise BridgeRefused("closed")
-        if self.stopped:
-            raise BridgeRefused("stopped")
-        if self.clock.monotonic_ns() >= self.cutoff_ns:
-            raise BridgeRefused("deadline")
-
-    def _receipt_registration(
-        self, revoked: asyncio.Future[None]
-    ) -> ProcessRegistration:
-        self._require_current_receipt(revoked)
+    async def assert_grant_reuse_refused(self, origin: str) -> None:
+        duplicate = PiSession(
+            self._installation,
+            self._grant,
+            self._reaper,
+            cleanup_ns=PROCESS_CLEANUP_NS,
+            term_ns=2 * SECOND,
+        )
         try:
-            return self._binding_registration()
-        except BoundCheckoutError as error:
-            if error.reason is not CheckoutFailure.DEADLINE:
-                raise
-            raise BridgeRefused("deadline") from None
-
-    async def require_final_binding(self, revoked: asyncio.Future[None]) -> None:
-        registration = self._receipt_registration(revoked)
-        if self._matches_binding(registration, allow_exit=True):
-            return
-
-        probe, watch_child = self._child_probe, self._watch_child
-        if probe is None or watch_child is None:
-            raise BridgeRefused("stopped")
-        readiness = probe.read(registration)
-        if readiness is Readiness.READY:
-            return
-        if readiness is Readiness.MISMATCH:
-            raise BridgeRefused("stopped")
-        await self.wait_for_final_binding(registration, revoked, probe, watch_child)
-
-    async def wait_for_receipt_exit(self, revoked: asyncio.Future[None]) -> None:
-        self._require_current_receipt(revoked)
-        exit_observed = asyncio.create_task(self.owner.wait_exit(self.cutoff_ns))
-        try:
-            await asyncio.wait(
-                (exit_observed, revoked), return_when=asyncio.FIRST_COMPLETED
-            )
-            self._require_current_receipt(revoked)
-            exit_observed.result()
-        except ChannelError as error:
-            if error.reason is not ChannelFailure.DEADLINE:
-                raise
-            raise BridgeRefused("deadline") from None
+            with pytest.raises(BridgeRefused) as refused:
+                await duplicate.start(origin, MODEL)
+            assert refused.value.code == "protocol"
         finally:
-            if not exit_observed.done():
-                await cancel_task(exit_observed)
-            elif not exit_observed.cancelled():
-                exit_observed.exception()
+            assert await duplicate.release(natural=False) is None
 
-    async def wait_for_final_binding(
-        self,
-        registration: ProcessRegistration,
-        revoked: asyncio.Future[None],
-        probe: DirectChildProbe,
-        watch_child: Callable[[int], ChildWatch],
+    def assert_standard_installation_refused(
+        self, installation: PiInstallation
     ) -> None:
-        exit_observed = False
-        while True:
-            self._require_current_receipt(revoked)
-            watch = watch_child(registration.process.pid)
-            try:
-                if not exit_observed:
-                    await self.wait_for_receipt_exit(revoked)
-                    exit_observed = True
-                if self._receipt_registration(revoked) != registration:
-                    raise BridgeRefused("stopped")
-                if self._matches_binding(registration, allow_exit=True):
-                    return
-                readiness = probe.read(registration)
-                if readiness is Readiness.READY:
-                    return
-                if readiness is Readiness.MISMATCH:
-                    raise BridgeRefused("stopped")
-                await asyncio.wait(
-                    (watch.changed, revoked), return_when=asyncio.FIRST_COMPLETED
-                )
-                self._require_current_receipt(revoked)
-                watch.changed.result()
-            finally:
-                watch.close()
+        with pytest.raises(InstallationRefused):
+            PiSession(
+                installation,
+                self._grant,
+                self._reaper,
+                cleanup_ns=PROCESS_CLEANUP_NS,
+                term_ns=2 * SECOND,
+            )
+
+    def assert_reaped(self) -> None:
+        assert self.closed
+        assert self.owner.closed
+        if self._streams is not None:
+            reader, writer = self._streams
+            assert isinstance(reader, StdioReader)
+            assert reader.input_closed
+            assert writer.get_extra_info("socket").fileno() == -1
+        with pytest.raises(ChildProcessError):
+            os.waitpid(self.pid, os.WNOHANG)
 
     async def wait_for_terminal_exit(self) -> None:
         probe = self._child_probe
@@ -671,108 +608,13 @@ class PiGate:
             raise ChannelError(ChannelFailure.DEADLINE)
         self.require_binding(allow_exit=True)
 
-    async def recheck_installation(self) -> None:
-        if self.stopped or self._release_task is not None:
-            raise BridgeRefused("stopped")
-        if self._installation_scan is not None:
-            raise BridgeRefused("protocol")
-        scan = asyncio.create_task(
-            asyncio.to_thread(
-                self.installation.recheck, self.cutoff_ns, self._scan_clock
-            )
-        )
-        self._installation_scan = scan
-        try:
-            await asyncio.shield(scan)
-        except asyncio.CancelledError:
-            self._begin_release(natural=False)
-            raise
-        finally:
-            if scan.done():
-                self._installation_scan = None
-
-    async def key(self, capture: Capture, key: str = FIXTURE_KEY) -> None:
-        self.require_binding()
-        await self.recheck_installation()
-        self.require_binding()
-        assert self.channel is not None
-        await self.channel.credential(capture.scope.admit(key))
-
-    async def prompt(self, text: str) -> str:
-        self.require_binding()
-        await self.recheck_installation()
-        self.require_binding()
-        assert self.channel is not None
-        return await self.channel.prompt(text)
-
-    def usage(self) -> tuple[tuple[UsageRow, ...], UsageCoverage]:
-        assert self.channel is not None
-        return self.channel.usage_snapshot()
-
-    def stop(self) -> None:
-        self.stopped = True
-        if self.channel is not None:
-            self.channel.revoke()
-        self.owner.close_gate()
-
-    def _begin_release(self, *, natural: bool) -> asyncio.Task[int]:
-        if self._release_task is None:
-            natural = natural and self._installation_scan is None
-            if not natural:
-                self.stopped = True
-            self._release_task = asyncio.create_task(
-                self._settle_release(natural=natural)
-            )
-        return self._release_task
-
-    def release_revoked(self) -> None:
-        self._begin_release(natural=False)
-
-    async def release(self, *, natural: bool) -> int:
-        release = self._begin_release(natural=natural)
-        cancelled = await observed(release)
-        if self._release_task is release and not self.owner.closed:
-            self._release_task = None
-        if cancelled:
-            raise asyncio.CancelledError
-        return release.result()
-
-    async def _settle_release(self, *, natural: bool) -> int:
-        cutoff_ns = self.clock.monotonic_ns() + PROCESS_CLEANUP_NS
-        try:
-            if natural:
-                self.owner.close_gate()
-                await self.owner.settle(cutoff_ns)
-            else:
-                self.stop()
-                self.owner.signal(signal.SIGTERM, cutoff_ns)
-                term_ns = min(cutoff_ns, self.clock.monotonic_ns() + 2 * SECOND)
-                try:
-                    await self.owner.settle(term_ns)
-                except ChannelError as error:
-                    if error.reason is not ChannelFailure.DEADLINE:
-                        raise
-                    self.owner.signal(signal.SIGKILL, cutoff_ns)
-                    await self.owner.settle(cutoff_ns)
-            await self.owner.drain(cutoff_ns)
-        finally:
-            if self._installation_scan is not None:
-                await observed(self._installation_scan)
-                self._installation_scan = None
-        return self.owner.release(self.clock.monotonic_ns() + PROCESS_CLEANUP_NS)
-
-    def assert_reaped(self) -> None:
-        assert self.owner.closed
-        assert self.channel is None or self.streams[1].is_closing()
-        with pytest.raises(ChildProcessError):
-            os.waitpid(self.pid, os.WNOHANG)
-
 
 @asynccontextmanager
 async def witness(
     installation: PiInstallation,
     directory: Path,
     *,
+    capture: Capture | None = None,
     scan_clock: Clock | None = None,
     clock: Clock | None = None,
     reaper: AdoptedReaper | None = None,
@@ -789,31 +631,63 @@ async def witness(
         '{"anthropic":{"type":"api_key","key":"' + AMBIENT + '"}}'
     )
     checkout = BoundCheckout.capture(checkout_path)
+    placement = BoundCheckout.capture(home)
+    effective_clock = SystemClock() if clock is None else clock
+    scope = SecretScope(None) if capture is None else capture.scope
+    grant = PiSessionGrant(
+        checkout,
+        placement,
+        new_operation_id(),
+        scope,
+        effective_clock,
+        effective_clock.monotonic_ns() + 10 * SECOND,
+    )
+    wait_owner = AdoptedReaper() if reaper is None else reaper
+    owner = PiGate(installation, grant, wait_owner, scan_clock, capture)
     try:
-        owner = PiGate(installation, checkout, home, scan_clock, clock, reaper)
-        try:
-            yield owner
-        finally:
-            try:
-                if not owner.owner.closed:
-                    await owner.release(natural=False)
-            finally:
-                if owner.owner.closed:
-                    shutil.rmtree(home)
+        yield owner
     finally:
-        checkout.close()
+        try:
+            if not owner.closed:
+                await owner.release(natural=False)
+        finally:
+            if owner.closed:
+                try:
+                    placement.close()
+                finally:
+                    checkout.close()
+                shutil.rmtree(home)
 
 
 @pytest.mark.asyncio
 async def test_pi_sdk_uses_closed_session_and_reaps(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
-    async with model_peer() as peer, witness(installation, tmp_path) as gate:
+    reaper = ReceiptReaper()
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture, reaper=reaper) as gate,
+    ):
         original_entries = frozenset(tmp_path.rglob("*"))
         await gate.start(peer.origin)
+        registration = gate.owner.registration
+        assert registration is not None
         assert peer.requests == []
+        with pytest.raises(BridgeRefused) as used:
+            await gate.start(peer.origin)
+        assert used.value.code == "protocol"
+        await gate.assert_grant_reuse_refused(peer.origin)
+        assert gate.owner.registration is registration
+        assert kora_capture.scope.registered_count() == 0
         await gate.key(kora_capture)
         assert peer.requests == []
+
+        def unexpected_resolution() -> SecretValue:
+            raise AssertionError("a consumed credential phase cannot resolve a key")
+
+        with pytest.raises(BridgeRefused) as replayed:
+            await gate.credential(unexpected_resolution)
+        assert replayed.value.code == "protocol"
         reader = NativeIdentityReader(clock=gate.clock)
         arguments = reader.arguments(gate.pid)
         environment = native_environment(gate.pid) if sys.platform == "linux" else None
@@ -827,10 +701,15 @@ async def test_pi_sdk_uses_closed_session_and_reaps(
                 await gate.wait_for_terminal_exit()
             finally:
                 transport.resume_reading()
-        text = pending.result()
+        assert pending.result() == "done"
+        assert gate.owner.registration is registration
+        assert gate.owner.returncode is None
+        assert reaper.receipts == []
+        assert not gate.closed
         result = await gate.release(natural=True)
 
-        assert (text, result) == ("done", 0)
+        assert result == 0
+        assert reaper.receipts == [registration.process.pid]
         gate.assert_reaped()
         assert len(peer.requests) == 1
         (request,) = peer.requests
@@ -845,7 +724,16 @@ async def test_pi_sdk_uses_closed_session_and_reaps(
         assert AMBIENT not in repr(request.document)
         assert FIXTURE_KEY not in repr(request.document)
         assert FIXTURE_KEY not in repr(gate.recipe)
-        assert FIXTURE_KEY not in repr(kora_capture.finish())
+        diagnostics = kora_capture.finish()
+        assert [
+            record["outcome"]
+            for record in diagnostics
+            if record.get("event") == "runtime.local.pi_session"
+        ] == ["activated", "released"]
+        assert all(
+            sensitive not in repr(diagnostics)
+            for sensitive in (FIXTURE_KEY, PROMPT, str(gate.checkout.path), AMBIENT)
+        )
         assert arguments == tuple(os.fsencode(value) for value in gate.recipe.argv)
         if sys.platform == "linux":
             assert environment == frozenset(
@@ -861,10 +749,72 @@ async def test_pi_sdk_uses_closed_session_and_reaps(
 
 
 @pytest.mark.asyncio
+async def test_pi_sdk_refuses_foreign_credential_scope(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    foreign_scope = SecretScope(kora_capture.diagnostics)
+    try:
+        async with (
+            model_peer() as peer,
+            witness(installation, tmp_path, capture=kora_capture) as gate,
+        ):
+            await gate.start(peer.origin)
+            with pytest.raises(BridgeRefused) as foreign:
+                await gate.credential(
+                    lambda: foreign_scope.admit("different-pi-fixture-scope")
+                )
+            assert foreign.value.code == "protocol"
+            assert gate.stopped
+            await until(lambda: gate.closed)
+            gate.assert_reaped()
+            assert kora_capture.scope.registered_count() == 0
+            assert peer.requests == []
+    finally:
+        foreign_scope.release()
+
+
+@pytest.mark.asyncio
+async def test_pi_sdk_refuses_replaced_role_before_launch(
+    installation: PiInstallation, tmp_path: Path
+) -> None:
+    async with model_peer() as peer, witness(installation, tmp_path) as gate:
+        role = tmp_path / "role"
+        displaced = tmp_path / "displaced-role"
+        role.rename(displaced)
+        role.mkdir(mode=0o700)
+        try:
+            with pytest.raises(BoundCheckoutError) as refused:
+                await gate.start(peer.origin)
+            assert refused.value.reason is CheckoutFailure.IDENTITY
+            with pytest.raises(BridgeRefused):
+                _ = gate.owner
+            assert await gate.release(natural=False) is None
+        finally:
+            role.rmdir()
+            displaced.rename(role)
+        assert gate.closed
+        assert peer.connections == 0
+        assert peer.requests == []
+
+
+@pytest.mark.asyncio
+async def test_pi_sdk_standard_owner_refuses_verified_witness(
+    installation: PiInstallation,
+    mcp_witness_installation: PiInstallation,
+    tmp_path: Path,
+) -> None:
+    async with witness(installation, tmp_path) as gate:
+        gate.assert_standard_installation_refused(mcp_witness_installation)
+
+
+@pytest.mark.asyncio
 async def test_pi_sdk_refuses_replaced_checkout_before_key(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
-    async with model_peer() as peer, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(peer.origin)
         original = gate.checkout.path
         original.rename(original.with_name("previous"))
@@ -879,10 +829,42 @@ async def test_pi_sdk_refuses_replaced_checkout_before_key(
 
 
 @pytest.mark.asyncio
+async def test_pi_sdk_cancelled_exchange_settles_original_session(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with (
+        model_peer(hold=True) as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+        registration = gate.owner.registration
+        prompt = asyncio.create_task(gate.prompt(PROMPT))
+        try:
+            async with asyncio.timeout(5):
+                await peer.received.wait()
+            prompt.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await prompt
+
+            assert gate.stopped
+            assert gate.owner.registration is registration
+            await until(lambda: gate.closed)
+            gate.assert_reaped()
+            assert len(peer.requests) == 1
+        finally:
+            if not prompt.done():
+                await cancel_task(prompt)
+
+
+@pytest.mark.asyncio
 async def test_pi_sdk_stop_interrupts_blocked_provider_body(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
-    async with model_peer(hold=True) as peer, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer(hold=True) as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(peer.origin)
         await gate.key(kora_capture)
         prompt = asyncio.create_task(gate.prompt(PROMPT))
@@ -904,7 +886,7 @@ async def test_pi_sdk_does_not_forward_redirect(
     async with model_peer() as destination:
         async with (
             model_peer(redirect=destination.origin) as selected,
-            witness(installation, tmp_path) as gate,
+            witness(installation, tmp_path, capture=kora_capture) as gate,
         ):
             await gate.start(selected.origin)
             await gate.key(kora_capture)
@@ -930,7 +912,7 @@ async def test_pi_sdk_caps_valid_cumulative_provider_body(
 ) -> None:
     async with (
         model_peer(padding_records=88 if over_limit else 86) as selected,
-        witness(installation, tmp_path) as gate,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
     ):
         await gate.start(selected.origin)
         await gate.key(kora_capture)
@@ -1018,7 +1000,10 @@ async def test_pi_sdk_refuses_unactivated_prompt(
     kora_capture: Capture,
     activation: str,
 ) -> None:
-    async with model_peer() as peer, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(peer.origin)
         reader, writer = gate.streams
         challenge = new_operation_id()
@@ -1137,6 +1122,31 @@ class ReceiptWaitClock(SystemClock):
 
 
 @pytest.mark.asyncio
+async def test_pi_sdk_cutoff_after_activation_settles_original_session(
+    installation: PiInstallation, tmp_path: Path
+) -> None:
+    clock = ReceiptWaitClock()
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, clock=clock) as gate,
+    ):
+        channel = await gate.connect()
+        registration = gate.owner.registration
+        assert registration is not None
+        clock.observe(gate.cutoff_ns)
+        clock.expire()
+        with pytest.raises(BridgeRefused) as expired:
+            await channel.initialize(peer.origin, MODEL)
+        assert expired.value.code == "deadline"
+        assert gate.stopped
+        assert gate.owner.registration is registration
+        await until(lambda: gate.closed)
+        gate.assert_reaped()
+        assert peer.connections == 0
+        assert peer.requests == []
+
+
+@pytest.mark.asyncio
 async def test_pi_receipt_reports_cutoff_during_checkout_verification(
     installation: PiInstallation, tmp_path: Path
 ) -> None:
@@ -1181,7 +1191,7 @@ async def test_pi_receipt_waits_for_original_owned_exit(
         model_peer() as peer,
         witness(installation, tmp_path, clock=clock) as gate,
     ):
-        channel = await gate.connect()
+        await gate.connect()
         registration = gate.owner.registration
         assert registration is not None
         probe, _ = native_direct_child_wait()
@@ -1208,14 +1218,38 @@ async def test_pi_receipt_waits_for_original_owned_exit(
                 assert not pending.done()
                 assert len(watches) == int(probe is not None)
                 assert all(not watch.closed for watch in watches)
+                assert gate.owner.returncode is None
 
                 if ending == "natural":
-                    with pytest.raises(BridgeRefused) as startup:
-                        await channel.initialize(
-                            peer.origin, "fixture-model-not-in-catalog"
-                        )
+                    reader, writer = gate.streams
+                    challenge = new_operation_id()
+                    frames: tuple[JsonObject, ...] = (
+                        {
+                            "kind": "init",
+                            "nonce": gate.nonce,
+                            "origin": peer.origin,
+                            "model": "fixture-model-not-in-catalog",
+                        },
+                        {
+                            "kind": "activate",
+                            "nonce": gate.nonce,
+                            "challenge": challenge,
+                        },
+                    )
+                    writer.write(
+                        b"".join(canonical_bytes(frame) + b"\n" for frame in frames)
+                    )
+                    await writer.drain()
+                    failure_frame = decode_strict_json(
+                        await reader.readline(), MAX_FRAME_BYTES, 1
+                    )
+                    assert failure_frame == {
+                        "kind": "failure",
+                        "nonce": gate.nonce,
+                        "challenge": challenge,
+                        "code": "startup",
+                    }
                     await pending
-                    assert startup.value.code == "startup"
                 elif ending == "cancel":
                     assert all(not watch.changed.done() for watch in watches)
                     pending.cancel()
@@ -1241,7 +1275,8 @@ async def test_pi_receipt_waits_for_original_owned_exit(
                 await cancel_task(pending)
 
         assert gate.owner.registration == registration
-        assert gate.owner.returncode is None
+        if ending != "stop":
+            assert gate.owner.returncode is None
         assert all(watch.closed and watch.changed.done() for watch in watches)
         exit_status = await gate.release(natural=ending == "natural")
 
@@ -1257,7 +1292,10 @@ async def test_pi_receipt_waits_for_original_owned_exit(
 async def test_pi_sdk_stop_fences_admission(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture, with_key: bool
 ) -> None:
-    async with model_peer() as peer, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(peer.origin)
         if with_key:
             await gate.key(kora_capture)
@@ -1278,6 +1316,155 @@ async def test_pi_sdk_stop_fences_admission(
     assert peer.requests == []
 
 
+class PiCleanupClock(StepClock):
+    def __init__(self) -> None:
+        super().__init__()
+        self._real_start_ns: int | None = None
+
+    def run_remaining_cleanup_in_real_time(self) -> None:
+        if self._real_start_ns is None:
+            self.advance(PROCESS_CLEANUP_NS)
+            self._real_start_ns = time.monotonic_ns()
+
+    def monotonic_ns(self) -> int:
+        current = super().monotonic_ns()
+        if self._real_start_ns is not None:
+            current += time.monotonic_ns() - self._real_start_ns
+        return current
+
+    async def sleep_until(self, deadline_ns: int) -> None:
+        if self._real_start_ns is None:
+            await super().sleep_until(deadline_ns)
+        else:
+            while (remaining := deadline_ns - self.monotonic_ns()) > 0:
+                await asyncio.sleep(remaining / SECOND)
+
+
+def kill_unreleased_gate(gate: PiGate) -> None:
+    if isinstance(gate.clock, PiCleanupClock):
+        gate.clock.run_remaining_cleanup_in_real_time()
+    if not gate.owner.closed:
+        gate.owner.signal(
+            signal.SIGKILL, gate.clock.monotonic_ns() + PROCESS_CLEANUP_NS
+        )
+
+
+@asynccontextmanager
+async def paused_pi_gate(gate: PiGate) -> AsyncGenerator[None]:
+    try:
+        pid = gate.pid
+        gate.require_binding()
+        deadline = time.monotonic() + 5
+
+        def observe_stop() -> bool:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0
+            gate.require_binding()
+            state = subprocess.run(
+                ("/bin/ps", "-p", str(pid), "-o", "state="),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=remaining,
+            )
+            gate.require_binding()
+            return state.stdout.strip().startswith("T")
+
+        os.kill(pid, signal.SIGSTOP)
+        async with asyncio.timeout(5):
+            await until(observe_stop)
+        yield
+    finally:
+        if not gate.closed:
+            kill_unreleased_gate(gate)
+
+
+@pytest.mark.asyncio
+async def test_pi_sdk_stop_escalates_while_natural_release_is_pending(
+    installation: PiInstallation, tmp_path: Path
+) -> None:
+    clock = PiCleanupClock()
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, clock=clock) as gate,
+    ):
+        await gate.start(peer.origin)
+        registration = gate.owner.registration
+        async with paused_pi_gate(gate), asyncio.TaskGroup() as tasks:
+            settling = tasks.create_task(gate.release(natural=True))
+            try:
+                await until(
+                    lambda: (
+                        gate.stopped
+                        and any(not waiter.done() for _, waiter in clock.sleepers)
+                    )
+                )
+                assert not settling.done()
+                clock.advance(PROCESS_CLEANUP_NS - SECOND)
+                gate.stop()
+                await until(
+                    lambda: any(
+                        deadline > clock.monotonic_ns() and not waiter.done()
+                        for deadline, waiter in clock.sleepers
+                    )
+                )
+                clock.advance(2 * SECOND)
+                await until(settling.done)
+            finally:
+                if not settling.done():
+                    kill_unreleased_gate(gate)
+        assert settling.result() == -signal.SIGKILL
+        assert gate.owner.registration is registration
+        assert peer.requests == []
+        gate.assert_reaped()
+
+
+@pytest.mark.asyncio
+async def test_pi_sdk_retries_observation_after_original_release_timeout(
+    installation: PiInstallation, tmp_path: Path
+) -> None:
+    clock = PiCleanupClock()
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, clock=clock) as gate,
+    ):
+        await gate.start(peer.origin)
+        registration = gate.owner.registration
+
+        async def expire_original_release() -> None:
+            with pytest.raises(ChannelError) as timed_out:
+                await gate.release(natural=False)
+            assert timed_out.value.reason is ChannelFailure.DEADLINE
+
+        async with paused_pi_gate(gate):
+            async with asyncio.TaskGroup() as tasks:
+                expired = tasks.create_task(expire_original_release())
+                try:
+                    await until(
+                        lambda: any(not waiter.done() for _, waiter in clock.sleepers)
+                    )
+                    clock.advance(PROCESS_CLEANUP_NS)
+                    await until(expired.done)
+                finally:
+                    if not expired.done():
+                        kill_unreleased_gate(gate)
+            assert not gate.closed
+            assert gate.owner.registration is registration
+            async with asyncio.timeout(5):
+                await gate.owner.wait_exit(clock.monotonic_ns() + PROCESS_CLEANUP_NS)
+            async with asyncio.TaskGroup() as tasks:
+                release = tasks.create_task(gate.release(natural=False))
+                try:
+                    await until(release.done)
+                finally:
+                    if not release.done():
+                        kill_unreleased_gate(gate)
+            assert release.result() == -signal.SIGKILL
+        gate.assert_reaped()
+        assert peer.requests == []
+
+
 @pytest.mark.asyncio
 async def test_pi_sdk_lost_terminal_keeps_original_process_owner(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
@@ -1285,7 +1472,7 @@ async def test_pi_sdk_lost_terminal_keeps_original_process_owner(
     send_response = asyncio.Event()
     async with (
         model_peer(response_gate=send_response) as peer,
-        witness(installation, tmp_path) as gate,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
     ):
         await gate.start(peer.origin)
         await gate.key(kora_capture)
@@ -1311,7 +1498,7 @@ async def test_pi_sdk_refuses_terminal_after_checkout_replacement(
     send_response = asyncio.Event()
     async with (
         model_peer(response_gate=send_response) as peer,
-        witness(installation, tmp_path) as gate,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
     ):
         await gate.start(peer.origin)
         await gate.key(kora_capture)
@@ -1342,7 +1529,10 @@ async def test_pi_sdk_refuses_terminal_after_checkout_replacement(
 async def test_pi_sdk_abrupt_exit_leaves_no_fixture_files(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
-    async with model_peer(hold=True) as peer, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer(hold=True) as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         files = FixtureFiles(tmp_path)
         await gate.start(peer.origin)
         await gate.key(kora_capture)
@@ -1493,7 +1683,10 @@ async def test_pi_bridge_refuses_resumed_write_after_checkout_replacement(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
     clock = StepClock()
-    async with model_peer() as model, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer() as model,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(model.origin)
         async with prepared_channel(
             kora_capture, clock, gate.require_binding, gate.recheck_installation
@@ -1572,7 +1765,10 @@ async def test_pi_bridge_interrupts_pending_final_binding(
     clock = StepClock()
     receipt_started, receipt_settled = asyncio.Event(), asyncio.Event()
     cutoff_ns = clock.monotonic_ns() + 5 * SECOND
-    async with model_peer() as model, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer() as model,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(model.origin)
 
         async def hold_receipt(revoked: asyncio.Future[None]) -> None:
@@ -1749,7 +1945,7 @@ async def test_pi_sdk_refuses_unadmitted_terminal(
 ) -> None:
     async with (
         model_peer(reported_model=reported_model, reported_stop=reported_stop) as peer,
-        witness(installation, tmp_path) as gate,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
     ):
         await gate.start(peer.origin)
         await gate.key(kora_capture)
@@ -1792,8 +1988,9 @@ async def test_pi_sdk_stops_during_partial_credential_frame(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("paused_gate", [False, True], ids=["live", "os-paused"])
 async def test_pi_sdk_cancellation_during_startup_reaps(
-    installation: PiInstallation, tmp_path: Path
+    installation: PiInstallation, tmp_path: Path, paused_gate: bool
 ) -> None:
     started, activate = asyncio.Event(), asyncio.Event()
     async with model_peer() as peer, witness(installation, tmp_path) as gate:
@@ -1803,10 +2000,18 @@ async def test_pi_sdk_cancellation_during_startup_reaps(
         async with asyncio.timeout(5):
             await started.wait()
 
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-        await gate.release(natural=False)
+        async with paused_pi_gate(gate) if paused_gate else nullcontext():
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert gate.stopped
+            activate.set()
+            with pytest.raises(BridgeRefused) as refused:
+                await gate.start(peer.origin)
+            assert refused.value.code == "stopped"
+            status = await gate.release(natural=False)
+            if paused_gate:
+                assert status in (-signal.SIGTERM, -signal.SIGKILL)
 
     assert peer.requests == []
     gate.assert_reaped()
@@ -1841,11 +2046,14 @@ async def test_pi_sdk_cancellation_joins_entered_installation_scan(
     async with model_peer() as peer:
 
         async def run_witness() -> None:
-            async with witness(installation, tmp_path, scan_clock=scan_clock) as gate:
+            async with witness(
+                installation, tmp_path, capture=kora_capture, scan_clock=scan_clock
+            ) as gate:
                 await gate.start(peer.origin)
+                await gate.key(kora_capture)
                 acquired.set_result(gate)
                 scan_clock.hold_next_scan()
-                await gate.key(kora_capture)
+                await gate.prompt(PROMPT)
 
         async with asyncio.TaskGroup() as tasks:
             pending = tasks.create_task(run_witness())
@@ -1854,6 +2062,10 @@ async def test_pi_sdk_cancellation_joins_entered_installation_scan(
                     gate = await acquired
                     await scan_clock.entered.wait()
 
+                registration = gate.owner.registration
+                assert registration is not None
+                registered = kora_capture.scope.registered_count()
+                assert registered > 0
                 pending.cancel()
                 await gate.owner.wait_exit(gate.clock.monotonic_ns() + 4 * SECOND)
                 await gate.clock.sleep_until(
@@ -1861,13 +2073,21 @@ async def test_pi_sdk_cancellation_joins_entered_installation_scan(
                 )
                 assert gate.stopped
                 assert not gate.owner.closed
+                assert gate.owner.registration is registration
                 assert role.is_dir()
+                assert not gate.closed
+                assert not kora_capture.scope.released
+                assert kora_capture.scope.registered_count() == registered
+                assert peer.requests == []
                 assert not pending.done()
+                pending.cancel()
             finally:
                 scan_clock.resume.set()
             with pytest.raises(asyncio.CancelledError):
                 await pending
 
+    assert kora_capture.scope.registered_count() == registered
+    kora_capture.finish()
     assert kora_capture.scope.registered_count() == 0
     assert peer.requests == []
     assert not role.exists()
@@ -1884,7 +2104,10 @@ async def test_pi_sdk_rechecks_installation_before_activation(
     saved = verify_pi_installation(
         copied_stage, clock.monotonic_ns() + 15 * SECOND, clock
     )
-    async with model_peer() as peer, witness(saved, root / "attempt") as gate:
+    async with (
+        model_peer() as peer,
+        witness(saved, root / "attempt", capture=kora_capture) as gate,
+    ):
         pending = asyncio.create_task(
             gate.start(peer.origin, barrier=(prepared, activate))
         )
@@ -1906,7 +2129,10 @@ async def test_pi_sdk_rechecks_installation_before_activation(
 async def test_pi_sdk_refuses_oauth_shape(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
-    async with model_peer() as peer, witness(installation, tmp_path) as gate:
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
         await gate.start(peer.origin)
         key = "fixture-sk-ant-oat-shape"
 
@@ -1932,7 +2158,10 @@ async def test_pi_sdk_rechecks_staged_authority_before_key(
     saved = verify_pi_installation(
         copied_stage, clock.monotonic_ns() + 15 * SECOND, clock
     )
-    async with model_peer() as peer, witness(saved, root / "attempt") as gate:
+    async with (
+        model_peer() as peer,
+        witness(saved, root / "attempt", capture=kora_capture) as gate,
+    ):
         await gate.start(peer.origin)
         if fallback:
             (root / "node_modules").mkdir()
@@ -2048,7 +2277,9 @@ async def bash_witness(
     with subreaper():
         reaper.start()
         try:
-            async with witness(installation, directory, reaper=reaper) as gate:
+            async with witness(
+                installation, directory, capture=capture, reaper=reaper
+            ) as gate:
                 content = BASH_PATH.read_bytes()
                 pin = ExecutablePin(len(content), hashlib.sha256(content).hexdigest())
                 executable = verify_installed_executable(
@@ -2160,7 +2391,7 @@ async def test_pi_usage_preserves_attributed_counts_and_order(
                 assert owner.dispatches == 1
                 assert (gate.checkout.path / "effects").read_text() == "once"
         else:
-            async with witness(installation, tmp_path) as gate:
+            async with witness(installation, tmp_path, capture=kora_capture) as gate:
                 await gate.start(peer.origin)
                 await gate.key(kora_capture)
                 assert await gate.prompt(PROMPT) == "done"
@@ -2209,7 +2440,7 @@ async def test_pi_usage_preserves_partial_and_unavailable_evidence(
     start = end_stream(MODEL).split(b"\n\n", 1)[0] + b"\n\n"
     async with (
         model_peer(hold=True, response_prefix=start if seen else b"") as peer,
-        witness(installation, tmp_path) as gate,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
     ):
         await gate.start(peer.origin)
         await gate.key(kora_capture)
@@ -3775,7 +4006,7 @@ async def files_witness(
         reaper.start()
         try:
             async with witness(
-                installation, directory, clock=clock, reaper=reaper
+                installation, directory, capture=capture, clock=clock, reaper=reaper
             ) as gate:
                 selected = observer or ObservedBashPolicy()
                 scoped = WitnessRead(
@@ -4852,7 +5083,7 @@ async def mcp_witness(
     hold_write: bool = False,
     launch_barrier: McpLaunchBarrier | None = None,
 ) -> AsyncGenerator[McpQualification]:
-    async with witness(selected, directory) as gate:
+    async with witness(selected, directory, capture=capture) as gate:
         peer = McpWitnessPeer(
             selected,
             directory.resolve() / "mcp-role",
@@ -4885,7 +5116,7 @@ async def mcp_witness(
         try:
             yield McpQualification(gate, peer, scope, requests)
         finally:
-            if not gate.owner.closed:
+            if not gate.closed:
                 gate.stop()
             if launch_barrier is not None:
                 launch_barrier.release.set()
@@ -5358,7 +5589,7 @@ async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
 
     async with (
         model_peer() as model,
-        witness(installation, tmp_path / "refused") as gate,
+        witness(installation, tmp_path / "refused", capture=kora_capture) as gate,
     ):
         await gate.connect()
         reader, writer = gate.streams
