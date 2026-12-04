@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import os
 import signal
 import sys
@@ -54,6 +55,20 @@ from tests.plugins.runtime.local.test_command import command_workload
 from tests.support.local_peers import until
 from tests.support.local_runners import short_directory, starting_entry, written
 from tests.support.local_runtime import runtime_context, stopped_holder
+
+
+def descriptor_identities() -> dict[int, tuple[int, int, int]]:
+    descriptors: dict[int, tuple[int, int, int]] = {}
+    for name in os.listdir("/dev/fd"):
+        descriptor = int(name)
+        try:
+            info = os.fstat(descriptor)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+        else:
+            descriptors[descriptor] = (info.st_dev, info.st_ino, info.st_mode)
+    return descriptors
 
 
 @pytest.mark.asyncio
@@ -412,6 +427,7 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
     tmp_path: Path,
     kora_capture: Capture,
 ) -> None:
+    descriptors = descriptor_identities()
     with ExitStack() as held, short_directory() as sockets:
         barrier = stall_barrier(held, tmp_path)
         clock = ControlledLifetimeClock()
@@ -455,12 +471,15 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
             )
             supervisor = controller.entry.registration
             assert isinstance(supervisor, LocalRuntimeRegistration)
-            command = next(
-                record.entry.registration
+            command_record = next(
+                record
                 for record in parent.records.values()
                 if record.entry.parent_resource_id == controller.entry.resource_id
             )
+            command = command_record.entry.registration
             assert isinstance(command, ProcessRegistration)
+            watch = command_record.collected
+            assert watch is not None
             persisted = parent.mutations.snapshot
             assert persisted is not None
             assert command.acquisition_operation_id in persisted.pending_effects
@@ -473,6 +492,7 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
                     is IdentityState.ABSENT
                 )
             )
+            await until(lambda: watch.reaped)
             assert helper.signal(signal.SIGKILL)
             await until(lambda: helper.closed and parent.mutations.pending == 0)
             assert parent.mutations.snapshot == persisted
@@ -492,3 +512,4 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
             await dispose_test_owner(parent, clock)
             if runtime is not None:
                 await runtime.close()
+    assert descriptor_identities() == descriptors
