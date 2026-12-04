@@ -9,6 +9,7 @@ from kora.db.graph_value_json import (
     render_object,
 )
 from kora.engine.graph_output_policy import GraphOutputRefusal, OutputPublicationBinding
+from kora.engine.graph_output_values import CheckedInventorySources
 from kora.engine.graph_type_references import array_text
 from kora.engine.graph_types import invalid_schema, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
@@ -137,6 +138,7 @@ def checked_graph_schema_input(
     candidate: object,
     *,
     max_encoded_bytes: int,
+    checked: CheckedInventorySources | None = None,
 ) -> StandardOutputInput:
     types_text, candidate_text = admit_inputs(
         ir_text, type_contracts, candidate, max_encoded_bytes
@@ -145,9 +147,12 @@ def checked_graph_schema_input(
     owned = ObjectReader(candidate_text).object()
     if owned.keys() != CANDIDATE_FIELDS:
         raise GraphValueRejected(GraphValueFailure.INVALID)
-    read_graph_type_contracts(
-        ir_text, saved, max_encoded_bytes=len(ir_text) + len(types_text)
-    )
+    if checked is None:
+        read_graph_type_contracts(
+            ir_text, saved, max_encoded_bytes=len(ir_text) + len(types_text)
+        )
+    else:
+        checked.require_match(ir_text, types_text)
     records = cast(list[JsonObject], saved)
     roots = {
         cast(str, record["name"]): cast(JsonObject, record["schema"])
@@ -171,9 +176,14 @@ def prepare_graph_schema(
     candidate: object,
     *,
     max_encoded_bytes: int,
+    checked: CheckedInventorySources | None = None,
 ) -> PreparedStructuredSchemaInput | PreparedStandardOutput | GraphOutputRefusal:
     value = checked_graph_schema_input(
-        ir_text, type_contracts, candidate, max_encoded_bytes=max_encoded_bytes
+        ir_text,
+        type_contracts,
+        candidate,
+        max_encoded_bytes=max_encoded_bytes,
+        checked=checked,
     )
     binding = value.schema_validation
     if (
