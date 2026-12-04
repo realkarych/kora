@@ -170,6 +170,7 @@ from kora.runner.processes import ExitAnchor, SignalResult, wait_member_change
 from kora.runner.registry import (
     ADMITTED_JOBS,
     COMPONENT,
+    CONFORMANCE_REGISTRY_ENV,
     FIRST_GRANT_ARGUMENT,
     RUNTIME_NAME,
     Applied,
@@ -2160,6 +2161,11 @@ class LocalRuntime:
         def admitted_start() -> Starting:
             if launch.first_grant:
                 verified_socket_directory(launch.socket_directory)
+            if self._conformance is not None:
+                try:
+                    self._root.open_child(self.registry.directory.identity).close()
+                except (OSError, FilesystemError):
+                    raise refusal("lineage_unavailable") from None
             return starting
 
         submission = partial(
@@ -2252,6 +2258,10 @@ class LocalRuntime:
                 runtime_binding=binding,
             )
         )
+        environment = runner_environment(sys.platform, self._root_path)
+        environment[CONFORMANCE_REGISTRY_ENV] = (
+            self.registry.directory.identity.model_dump_json()
+        )
         try:
             acquisition = await authority.acquire(
                 reservation.token,
@@ -2263,9 +2273,7 @@ class LocalRuntime:
                         argv=runner_argv(starting.runner_prefix, key, starting.nonce),
                         environment=tuple(
                             EnvironmentVariable(name=name, value=value)
-                            for name, value in runner_environment(
-                                sys.platform, self._root_path
-                            ).items()
+                            for name, value in environment.items()
                         ),
                         working_directory_resource_id=root.resource_id,
                         stdin=None,

@@ -41,7 +41,6 @@ from kora.runner.filesystem import (
     create_directory,
     file_identity,
     identity_of,
-    open_private_directory,
     open_private_file,
     read_private_file,
     remove_directory,
@@ -105,6 +104,7 @@ class RemoveTreeMutation(BoundaryModel):
 class FenceRuntimeMutation(BoundaryModel):
     action: Literal["fence_runtime"] = "fence_runtime"
     directory: DirectoryIdentity
+    registry: DirectoryIdentity
     binding: LocalRuntimeBinding
     runner: ProcessIdentity
     retirement_id: ResourceId
@@ -607,12 +607,13 @@ def fence_runtime(directory: DirectoryAnchor, mutation: FenceRuntimeMutation) ->
     domain = read_domain(directory)
     if (
         directory.identity.name != binding.state_root_resource_id
+        or mutation.registry.name != "registry"
         or domain is None
         or domain.execution_domain_id != binding.execution_domain_id
     ):
         raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
     registry = Registry(
-        open_private_directory(directory, "registry"),
+        directory.open_child(mutation.registry),
         domain.execution_domain_id,
         lambda: os.urandom(16).hex(),
     )

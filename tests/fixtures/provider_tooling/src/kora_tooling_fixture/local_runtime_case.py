@@ -36,6 +36,7 @@ for fd in (3, 4, 5):
     else:
         raise AssertionError(fd)
 assert "KORA_LOCAL_CONFORMANCE_FD" not in os.environ
+assert "KORA_LOCAL_CONFORMANCE_REGISTRY" not in os.environ
 if sys.argv[2] == "resist-term":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 signal.signal(signal.SIGUSR1, lambda *_: sys.exit(0))

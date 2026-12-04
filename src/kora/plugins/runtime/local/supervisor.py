@@ -57,6 +57,7 @@ from kora.protocols.time import Clock, SystemClock
 from kora.runner.channels import cancel_task
 from kora.runner.filesystem import (
     DirectoryAnchor,
+    DirectoryIdentity,
     FilesystemError,
     open_local_directory,
     open_private_directory,
@@ -69,6 +70,7 @@ from kora.runner.identity import (
 )
 from kora.runner.peers import PeerRefused, kernel_source, same_process
 from kora.runner.registry import (
+    CONFORMANCE_REGISTRY_ENV,
     FIRST_GRANT_ARGUMENT,
     LOCK_DEADLINE_NS,
     LOCK_RETRY_NS,
@@ -143,6 +145,7 @@ class RunnerArguments:
     nonce: str
     first_grant: bool = False
     request_digest: str | None = None
+    registry_identity: DirectoryIdentity | None = None
 
 
 def parsed_arguments(argv: Sequence[str]) -> RunnerArguments:
@@ -372,8 +375,13 @@ def prepare_registration(arguments: RunnerArguments) -> PreparedRegistration:
             or domain.execution_domain_id != arguments.execution_domain_id
         ):
             raise RunnerRefused("domain")
+        directory = (
+            open_private_directory(root, "registry")
+            if arguments.registry_identity is None
+            else root.open_child(arguments.registry_identity)
+        )
         registry = Registry(
-            open_private_directory(root, "registry"),
+            directory,
             arguments.execution_domain_id,
             lambda: secrets.token_hex(16),
             first_grant=arguments.first_grant,
@@ -526,7 +534,14 @@ def run(
         arguments = parsed_arguments(argv)
         conformance = inherited_conformance_socket()
         if conformance is not None:
-            arguments = replace(arguments, request_digest=conformance[1])
+            registry = DirectoryIdentity.model_validate_json(
+                os.environ.pop(CONFORMANCE_REGISTRY_ENV, "")
+            )
+            if registry.name != "registry":
+                raise RunnerRefused("fenced")
+            arguments = replace(
+                arguments, request_digest=conformance[1], registry_identity=registry
+            )
             os.set_inheritable(READINESS_DESCRIPTOR, False)
         if arguments.first_grant:
             os.set_inheritable(READINESS_DESCRIPTOR, False)

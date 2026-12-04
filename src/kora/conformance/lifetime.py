@@ -30,7 +30,7 @@ from kora.conformance.io_helper import (
     RemoveTreeMutation,
 )
 from kora.conformance.journal import JournalEntry, JournalSnapshot
-from kora.conformance.local_runtime import LocalSupervisor, verified_launch
+from kora.conformance.local_runtime import LocalSupervisor, verified_registry
 from kora.protocols.common import BoundaryModel
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.lifetime import (
@@ -177,6 +177,7 @@ class ResourceRecord:
     signalled: int = 0
     member_capacity: int = 0
     runtime_binding: LocalRuntimeBinding | None = None
+    registry_identity: DirectoryIdentity | None = None
     registry_fenced: bool = False
     supervisor: LocalSupervisor | None = None
     supervision: asyncio.Task[None] | None = None
@@ -774,6 +775,7 @@ class ParentLifetime:
         ):
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         directory: DirectoryAnchor | None = None
+        registry: DirectoryIdentity | None = None
         launch = request.launch if isinstance(request, LocalRuntimeLaunch) else request
         if isinstance(launch, ProcessLaunch):
             working = self.records.get(launch.working_directory_resource_id)
@@ -782,11 +784,15 @@ class ParentLifetime:
             self._admit(working)
             record.dependency = working.entry.resource_id
             directory = working.directory
-            if isinstance(request, LocalRuntimeLaunch) and (
-                request.binding != record.runtime_binding
-                or not verified_launch(request)
-            ):
-                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            if isinstance(request, LocalRuntimeLaunch):
+                registry = verified_registry(request)
+                if (
+                    request.binding != record.runtime_binding
+                    or registry is None
+                    or registry.device != directory.identity.device
+                    or registry.owner_uid != directory.identity.owner_uid
+                ):
+                    raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         elif isinstance(request, TemporaryTreeRequest):
             if request.parent_resource_id != record.entry.parent_resource_id:
                 raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
@@ -830,6 +836,15 @@ class ParentLifetime:
             )
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
         if isinstance(launch, ProcessLaunch) and directory is not None:
+            if registry is not None:
+                result = await self.mutations.perform(
+                    OpenTreeMutation(directory=directory.identity, target=registry),
+                    directory,
+                    deadline,
+                )
+                self.mutations.take_directory(result).close()
+                self._admit(record)
+                record.registry_identity = registry
             record.member_capacity = self._reserve_process_members()
             if isinstance(request, LocalRuntimeLaunch):
                 record.supervisor = LocalSupervisor(
@@ -1401,11 +1416,18 @@ class ParentLifetime:
     ) -> None:
         binding = registration.binding
         root = self.records[binding.state_root_resource_id].directory
-        if root is None or root.closed or binding != record.runtime_binding:
+        registry = record.registry_identity
+        if (
+            root is None
+            or root.closed
+            or binding != record.runtime_binding
+            or registry is None
+        ):
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         await self.mutations.perform(
             FenceRuntimeMutation(
                 directory=root.identity,
+                registry=registry,
                 binding=binding,
                 runner=registration.runner.process,
                 retirement_id=record.entry.resource_id,

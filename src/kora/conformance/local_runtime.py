@@ -5,6 +5,8 @@ from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from kora.plugins.runtime.local.spawn import (
     Readiness,
     read_readiness,
@@ -14,14 +16,17 @@ from kora.plugins.runtime.local.spawn import (
 from kora.protocols.lifetime import LocalRuntimeLaunch, ProcessDomain
 from kora.protocols.time import Clock
 from kora.runner.channels import BoundedChannel, ChannelError, ChannelFailure
+from kora.runner.filesystem import DirectoryIdentity
 from kora.runner.gate import LOCAL_SUPERVISOR_MODULE, SupervisorDescriptors
-from kora.runner.registry import READY
+from kora.runner.registry import CONFORMANCE_REGISTRY_ENV, READY
 
 
-def verified_launch(request: LocalRuntimeLaunch) -> bool:
+def verified_registry(request: LocalRuntimeLaunch) -> DirectoryIdentity | None:
     launch = request.launch
     binding = request.binding
-    return (
+    environment = {item.name: item.value for item in launch.environment}
+    supplied_registry = environment.pop(CONFORMANCE_REGISTRY_ENV, None)
+    if not (
         launch.executable == sys.executable
         and launch.argv[:4] == (sys.executable, "-I", "-m", LOCAL_SUPERVISOR_MODULE)
         and launch.argv[5:]
@@ -29,9 +34,16 @@ def verified_launch(request: LocalRuntimeLaunch) -> bool:
         and launch.working_directory_resource_id == binding.state_root_resource_id
         and launch.domain is ProcessDomain.DETACHED
         and launch.stdout is launch.stderr is None
-        and {item.name: item.value for item in launch.environment}
-        == runner_environment(sys.platform, Path(launch.argv[4]))
-    )
+        and environment == runner_environment(sys.platform, Path(launch.argv[4]))
+        and supplied_registry is not None
+        and len(supplied_registry) <= 512
+    ):
+        return None
+    try:
+        registry = DirectoryIdentity.model_validate_json(supplied_registry)
+    except ValidationError:
+        return None
+    return registry if registry.name == "registry" else None
 
 
 class LocalSupervisor:

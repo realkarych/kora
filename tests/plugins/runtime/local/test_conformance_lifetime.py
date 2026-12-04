@@ -35,6 +35,7 @@ from kora.runner.filesystem import DirectoryAnchor, open_private_file
 from kora.runner.gate import LOCAL_SUPERVISOR_MODULE
 from kora.runner.identity import GroupObservation, IdentityState, NativeIdentityReader
 from kora.runner.registry import (
+    CONFORMANCE_REGISTRY_ENV,
     LOCK_RETRY_NS,
     LockOutcome,
     Unsubmitted,
@@ -107,6 +108,7 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
                 new_operation_id,
             )
             assert not isinstance(opened, LockOutcome)
+            registry_identity = opened[1].identity
             opened[1].close()
         finally:
             directory.close()
@@ -114,6 +116,10 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
             runtime_request.model_copy(update={"operation_id": new_operation_id()})
         )
         operation = new_operation_id()
+        launch_environment = runner_environment(sys.platform, path)
+        launch_environment[CONFORMANCE_REGISTRY_ENV] = (
+            registry_identity.model_dump_json()
+        )
         launch = LocalRuntimeLaunch(
             binding=binding,
             launch=ProcessLaunch(
@@ -130,7 +136,7 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
                 ),
                 environment=tuple(
                     EnvironmentVariable(name=name, value=value)
-                    for name, value in runner_environment(sys.platform, path).items()
+                    for name, value in launch_environment.items()
                 ),
                 working_directory_resource_id=root.token.resource_id,
                 stdin=None,
@@ -217,7 +223,7 @@ async def active_runtime_tree(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("existing", ["empty", "mismatch"])
+@pytest.mark.parametrize("existing", ["empty", "mismatch", "replaced_registry"])
 async def test_runtime_registry_fence_refuses_the_resumed_writer(
     tmp_path: Path, kora_capture: Capture, existing: str
 ) -> None:
@@ -266,15 +272,18 @@ async def test_runtime_registry_fence_refuses_the_resumed_writer(
                 return isinstance(entry, Unsubmitted) and entry.gate_closed
 
             foreign = (
-                None
-                if existing == "empty"
-                else starting_entry(sockets, registration.binding.launch_nonce)
+                starting_entry(sockets, registration.binding.launch_nonce)
+                if existing == "mismatch"
+                else None
             )
             if foreign is not None:
                 assert foreign.request_digest != registration.binding.request_digest
                 await written(local, workload.attempt_id, foreign, ctx)
+            if existing == "replaced_registry":
+                (path / "registry").rename(path / "old-registry")
+                (path / "registry").mkdir(mode=0o700)
             scoped = owner.request_close(record.entry.resource_id)
-            if foreign is None:
+            if existing == "empty":
                 await until(closed_slot)
                 assert path.is_dir()
                 assert not scoped.done()
@@ -303,7 +312,11 @@ async def test_runtime_registry_fence_refuses_the_resumed_writer(
                 clock.advance(10_000_000_000)
                 with pytest.raises(KoraProtocolError) as mismatch:
                     await asyncio.wait_for(submission, 5)
-                assert mismatch.value.code == "workload_conflict"
+                assert mismatch.value.code == (
+                    "workload_conflict"
+                    if foreign is not None
+                    else "lineage_unavailable"
+                )
                 assert (
                     await asyncio.wait_for(scoped, 5)
                 ).state is CleanupOutcome.UNKNOWN
@@ -401,7 +414,7 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
         parent = ParentLifetime(
             clock=clock,
             limits=limits(),
-            launcher=barrier.launcher(pause_at=12, phase="before"),
+            launcher=barrier.launcher(pause_at=13, phase="before"),
         )
         runtime: LocalRuntime | None = None
         try:
