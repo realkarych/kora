@@ -16,6 +16,7 @@ UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
 SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
+MACOS_STORAGE_SOURCE_LANE = "storage-source"
 LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
 TABLE = Path(__file__).with_name("lane_durations.json")
 MAXIMUM_INPUT = 67108864
@@ -284,7 +285,9 @@ def recorded_table(
         if match is None or directory.is_symlink() or not directory.is_dir():
             raise PlanFailure("the timing input has an unexpected entry")
         environment, lane = match["environment"], match["lane"]
-        if lane == "local-runtime-pi" and not environment.startswith("macos-15-"):
+        if lane in ("local-runtime-pi", MACOS_STORAGE_SOURCE_LANE) and (
+            not environment.startswith("macos-15-")
+        ):
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
@@ -297,7 +300,11 @@ def recorded_table(
             raise PlanFailure(COMPLETE_RUN_ONLY)
         sources.add(source)
         require_success(directory)
-        if lane not in (*SPECIAL_LANES, *LEGACY_LAUNCH_LANES):
+        if lane not in (
+            *SPECIAL_LANES,
+            *LEGACY_LAUNCH_LANES,
+            MACOS_STORAGE_SOURCE_LANE,
+        ):
             environments.setdefault(environment, []).append(directory)
     if len(sources) != 1 or not environments:
         raise PlanFailure(COMPLETE_RUN_ONLY)

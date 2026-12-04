@@ -59,8 +59,13 @@ require_scaffold_lane() {
       ;;
     static-checks)
       test "$STATIC_OUTCOME" = success
-      test "$TESTS_OUTCOME" = skipped
-      test "$UPLOAD_OUTCOME" = skipped
+      if test "$KORA_SCAFFOLD_OS" = macos-15; then
+        test "$TESTS_OUTCOME" = success
+        test "$UPLOAD_OUTCOME" = success
+      else
+        test "$TESTS_OUTCOME" = skipped
+        test "$UPLOAD_OUTCOME" = skipped
+      fi
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
       ;;

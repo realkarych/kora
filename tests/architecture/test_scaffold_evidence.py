@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from kora.ir.json import JsonObject, parse_json_object
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_STORAGE_SOURCE_LANE,
     MAXIMUM_LANES,
     TARGET_MILLISECONDS,
     Durations,
@@ -27,13 +28,15 @@ from tests.measurements.storage_evidence_fixture import write_junit
 from tests.scaffold_evidence import (
     CHILD_NAMES,
     ENVIRONMENTS,
+    INSTALLED_CONFORMANCE,
     SCHEDULED_LANES,
     STORAGE_ARGUMENTS,
+    STORAGE_SOURCE_ARGUMENTS,
     ChildTiming,
     Verification,
     collection_nodes,
     environment_key,
-    environment_lanes,
+    evidenced_lanes,
     general_lanes,
     general_nodes,
     lane_arguments,
@@ -69,6 +72,7 @@ GENERAL_NODES = (
     "tests/cli/test_surface.py::test_value",
 )
 STORAGE_NODES = ("tests/plugins/storage/test_value.py::test_value[sqlite]",)
+INSTALLED_NODES = (f"{INSTALLED_CONFORMANCE}::test_value",)
 LOCAL_CONTRACT_NODES = (
     "tests/plugins/runtime/local/test_lock.py::test_registry_lock_is_bounded",
     "tests/plugins/runtime/local/test_lock.py::"
@@ -131,6 +135,7 @@ def complete_nodes(operating_system: str, *extra: str) -> tuple[str, ...]:
     return (
         *GENERAL_NODES,
         *STORAGE_NODES,
+        *(INSTALLED_NODES if operating_system == "macos-15" else ()),
         *extra,
         *local_nodes(operating_system),
         *LAUNCH_NODES,
@@ -175,6 +180,10 @@ def write_passed_lane_status(directory: Path) -> None:
 def lane_files(directory: Path, lane: str, operating_system: str) -> None:
     write_passed_lane_status(directory)
     if lane == "storage":
+        nodes = INSTALLED_NODES if operating_system == "macos-15" else STORAGE_NODES
+        write_junit(directory / "junit.xml", identities(nodes))
+    elif lane == MACOS_STORAGE_SOURCE_LANE:
+        collection_files(directory, (*STORAGE_NODES, *INSTALLED_NODES))
         write_junit(directory / "junit.xml", identities(STORAGE_NODES))
     elif lane == "local-runtime":
         write_junit(directory / "junit.xml", identities(local_nodes(operating_system)))
@@ -189,7 +198,7 @@ def lane_files(directory: Path, lane: str, operating_system: str) -> None:
 
 def complete_evidence(root: Path) -> None:
     for operating_system, python, databases in ENVIRONMENTS:
-        for lane in environment_lanes(LANES):
+        for lane in evidenced_lanes(operating_system, LANES, "schedule"):
             directory = lane_directory(root, operating_system, python, lane)
             lane_files(directory, lane, operating_system)
             record_lane(
@@ -282,7 +291,7 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 
     assert current in selected
     assert previous not in selected
-    assert result.lanes == 18
+    assert result.lanes == 19
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
@@ -295,8 +304,8 @@ def test_scaffold_receipts_prove_complete_planned_execution(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        18,
-        30 + local_total(),
+        19,
+        31 + local_total(),
     )
 
 
@@ -311,8 +320,8 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        16,
-        30 - len(GENERAL_NODES) + local_total(),
+        17,
+        31 - len(GENERAL_NODES) + local_total(),
     )
 
 
@@ -327,7 +336,13 @@ def test_platform_event_evidence_refuses_a_general_macos_lane(
 
 
 @pytest.mark.parametrize(
-    "lane", ["storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES]
+    "lane",
+    [
+        "storage",
+        MACOS_STORAGE_SOURCE_LANE,
+        "local-runtime",
+        *LOCAL_RUNTIME_LAUNCH_LANES,
+    ],
 )
 @pytest.mark.parametrize(
     "event", ["pull_request", "push", "schedule", "workflow_dispatch"]
@@ -374,7 +389,7 @@ def test_platform_event_evidence_refuses_a_repeated_macos_test(
 ) -> None:
     pull_request_evidence(tmp_path)
     storage = lane_directory(tmp_path, "macos-15", "3.11.17", "storage")
-    repeated = identities((*STORAGE_NODES, *local_nodes("macos-15")[:1]))
+    repeated = identities((*INSTALLED_NODES, *STORAGE_NODES))
     write_junit(storage / "junit.xml", repeated)
     rehash(storage, ["junit.xml"])
 
@@ -565,7 +580,7 @@ def test_launch_selection_preserves_each_native_collection_order(
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 18, 30 + local_total())
+    assert result == Verification(3, 19, 31 + local_total())
 
 
 @pytest.mark.parametrize(
@@ -775,7 +790,7 @@ def test_general_lanes_may_collect_the_same_tests_in_another_order(
 
     result = verify(tmp_path)
 
-    assert result.tests == 30 + local_total()
+    assert result.tests == 31 + local_total()
 
 
 def test_observed_timings_cover_every_general_child(tmp_path: Path) -> None:
@@ -992,7 +1007,7 @@ def test_scaffold_evidence_requires_exactly_the_planned_general_lanes(
         ("hash", EvidenceFailure, "hash differs from its receipt"),
         ("failed", EvidenceFailure, "execution did not succeed"),
         ("skipped", EvidenceFailure, "test did not pass"),
-        ("execution", EvidenceFailure, "do not partition"),
+        ("execution", EvidenceFailure, "differ from their collection partition"),
         ("union", EvidenceFailure, "do not partition"),
         ("unexecuted general", EvidenceFailure, "differs from its assignment"),
         ("overlap", EvidenceFailure, "duplicate tests"),
@@ -1191,9 +1206,13 @@ def add_executed_node(
             rehash(directory, ["complete.txt", *reports])
         return
     recollect(root, operating_system, python, node)
-    storage = lane_directory(root, operating_system, python, "storage")
+    lane = MACOS_STORAGE_SOURCE_LANE if operating_system == "macos-15" else "storage"
+    storage = lane_directory(root, operating_system, python, lane)
     write_junit(storage / "junit.xml", identities((*STORAGE_NODES, node)))
     rehash(storage, ["junit.xml"])
+    if operating_system == "macos-15":
+        collection_files(storage, (*STORAGE_NODES, *INSTALLED_NODES, node))
+        rehash(storage, ["complete.txt"])
 
 
 @pytest.mark.parametrize(
@@ -1222,7 +1241,9 @@ def test_scaffold_evidence_refuses_scheduled_modules_in_pull_request_lanes(
     complete_evidence(tmp_path)
     add_executed_node(tmp_path, operating_system, python, node)
 
-    with pytest.raises(EvidenceFailure, match="contains scheduled modules"):
+    with pytest.raises(
+        EvidenceFailure, match="contains scheduled modules|contains an unassigned path"
+    ):
         verify(tmp_path)
 
 
@@ -1241,20 +1262,76 @@ def test_linux_pull_request_lanes_keep_unscheduled_neighbours(
 
     result = verify(tmp_path)
 
-    assert result.tests == 31 + local_total()
+    assert result.tests == 32 + local_total()
 
 
 def test_macos_storage_receipt_requires_the_scheduled_ignores(tmp_path: Path) -> None:
     complete_evidence(tmp_path)
     receipt = (
-        lane_directory(tmp_path, "macos-15", "3.11.17", "storage") / "receipt.json"
+        lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_STORAGE_SOURCE_LANE)
+        / "receipt.json"
     )
     data = parse_json_object(json.loads(receipt.read_text()))
-    data["arguments"] = list(STORAGE_ARGUMENTS)
+    data["arguments"] = list(STORAGE_SOURCE_ARGUMENTS)
     receipt.write_text(json.dumps(data))
 
     with pytest.raises(EvidenceFailure, match="different pytest arguments"):
         verify(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "tests/plugins/storage/test_value.py::test_unexecuted",
+        f"{INSTALLED_CONFORMANCE}::test_unexecuted",
+    ],
+)
+def test_macos_storage_requires_each_collected_case(
+    tmp_path: Path, missing: str
+) -> None:
+    pull_request_evidence(tmp_path)
+    source = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_STORAGE_SOURCE_LANE)
+    collection_files(source, (*STORAGE_NODES, *INSTALLED_NODES, missing))
+    rehash(source, ["complete.txt"])
+
+    with pytest.raises(EvidenceFailure, match="differ from their collection partition"):
+        verify(tmp_path, event="pull_request")
+
+
+def test_macos_storage_requires_the_original_owner_of_each_collected_case(
+    tmp_path: Path,
+) -> None:
+    pull_request_evidence(tmp_path)
+    for lane, nodes in (
+        (MACOS_STORAGE_SOURCE_LANE, INSTALLED_NODES),
+        ("storage", STORAGE_NODES),
+    ):
+        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        write_junit(directory / "junit.xml", identities(nodes))
+        rehash(directory, ["junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="differ from their collection partition"):
+        verify(tmp_path, event="pull_request")
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        "tests/test_foreign.py::test_value",
+        "tests/plugins/storage/test_pressure_native_release.py::test_value",
+    ],
+)
+def test_macos_storage_refuses_a_foreign_case_in_the_collection_and_report(
+    tmp_path: Path, node: str
+) -> None:
+    pull_request_evidence(tmp_path)
+    source = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_STORAGE_SOURCE_LANE)
+    collection_files(source, (*STORAGE_NODES, *INSTALLED_NODES, node))
+    write_junit(source / "junit.xml", identities((*STORAGE_NODES, node)))
+    rehash(source, ["complete.txt", "junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="contains an unassigned path"):
+        verify(tmp_path, event="pull_request")
 
 
 @pytest.mark.parametrize("lanes", [LANES, MAXIMUM_LANES - 1, MAXIMUM_LANES])
@@ -1338,8 +1415,11 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     ]
     assert [row["lane"] for row in rows["macos_general"]] == ["general-1"]
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
-    assert rows["macos"][0]["pytest-arguments"] == ""
-    assert rows["macos"][1]["pytest-arguments"] == " ".join(STORAGE_ARGUMENTS)
+    assert rows["macos"][0]["pytest-arguments"] == " ".join(STORAGE_SOURCE_ARGUMENTS)
+    assert rows["macos"][1]["pytest-arguments"] == INSTALLED_CONFORMANCE
+    assert [
+        row["pytest-arguments"] for row in rows["linux"] if row["lane"] == "storage"
+    ] == [" ".join(STORAGE_ARGUMENTS)] * 2
     for matrix, environments in (("linux", 2), ("macos", 1)):
         assert [
             row["pytest-arguments"]
@@ -1485,7 +1565,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 1 + len(ENVIRONMENTS) * 4
+    assert verify_scaffold(*arguments).lanes == 24 + 1 + 2 * 4 + 5
 
 
 @pytest.mark.parametrize(

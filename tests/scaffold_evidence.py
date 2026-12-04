@@ -15,6 +15,7 @@ from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
     CHILDREN,
     LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_STORAGE_SOURCE_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
     TABLE,
@@ -44,11 +45,12 @@ ENVIRONMENTS: tuple[tuple[str, str, str], ...] = (
     ("macos-15", "3.11.17", "sqlite"),
 )
 CHILD_NAMES = tuple(f"child-{index}" for index in range(1, CHILDREN + 1))
-STORAGE_ARGUMENTS = (
+STORAGE_SOURCE_ARGUMENTS = (
     "tests/plugins/storage",
     "tests/conformance/test_artifact_storage_conformance.py",
-    "tests/conformance/test_installed_conformance.py",
 )
+INSTALLED_CONFORMANCE = "tests/conformance/test_installed_conformance.py"
+STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
@@ -69,6 +71,7 @@ SPECIAL_MATRIX_ARGUMENTS = {
     ),
     **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, (LAUNCH_SELECTION_ARGUMENT,)),
 }
+SINGLE_REPORT_LANES = (*SPECIAL_LANES, MACOS_STORAGE_SOURCE_LANE)
 COLLECTION_FILES = frozenset({"complete.txt", "complete.stderr", "complete.exit"})
 MAXIMUM_EVIDENCE_BYTES = 16777216
 SCHEDULED_LIFETIME_MODULES = (
@@ -163,15 +166,25 @@ def evidenced_general_lanes(
 def evidenced_lanes(operating_system: str, count: int, event: str) -> tuple[str, ...]:
     return (
         *SPECIAL_LANES,
+        *((MACOS_STORAGE_SOURCE_LANE,) if operating_system == MACOS else ()),
         *evidenced_general_lanes(operating_system, count, event),
     )
 
 
+def matrix_arguments(operating_system: str, lane: str) -> tuple[str, ...]:
+    if operating_system == MACOS:
+        if lane == "storage":
+            return (INSTALLED_CONFORMANCE,)
+        if lane == STATIC_CHECK_LANE:
+            return STORAGE_SOURCE_ARGUMENTS
+    return SPECIAL_MATRIX_ARGUMENTS.get(lane, ())
+
+
 def lane_arguments(operating_system: str, lane: str) -> tuple[str, ...]:
-    arguments = SPECIAL_MATRIX_ARGUMENTS.get(lane, ())
-    if (operating_system, lane) == (MACOS, "storage"):
+    if (operating_system, lane) == (MACOS, MACOS_STORAGE_SOURCE_LANE):
         ignored = tuple(f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES)
-        return (*ignored, *arguments)
+        return (*ignored, *STORAGE_SOURCE_ARGUMENTS)
+    arguments = matrix_arguments(operating_system, lane)
     if lane in ("local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES):
         return (*LOCAL_RUNTIME_SELECTION, *arguments)
     return arguments
@@ -245,7 +258,9 @@ Revision = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}$")]
 Identifier = Annotated[StrictStr, Field(pattern=r"^[1-9][0-9]*$")]
 Lane = Annotated[
     StrictStr,
-    Field(pattern=r"^(?:general-[1-9][0-9]*|storage|local-runtime(?:-launch-[12])?)$"),
+    Field(
+        pattern=r"^(?:general-[1-9][0-9]*|storage(?:-source)?|local-runtime(?:-launch-[12])?)$"
+    ),
 ]
 
 
@@ -426,10 +441,11 @@ def environment_durations(table: Table, key: str) -> Durations:
 
 def expected_files(lane: str) -> frozenset[str]:
     files = {"tests.stdout", "tests.stderr", "tests.exit"}
-    if lane in SPECIAL_LANES:
+    if lane in SINGLE_REPORT_LANES:
         files.add("junit.xml")
-        if lane in LOCAL_RUNTIME_LAUNCH_LANES:
+        if lane in (*LOCAL_RUNTIME_LAUNCH_LANES, MACOS_STORAGE_SOURCE_LANE):
             files.update(COLLECTION_FILES)
+        if lane in LOCAL_RUNTIME_LAUNCH_LANES:
             files.add(LAUNCH_SELECTION_FILE)
     else:
         files.update(COLLECTION_FILES)
@@ -442,7 +458,7 @@ def expected_files(lane: str) -> frozenset[str]:
 
 
 def report_names(lane: str) -> tuple[str, ...]:
-    return ("junit",) if lane in SPECIAL_LANES else CHILD_NAMES
+    return ("junit",) if lane in SINGLE_REPORT_LANES else CHILD_NAMES
 
 
 def validate_lane(directory: Path, receipt: LaneReceipt) -> dict[str, frozenset[str]]:
@@ -467,7 +483,7 @@ def validate_lane(directory: Path, receipt: LaneReceipt) -> dict[str, frozenset[
         nodes = junit_nodes(report, 16777216)
         if not nodes or any(nodes & other for other in reports.values()):
             raise EvidenceFailure("lane children overlap or are empty")
-        if receipt.lane not in SPECIAL_LANES:
+        if receipt.lane not in SINGLE_REPORT_LANES:
             junit_milliseconds(report)
         reports[name] = nodes
     if receipt.lane == "local-runtime":
@@ -489,7 +505,7 @@ def record_lane(
 ) -> LaneReceipt:
     limit = general_lane_limit(environment_key(operating_system, python))
     if (operating_system, python, databases) not in ENVIRONMENTS or (
-        lane not in environment_lanes(limit)
+        lane not in evidenced_lanes(operating_system, limit, "schedule")
     ):
         raise EvidenceFailure("scaffold execution has an unknown environment or lane")
     receipt = LaneReceipt.model_validate(
@@ -567,9 +583,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
                     "databases": databases,
                     "lane": lane,
                     "lanes": count,
-                    "pytest-arguments": " ".join(
-                        SPECIAL_MATRIX_ARGUMENTS.get(lane, ())
-                    ),
+                    "pytest-arguments": " ".join(matrix_arguments(system, lane)),
                 }
             )
     return rows
@@ -784,6 +798,35 @@ def verify_local_runtime_lanes(
         raise EvidenceFailure("launcher lanes collected different tests")
 
 
+def verify_macos_storage(
+    directory: Path, reports: Mapping[str, Mapping[str, frozenset[str]]]
+) -> None:
+    source: list[str] = []
+    installed: list[str] = []
+    for node in validated_collection(directory / "complete.txt"):
+        module = module_of(node)
+        if module == INSTALLED_CONFORMANCE:
+            installed.append(node)
+        elif (
+            module in STORAGE_SOURCE_ARGUMENTS
+            or module.startswith(f"{STORAGE_SOURCE_ARGUMENTS[0]}/")
+        ) and (
+            module not in SCHEDULED_MACOS_STORAGE_MODULES
+            and not {"", ".", ".."} & set(module.split("/"))
+        ):
+            source.append(node)
+        else:
+            raise EvidenceFailure(
+                "macOS storage collection contains an unassigned path"
+            )
+    if reports[MACOS_STORAGE_SOURCE_LANE]["junit"] != identities(source) or (
+        reports["storage"]["junit"] != identities(installed)
+    ):
+        raise EvidenceFailure(
+            "macOS storage results differ from their collection partition"
+        )
+
+
 def verify_scaffold(
     root: Path,
     run_id: str,
@@ -829,6 +872,12 @@ def verify_scaffold(
         if sum(len(nodes) for nodes in inventories) != len(combined):
             raise EvidenceFailure("scaffold lanes contain duplicate tests")
         verify_local_runtime_lanes(root, run_attempt, system, python, reports)
+        if system == MACOS:
+            verify_macos_storage(
+                root
+                / artifact_name(run_attempt, system, python, MACOS_STORAGE_SOURCE_LANE),
+                reports,
+            )
         if evidenced_general_lanes(system, count, event):
             complete = verify_general_lanes(
                 root, run_attempt, system, python, count, table, reports
