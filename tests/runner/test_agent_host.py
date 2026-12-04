@@ -254,11 +254,17 @@ def test_agent_host_returns_session_result_writer_failure_ignored(
     assert terminations(kora_capture) == ["killed_after_grace"]
 
 
+@pytest.mark.parametrize("max_events", [None, 2], ids=["cancel", "event_limit"])
 def test_agent_host_returns_session_result_kill_ignored_on_cancel(
-    tmp_path: Path, kora_capture: Capture
+    tmp_path: Path, kora_capture: Capture, max_events: int | None
 ) -> None:
     world = make_world(tmp_path, kora_capture)
-    source = script([turn("m1"), PAUSE, result()], on_interrupt="ignore")
+    turns = [turn("m1")]
+    limits: JsonObject = {"stall_after_us": "900000000"}
+    if max_events is not None:
+        turns.extend((turn("m2"), turn("m3")))
+        limits["max_events"] = max_events
+    source = script([*turns, PAUSE, result()], on_interrupt="ignore")
     kora_capture.scope.admit("kill_unconfirmed")
 
     host, released = run(
@@ -268,6 +274,7 @@ def test_agent_host_returns_session_result_kill_ignored_on_cancel(
             cancel=True,
             releases=(INTERRUPT_GRACE_NS, KILL_SETTLE_NS),
             deaf=True,
+            limits=limits,
         )
     )
     observation = observed(world, host)
@@ -277,6 +284,11 @@ def test_agent_host_returns_session_result_kill_ignored_on_cancel(
         kind="session_failed", code="kill_unconfirmed"
     )
     assert world.kinds()[-1] == "runner.session_failed"
+    assert world.kinds().count("turn") == (1 if max_events is None else max_events)
+    assert all(
+        record.get("event") != "runner.agent.observations_dropped"
+        for record in kora_capture.finish()
+    )
     assert released == SETTLED
 
 
