@@ -845,54 +845,173 @@ After [precommit interruption](data-model.md#interrupted-graph-deployment), a fr
 
 A committed result with a lost response is available under the existing exact replay rules. HTTP receipt replay requires the original credential and key, the exact request and target, and current authority. An independent current-authorized deployment can return an eligible equal version under normal reuse rules. That version does not prove the interrupted writer committed or provide its receipt. Qualify these paths separately, with no provider redispatch on receipt replay. Existing public shapes and error families apply. Private stage and recovery details, physical store information and creation attribution stay out of public errors and diagnostics.
 
-### Walking-skeleton graph deployment (issue #1436)
+<a id="walking-skeleton-graph-deployment-issue-1436"></a>
 
-Until the guarded publication writer of [#1369](https://github.com/realkarych/kora/issues/1369) replaces it, the deploy route runs at the [skeleton depth of the first-slice contract](first-slice.md#skeleton-depth), and this section states its public behavior. The route-activation proofs, the `Idempotency-Key` receipt and file-bearing deployment are not part of it; the header is ignored.
+### Walking-skeleton graph deployment
 
-- **Order of checks.** The dispatch authenticates the bearer and refuses a missing or invalid credential with `API009` and a service principal with `API005` before any handler runs. The handler resolves `{ns}` only among the namespaces granted to the token and refuses any other name, existing or not, with `API005`. Only then does it read the body, at most 4 MiB; a larger body, invalid UTF-8, malformed JSON, a duplicate object key or a non-finite number is `API003` with empty details.
-- **Request.** The body is `{graph, ir, resources}`: `graph` is a graph identifier, `ir` the compiled graph as a JSON object, and `resources` an array that must be empty in this installation. Any other shape is `API003` with empty details. The route graph, the request `graph`, `ir.graph.id` and `ir.graph.namespace` against the authorized namespace name must agree; a mismatch is `API003` with empty details and writes nothing.
-- **Document refusals.** A canonical, ASCII-escaped document over 4 MiB is `API003` with empty details, like any request over its byte limit. A document that fails the graph schema is `API003` with empty details; the whole-document validator behind `/validate` owns a diagnostic code for schema faults. Findings of the deployment checks or of the CEL verification, including `IR018` for an unconfigured harness, `IR028` for another runtime, declared command files or an explicit `network_policy` the runtime cannot enforce, and `IR015` for agent or command secrets the namespace policy does not permit on the runtime, are `API003` with the shared collection in `details`. The handler reads the namespace's `allow_unenforced_agent_secrets` and `require_network_enforcement` before preparation; a saved value that is not a JSON boolean fails the request as an internal error. The writer reads both again under its namespace scope lock and, when either changed since the checks ran, writes nothing and returns `API011`, retryable. A check that could not complete, including a valid document that exceeds a preparation budget, is `API010`. An unavailable CEL evaluator, which refuses before any write, is `API011`, retryable.
-- **Response.** A new version is `201`; an equal active version of the same graph is `200` with `reused: true`. Both bodies are `{graph_version_id, number, ir_digest, execution_contract_digest, deployment_digest, reused, warnings}`, where `graph_version_id` is `gv_` followed by the version ULID and `warnings` holds the shared diagnostics.
-- **Preparation resources.** The checks, canonicalization and execution-contract preparation run on one dedicated thread with its own event loop and CEL evaluator handle, so they do not block the event loop that serves other requests and, in `kora standalone`, the scheduler and worker. One in-process slot admits a single preparation. While it is taken, a deploy is refused with `API011`, retryable, before its body is read, and again if the slot was taken while the body was read; deploys are never queued, and nothing is written. An admitted preparation runs to completion and keeps the slot until it ends, also when its caller is cancelled. The preparer stops its thread when opening fails and after shutdown; cancelling its own start or shutdown midway can still leave the thread or the evaluator handle open, and the [installed SQLite serving owner](#initial-asgi-application-issue-541) retains both until actual settlement. The future `kora standalone` composition owns its equivalent lifecycle. Work per document is bounded only by the preparation budgets: a hostile document within the request limit can hold the slot for tens of seconds and use more than a gibibyte of memory. The project owner accepted this residual and chose the refusal over a queue on 2026-11-13 ([#1436](https://github.com/realkarych/kora/issues/1436#issuecomment-6836449094), [refusal](https://github.com/realkarych/kora/issues/1436#issuecomment-6837093115)); the preparation capacity of the guarded writer replaces the slot at slice acceptance. The shared client's default deadline of 15 seconds can expire while a long preparation runs; the client then reports `CLT002` with outcome `unknown`, and the version may still be published.
-- **CLI.** `kora deploy <path> [--json]` reads `KORA_URL` and `KORA_TOKEN` and refuses missing or malformed configuration, including an origin the shared client's destination policy refuses, with exit 78 before any request. It reads the compiled graph from a regular file as strict JSON of at most 4 MiB, refusing non-finite numbers, takes the namespace and graph from `graph.namespace` and `graph.id`, both graph identifiers, and sends no resource bundle; an unreadable or invalid document exits 2. Success prints one line naming the published or reused version, or the API response with `--json`. An API refusal prints its envelope and exits 1; a transport failure prints the client-origin record with `--json`, otherwise a line on stderr, and exits 1.
-- **Stdio MCP.** `kora mcp --server authoring [--url …]` takes the API origin from `--url` or `KORA_URL` and the credential only from `KORA_MCP_TOKEN`, refusing missing or malformed configuration, including a refused origin, with exit 78. It needs the `kora[mcp]` extra; without it, it exits 78 with a message naming the extra. It lists `kora_deploy` alongside [`kora_compile`](#early-compile-cli-and-stdio-issue-1918). Deploy takes `{path}` and returns the API response as structured and text content. The path is read off the protocol's event loop, from a regular file only, with the local read authority of the user who started the server; the tool confines it no further, and the document goes only to the configured API origin. An API refusal or a client transport failure is a result with `isError: true` carrying the error object; an invalid argument or document is a result with `isError: true` and a fixed text. stdout carries only protocol messages.
-- **Parity.** `test_parity_operations_are_reachable` reads the OpenAPI document, derives each client method's operation from its request call and each surface's coverage from its calls of those methods, and fails when an operation lacks a CLI or MCP path. Its exact exclusions are `GET /healthz` and the service-only `POST /api/v1/workers` protocol operation described under [worker registration activation](#worker-registration-activation-1449). Other operations, including worker reads, remain subject to parity.
+The [ordinary SQLite installation](#initial-asgi-application-issue-541) enables deploy and manual start with `KORA_API_HARNESS=claude` and the required bindings.
+An unset setting leaves both routes inactive, and an explicitly empty setting refuses startup.
+The [isolated qualification](first-slice.md#isolated-walking-skeleton-qualification) requires a separate test installation and execution evidence.
 
-### Walking-skeleton manual start (issue #1463)
+`POST /api/v1/namespaces/{ns}/graphs/{graph}/versions` uses the [walking-skeleton writer](first-slice.md#skeleton-depth) and ignores `Idempotency-Key`.
+File-bearing deployment, publication receipts and [route-activation proofs](#first-graph-publication) require [guarded publication](https://github.com/realkarych/kora/issues/1369).
 
-With parameter acceptance under #1635 and until the full guarded writers land, the trigger route runs at the [skeleton depth of the first-slice contract](first-slice.md#walking-skeleton-and-narrowed-depth) over the accepting writer of [data-model section 13.2.4](data-model.md#1324-walking-skeleton-manual-start-acceptance-1461). This section states its public behavior.
+#### Authorization and request
 
-- **Order of checks.**
-  1. The dispatch authenticates the bearer and refuses a missing or invalid credential with `API009` and a service principal with `API005` before any handler runs.
-  2. The handler resolves `{ns}` only among the namespaces granted to the token and refuses any other name, existing or not, with `API005`.
-  3. It checks the optional `Idempotency-Key` header: one header of 1–255 visible ASCII characters, otherwise `API003`. A server-generated key replaces an absent one, so such a start cannot be replayed.
-  4. It reads at most 4 MiB of strict JSON with the deploy's refusals (`API003` with empty details), then resolves `{graph}` in the namespace; an unknown graph is `API001`.
-- **Request.** The body is `{params, graph_version?, allow_unenforced_secrets?}`:
-  - `params` is the original JSON object validated against the exact saved v2 profile; omitted graph schema accepts only `{}`, while authored `{}` permits object input under the existing bounds;
-  - `graph_version` is a `gv_` identifier and selects that version, where omission selects the latest;
-  - `allow_unenforced_secrets` defaults to false and is saved on the run.
+Before either handler runs, a missing or invalid bearer returns `API009` and a service principal returns `API005`.
+Each handler searches only the token's namespace grants and returns `API005` for any other `{ns}`, even if it exists.
 
-  A `params` object outside the manual request bounds of data-model section 13.2.1 is `API003`.
-- **Replay.** A matching request under a used key returns the saved outcome with `200`, before version, parameter or quota checks and including after a newer deployment. A changed request under that key is `API004`. No refusal is saved; a refused start can be retried with the same key.
-- **Refusals of a new start.**
-  - The selected version must be active, otherwise `API010`.
-  - A completed parameter mismatch, failed original/converted CEL ingress, or a version whose agent declares secrets is `API003` with empty details.
-  - Missing, malformed, unsupported or exhausted saved interpretation is `API010`; new starts on old contracts without `parameter_evaluation` require a new deployment, including empty input. Complete identity, source and physical/type ownership are checked before acceptance.
-  - A version whose harness or runtime the installation no longer provides is `API003` with the deploy's `IR018` and `IR028` findings.
-  - A full outstanding backlog is `409`, `API002`, retryable, with `details: {reason: run_backlog_full, scope: {kind: namespace, id: <ns>}, limit_name: max_pending_runs, limit, used, next_action: retry_start}`.
-  - A latest version that changes between preparation and the locked acceptance is prepared once more; a second change is `API011`, retryable.
-- **Response.** The body is the shared `StartOutcome`: `{outcome: "accepted", run_id: "run_…", graph_version_id: "gv_…", status: "pending"}` or `{outcome: "skipped", reason: "overlap", run_id: null}`. A run created by this request returns `201`. A replay and a new overlap skip return `200`.
-- **Source acquisition deadline and admission (#2114).** After authority, target, request and digest preparation, the ordinary API sets one absolute deadline five seconds from the start of receipt/version selection on its monotonic clock. Receipt/version selection, full-source acquisition and any stale-selection retry use this same deadline. A successful read requires actual snapshot settlement within the interval. Detached interpretation and an admitted accepting writer retain their existing lifetimes. The application admits at most the finite managed reader capacity in simultaneous receipt/version selections, including admitted waiting and settlement. Ordinary SQLite has four slots. PostgreSQL uses the configured positive pool size plus finite overflow. This admission is independent of the graph-preparation slot. A request beyond selection capacity is refused before joining the managed wait, whether its key is fresh or saved. A proved pre-effect acquisition expiry or exhausted selection admission returns the existing retryable `503 API011` with empty details. Unattributed native failures use the existing fixed internal refusal. No refusal creates or overwrites a receipt. A matching receipt read and settled within budget returns its exact saved outcome before full-source acquisition, preparation or the writer. The deadline does not prove or shorten actual cancellation and cleanup ownership.
-- **Preparation resources.** The request parameters are canonicalized for the request digest on a worker thread, off the request loop. A start claims the deploy's single preparation slot before it acquires the selected version. It acquires the complete graph and owner snapshot, releases the database connection, and then checks, decodes and evaluates on the same preparation thread. A start and a deploy never decode graph documents at the same time. Cancellation that wins before invocation prevents preparation; already started work retains the slot through actual result/error disposal. Shutdown drains it. The [consumer ownership record](../research/manual-trigger-parameters-2026-11-15.md) gives derived native/source/value/cut reservations. Pre-slot HTTP parsing/hash work and callers retaining original requests or awaiting the writer are not globally bounded by this slot. While the slot is taken, a new start is refused with `API011`, retryable, and no queue forms. Replays and selection refusals do not need the slot.
-- **Namespace for CLI commands.** A CLI command that acts inside a namespace takes it from `--namespace`, otherwise from `KORA_NAMESPACE`. Without either, or with a value that is not a namespace identifier, it exits 78 before any request, naming the option or variable. MCP tools take `namespace` as an argument. The project owner decided this on 2026-11-13 for every namespace-scoped command.
-- **CLI.** `kora trigger <graph> [--namespace NS] [--param KEY=JSON …] [--graph-version gv_…] [--idempotency-key KEY] [--allow-unenforced-secrets] [--json]` reads `KORA_URL` and `KORA_TOKEN` like `kora deploy`.
-  - **Arguments.** Repeatable `--param KEY=JSON` splits at the first equals sign and uses a nonempty literal unique key, without dotted-path expansion or string fallback. Values are strict JSON; for example `--param 'message="hello"'`. Duplicate keys, nonfinite numbers, signed-64 overflow, invalid scalar/depth/byte envelopes and malformed JSON exit 2 before HTTP with fixed text. The aggregate argument bytes and canonical object are each limited to 4 MiB. The original root-zero depth32, numerical kinds, Unicode and escaped NUL are preserved. The CLI performs no graph-schema validation. `--dry-run` remains unavailable. An invalid `--graph-version` or a key outside the server's key rule exits 2 before any request. The shared client refuses a namespace or graph name outside the identifier pattern as a `destination_policy` failure before sending, so a name such as `..` cannot address another path.
-  - **Output.** The command prints the accepted run or the skip, or with `--json` the API body, and exits 0. An API refusal prints the API error envelope on stdout and exits 1. A client failure exits 1.
-- **Stdio MCP.** `kora mcp --server operating [--url …]` uses the same configuration, credential and extra as the authoring server and includes `kora_trigger`.
-  - **Arguments.** It takes `{namespace, graph, params?, graph_version?, idempotency_key?, allow_unenforced_secrets?}`, with object `params` defaulting to `{}`, and refuses other arguments, and a key outside the server's key rule, as a usage error.
-  - **Result.** It returns the API JSON, or the API error object as a tool error.
-  - **Diagnostics.** `mcp.tool.finished` records the tool name and outcome.
-- **Parity.** `test_parity_operations_are_reachable` covers the operation through `kora trigger` and `kora_trigger`.
+After namespace authorization, deploy refuses a busy slot before body reads and again at preparation admission, with retryable `API011` and no queue or writes.
+
+Both routes accept up to 4 MiB of strict UTF-8 JSON.
+Oversize, malformed JSON, invalid UTF-8, duplicate keys, non-finite numbers and wrong shapes yield `API003` with empty details.
+
+Deploy requires `{graph, ir, resources}` with a graph identifier, a compiled graph object and `[]`.
+The route graph, `graph` and `ir.graph.id` must match, as must `ir.graph.namespace` and the authorized name.
+Mismatch returns `API003` with empty details and no writes.
+
+#### Validation and publication
+
+A canonical ASCII-escaped document over 4 MiB or a document that fails the graph schema returns `API003` with empty details.
+The `/validate` whole-document validator owns schema diagnostics.
+Deployment and CEL findings return `API003` with shared diagnostics in `details`.
+They include `IR018` for an unconfigured harness, `IR028` for another runtime, declared command files or unenforceable explicit network policy, and `IR015` for agent or command secrets forbidden by namespace policy on that runtime.
+[Skeleton depth](first-slice.md#skeleton-depth) defines the applicable policy exceptions.
+A check that cannot complete, including exhaustion of a preparation budget on a valid document, returns `API010`.
+An unavailable CEL evaluator returns retryable `API011` before any write.
+
+The handler reads `allow_unenforced_agent_secrets` and `require_network_enforcement` before preparation and treats a saved non-boolean as an internal error.
+The writer rereads both under the namespace scope lock and returns retryable `API011` without writes if either changed.
+One transaction finds or creates the graph, reuses an equal active version by deployment digest or saves the next version with its digests, empty resource record and read admission.
+
+A new version returns `201`, and an equal active version returns `200` with `reused: true`.
+Both return `{graph_version_id, number, ir_digest, execution_contract_digest, deployment_digest, reused, warnings}`, with a `gv_`-prefixed ULID and shared diagnostics in `warnings`.
+
+#### Shared preparation
+
+Checks, canonicalization and execution-contract preparation run on a dedicated thread with its own loop and CEL handle, off the serving and standalone Scheduler/Worker loop.
+Admitted deployment keeps the single slot until preparation completes, even after caller cancellation.
+The preparer stops its thread on open failure and shutdown, but cancelling startup or shutdown can leave the thread or handle open.
+The [installed SQLite serving owner](#initial-asgi-application-issue-541) retains both through settlement, with equivalent ownership in future standalone.
+
+Only preparation budgets bound work per document, so even an admitted document can hold the slot for tens of seconds and use over a gibibyte. [Accepted residual](https://github.com/realkarych/kora/issues/1436#issuecomment-6836449094)
+[Busy requests are refused](https://github.com/realkarych/kora/issues/1436#issuecomment-6837093115) until guarded preparation capacity replaces the slot at slice acceptance.
+The shared client's default 15-second deadline can return `CLT002` with outcome `unknown` while the version may still publish.
+
+#### Deploy clients
+
+`kora deploy <path> [--json]` uses `KORA_URL` and `KORA_TOKEN` and exits 78 before HTTP for missing or invalid settings, including a refused origin.
+It reads up to 4 MiB of strict JSON from a regular file, rejects non-finite numbers, takes identifiers from `graph.namespace` and `graph.id`, and sends `resources: []`.
+Unreadable or invalid documents exit 2.
+Success prints one published/reused version line or the API response under `--json`.
+API refusals print the envelope and exit 1.
+Transport failures exit 1 with the client error record in JSON mode or one stderr line.
+
+`kora mcp --server authoring [--url …]` uses `--url` or `KORA_URL` and only `KORA_MCP_TOKEN` for its credential.
+Missing or invalid settings, including a refused origin, exit 78.
+Missing `kora[mcp]` exits 78 with a message naming the extra.
+It lists `kora_deploy` and [`kora_compile`](#early-compile-cli-and-stdio-issue-1918).
+Deploy takes `{path}` and reads a regular file off the protocol loop under the starting user's filesystem permissions, with no further path confinement.
+It sends the document only to the configured API origin and returns the API JSON as structured and text content.
+Tool errors set `isError: true`, with the API or transport error object or fixed text for invalid arguments or documents.
+Stdout carries only protocol messages.
+
+[Structural parity](#7-parity-checklist-fr-03-release-gate) checks both `kora deploy` and `kora_deploy` against OpenAPI and shared-client calls.
+Operator-facing Worker reads remain subject to parity.
+Service-only operations such as [Worker registration](#worker-registration-activation-1449) follow the parity exceptions in [ADR-0002](../../docs/decisions/0002-ai-first-api-and-thin-clients.md).
+
+<a id="walking-skeleton-manual-start-issue-1463"></a>
+
+### Walking-skeleton manual start
+
+`POST /api/v1/namespaces/{ns}/graphs/{graph}/runs` accepts a pending run or records an overlap skip through the [skeleton accepting writer](data-model.md#1324-walking-skeleton-manual-start-acceptance-1461).
+The route keeps its [skeleton depth](first-slice.md#walking-skeleton-and-narrowed-depth) until guarded writers activate.
+
+#### Authorization, request and replay
+
+After [personal bearer and namespace authorization](#authorization-and-request), trigger accepts one optional `Idempotency-Key` header of 1–255 visible ASCII characters, otherwise `API003`.
+An omitted key is server-generated and unavailable for caller replay.
+The handler reads the common 4 MiB JSON envelope before graph lookup, returning `API001` for an unknown graph in the authorized namespace.
+
+The request is `{params, graph_version?, allow_unenforced_secrets?}`.
+Required `params` is the original JSON object, with `API003` for values outside the [manual request bounds](data-model.md#1321-manual-request-and-receipt-format-606).
+The `gv_` selector picks an exact version and defaults to the latest when omitted.
+`allow_unenforced_secrets` defaults to false and is saved on the run.
+
+A matching request under a used key returns its saved outcome with `200` before version, parameter or quota checks, even after a newer deployment.
+A changed request under the same key returns `API004`.
+Refusals neither write nor replace receipts.
+A refused new start can use the same key again.
+
+#### Selection and preparation
+
+After authorization, graph lookup, request validation and digest preparation, one absolute five-second monotonic deadline covers receipt/version selection, full-source reads and any stale-selection retry.
+A snapshot succeeds only after settlement within that interval.
+Detached interpretation, the accepting writer and actual cancellation and cleanup retain their own lifetimes.
+
+Selection uses the managed reader capacity independently of the preparation slot, counting admitted waiting and settlement.
+Ordinary SQLite has four slots, and PostgreSQL uses its positive pool size plus finite overflow.
+Fresh and replay requests over capacity are refused before the managed wait.
+Exhausted selection admission or proved pre-effect acquisition expiry returns retryable `503 API011` with empty details.
+Unattributed native failures use the fixed internal refusal.
+A matching receipt settled within budget returns before full-source acquisition, preparation or writer entry.
+
+Trigger canonicalizes parameters for the digest off the serving loop on a worker thread.
+A new candidate reserves the single [shared slot](#shared-preparation) before acquiring the complete graph and owner snapshot.
+The connection settles before checking, decoding and evaluating on the shared thread, so deploy and trigger never decode concurrently.
+Pre-invocation cancellation prevents preparation, and started work keeps the slot through result or error disposal and shutdown drain.
+A busy slot returns retryable `API011` without queuing, while replays and selection refusals bypass it.
+Pre-slot parsing and hashing and requests retained by callers before or while awaiting the writer are outside the slot bound.
+The [ownership record](../research/manual-trigger-parameters-2026-11-15.md) gives the native, source, value and cut reservations.
+
+#### Version checks and acceptance
+
+An inactive version returns `API010`.
+The detached reader checks complete identity, source and physical and type ownership and requires the exact saved v2 profile.
+Missing, malformed, unsupported or exhausted saved interpretation returns `API010`.
+Versions without `parameter_evaluation` require redeployment for new starts, even with empty input.
+Agent secrets under the [skeleton secret rule](first-slice.md#skeleton-depth) return `API003` with empty details regardless of the request flag.
+Unavailable installation providers return `API003` with deploy findings `IR018` for the harness and `IR028` for the runtime as applicable.
+The reader validates original parameter values against the saved profile and checks original and converted CEL ingress.
+An omitted parameter schema accepts only `{}`, and an authored `{}` accepts bounded object input.
+Completed parameter mismatch or failed CEL ingress returns `API003` with empty details.
+
+The [locked writer](data-model.md#1324-walking-skeleton-manual-start-acceptance-1461) checks the authenticated scope and rechecks the receipt before selection, overlap, backlog and retention.
+A latest selection that changes before this recheck is prepared once more, and a second change returns retryable `API011`.
+A full backlog returns retryable `409 API002` with `details: {reason: run_backlog_full, scope: {kind: namespace, id: <ns>}, limit_name: max_pending_runs, limit, used, next_action: retry_start}`.
+
+Acceptance atomically commits the pinned pending run, original input bytes and unconverted CEL projection, receipt, `run.created` and promotion admission.
+An overlap skip commits only its receipt and `trigger.skipped`.
+
+The shared `StartOutcome` is `{outcome: "accepted", run_id: "run_…", graph_version_id: "gv_…", status: "pending"}` or `{outcome: "skipped", reason: "overlap", run_id: null}`.
+A new run returns `201`.
+A replay or a new overlap skip returns `200`.
+
+#### Trigger clients
+
+`kora trigger <graph> [--namespace NS] [--param KEY=JSON …] [--graph-version gv_…] [--idempotency-key KEY] [--allow-unenforced-secrets] [--json]` uses the deploy CLI's API settings.
+CLI commands that take `--namespace`, including trigger, use that option before `KORA_NAMESPACE`.
+A missing or invalid namespace exits 78, names the option or variable, and sends no request.
+
+Repeatable `--param KEY=JSON` splits at the first equals sign and requires unique nonempty literal keys, with no dotted-path expansion or string fallback.
+For example, `--param 'message="hello"'` sends a JSON string.
+Aggregate argument bytes and the canonical object each have a 4 MiB limit.
+The CLI preserves root-zero depth 32, numeric kinds, Unicode and escaped NUL and leaves graph-schema validation to the API.
+Duplicate keys, non-finite numbers, signed 64-bit overflow, malformed JSON or invalid scalar, depth or byte envelopes exit 2 with fixed text before HTTP.
+Invalid version or key syntax also exits 2 before HTTP.
+The shared client refuses invalid graph or namespace identifiers before sending, with `destination_policy`.
+`--dry-run` is unavailable.
+Success prints the run or skip, or the API body under `--json`, and exits 0.
+API refusals print the envelope on stdout and exit 1, and client failures use the deploy CLI's exit-1 rendering.
+
+`kora mcp --server operating [--url …]` uses the same API settings, credential source and extra as authoring.
+`kora_trigger` takes `{namespace, graph, params?, graph_version?, idempotency_key?, allow_unenforced_secrets?}`, with object `params` defaulting to `{}`.
+The namespace selects the target under the launch credential's existing grants.
+Other arguments and invalid keys are usage errors.
+The tool returns API JSON or an API or client tool error.
+`mcp.tool.finished` records tool and outcome.
+
+The [structural parity check](#7-parity-checklist-fr-03-release-gate) requires both `kora trigger` and `kora_trigger` for the manual-start route.
 
 ### Early finite run timeline (issue #1848)
 
