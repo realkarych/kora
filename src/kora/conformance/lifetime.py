@@ -22,6 +22,7 @@ from kora.conformance.controllers import (
 from kora.conformance.diagnostics import LifetimeDiagnostics
 from kora.conformance.io_helper import (
     CreateTreeMutation,
+    FenceRuntimeMutation,
     HelperError,
     InstalledIOHelperLauncher,
     IOHelperLauncher,
@@ -176,6 +177,7 @@ class ResourceRecord:
     signalled: int = 0
     member_capacity: int = 0
     runtime_binding: LocalRuntimeBinding | None = None
+    registry_fenced: bool = False
     supervisor: LocalSupervisor | None = None
     supervision: asyncio.Task[None] | None = None
     collected: ExitAnchor | None = None
@@ -1391,6 +1393,28 @@ class ParentLifetime:
                     "escalated", LifetimeReason.RESOURCE_LIVE, len(self.records)
                 )
 
+    async def _fence_runtime_registry(
+        self,
+        record: ResourceRecord,
+        registration: LocalRuntimeRegistration,
+        deadline: int,
+    ) -> None:
+        binding = registration.binding
+        root = self.records[binding.state_root_resource_id].directory
+        if root is None or root.closed or binding != record.runtime_binding:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+        await self.mutations.perform(
+            FenceRuntimeMutation(
+                directory=root.identity,
+                binding=binding,
+                runner=registration.runner.process,
+                retirement_id=record.entry.resource_id,
+            ),
+            root,
+            deadline,
+        )
+        record.registry_fenced = True
+
     async def _remove_cleanup_tree(self, record: ResourceRecord, deadline: int) -> None:
         directory = record.directory
         parent_id = record.entry.parent_resource_id
@@ -1597,6 +1621,26 @@ class ParentLifetime:
                     control, None, self._publish_command_outcome(control)
                 )
             return
+        for record in records:
+            registration = record.entry.registration
+            if (
+                isinstance(registration, LocalRuntimeRegistration)
+                and record.entry.state is not ResourceState.CLOSED
+                and not record.registry_fenced
+            ):
+                if (
+                    self.cleanup_effect is None
+                    and not self.mutations.failed
+                    and not control.failed
+                ):
+                    self._start_cleanup_effect(
+                        control,
+                        record.entry.resource_id,
+                        self._fence_runtime_registry(
+                            record, registration, control.final
+                        ),
+                    )
+                return
         if control.terminal_join or pending or not helpers_settled or not settled:
             return
         inventory_ready = (

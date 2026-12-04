@@ -15,8 +15,15 @@ from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
 from kora.conformance.journal import JournalSnapshot
 from kora.protocols.boundary import BoundaryModel
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity_records import ProcessIdentity
-from kora.protocols.lifetime_records import InvocationId, LifetimeReason, Revision
+from kora.protocols.lifetime_records import (
+    InvocationId,
+    LifetimeReason,
+    LocalRuntimeBinding,
+    ResourceId,
+    Revision,
+)
 from kora.protocols.time import Clock, SystemClock
 from kora.runner.channels import (
     BoundedChannel,
@@ -34,12 +41,26 @@ from kora.runner.filesystem import (
     create_directory,
     file_identity,
     identity_of,
+    open_private_directory,
     open_private_file,
     read_private_file,
     remove_directory,
     verify_private,
 )
 from kora.runner.identity import IdentityState, NativeIdentityReader, complete_identity
+from kora.runner.registry import (
+    Completed,
+    Entry,
+    LockOutcome,
+    Registry,
+    Running,
+    Starting,
+    Transition,
+    Unsubmitted,
+    bind_workspace,
+    read_domain,
+    retire_cell,
+)
 
 
 class BootstrapMutation(BoundaryModel):
@@ -81,6 +102,14 @@ class RemoveTreeMutation(BoundaryModel):
     target: DirectoryIdentity
 
 
+class FenceRuntimeMutation(BoundaryModel):
+    action: Literal["fence_runtime"] = "fence_runtime"
+    directory: DirectoryIdentity
+    binding: LocalRuntimeBinding
+    runner: ProcessIdentity
+    retirement_id: ResourceId
+
+
 class CreateListenersMutation(BoundaryModel):
     action: Literal["create_listeners"] = "create_listeners"
     directory: DirectoryIdentity
@@ -93,6 +122,7 @@ Mutation = Annotated[
     | CreateTreeMutation
     | OpenTreeMutation
     | RemoveTreeMutation
+    | FenceRuntimeMutation
     | CreateListenersMutation,
     Field(discriminator="action"),
 ]
@@ -572,6 +602,48 @@ def recover(mutation: RecoverMutation) -> tuple[MutationResult, tuple[int, ...]]
     ), (root.descriptor, invocation_fd, claim)
 
 
+def fence_runtime(directory: DirectoryAnchor, mutation: FenceRuntimeMutation) -> None:
+    binding = mutation.binding
+    domain = read_domain(directory)
+    if (
+        directory.identity.name != binding.state_root_resource_id
+        or domain is None
+        or domain.execution_domain_id != binding.execution_domain_id
+    ):
+        raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
+    registry = Registry(
+        open_private_directory(directory, "registry"),
+        domain.execution_domain_id,
+        lambda: os.urandom(16).hex(),
+    )
+    key = registry.key(binding.attempt_id)
+
+    def fence(entry: Entry | None) -> Transition:
+        if entry is None or isinstance(entry, Unsubmitted) and entry.deadline is None:
+            return bind_workspace(entry, None, expired=True)
+        if isinstance(entry, Starting) and (entry.nonce, entry.request_digest) == (
+            binding.launch_nonce,
+            binding.request_digest,
+        ):
+            return retire_cell(entry, key, mutation.retirement_id, SystemClock().now())
+        if (
+            isinstance(entry, Running | Completed)
+            and entry.runner == mutation.runner
+            and entry.request_digest == binding.request_digest
+        ):
+            return Transition()
+        raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
+
+    try:
+        result = registry.try_transition(key, fence)
+        if isinstance(result, LockOutcome):
+            raise HelperError(LifetimeReason.EFFECT_UNSETTLED)
+        if result.transition.refusal not in (None, "deadline_expired"):
+            raise HelperError(LifetimeReason.EFFECT_UNSETTLED)
+    finally:
+        registry.directory.close()
+
+
 def mutate(
     mutation: Mutation, descriptors: tuple[int, ...]
 ) -> tuple[MutationResult, tuple[int, ...]]:
@@ -621,6 +693,9 @@ def mutate(
             directory=child.identity,
             descriptor_count=1,
         ), (child.descriptor,)
+    if isinstance(mutation, FenceRuntimeMutation):
+        fence_runtime(directory, mutation)
+        return MutationResult(reason=LifetimeReason.COMPLETE), ()
     if isinstance(mutation, CreateListenersMutation):
         os.fchdir(directory.descriptor)
         with ExitStack() as resources:
@@ -655,7 +730,7 @@ async def respond_mutation(
             result = MutationResult(reason=LifetimeReason.OWNER_BUSY)
         except HelperError as error:
             result = MutationResult(reason=error.reason)
-        except (OSError, FilesystemError, ValidationError):
+        except (OSError, FilesystemError, KoraProtocolError, ValidationError):
             result = MutationResult(reason=LifetimeReason.JOURNAL_UNAVAILABLE)
         await channel.write_record(result.model_dump_json().encode(), deadline)
         if returned:

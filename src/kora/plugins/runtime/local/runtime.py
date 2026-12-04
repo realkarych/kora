@@ -2125,6 +2125,7 @@ class LocalRuntime:
             workload.kind != "command"
             or workload.checkout_request is not None
             or workload.publish is not None
+            or workload.deadline is not None
         ):
             raise refusal("workload_conflict")
         digest = await self.executor.run(lambda: self.checked_digest(workload, ctx))
@@ -2281,8 +2282,12 @@ class LocalRuntime:
             )
             if accepted.result is not ActivationResult.ACTIVE:
                 raise refusal("runner_starting")
-        except BaseException:
-            await authority.close(reservation.token.resource_id)
+        except BaseException as error:
+            if (
+                not isinstance(error, KoraProtocolError)
+                or error.code != "deadline_expired"
+            ):
+                await authority.close(reservation.token.resource_id)
             raise
 
     def submitter_gone(self, submitter: Submitter) -> bool:

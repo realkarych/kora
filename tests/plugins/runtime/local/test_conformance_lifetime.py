@@ -31,8 +31,16 @@ from kora.protocols.lifetime import (
     new_operation_id,
 )
 from kora.protocols.time import SystemClock
+from kora.runner.filesystem import DirectoryAnchor, open_private_file
 from kora.runner.gate import LOCAL_SUPERVISOR_MODULE
 from kora.runner.identity import GroupObservation, IdentityState, NativeIdentityReader
+from kora.runner.registry import (
+    LOCK_RETRY_NS,
+    LockOutcome,
+    Unsubmitted,
+    lineage_of,
+    open_domain,
+)
 from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
     dispose_test_owner,
@@ -43,8 +51,8 @@ from tests.conformance.lifetime_support import (
 )
 from tests.plugins.runtime.local.test_command import command_workload
 from tests.support.local_peers import until
-from tests.support.local_runners import short_directory
-from tests.support.local_runtime import runtime_context
+from tests.support.local_runners import short_directory, starting_entry, written
+from tests.support.local_runtime import runtime_context, stopped_holder
 
 
 @pytest.mark.asyncio
@@ -90,6 +98,18 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
             await parent.reserve(runtime_request)
         assert unopened.value.reason is LifetimeReason.IDENTITY_MISMATCH
         await parent.acknowledge(root.token, tree.operation_id, tree.revision)
+        directory = DirectoryAnchor.open_path(path)
+        try:
+            opened = open_domain(
+                directory,
+                lineage_of(NativeIdentityReader()),
+                lambda: "domain",
+                new_operation_id,
+            )
+            assert not isinstance(opened, LockOutcome)
+            opened[1].close()
+        finally:
+            directory.close()
         reservation = await parent.reserve(
             runtime_request.model_copy(update={"operation_id": new_operation_id()})
         )
@@ -194,6 +214,110 @@ async def active_runtime_tree(
         else home / "state"
     )
     return base / "kora" / "conformance" / parent.invocation_id / tree.name, tree
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", ["empty", "mismatch"])
+async def test_runtime_registry_fence_refuses_the_resumed_writer(
+    tmp_path: Path, kora_capture: Capture, existing: str
+) -> None:
+    clock = ControlledLifetimeClock()
+    writer_clock = ControlledLifetimeClock()
+    owner = ParentLifetime(
+        clock=clock, limits=limits(), launcher=installed_launcher(tmp_path)
+    )
+    with short_directory() as sockets:
+        runtime: LocalRuntime | None = None
+        try:
+            path, tree = await active_runtime_tree(owner, tmp_path)
+            ctx = runtime_context(kora_capture, writer_clock)
+            local = runtime = await LocalRuntime.open(
+                LocalRuntimeConfiguration(state_root=str(path)),
+                ctx,
+                socket_directory=sockets,
+                conformance=(owner, tree),
+            )
+            workload = command_workload(
+                local, "attempt-1", (sys.executable, "-I", "-c", "pass")
+            )
+            key = local.registry.key(workload.attempt_id)
+            lock_name = f"{key.name}.lock"
+            os.close(
+                open_private_file(
+                    local.registry.directory, lock_name, os.O_RDWR | os.O_CREAT
+                )
+            )
+            with stopped_holder(path / "registry" / lock_name):
+                submission = asyncio.create_task(local.submit(workload, ctx))
+                retry = writer_clock.monotonic_ns() + LOCK_RETRY_NS
+                await until(lambda: retry in writer_clock.waiters.values())
+            record = next(
+                item
+                for item in owner.records.values()
+                if item.runtime_binding is not None
+            )
+            assert record.acquisition is not None
+            registration = record.entry.registration
+            assert isinstance(registration, LocalRuntimeRegistration)
+            assert await local.entry(key) is None
+
+            def closed_slot() -> bool:
+                entry = local.registry.entry(key)
+                return isinstance(entry, Unsubmitted) and entry.gate_closed
+
+            foreign = (
+                None
+                if existing == "empty"
+                else starting_entry(sockets, registration.binding.launch_nonce)
+            )
+            if foreign is not None:
+                assert foreign.request_digest != registration.binding.request_digest
+                await written(local, workload.attempt_id, foreign, ctx)
+            scoped = owner.request_close(record.entry.resource_id)
+            if foreign is None:
+                await until(closed_slot)
+                assert path.is_dir()
+                assert not scoped.done()
+                writer_clock.advance(LOCK_RETRY_NS)
+                with pytest.raises(KoraProtocolError) as refused:
+                    await asyncio.wait_for(submission, 5)
+                assert refused.value.code == "deadline_expired"
+                assert closed_slot()
+                with pytest.raises(KoraProtocolError) as status:
+                    await local.status(key.handle(), ctx)
+                assert status.value.code == "attempt_not_submitted"
+                assert path.is_dir()
+                await local.close()
+                closing = owner.request_close(None)
+                assert (
+                    await asyncio.wait_for(closing, 5)
+                ).state is CleanupOutcome.CLOSED
+                assert (
+                    await asyncio.wait_for(scoped, 5)
+                ).state is CleanupOutcome.CLOSED
+                assert not path.exists()
+            else:
+                await until(lambda: owner.mutations.failed)
+                assert await local.entry(key) == foreign
+                writer_clock.advance(LOCK_RETRY_NS)
+                clock.advance(10_000_000_000)
+                with pytest.raises(KoraProtocolError) as mismatch:
+                    await asyncio.wait_for(submission, 5)
+                assert mismatch.value.code == "workload_conflict"
+                assert (
+                    await asyncio.wait_for(scoped, 5)
+                ).state is CleanupOutcome.UNKNOWN
+                assert await local.entry(key) == foreign
+                assert path.is_dir()
+            assert (
+                owner.identities.read(registration.runner.process.pid).state
+                is IdentityState.ABSENT
+            )
+        finally:
+            writer_clock.advance(LOCK_RETRY_NS)
+            await dispose_test_owner(owner, clock)
+            if runtime is not None:
+                await runtime.close()
 
 
 class BoundaryGroupObservation(NativeIdentityReader):
