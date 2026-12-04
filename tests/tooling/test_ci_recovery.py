@@ -32,6 +32,8 @@ BEARER = "bearer-value"
 REPOSITORY = "realkarych/kora"
 TRIGGER = 42261532071
 STORAGE_LANE = "Scaffold tests (macos-15, Python 3.11.17, storage)"
+STORAGE_PREPARER = "Prepare macOS storage frontend"
+PREPARER_CHECK = "Require successful macOS storage preparation job"
 
 
 def recorded(name: str) -> Evidence:
@@ -139,6 +141,55 @@ def test_unacquired_storage_lane_reruns() -> None:
     assert decision.verdict == "rerun"
     assert classes[STORAGE_LANE] == "no_runner"
     assert classes["Scaffold evidence"] == "dependent"
+
+
+def test_unacquired_storage_preparation_and_its_evidence_refusals_rerun() -> None:
+    base = recorded("unacquired_storage_lane")
+    original = unacquired_lane()
+    prepare = dataclasses.replace(original, id=42, name=STORAGE_PREPARER)
+    evidence = with_jobs(
+        dataclasses.replace(
+            base,
+            annotations={**base.annotations, prepare.id: base.annotations[original.id]},
+        ),
+        prepare,
+        gate_job(
+            original.id, STORAGE_LANE, PREPARER_CHECK, "Require complete lane execution"
+        ),
+    )
+
+    decision = classify(evidence)
+
+    by_name = {item.job.name: item.kind for item in decision.jobs}
+    assert decision.verdict == "rerun"
+    assert by_name[STORAGE_PREPARER] == "no_runner"
+    assert by_name[STORAGE_LANE] == by_name["Scaffold evidence"] == "dependent"
+
+
+@pytest.mark.parametrize(
+    ("prepared", "storage_step"),
+    [(False, PREPARER_CHECK), (True, "Install locked frontend dependencies")],
+)
+def test_storage_preparation_timeout_or_invalid_payload_is_not_a_runner_failure(
+    prepared: bool, storage_step: str
+) -> None:
+    base = recorded("unacquired_storage_lane")
+    original = unacquired_lane()
+    prepare = dataclasses.replace(
+        gate_job(42, STORAGE_PREPARER, "Verify and pack locked frontend dependencies"),
+        conclusion="success" if prepared else "cancelled",
+    )
+    evidence = with_jobs(
+        base, prepare, gate_job(original.id, STORAGE_LANE, storage_step)
+    )
+
+    decision = classify(evidence)
+
+    by_name = {item.job.name: item.kind for item in decision.jobs}
+    assert decision.verdict != "rerun"
+    assert by_name[STORAGE_LANE] == "kora"
+    if not prepared:
+        assert by_name[STORAGE_PREPARER] == "kora"
 
 
 @pytest.mark.parametrize(
