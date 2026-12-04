@@ -855,16 +855,12 @@ class LifetimeEndpoint:
                 if launch is None:
                     raise LifetimeError(LifetimeReason.ACQUISITION_FAILED)
                 binding = call.runtime_binding
-                if binding is None:
-                    return await self.owner.acquire(
-                        call.token, call.operation_id, launch
-                    )
-                self._check_resource(binding.state_root_resource_id)
-                return await self.owner.acquire(
-                    call.token,
-                    call.operation_id,
-                    LocalRuntimeLaunch(binding=binding, launch=launch),
+                request = (
+                    launch
+                    if binding is None
+                    else LocalRuntimeLaunch(binding=binding, launch=launch)
                 )
+                return await self.owner.acquire(call.token, call.operation_id, request)
             return await self.owner.acquire(call.token, call.operation_id, call.request)
         if isinstance(call, AcknowledgeCall):
             self._check_resource(call.token.resource_id)

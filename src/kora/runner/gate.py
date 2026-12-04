@@ -37,11 +37,12 @@ SUPERVISOR_CONTROL_FD: str = "KORA_LOCAL_CONFORMANCE_FD"
 class SupervisorDescriptors:
     readiness: int
     control: int
+    request_digest: str
 
     def environment(self) -> dict[str, str]:
         return {
             SUPERVISOR_READY_FD: str(self.readiness),
-            SUPERVISOR_CONTROL_FD: str(self.control),
+            SUPERVISOR_CONTROL_FD: f"{self.control}:{self.request_digest}",
         }
 
 
@@ -60,7 +61,7 @@ def supervisor_execution(config: "ExecutionConfig") -> "ExecutionConfig":
         or any(name == SUPERVISOR_CONTROL_FD for name, _ in config.environment)
     ):
         raise ValueError("invalid local supervisor launch")
-    ready_fd, control_fd = int(readiness), int(control)
+    ready_fd, control_fd = int(readiness), int(control.split(":", 1)[0])
     if min(ready_fd, control_fd) <= READINESS_DESCRIPTOR or ready_fd == control_fd:
         raise ValueError("invalid local supervisor descriptors")
     os.dup2(ready_fd, READINESS_DESCRIPTOR, inheritable=True)

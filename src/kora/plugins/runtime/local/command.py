@@ -159,19 +159,19 @@ PREAMBLE: Final[str] = "\n".join(
         "    os.setsid()",
         "    cutoff = None",
         "    if sys.argv[1] == '--conformance-gate':",
-        "        import select, time",
+        "        import errno, select, time",
         "        sys.argv.pop(1)",
         "        cutoff = int(sys.argv.pop(1))",
         "        os.write(4, b'R')",
         "        remaining = max(0, (cutoff - time.monotonic_ns()) / 1000000000)",
         "        if not select.select([5], [], [], remaining)[0] "
         "or os.read(5, 1) != b'A':",
-        "            os._exit(127)",
+        "            raise OSError(errno.ETIMEDOUT, 'activation refused')",
         "    os.chdir(sys.argv[1])",
         "    os.set_inheritable(3, False)",
         "    os.closerange(4, os.sysconf('SC_OPEN_MAX'))",
         "    if cutoff is not None and time.monotonic_ns() >= cutoff:",
-        "        os._exit(127)",
+        "        raise OSError(errno.ETIMEDOUT, 'activation expired')",
         "    os.execv(sys.argv[2], sys.argv[2:])",
         "except OSError as error:",
         "    os.write(3, bytes((error.errno & 255,)))",
@@ -1222,18 +1222,9 @@ class CommandSession:
                             argv, environment, [*writes, notice, release], deadline
                         )
                     )
-                    if (
-                        not select.select(
-                            [ready],
-                            [],
-                            [],
-                            max(
-                                0,
-                                (deadline - self._clock.monotonic_ns()) / 1_000_000_000,
-                            ),
-                        )[0]
-                        or os.read(ready, 1) != b"R"
-                    ):
+                    remaining = (deadline - self._clock.monotonic_ns()) / 1_000_000_000
+                    readable, _, _ = select.select([ready], [], [], max(0, remaining))
+                    if not readable or os.read(ready, 1) != b"R":
                         raise delivery_error("command_not_started")
                     snapshot = NativeIdentityReader(clock=self._clock).read(pid).process
                     if snapshot is None:

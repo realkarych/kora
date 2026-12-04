@@ -147,6 +147,7 @@ from kora.runner.filesystem import (
     RELEASE_DEPTH,
     RELEASE_ENTRIES,
     DirectoryAnchor,
+    DirectoryIdentity,
     FilesystemError,
     ReleaseProgress,
     ReleaseState,
@@ -214,6 +215,8 @@ from kora.runner.session_result import (
     FinalizationOrigin,
     FinalizationReferences,
 )
+
+LocalConformance = tuple[LocalLaunchAuthority, TemporaryTreeRegistration]
 
 STOP_MATCHES: Final[int] = 8
 SWEEP_WORKERS: Final[int] = 1
@@ -648,9 +651,7 @@ class LocalRuntime:
         self._root = root
         self._new_identifier = new_identifier
         self._launch = launch
-        self._conformance: (
-            tuple[LocalLaunchAuthority, TemporaryTreeRegistration] | None
-        ) = None
+        self._conformance: LocalConformance | None = None
         self._conformance_attempt: tuple[AttemptKey, str, asyncio.Task[None]] | None = (
             None
         )
@@ -676,8 +677,7 @@ class LocalRuntime:
         service_launcher: StepLauncher | None = None,
         release_entries: int = RELEASE_ENTRIES,
         first_grant: bool = False,
-        conformance: tuple[LocalLaunchAuthority, TemporaryTreeRegistration]
-        | None = None,
+        conformance: LocalConformance | None = None,
     ) -> "LocalRuntime":
         if first_grant and any(
             source is not None for source in (runner, peers, identities, scanner)
@@ -700,16 +700,11 @@ class LocalRuntime:
             if located is not None and conformance is not None:
                 root = located[1]
                 registration = conformance[1]
-                if (
-                    root.identity.name,
-                    root.identity.device,
-                    root.identity.inode,
-                    root.identity.owner_uid,
-                ) != (
-                    registration.name,
-                    registration.device,
-                    registration.inode,
-                    registration.owner_uid,
+                if root.identity != DirectoryIdentity(
+                    name=registration.name,
+                    device=registration.device,
+                    inode=registration.inode,
+                    owner_uid=registration.owner_uid,
                 ):
                     root.close()
                     located = None
@@ -2238,7 +2233,7 @@ class LocalRuntime:
         key: AttemptKey,
         starting: Starting,
         submission: Callable[[], Awaitable[Applied]],
-        conformance: tuple[LocalLaunchAuthority, TemporaryTreeRegistration],
+        conformance: LocalConformance,
     ) -> None:
         authority, root = conformance
         binding = LocalRuntimeBinding(
@@ -2256,7 +2251,6 @@ class LocalRuntime:
                 runtime_binding=binding,
             )
         )
-        active = False
         try:
             acquisition = await authority.acquire(
                 reservation.token,
@@ -2287,10 +2281,9 @@ class LocalRuntime:
             )
             if accepted.result is not ActivationResult.ACTIVE:
                 raise refusal("runner_starting")
-            active = True
-        finally:
-            if not active:
-                await authority.close(reservation.token.resource_id)
+        except BaseException:
+            await authority.close(reservation.token.resource_id)
+            raise
 
     def submitter_gone(self, submitter: Submitter) -> bool:
         recorded = submitter.process

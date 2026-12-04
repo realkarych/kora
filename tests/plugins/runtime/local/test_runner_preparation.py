@@ -65,7 +65,7 @@ def prepared_at(arguments: RunnerArguments) -> PreparedRegistration:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["domain", "nonce", "fence", "collision"])
+@pytest.mark.parametrize("failure", ["domain", "nonce", "digest", "fence", "collision"])
 async def test_runner_preparation_releases_partial_resources(
     tmp_path: Path, kora_capture: Capture, failure: str
 ) -> None:
@@ -82,6 +82,8 @@ async def test_runner_preparation_releases_partial_resources(
             arguments = replace(arguments, execution_domain_id="other-domain")
         elif failure == "nonce":
             arguments = replace(arguments, nonce="d" * 32)
+        elif failure == "digest":
+            arguments = replace(arguments, request_digest="sha256:" + "2" * 64)
         elif failure == "fence":
             fence = Fence(retirement_id="retire-1", fenced_at=ctx.clock.now())
             await written(

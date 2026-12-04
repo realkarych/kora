@@ -1578,9 +1578,9 @@ class ControlServer:
                             session.result_work_settled() for session in self._sessions
                         )
                     ):
+                        self._resources_settled = True
                         self._workload = None
                         self._workload_sha256 = None
-                        self._resources_settled = True
                         self._bound.directory.close()
                         self._flush()
         if self._unresolved_disposal is not None:

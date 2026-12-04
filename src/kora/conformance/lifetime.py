@@ -498,14 +498,21 @@ class ParentLifetime:
             directory=None if previous is None else previous.directory,
             ancestors=() if previous is None else previous.ancestors,
             entries=tuple(record.entry for record in self.records.values()),
-            pending_effects=tuple(
-                record.entry.acquisition_id
-                for record in self.records.values()
-                if record.entry.acquisition_id is not None
-                and record.entry.registration is None
-                and record.entry.state is not ResourceState.CLOSED
-            ),
+            pending_effects=self._pending_effects(),
         )
+
+    def _pending_effects(self) -> tuple[OperationId, ...]:
+        return tuple(
+            entry.acquisition_id
+            for entry in (record.entry for record in self.records.values())
+            if entry.acquisition_id is not None
+            and entry.registration is None
+            and entry.state is not ResourceState.CLOSED
+        )
+
+    def _admit_effect(self) -> None:
+        if len(self._pending_effects()) >= self.limits.max_outstanding_operations:
+            raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
 
     async def _persist(self, deadline: int) -> None:
         self.revision += 1
@@ -800,6 +807,7 @@ class ParentLifetime:
             record.dependency = scope
         else:
             raise self._refuse(LifetimeReason.ACQUISITION_FAILED)
+        self._admit_effect()
         record.entry = JournalEntry.model_validate(
             {
                 **record.entry.model_dump(),
@@ -822,7 +830,9 @@ class ParentLifetime:
         if isinstance(launch, ProcessLaunch) and directory is not None:
             record.member_capacity = self._reserve_process_members()
             if isinstance(request, LocalRuntimeLaunch):
-                record.supervisor = LocalSupervisor(self.clock)
+                record.supervisor = LocalSupervisor(
+                    self.clock, request.binding.request_digest
+                )
             with (
                 nullcontext(None)
                 if record.supervisor is None
@@ -948,6 +958,7 @@ class ParentLifetime:
                         for record in self.records.values()
                     ):
                         raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+                    self._admit_effect()
                     self._reserve_cleanup_control()
                     command = ResourceRecord(
                         JournalEntry(
@@ -1434,15 +1445,14 @@ class ParentLifetime:
         escalation = 2 if requested is signal.SIGKILL else 1
         for record in reversed(records):
             process = record.process or record.recovered
+            supervisor = record.supervisor
+            if (
+                supervisor is not None
+                and supervisor.activated
+                and not supervisor.confirmed
+            ) or (record.runtime_binding is not None and record.recovered is not None):
+                settled = False
             if process is None or process.closed:
-                if (
-                    record.supervisor is not None
-                    and record.supervisor.activated
-                    and not record.supervisor.confirmed
-                ):
-                    settled = False
-                if record.runtime_binding is not None and record.recovered is not None:
-                    settled = False
                 continue
             if self.clock.monotonic_ns() >= control.final:
                 return False
@@ -1467,18 +1477,8 @@ class ParentLifetime:
                     else:
                         if collected is not None:
                             collected.close()
-                        if record.supervisor is not None:
-                            record.supervisor.close()
-                            if (
-                                record.supervisor.activated
-                                and not record.supervisor.confirmed
-                            ):
-                                settled = False
-                        if (
-                            record.runtime_binding is not None
-                            and record.recovered is not None
-                        ):
-                            settled = False
+                        if supervisor is not None:
+                            supervisor.close()
                 continue
             settled = False
             if (
@@ -1559,9 +1559,12 @@ class ParentLifetime:
         if now >= control.final:
             self._finish_cleanup(resource_id, control, safe=False)
             return
-        if resource_id is not None and control.terminal_join:
-            if self.invocation_cleanup.result.done():
-                self._finish_terminal_join(resource_id, control)
+        if (
+            resource_id is not None
+            and control.terminal_join
+            and self.invocation_cleanup.result.done()
+        ):
+            self._finish_terminal_join(resource_id, control)
             return
         records = [
             record for key, record in self.records.items() if key in control.selected
@@ -1594,7 +1597,7 @@ class ParentLifetime:
                     control, None, self._publish_command_outcome(control)
                 )
             return
-        if pending or not helpers_settled or not settled:
+        if control.terminal_join or pending or not helpers_settled or not settled:
             return
         inventory_ready = (
             self.bootstrap_succeeded

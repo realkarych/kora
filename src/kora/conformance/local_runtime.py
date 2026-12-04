@@ -5,16 +5,15 @@ from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from kora.plugins.runtime.local.spawn import runner_environment
+from kora.plugins.runtime.local.spawn import (
+    Readiness,
+    read_readiness,
+    readiness_pipe,
+    runner_environment,
+)
 from kora.protocols.lifetime import LocalRuntimeLaunch, ProcessDomain
 from kora.protocols.time import Clock
-from kora.runner.channels import (
-    BoundedChannel,
-    ChannelError,
-    ChannelFailure,
-    DescriptorReadiness,
-    wait_future,
-)
+from kora.runner.channels import BoundedChannel, ChannelError, ChannelFailure
 from kora.runner.gate import LOCAL_SUPERVISOR_MODULE, SupervisorDescriptors
 from kora.runner.registry import READY
 
@@ -23,8 +22,7 @@ def verified_launch(request: LocalRuntimeLaunch) -> bool:
     launch = request.launch
     binding = request.binding
     return (
-        len(launch.argv) == 8
-        and launch.executable == sys.executable
+        launch.executable == sys.executable
         and launch.argv[:4] == (sys.executable, "-I", "-m", LOCAL_SUPERVISOR_MODULE)
         and launch.argv[5:]
         == (binding.attempt_id, binding.execution_domain_id, binding.launch_nonce)
@@ -37,8 +35,9 @@ def verified_launch(request: LocalRuntimeLaunch) -> bool:
 
 
 class LocalSupervisor:
-    def __init__(self, clock: Clock) -> None:
+    def __init__(self, clock: Clock, request_digest: str) -> None:
         self.clock = clock
+        self.request_digest = request_digest
         self.reader: int | None = None
         self.channel: BoundedChannel | None = None
         self.endpoint: socket.socket | None = None
@@ -48,10 +47,9 @@ class LocalSupervisor:
     @contextmanager
     def launch(self) -> Generator[SupervisorDescriptors]:
         with ExitStack() as child, ExitStack() as parent:
-            reading, writing = os.pipe()
+            reading, writing = readiness_pipe()
             child.callback(os.close, writing)
             parent.callback(os.close, reading)
-            os.set_blocking(reading, False)
             outside, inside = socket.socketpair()
             child.callback(inside.close)
             parent.callback(outside.close)
@@ -59,25 +57,19 @@ class LocalSupervisor:
             self.channel = BoundedChannel(outside, self.clock)
             self.reader = reading
             parent.pop_all()
-            yield SupervisorDescriptors(writing, inside.fileno())
+            yield SupervisorDescriptors(writing, inside.fileno(), self.request_digest)
 
     async def ready(self, deadline: int) -> None:
-        reader = self.reader
+        reader, self.reader = self.reader, None
         if reader is None:
             raise ChannelError(ChannelFailure.CLOSED)
         try:
             for expected in (READY, b""):
-                choosing = DescriptorReadiness(reader, writing=False)
-                try:
-                    await wait_future(choosing.ready, deadline, self.clock)
-                    if os.read(reader, 1) != expected:
-                        raise ChannelError(ChannelFailure.MALFORMED)
-                finally:
-                    choosing.close()
+                outcome = await read_readiness(reader, self.clock, deadline, expected)
+                if outcome is not Readiness.READY:
+                    raise ChannelError(ChannelFailure.MALFORMED)
         finally:
-            if self.reader == reader:
-                self.reader = None
-                os.close(reader)
+            os.close(reader)
 
     def stop(self) -> None:
         endpoint, self.endpoint = self.endpoint, None

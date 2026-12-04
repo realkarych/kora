@@ -13,15 +13,16 @@ from kora.runner.channels import (
 from kora.runner.gate import SUPERVISOR_CONTROL_FD
 
 
-def inherited_conformance_socket() -> socket.socket | None:
+def inherited_conformance_socket() -> tuple[socket.socket, str] | None:
     supplied = os.environ.pop(SUPERVISOR_CONTROL_FD, None)
     if supplied is None:
         return None
-    descriptor = int(supplied)
+    encoded_fd, request_digest = supplied.split(":", 1)
+    descriptor = int(encoded_fd)
     if descriptor <= 3:
         raise ValueError("invalid conformance descriptor")
     os.set_inheritable(descriptor, False)
-    return socket.socket(fileno=descriptor)
+    return socket.socket(fileno=descriptor), request_digest
 
 
 class ConformanceControl:

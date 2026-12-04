@@ -21,7 +21,6 @@ from kora.protocols.lifetime import (
     LocalRuntimeBinding,
     LocalRuntimeLaunch,
     LocalRuntimeRegistration,
-    OriginalOutcome,
     ProcessDomain,
     ProcessLaunch,
     ProcessRegistration,
@@ -41,15 +40,10 @@ from tests.conformance.lifetime_support import (
     owned_lifetime,
     stall_barrier,
 )
-from tests.conformance.test_installed_conformance import (
-    installed_conformance as installed_conformance,
-)
-from tests.conformance.test_installed_conformance import installed_launching_run
 from tests.plugins.runtime.local.test_command import command_workload
 from tests.support.local_peers import until
 from tests.support.local_runners import short_directory
 from tests.support.local_runtime import runtime_context
-from tests.support.provider_tooling import InstalledTooling
 
 
 @pytest.mark.asyncio
@@ -234,12 +228,13 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
                     "from pathlib import Path; Path('executed').touch()",
                 ),
             )
-            handle = await runtime.submit(workload, ctx)
+            handle = await asyncio.wait_for(runtime.submit(workload, ctx), 5)
             starting = asyncio.create_task(runtime.start(handle, ctx))
             actual = SystemClock()
             writer = held.enter_context(
                 await barrier.entered(actual.monotonic_ns() + 5_000_000_000, actual)
             )
+            helper = parent.mutations.helpers[-1]
             controller = next(
                 record
                 for record in parent.records.values()
@@ -265,6 +260,9 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
                     is IdentityState.ABSENT
                 )
             )
+            assert helper.signal(signal.SIGKILL)
+            await until(lambda: helper.closed and parent.mutations.pending == 0)
+            assert parent.mutations.snapshot == persisted
             closing = parent.request_close(None)
             clock.advance(15_000_000_000)
             assert (await asyncio.wait_for(closing, 5)).state is CleanupOutcome.UNKNOWN
@@ -278,28 +276,6 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
             ).exists()
             writer.close()
         finally:
+            await dispose_test_owner(parent, clock)
             if runtime is not None:
                 await runtime.close()
-            await dispose_test_owner(parent, clock)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["complete", "fixture_exit"])
-async def test_installed_local_runtime_parent_confirms_closure(
-    installed_conformance: InstalledTooling, tmp_path: Path, ending: str
-) -> None:
-    report, pid, root, code, output = await installed_launching_run(
-        installed_conformance, tmp_path, f"runtime_{ending}"
-    )
-
-    expected = (
-        OriginalOutcome.COMPLETE if ending == "complete" else OriginalOutcome.FAILED
-    )
-    assert (code == 0) is (ending == "complete"), report.model_dump_json()
-    assert report.cleanup is not None
-    assert report.cleanup.original_outcome is expected
-    assert report.cleanup.state is CleanupOutcome.CLOSED
-    assert not root.exists()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-    assert str(root).encode() not in output

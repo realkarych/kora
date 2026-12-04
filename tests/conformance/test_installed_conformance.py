@@ -20,6 +20,7 @@ from kora.conformance.lifetime import ParentLifetime
 from kora.conformance.result import ChildInput, ChildResult, InputFiles
 from kora.conformance.transport import LifetimeEndpoint
 from kora.ir.json import JsonObject
+from kora.plugins.runtime.local.services import service_cgroup
 from kora.protocols.lifetime import (
     CleanupOutcome,
     ClosureReport,
@@ -47,9 +48,7 @@ from tests.support.configured_conformance import (
     installed_conformance as installed_conformance,
 )
 from tests.support.configured_conformance import vcs_configuration
-from tests.support.provider_tooling import (
-    InstalledTooling,
-)
+from tests.support.provider_tooling import REPOSITORY, InstalledTooling
 
 
 @pytest.mark.parametrize("mode", ["idle", "delayed_teardown", "bootstrap"])
@@ -997,21 +996,30 @@ async def installed_launching_run(
             listener.listen(1)
             listener.setblocking(False)
             loop = asyncio.get_running_loop()
+            arguments = installed.command(
+                "conformance",
+                "harness",
+                "launching",
+                "--config",
+                str(config),
+                "--fixtures",
+                "kora_tooling_fixture.fixtures_launching",
+                "--fixture-data",
+                str(data),
+            )
+            if mode.startswith("runtime_") and service_cgroup(sys.platform) is not None:
+                arguments = [
+                    "/bin/bash",
+                    str(REPOSITORY / "scripts/ci/run-local-runtime-tests.sh"),
+                    "/usr/bin/env",
+                    f"HOME={home}",
+                    *arguments,
+                ]
             transport, protocol = await loop.subprocess_exec(
                 lambda: asyncio.subprocess.SubprocessStreamProtocol(
                     limit=65536, loop=loop
                 ),
-                *installed.command(
-                    "conformance",
-                    "harness",
-                    "launching",
-                    "--config",
-                    str(config),
-                    "--fixtures",
-                    "kora_tooling_fixture.fixtures_launching",
-                    "--fixture-data",
-                    str(data),
-                ),
+                *arguments,
                 cwd=installed.outside,
                 env=installed.environment({"HOME": str(home)}),
                 stdin=None,
@@ -1095,6 +1103,28 @@ async def test_installed_harness_uses_case_context(
     assert code == 0
     assert report.completed == report.expected == 10
     assert report.cleanup is not None
+    assert report.cleanup.state is CleanupOutcome.CLOSED
+    assert not root.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert str(root).encode() not in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["complete", "fixture_exit"])
+async def test_installed_local_runtime_parent_confirms_closure(
+    installed_conformance: InstalledTooling, tmp_path: Path, ending: str
+) -> None:
+    report, pid, root, code, output = await installed_launching_run(
+        installed_conformance, tmp_path, f"runtime_{ending}"
+    )
+
+    expected = (
+        OriginalOutcome.COMPLETE if ending == "complete" else OriginalOutcome.FAILED
+    )
+    assert (code == 0) is (ending == "complete"), report.model_dump_json()
+    assert report.cleanup is not None
+    assert report.cleanup.original_outcome is expected
     assert report.cleanup.state is CleanupOutcome.CLOSED
     assert not root.exists()
     with pytest.raises(ProcessLookupError):

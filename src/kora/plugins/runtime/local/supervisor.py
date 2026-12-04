@@ -10,7 +10,7 @@ import sys
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -142,6 +142,7 @@ class RunnerArguments:
     execution_domain_id: str
     nonce: str
     first_grant: bool = False
+    request_digest: str | None = None
 
 
 def parsed_arguments(argv: Sequence[str]) -> RunnerArguments:
@@ -342,7 +343,9 @@ def registration_head(
     if entry.nonce != arguments.nonce or entry.fence:
         raise RunnerRefused("fenced")
     if not arguments.first_grant:
-        return entry, None
+        if arguments.request_digest not in (None, entry.request_digest):
+            raise RunnerRefused("fenced")
+        return entry, None if arguments.request_digest is None else model_bytes(head)
     if (
         not isinstance(head, FirstGrantHead)
         or head.first_grant.closure is not None
@@ -488,10 +491,10 @@ async def conformance_completion(
         await asyncio.wait((completed, closed), return_when=asyncio.FIRST_COMPLETED)
         if completed.done():
             completed.result()
+        else:
+            await command.stop_conformance_command()
         if server.close_control_socket():
             await control.confirm_socket_closed()
-        if not completed.done():
-            await command.stop_conformance_command()
     finally:
         await cancel_task(completed)
         await cancel_task(closed)
@@ -519,6 +522,7 @@ def run(
         arguments = parsed_arguments(argv)
         conformance = inherited_conformance_socket()
         if conformance is not None:
+            arguments = replace(arguments, request_digest=conformance[1])
             os.set_inheritable(READINESS_DESCRIPTOR, False)
         if arguments.first_grant:
             os.set_inheritable(READINESS_DESCRIPTOR, False)
@@ -568,19 +572,15 @@ def run(
             installation = read_installation(root, diagnostics, arguments.state_root)
         finally:
             root.close()
-        try:
-            asyncio.run(
-                supervise(
-                    arguments,
-                    log,
-                    diagnostics,
-                    compose(diagnostics, installation),
-                    conformance,
-                )
+        asyncio.run(
+            supervise(
+                arguments,
+                log,
+                diagnostics,
+                compose(diagnostics, installation),
+                None if conformance is None else conformance[0],
             )
-        finally:
-            if conformance is not None:
-                conformance.close()
+        )
         log.emit(COMPLETED)
     except RunnerRefused as refusal:
         log.emit(REFUSED, reason=str(refusal.args[0]))
