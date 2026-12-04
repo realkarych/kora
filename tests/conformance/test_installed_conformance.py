@@ -1062,7 +1062,9 @@ async def installed_launching_run(
                     if command_pid is not None:
                         with pytest.raises(ProcessLookupError):
                             os.kill(command_pid, 0)
-                        assert not tuple((Path(temporary) / "sockets").iterdir())
+                        assert not tuple((Path(temporary) / "sockets").iterdir()), (
+                            report
+                        )
                     return report, pid, root, process.returncode, stdout + stderr
             finally:
                 await cancel_task(feedback)
@@ -1093,28 +1095,6 @@ async def test_installed_harness_uses_case_context(
     assert code == 0
     assert report.completed == report.expected == 10
     assert report.cleanup is not None
-    assert report.cleanup.state is CleanupOutcome.CLOSED
-    assert not root.exists()
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-    assert str(root).encode() not in output
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ["complete", "fixture_exit"])
-async def test_installed_local_runtime_parent_confirms_closure(
-    installed_conformance: InstalledTooling, tmp_path: Path, ending: str
-) -> None:
-    report, pid, root, code, output = await installed_launching_run(
-        installed_conformance, tmp_path, f"runtime_{ending}"
-    )
-
-    expected = (
-        OriginalOutcome.COMPLETE if ending == "complete" else OriginalOutcome.FAILED
-    )
-    assert (code == 0) is (ending == "complete")
-    assert report.cleanup is not None
-    assert report.cleanup.original_outcome is expected
     assert report.cleanup.state is CleanupOutcome.CLOSED
     assert not root.exists()
     with pytest.raises(ProcessLookupError):

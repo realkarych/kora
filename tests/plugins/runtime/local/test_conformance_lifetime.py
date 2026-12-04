@@ -11,13 +11,17 @@ from kora.conformance.capture import Capture
 from kora.conformance.common import kora_capture as kora_capture
 from kora.conformance.lifetime import LifetimeError, ParentLifetime
 from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
+from kora.plugins.runtime.local.spawn import runner_environment
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import (
+    ActivationResult,
     CleanupOutcome,
+    EnvironmentVariable,
     LifetimeReason,
     LocalRuntimeBinding,
     LocalRuntimeLaunch,
     LocalRuntimeRegistration,
+    OriginalOutcome,
     ProcessDomain,
     ProcessLaunch,
     ProcessRegistration,
@@ -37,10 +41,15 @@ from tests.conformance.lifetime_support import (
     owned_lifetime,
     stall_barrier,
 )
+from tests.conformance.test_installed_conformance import (
+    installed_conformance as installed_conformance,
+)
+from tests.conformance.test_installed_conformance import installed_launching_run
 from tests.plugins.runtime.local.test_command import command_workload
 from tests.support.local_peers import until
 from tests.support.local_runners import short_directory
 from tests.support.local_runtime import runtime_context
+from tests.support.provider_tooling import InstalledTooling
 
 
 @pytest.mark.asyncio
@@ -76,13 +85,18 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
             launch_nonce=new_operation_id(),
             request_digest="sha256:" + "1" * 64,
         )
+        runtime_request = ReservationRequest(
+            operation_id=new_operation_id(),
+            kind=ResourceKind.LOCAL_RUNTIME_DOMAIN,
+            parent_resource_id=root.token.resource_id,
+            runtime_binding=binding,
+        )
+        with pytest.raises(LifetimeError) as unopened:
+            await parent.reserve(runtime_request)
+        assert unopened.value.reason is LifetimeReason.IDENTITY_MISMATCH
+        await parent.acknowledge(root.token, tree.operation_id, tree.revision)
         reservation = await parent.reserve(
-            ReservationRequest(
-                operation_id=new_operation_id(),
-                kind=ResourceKind.LOCAL_RUNTIME_DOMAIN,
-                parent_resource_id=root.token.resource_id,
-                runtime_binding=binding,
-            )
+            runtime_request.model_copy(update={"operation_id": new_operation_id()})
         )
         operation = new_operation_id()
         launch = LocalRuntimeLaunch(
@@ -99,7 +113,10 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
                     binding.execution_domain_id,
                     binding.launch_nonce,
                 ),
-                environment=(),
+                environment=tuple(
+                    EnvironmentVariable(name=name, value=value)
+                    for name, value in runner_environment(sys.platform, path).items()
+                ),
                 working_directory_resource_id=root.token.resource_id,
                 stdin=None,
                 stdout=None,
@@ -107,7 +124,35 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
                 domain=ProcessDomain.DETACHED,
             ),
         )
+        environment = (
+            *launch.launch.environment,
+            EnvironmentVariable(name="LD_PRELOAD", value="/foreign"),
+        )
+        untrusted = launch.model_copy(
+            update={
+                "launch": launch.launch.model_copy(update={"environment": environment})
+            }
+        )
+        with pytest.raises(LifetimeError) as rejected_launch:
+            await parent.acquire(reservation.token, new_operation_id(), untrusted)
+        assert rejected_launch.value.reason is LifetimeReason.IDENTITY_MISMATCH
+        assert parent.records[reservation.token.resource_id].process is None
+        call = asyncio.create_task(parent.acquire(reservation.token, operation, launch))
+        mark = ("acquire", operation)
+        await until(lambda: mark in parent.operations)
+        ownership = parent.operations[mark].task
+        assert not ownership.done()
+        ownership.add_done_callback(lambda _: call.cancel())
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        durable = parent.mutations.snapshot
+        assert durable is not None
+        persisted = next(
+            item for item in durable.entries if item.acquisition_id == operation
+        )
+        assert isinstance(persisted.registration, LocalRuntimeRegistration)
         reply = await parent.acquire(reservation.token, operation, launch)
+        assert reply.registration == persisted.registration
         assert isinstance(reply.registration, LocalRuntimeRegistration)
         assert reply == await parent.acquire(reservation.token, operation, launch)
         pid = reply.registration.runner.process.pid
@@ -122,8 +167,14 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
         with pytest.raises(LifetimeError) as refused:
             await parent.acquire(reservation.token, operation, conflicting)
         assert refused.value.reason is LifetimeReason.IDENTITY_MISMATCH
+        scoped = parent.request_close(reservation.token.resource_id)
+        late = await parent.acknowledge(reservation.token, operation, reply.revision)
+        assert late.result is ActivationResult.CLOSING
+        assert not scoped.done()
+        assert path.is_dir()
         closing = parent.request_close(None)
         assert (await asyncio.wait_for(closing, 5)).state is CleanupOutcome.CLOSED
+        assert (await asyncio.wait_for(scoped, 5)).state is CleanupOutcome.CLOSED
         assert parent.identities.read(pid).state is IdentityState.ABSENT
         assert not path.exists()
 
@@ -230,3 +281,25 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
             if runtime is not None:
                 await runtime.close()
             await dispose_test_owner(parent, clock)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["complete", "fixture_exit"])
+async def test_installed_local_runtime_parent_confirms_closure(
+    installed_conformance: InstalledTooling, tmp_path: Path, ending: str
+) -> None:
+    report, pid, root, code, output = await installed_launching_run(
+        installed_conformance, tmp_path, f"runtime_{ending}"
+    )
+
+    expected = (
+        OriginalOutcome.COMPLETE if ending == "complete" else OriginalOutcome.FAILED
+    )
+    assert (code == 0) is (ending == "complete"), report.model_dump_json()
+    assert report.cleanup is not None
+    assert report.cleanup.original_outcome is expected
+    assert report.cleanup.state is CleanupOutcome.CLOSED
+    assert not root.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert str(root).encode() not in output

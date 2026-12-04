@@ -27,6 +27,7 @@ def inherited_conformance_socket() -> socket.socket | None:
 class ConformanceControl:
     def __init__(self, endpoint: socket.socket, clock: Clock) -> None:
         self.clock = clock
+        self.endpoint = endpoint
         self.loop = asyncio.get_running_loop()
         self.channel = BoundedChannel(endpoint, clock)
         self.stopped = asyncio.Event()
@@ -37,6 +38,8 @@ class ConformanceControl:
         try:
             while True:
                 await self.channel.wait_readable()
+                if not self.endpoint.recv(1, socket.MSG_PEEK):
+                    raise ChannelError(ChannelFailure.CLOSED)
                 deadline = self.clock.monotonic_ns() + 30_000_000_000
                 payload = await self.channel.read_frame(deadline, 5)
                 reply = self.reply
@@ -70,6 +73,11 @@ class ConformanceControl:
         except TimeoutError:
             task.cancel()
             raise ChannelError(ChannelFailure.DEADLINE) from None
+
+    async def confirm_socket_closed(self) -> None:
+        await self.channel.write_frame(
+            b"closed", self.clock.monotonic_ns() + 1_000_000_000
+        )
 
     async def close(self) -> None:
         self.channel.close()

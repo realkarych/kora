@@ -103,6 +103,7 @@ from kora.runner.journal import (
     space_error,
 )
 from kora.runner.native_io import NativeExecutor, NativeIOUnresolved, observed
+from kora.runner.processes import mapped_deadline_ns
 from kora.runner.registry import ControlFileRef, Submitter, synchronize
 from kora.runner.session_result import FinalizationReferences
 
@@ -156,14 +157,21 @@ PREAMBLE: Final[str] = "\n".join(
         "import os, sys",
         "try:",
         "    os.setsid()",
+        "    cutoff = None",
         "    if sys.argv[1] == '--conformance-gate':",
+        "        import select, time",
         "        sys.argv.pop(1)",
+        "        cutoff = int(sys.argv.pop(1))",
         "        os.write(4, b'R')",
-        "        if os.read(5, 1) != b'A':",
+        "        remaining = max(0, (cutoff - time.monotonic_ns()) / 1000000000)",
+        "        if not select.select([5], [], [], remaining)[0] "
+        "or os.read(5, 1) != b'A':",
         "            os._exit(127)",
         "    os.chdir(sys.argv[1])",
         "    os.set_inheritable(3, False)",
         "    os.closerange(4, os.sysconf('SC_OPEN_MAX'))",
+        "    if cutoff is not None and time.monotonic_ns() >= cutoff:",
+        "        os._exit(127)",
         "    os.execv(sys.argv[2], sys.argv[2:])",
         "except OSError as error:",
         "    os.write(3, bytes((error.errno & 255,)))",
@@ -1211,7 +1219,7 @@ class CommandSession:
                     notice, release = parked(notice, 6), parked(release, 6)
                     pid = owner.start(
                         lambda: self._posix_spawn(
-                            argv, environment, [*writes, notice, release]
+                            argv, environment, [*writes, notice, release], deadline
                         )
                     )
                     if (
@@ -1254,6 +1262,7 @@ class CommandSession:
         argv: tuple[str, ...],
         environment: dict[str, str],
         writes: list[int],
+        deadline: int | None = None,
     ) -> int:
         return os.posix_spawn(
             sys.executable,
@@ -1262,7 +1271,14 @@ class CommandSession:
                 "-I",
                 "-c",
                 PREAMBLE,
-                *(("--conformance-gate",) if len(writes) == 5 else ()),
+                *(
+                    (
+                        "--conformance-gate",
+                        str(mapped_deadline_ns(deadline, self._clock)),
+                    )
+                    if deadline is not None
+                    else ()
+                ),
                 self._candidate,
                 *argv,
             ],

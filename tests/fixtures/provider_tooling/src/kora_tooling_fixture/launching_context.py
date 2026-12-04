@@ -21,6 +21,7 @@ from kora.protocols.lifetime import (
     CleanupOutcome,
     ConformanceLifetime,
     ReservationRequest,
+    ReservationToken,
     ResourceKind,
     TemporaryTreeRegistration,
     TemporaryTreeRequest,
@@ -214,6 +215,30 @@ class ContextOwner:
         root: Path | None = None
         current: CaseLaunches | None = None
         try:
+            if (
+                self.lifetime is not None
+                and self.mode in {"runtime_complete", "runtime_fixture_exit"}
+                and not self.reported
+                and self.feedback is not None
+            ):
+                self.reported = True
+                runtime_tree = await self.lifetime.reserve(
+                    ReservationRequest(
+                        operation_id=new_operation_id(),
+                        kind=ResourceKind.TEMPORARY_TREE,
+                    )
+                )
+                runtime_root, registration = await self.acquire_tree(
+                    self.lifetime, runtime_tree.token
+                )
+                await local_runtime_case(
+                    self.lifetime,
+                    registration,
+                    runtime_root,
+                    protocol,
+                    self.feedback,
+                    exit_fixture=self.mode == "runtime_fixture_exit",
+                )
             if self.lifetime is None:
                 assert self.root is not None
                 root = Path(mkdtemp(dir=self.root))
@@ -225,36 +250,7 @@ class ContextOwner:
                     )
                 )
                 resource_id = reservation.token.resource_id
-                acquisition = await self.lifetime.acquire(
-                    reservation.token, new_operation_id(), TemporaryTreeRequest()
-                )
-                registration = acquisition.registration
-                assert isinstance(registration, TemporaryTreeRegistration)
-                root = Path.cwd().parent / registration.name
-                metadata = root.stat()
-                assert (metadata.st_dev, metadata.st_ino, metadata.st_uid) == (
-                    registration.device,
-                    registration.inode,
-                    registration.owner_uid,
-                )
-                activation = await self.lifetime.acknowledge(
-                    reservation.token, acquisition.operation_id, acquisition.revision
-                )
-                assert activation.result is ActivationResult.ACTIVE
-                if (
-                    self.mode in {"runtime_complete", "runtime_fixture_exit"}
-                    and not self.reported
-                    and self.feedback is not None
-                ):
-                    self.reported = True
-                    await local_runtime_case(
-                        self.lifetime,
-                        registration,
-                        root,
-                        protocol,
-                        self.feedback,
-                        exit_fixture=self.mode == "runtime_fixture_exit",
-                    )
+                root, _ = await self.acquire_tree(self.lifetime, reservation.token)
             current = CaseLaunches(root, self.mode, self.startup_pause)
             self.cases.append(current)
             self.active = current
@@ -280,6 +276,27 @@ class ContextOwner:
                     and cleanup.exception() is None
                 ):
                     self.active = None
+
+    async def acquire_tree(
+        self, lifetime: ConformanceLifetime, token: ReservationToken
+    ) -> tuple[Path, TemporaryTreeRegistration]:
+        acquisition = await lifetime.acquire(
+            token, new_operation_id(), TemporaryTreeRequest()
+        )
+        registration = acquisition.registration
+        assert isinstance(registration, TemporaryTreeRegistration)
+        root = Path.cwd().parent / registration.name
+        metadata = root.stat()
+        assert (metadata.st_dev, metadata.st_ino, metadata.st_uid) == (
+            registration.device,
+            registration.inode,
+            registration.owner_uid,
+        )
+        activation = await lifetime.acknowledge(
+            token, acquisition.operation_id, acquisition.revision
+        )
+        assert activation.result is ActivationResult.ACTIVE
+        return root, registration
 
     async def close(
         self, current: CaseLaunches | None, root: Path | None, resource_id: str | None

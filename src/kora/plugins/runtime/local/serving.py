@@ -1218,6 +1218,11 @@ class ControlServer:
         finally:
             unlink_bound(self._bound, self._name)
 
+    def close_control_socket(self) -> bool:
+        self._bound.listener.close()
+        unlink_bound(self._bound, self._name)
+        return socket_entry(self._bound.directory, self._name) is None
+
     async def _linger(self) -> None:
         deadline = self._completed_at + LINGER_NS
         while True:
@@ -1477,7 +1482,7 @@ class ControlServer:
             await self._reverify()
 
     async def _reverify(self) -> None:
-        if self._completed.is_set():
+        if self._conformance or self._completed.is_set():
             return
         bound = self._bound
         name = self._name
@@ -1573,11 +1578,9 @@ class ControlServer:
                             session.result_work_settled() for session in self._sessions
                         )
                     ):
-                        self._resources_settled = True
                         self._workload = None
                         self._workload_sha256 = None
-                        if self._conformance:
-                            unlink_bound(self._bound, self._name)
+                        self._resources_settled = True
                         self._bound.directory.close()
                         self._flush()
         if self._unresolved_disposal is not None:

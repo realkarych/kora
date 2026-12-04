@@ -54,7 +54,9 @@ def supervisor_execution(config: "ExecutionConfig") -> "ExecutionConfig":
         readiness is None
         or control is None
         or config.executable != sys.executable
+        or len(config.argv) != 8
         or config.argv[:4] != (sys.executable, "-I", "-m", LOCAL_SUPERVISOR_MODULE)
+        or config.argv[4] != os.getcwd()
         or any(name == SUPERVISOR_CONTROL_FD for name, _ in config.environment)
     ):
         raise ValueError("invalid local supervisor launch")

@@ -9,17 +9,23 @@ from pathlib import Path
 
 from kora.executor.digests import object_digest
 from kora.ir.json import JsonObjectField
+from kora.plugins.runtime.local.channel import AttachRequest, FrameType, read_delivery
 from kora.plugins.runtime.local.completed import recorded_exited
 from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.lifetime import ConformanceLifetime, TemporaryTreeRegistration
+from kora.protocols.lifetime import (
+    ConformanceLifetime,
+    ResourceKind,
+    TemporaryTreeRegistration,
+)
 from kora.protocols.runtime import Workload
 from kora.protocols.vcs import WorkspaceRef, WorkspaceTarget
+from kora.runner.channels import BoundedChannel
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.registry import Running
 
-COMMAND = """
+COMMAND = r"""
 import errno, os, signal, socket, sys
 
 for fd in (3, 4, 5):
@@ -125,16 +131,42 @@ async def local_runtime_case(
                     assert await loop.sock_recv(reporter, 1) == b"a"
                 if exit_fixture:
                     os.kill(os.getpid(), signal.SIGKILL)
-                os.kill(command_pid, signal.SIGUSR1)
-                while True:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+                    endpoint.setblocking(False)
+                    await loop.sock_connect(endpoint, entry.socket_path)
+                    channel = BoundedChannel(endpoint, context.clock)
                     try:
-                        await runtime.quiescence(handle, context)
-                    except KoraProtocolError as error:
-                        if error.code != "workload_busy":
-                            raise
-                    else:
-                        break
-                    await asyncio.sleep(0)
+                        deadline = context.clock.monotonic_ns() + 5_000_000_000
+                        attach = AttachRequest(
+                            op="attach",
+                            request_id="hold",
+                            dispatcher_id=workload.dispatcher_id,
+                        )
+                        await channel.write_typed_frame(
+                            FrameType.JSON, attach.model_dump_json().encode(), deadline
+                        )
+                        _, attached = await channel.read_typed_frame(
+                            deadline, {FrameType.JSON.value: 4096}
+                        )
+                        read_delivery(attached, "hold", "attached")
+                        os.kill(command_pid, signal.SIGUSR1)
+                        while True:
+                            try:
+                                await runtime.quiescence(handle, context)
+                            except KoraProtocolError as error:
+                                if error.code != "workload_busy":
+                                    raise
+                            else:
+                                break
+                            await asyncio.sleep(0)
+                        assert not recorded_exited(reaper, entry.runner)
+                        assert any(
+                            resource.kind is ResourceKind.LOCAL_RUNTIME_DOMAIN
+                            and resource.live_owned_process_count == 1
+                            for resource in await authority.observe(None)
+                        )
+                    finally:
+                        channel.close()
                 while not recorded_exited(reaper, entry.runner):
                     await asyncio.sleep(0)
                 await runtime.release(handle, context)

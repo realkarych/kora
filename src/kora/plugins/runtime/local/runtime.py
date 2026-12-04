@@ -2268,7 +2268,9 @@ class LocalRuntime:
                         argv=runner_argv(starting.runner_prefix, key, starting.nonce),
                         environment=tuple(
                             EnvironmentVariable(name=name, value=value)
-                            for name, value in self._launch.environment.items()
+                            for name, value in runner_environment(
+                                sys.platform, self._root_path
+                            ).items()
                         ),
                         working_directory_resource_id=root.resource_id,
                         stdin=None,
