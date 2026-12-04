@@ -6,7 +6,6 @@ from pydantic import ValidationError
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.cost_reads import read_latest_price
 from kora.db.identifiers import is_identifier
 from kora.db.tables import namespace, price_table
@@ -14,6 +13,7 @@ from kora.db.types import parse_json
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
 from kora.ir.cost import PriceRates, PriceRevision
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 
 EARLIEST_PRICE_TIME: datetime = datetime.min.replace(tzinfo=UTC)
 PREPARED: EventSpec = CATALOG.register(

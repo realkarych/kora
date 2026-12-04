@@ -6,8 +6,6 @@ from sqlalchemy import func, insert, literal, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.cel_eval.errors import raise_safe
-from kora.db.connection import clear_snapshot_error
 from kora.db.grant_history import GrantHistoryRejected, HistoryReadLimits
 from kora.db.tables import attempt, attempt_dispatcher, event, run, worker
 from kora.db.types import POSTGRESQL, JsonObject
@@ -38,6 +36,7 @@ from kora.engine.worker_history import HistoryAccessRejected
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.ir.json import parse_json_object
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 
@@ -126,7 +125,7 @@ async def heartbeat_attempt(
             authority, context, body, principal, limits, worker_bytes
         )
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (HeartbeatEvidenceRejected, HistoryAccessRejected, UsageRejected):
         raise

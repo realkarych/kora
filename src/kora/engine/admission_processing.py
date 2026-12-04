@@ -3,7 +3,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_sources import ClaimSourceBinding, ClaimSourceReadLimits
 from kora.db.connection import (
     WRITER_ENTRY_NATIVE_ERRORS,
@@ -12,7 +11,6 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     DatabaseWriterFailure,
     DatabaseWriterRejected,
-    clear_snapshot_error,
     require_snapshot_time,
 )
 from kora.db.identifiers import Clock, IdentifierGenerator
@@ -49,6 +47,7 @@ from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.staging_maintenance import admit_staging_inventory
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.worker_claim_wire import ClaimWireRejected
 
 COMPLETED: EventSpec = CATALOG.register(
@@ -244,7 +243,7 @@ class AdmissionProcessor:
             return result
         except asyncio.CancelledError as error:
             outcome = "cancelled"
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             raise
         except (
             AdmissionPreparationUnavailable,

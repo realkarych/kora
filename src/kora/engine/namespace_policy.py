@@ -7,7 +7,6 @@ from typing import cast
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.identifiers import is_identifier
 from kora.db.native_values import NAMESPACE_POLICY_NATIVE_LIMIT, native_value_bound
 from kora.db.tables import namespace
@@ -15,6 +14,7 @@ from kora.db.types import JsonObject, canonical_json
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
 from kora.engine.start_capacity import InvalidCapacityPolicy, outstanding_limit
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(

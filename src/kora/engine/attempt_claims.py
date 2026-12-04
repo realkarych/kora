@@ -8,7 +8,6 @@ from sqlalchemy import and_, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import (
     ClaimSourcesRejected,
     ClaimWriterFailed,
@@ -16,7 +15,6 @@ from kora.db.claim_source_values import (
 )
 from kora.db.claim_sources import ClaimSourceReadLimits
 from kora.db.claim_sources_v1 import SOURCE_FIELDS
-from kora.db.connection import clear_snapshot_error
 from kora.db.first_claim_basis import (
     first_claim_basis_available,
     insert_first_claim_basis,
@@ -68,6 +66,7 @@ from kora.engine.lease_recovery import (
 from kora.engine.locks import COMPONENT
 from kora.engine.writer_mode import postgres_transaction_is_writable
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.history import GrantHistorySnapshot
@@ -676,7 +675,7 @@ async def claim_attempt(
             settle_deadline_refusal=settle_deadline_refusal,
         )
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except DeadlineRecordRejected:
         raise_safe(ClaimSourcesRejected())

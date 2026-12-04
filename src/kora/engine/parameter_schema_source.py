@@ -3,7 +3,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import cast
 
-from kora.cel_eval.errors import raise_safe
 from kora.engine.parameter_schema_references import (
     ParameterReferenceBudget,
     ParameterReferenceFailure,
@@ -19,6 +18,7 @@ from kora.engine.parameter_schema_scalars import (
 from kora.engine.parameter_schema_selection import select_parameter_schema_documents
 from kora.ir.structured_schema_input import SchemaNode
 from kora.ir.structured_schema_work import PreparationRefused, merge_sort
+from kora.observability.errors import clear_traceback, raise_safe
 
 _FRAME_ENTRIES: int = 8
 _ROW_ENTRIES: int = 8
@@ -299,14 +299,14 @@ def build_parameter_schema_arena(
             if rejected.reason is ParameterScalarFailure.CAPACITY
             else ParameterSchemaSourceFailure.INVALID
         )
-        rejected.__traceback__ = None
+        clear_traceback(rejected)
     except ParameterReferenceRejected as rejected:
         reason = (
             ParameterSchemaSourceFailure.CAPACITY
             if rejected.reason is ParameterReferenceFailure.CAPACITY
             else ParameterSchemaSourceFailure.INVALID
         )
-        rejected.__traceback__ = None
+        clear_traceback(rejected)
     except PreparationRefused:
         reason = ParameterSchemaSourceFailure.INVALID
     except MemoryError:

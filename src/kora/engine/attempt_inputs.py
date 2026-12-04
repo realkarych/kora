@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.identifiers import is_identifier
 from kora.ir.graph_json import (
     GraphValueRejected,
@@ -10,6 +9,7 @@ from kora.ir.graph_json import (
     render_object,
 )
 from kora.ir.json import JsonObject, JsonValue
+from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
 
 MAX_INPUT_DOCUMENT_BYTES: int = 2 * MAX_IMMUTABLE_BYTES + 64

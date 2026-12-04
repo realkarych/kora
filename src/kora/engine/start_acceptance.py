@@ -9,12 +9,10 @@ from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
     DatabaseSnapshotRejected,
-    clear_snapshot_error,
 )
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
@@ -61,6 +59,7 @@ from kora.engine.start_replay import (
 )
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
 
 COMPLETED: EventSpec = CATALOG.register(
@@ -194,7 +193,7 @@ class StartCandidate:
 
 def _snapshot_refusal(error: DatabaseSnapshotRejected) -> StartAcceptance:
     expired = error.reason is DatabaseSnapshotFailure.DEADLINE
-    clear_snapshot_error(error)
+    clear_exception_details(error)
     if expired:
         return StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
     del error
@@ -218,7 +217,7 @@ async def select_manual_start(
                         connection, principal, request, key
                     )
                 except SNAPSHOT_READ_FAILURES as error:
-                    clear_snapshot_error(error)
+                    clear_exception_details(error)
                     raise
         except DatabaseSnapshotRejected as error:
             return _snapshot_refusal(error)
@@ -296,7 +295,7 @@ async def _acquire(
         raise_start_read_failure(connection, error)
     except GraphValueRejected as rejection:
         reason = rejection.reason
-        clear_snapshot_error(rejection)
+        clear_exception_details(rejection)
         raise_safe(GraphValueRejected(reason))
     finally:
         del connection, candidate, limits
@@ -321,7 +320,7 @@ async def acquire_manual_start(
                 try:
                     acquired = await _acquire(connection, candidate, limits)
                 except SNAPSHOT_READ_FAILURES as error:
-                    clear_snapshot_error(error)
+                    clear_exception_details(error)
                     raise
                 finally:
                     del candidate
@@ -565,7 +564,7 @@ async def commit_manual_start(
     try:
         result = await database.run(unit)
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (
         SQLAlchemyError,

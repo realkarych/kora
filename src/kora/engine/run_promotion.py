@@ -5,7 +5,6 @@ from sqlalchemy import insert, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.connection import clear_snapshot_error
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
 from kora.db.tables import event, node_instance, run
 from kora.db.transactions import raise_private_metadata_error
@@ -26,6 +25,7 @@ from kora.engine.run_promotion_read import (
 from kora.engine.run_queue import QueueState, observe_run_queue
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -156,7 +156,7 @@ async def promote_pending_run(
             limits,
         )
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (SQLAlchemyError, ValueError, TypeError, RecursionError, OverflowError):
         outcome = None

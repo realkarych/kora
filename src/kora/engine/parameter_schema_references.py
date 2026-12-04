@@ -2,11 +2,11 @@ import sys
 from dataclasses import dataclass
 from enum import StrEnum
 
-from kora.cel_eval.errors import raise_safe
 from kora.ir.schema_locations import Position, schema_child_position
 from kora.ir.structured_schema_input import SchemaNode
 from kora.ir.structured_schema_locations import decode_reference
 from kora.ir.structured_schema_work import PreparationRefused
+from kora.observability.errors import raise_safe
 
 
 class ParameterReferenceKeyword(StrEnum):

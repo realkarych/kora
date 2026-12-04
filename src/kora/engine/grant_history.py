@@ -7,7 +7,6 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import decode_claim_source
 from kora.db.connection import (
     SNAPSHOT_NATIVE_ERRORS,
@@ -30,6 +29,7 @@ from kora.db.tables import attempt, attempt_dispatcher
 from kora.db.types import SQLITE
 from kora.engine.locks import COMPONENT, TransitionLocks
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 from kora.protocols.history import (
     GRANT_HISTORY_LABEL,
     MAX_PAGE_ROWS,

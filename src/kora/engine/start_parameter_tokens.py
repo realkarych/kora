@@ -2,8 +2,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
-from kora.cel_eval.errors import raise_safe
 from kora.engine.start_records import PreparedManualStartRequest
+from kora.observability.errors import raise_safe
 
 
 class ParameterTokenKind(StrEnum):
