@@ -1,16 +1,12 @@
 # ADR-0003: Scheduler and workers are separate processes; workers reach the control plane only through the HTTP API
 
 - Status: accepted, 2026-10-15; amended 2026-10-16 (reclaim on lease expiry alone, adoption within the execution domain; [architecture critique of 2026-10-16, finding A07](../../knowledge/reviews/architecture-critique-2026-10-16.md#a07-execution-domain), issue #13)
-- Reviewed: by the project owner, 2026-10-16
-- Amended by: [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md), 2026-10-17 (execution uncertainty, dispatch closure and retained reservations); wording pending owner review
-- Amended by: [ADR-0022](0022-inherited-execution-deadlines.md), 2026-10-17 (inherited lifecycle deadlines and expiry); wording pending owner review
-- Amendment: durable readiness discovery, 2026-10-17, issue #70; direction, implementation plan and final wording accepted by the project owner on 2026-10-17. Evidence: [discovery review](../../knowledge/reviews/durable-readiness-discovery-review-2026-10-17.md).
+- Amended by: [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md), 2026-10-17 (execution uncertainty, dispatch closure and retained reservations)
+- Amended by: [ADR-0022](0022-inherited-execution-deadlines.md), 2026-10-17 (inherited lifecycle deadlines and expiry)
 - Deciders: project owner, after the design review of 2026-10-15 (both cycles)
 - Absorbs: DD-13, DD-15, requirements decision 18 (the worker part), DD-36 (claim response, lease and polling defaults)
 - Related: ADR-0001, ADR-0004, ADR-0007, ADR-0011, ADR-0013
-- Installed SQLite staging amendment under [#1780](https://github.com/realkarych/kora/issues/1780), reviewed line by line and accepted by the project owner on 2026-11-22. [Owner acceptance](https://github.com/realkarych/kora/issues/1780#issuecomment-7082988581)
-- Live demo placement amendment under [#1948](https://github.com/realkarych/kora/issues/1948), design plan approved by the project owner on 2026-11-27. [Owner decision](https://github.com/realkarych/kora/issues/1948#issuecomment-7218290052)
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
+- Wording history: [Documentation review ledger](../review-ledger.md#first-graph-scheduler-and-worker-http-decision)
 
 ## Context
 
