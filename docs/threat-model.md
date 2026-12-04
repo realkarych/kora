@@ -242,6 +242,20 @@ Standalone, shared-service and remote-worker deployments describe placement. The
 
 ## Trust boundaries and data flows
 
+Trusted kora code within a single process and the metadata database that process owns share a trust domain. The process can rely on the schema created by its own migrations once applicable startup and acquisition checks have admitted the database. [Data-model principles 6 and 7](../knowledge/specs/data-model.md#1-principles) describe the single Worker write path and the scope of this assumption. The owners accepted it on 2026-11-11 in [decision 8 of #1356](https://github.com/realkarych/kora/issues/1356) and [#1362](https://github.com/realkarych/kora/issues/1362).
+
+Validate inputs crossing these boundaries under the applicable threat rows below.
+
+- HTTP API requests (TM-01, TM-02, TM-04, TM-10, TM-11).
+- Worker-route requests, including over standalone's in-process ASGI transport (TM-01, TM-08, TM-09, TM-10).
+- Output and files from candidate agents and commands (TM-03, TM-05, TM-06, TM-07, TM-08, TM-10, TM-11).
+- Target-repository content (TM-03, TM-05, TM-11).
+- Responses from external providers and services (TM-06, TM-07, TM-08, TM-09, TM-10, TM-11).
+
+Stored external content remains subject to its contract's validation, authorization and read bounds. Workers use the single authenticated API path in [ADR-0003](decisions/0003-scheduler-and-workers-over-http.md), with current grant and lease checks where required. Separate processes retain their assigned authority, including the [private Worker's original peer and launch checks](decisions/0029-installed-api-serving-stack.md#private-unix-http-for-installed-selection-evidence) and the candidate isolation conditions in [ADR-0016](decisions/0016-trusted-execution-and-publication.md). [ADR-0021](decisions/0021-external-observations-outside-transactions.md) governs applying external results under the current owner.
+
+Database admission and custody keep their own boundaries. Apply the [installed pre-bind schema checks](decisions/0029-installed-api-serving-stack.md#decision), the [installed selection catalog's scoped schema proof](../knowledge/specs/installed-execution-selection.md#schema-and-upgrade), and the [installed SQLite test-store refusal and actual-main checks](../knowledge/specs/installed-sqlite-driver.md#native-open-and-settlement) in their specified scopes. The [isolated qualification](decisions/0001-own-control-plane.md#isolated-walking-skeleton-verification-amendment-of-2026-11-25) and [native custody contract](../knowledge/specs/execution-custody-native.md#31-exclusive-managed-writer-and-loan) retain original writer authority and physical ownership through settlement.
+
 The diagram separates authorities, not network deployment units. Arrows carry data or a specifically granted action; they do not transfer all of the sender's privileges. The candidate box is a logical domain: **on local, there is no hostile-code isolation boundary around it**. On protected runtimes, the runtime must enforce the separation from supervisor and publisher described above.
 
 For the [live Claude and local Git demo](../knowledge/specs/live-demo-execution-profile.md), the foreground API and Scheduler share the qualified SQLite metadata writer on one verified native host and boot. A trusted launcher independently owns the Worker and gives only that Worker its scoped service credential. For positive execution the API verifies the actual live Worker on the exact private Unix HTTP connection and matches the original installation. LocalRuntime retains its cooperative same-user boundary. The [threat case mapping and activation evidence](../knowledge/specs/live-demo-execution-profile.md#threats-and-diagnostics) describe the future checks. Implementation and activation are pending.

@@ -3,7 +3,6 @@ import sys
 from dataclasses import dataclass
 from enum import StrEnum
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import quoted_character_width
 from kora.engine.parameter_schema_references import (
     ParameterReferenceBudget,
@@ -16,6 +15,7 @@ from kora.ir.structured_schema_work import (
     charged_finite_float_text,
     charged_integer_text,
 )
+from kora.observability.errors import raise_safe
 
 
 class ParameterScalarFailure(StrEnum):

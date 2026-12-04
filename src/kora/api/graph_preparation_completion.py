@@ -7,8 +7,9 @@ from inspect import currentframe
 from types import FrameType
 from typing import Generic, TypeVar, cast
 
-from kora.cel_eval.errors import EvaluatorUnavailable, UnavailableReason, raise_safe
+from kora.cel_eval.errors import EvaluatorUnavailable, UnavailableReason
 from kora.cel_eval.thread import Evaluator
+from kora.observability.errors import clear_exception_details, raise_safe
 
 T = TypeVar("T")
 
@@ -48,9 +49,7 @@ def clear_preparation_error(error: BaseException, active: FrameType | None) -> b
                 seen.add(id(child))
                 pending.append(child)
         traceback = current.__traceback__
-        current.__traceback__ = None
-        current.__cause__ = None
-        current.__context__ = None
+        clear_exception_details(current)
         while traceback is not None:
             frame = traceback.tb_frame
             if frame is not active:

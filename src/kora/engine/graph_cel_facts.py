@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from operator import itemgetter
 from typing import Never, cast
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
@@ -22,6 +21,7 @@ from kora.ir.document import GraphDocument
 from kora.ir.expression_fields import CheckedCelSite
 from kora.ir.graph_cel_inventory import checked_graph_sites
 from kora.ir.json import JsonObject, JsonValue
+from kora.observability.errors import raise_safe
 
 EXECUTION_SEMANTICS = "kora.execution.v1"
 FACTS_PREFIX = '{"interpretation":"kora.cel-expression-facts.v1","fields":['

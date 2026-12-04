@@ -2,7 +2,6 @@ from enum import StrEnum
 from typing import Never, Self
 
 from kora.cel_eval.bounds import MAX_BYTES
-from kora.cel_eval.errors import raise_safe
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.run_input_values import RunInputValueRejected, encode_run_input_value
@@ -15,6 +14,7 @@ from kora.ir.graph_projection_paths import (
     cut_parameter_value,
     prepare_parameter_cut_paths,
 )
+from kora.observability.errors import raise_safe
 
 _PARAMETER_CUT = object()
 

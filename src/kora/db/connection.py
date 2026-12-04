@@ -89,6 +89,7 @@ from kora.db.transactions import (
 )
 from kora.db.types import POSTGRESQL, SQLITE, SQLITE_SYNCHRONOUS_FULL
 from kora.observability import ComponentLogger, current_diagnostics
+from kora.observability.errors import clear_exception_details
 from kora.sqlite.driver import Connection as NativeConnection
 from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
 
@@ -1053,12 +1054,6 @@ def require_snapshot_time(deadline: float | None) -> None:
         raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.DEADLINE)
 
 
-def clear_snapshot_error(error: BaseException) -> None:
-    error.__traceback__ = None
-    error.__cause__ = None
-    error.__context__ = None
-
-
 class _SnapshotAdmission:
     def __init__(self, engine: AsyncEngine, capacity: int) -> None:
         self._pool: ReferenceType[Pool] = ref(engine.pool)
@@ -1775,7 +1770,7 @@ class Database:
         except asyncio.CancelledError as error:
             if admission.handed_off:
                 raise
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             del self, deadline, timer, connection
             raise
         except DatabaseSnapshotRejected as error:
@@ -1786,7 +1781,7 @@ class Database:
                 if error.reason is DatabaseSnapshotFailure.DEADLINE
                 else DatabaseWriterFailure.UNAVAILABLE
             )
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         except WRITER_ENTRY_NATIVE_ERRORS as error:
             if admission.handed_off:
                 raise
@@ -1795,7 +1790,7 @@ class Database:
                 if isinstance(error, TimeoutError) and timer.expired()
                 else DatabaseWriterFailure.UNAVAILABLE
             )
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         del self, deadline, timer, connection
         raise_private_metadata_error(DatabaseWriterRejected(reason))
 
@@ -2010,7 +2005,7 @@ class Database:
                 async with self._read_snapshot(None) as connection:
                     yield connection
             except asyncio.CancelledError as error:
-                clear_snapshot_error(error)
+                clear_exception_details(error)
                 del self, connection
                 raise
             return
@@ -2025,26 +2020,26 @@ class Database:
                     async with self._read_snapshot(deadline, outcome) as connection:
                         yield connection
                 except TimeoutError as error:
-                    clear_snapshot_error(error)
+                    clear_exception_details(error)
                     raise DatabaseSnapshotRejected(
                         DatabaseSnapshotFailure.UNAVAILABLE
                     ) from None
             require_snapshot_time(deadline)
             return
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             del self, deadline, timer, connection, outcome
             raise
         except DatabaseSnapshotRejected as error:
             reason = error.reason
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         except SNAPSHOT_NATIVE_ERRORS as error:
             reason = outcome.failure or (
                 DatabaseSnapshotFailure.DEADLINE
                 if isinstance(error, TimeoutError) and timer.expired()
                 else DatabaseSnapshotFailure.UNAVAILABLE
             )
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         del self, deadline, timer, connection, outcome
         raise_private_metadata_error(DatabaseSnapshotRejected(reason))
 

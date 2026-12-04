@@ -29,7 +29,6 @@ from kora.cel_eval.errors import (
     ErrorKind,
     EvaluationError,
     UnavailableReason,
-    raise_safe,
     refuse,
 )
 from kora.cel_eval.evaluate import (
@@ -41,6 +40,7 @@ from kora.cel_eval.evaluate import (
     ResultType,
 )
 from kora.observability import current_diagnostics
+from kora.observability.errors import raise_safe
 
 STACK_BYTES: int = 1_048_576
 MAX_RENDERING: int = 65_536

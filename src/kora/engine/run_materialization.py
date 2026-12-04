@@ -4,7 +4,6 @@ from typing import NamedTuple, Never, Self
 
 from pydantic import MISSING
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, TextBudget
 from kora.db.identifiers import is_identifier
 from kora.db.types import normalise_timestamp
@@ -15,6 +14,7 @@ from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.start_capacity import Overlap, resolve_manual_overlap
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_traceback, raise_safe
 
 _ISSUER = object()
 PREPARED: EventSpec = CATALOG.register(
@@ -120,7 +120,7 @@ def _prepare(
     try:
         document = read_document(checked.canonical_ir, TextBudget(max_ir_bytes))
     except GraphValueRejected as rejected:
-        rejected.__traceback__ = None
+        clear_traceback(rejected)
         return (
             MaterializationFailure.CAPACITY
             if rejected.reason is GraphValueFailure.BUDGET

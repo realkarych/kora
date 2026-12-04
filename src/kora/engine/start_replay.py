@@ -9,8 +9,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.cel_eval.errors import raise_safe
-from kora.db.connection import clear_snapshot_error
 from kora.db.identifiers import is_identifier
 from kora.db.maintenance import native_snapshot_read_failure
 from kora.db.tables import graph, graph_version, inbound_event
@@ -26,6 +24,7 @@ from kora.engine.start_records import (
 )
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
 
 _MANUAL_START_CANDIDATE = object()
@@ -151,7 +150,7 @@ def raise_start_read_failure(
     connection: AsyncConnection, error: SQLAlchemyError
 ) -> Never:
     failure = native_snapshot_read_failure(connection, error)
-    clear_snapshot_error(error)
+    clear_exception_details(error)
     del connection, error
     raise_safe(StartReadFailed() if failure is None else failure)
 

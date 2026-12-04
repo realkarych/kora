@@ -3,7 +3,8 @@ from dataclasses import dataclass
 
 from kora.cel import CheckedExpression
 from kora.cel_eval.binding import Program
-from kora.cel_eval.errors import Fault, raise_safe
+from kora.cel_eval.errors import Fault
+from kora.observability.errors import raise_safe
 
 DEFAULT_CACHE_ENTRIES: int = 128
 DEFAULT_CACHE_CHARACTERS: int = 131_072

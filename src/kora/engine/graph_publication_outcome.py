@@ -15,6 +15,7 @@ from kora.db.identifiers import is_identifier
 from kora.db.transactions import WriterTransactionError, raise_private_metadata_error
 from kora.db.types import POSTGRESQL, SQLITE
 from kora.engine.locks import LockError, TransitionLocks
+from kora.observability.errors import clear_exception_details
 
 _SQLITE_UPDATE = text("""
 UPDATE OR ABORT main.graph_deployment_preparation
@@ -114,9 +115,7 @@ async def record_graph_publication_outcome(
         )
         return
     except CancelledError as error:
-        error.__traceback__ = None
-        error.__cause__ = None
-        error.__context__ = None
+        clear_exception_details(error)
         raise
     except (
         GraphPreparationRejected,

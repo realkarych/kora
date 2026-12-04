@@ -7,7 +7,6 @@ from sqlalchemy import event
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_snapshot_reads import (
     POLICY_ROW_BYTES,
     PRICE_ROW_BYTES,
@@ -63,6 +62,7 @@ from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_policy import prepare_claim_policy
 from kora.protocols.worker_claim_wire import PreparedClaimPart
 

@@ -1,6 +1,5 @@
 from pydantic import MISSING, TypeAdapter
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import prepare_claim_sources
 from kora.db.claim_sources import ClaimSourceBinding, ClaimSourceReadLimits
 from kora.db.claim_sources_v1 import SOURCE_FIELDS
@@ -28,6 +27,7 @@ from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.graph_json import TextBudget
 from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
+from kora.observability.errors import raise_safe
 from kora.protocols.identity import Identifier
 from kora.protocols.worker_claim_policy import prepare_claim_policy
 from kora.protocols.worker_claim_wire import ClaimWireRejected

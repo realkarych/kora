@@ -4,7 +4,6 @@ from enum import StrEnum
 from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.db.connection import clear_snapshot_error
 from kora.db.dependency_reads import read_dependency_node
 from kora.db.identifiers import is_identifier
 from kora.db.tables import node_instance
@@ -23,6 +22,7 @@ from kora.engine.readiness import PreparedReadiness
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -144,7 +144,7 @@ async def settle_dependencies(
     try:
         result = await _settle_dependencies(context, pin, readiness, node_id, node_path)
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (
         SQLAlchemyError,

@@ -2,7 +2,7 @@ from enum import StrEnum
 
 from kora.cel_eval.bounds import MAX_BYTES, admitted, measure
 from kora.cel_eval.convert import convert
-from kora.cel_eval.errors import ErrorKind, raise_safe
+from kora.cel_eval.errors import ErrorKind
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, TextBudget
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_types import read_document
@@ -15,6 +15,7 @@ from kora.ir.cel_inventory_admission import (
 )
 from kora.ir.expression_contexts import prepare_parameter_variable
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 
 CHECKED: EventSpec = CATALOG.register(
     EventSpec(
