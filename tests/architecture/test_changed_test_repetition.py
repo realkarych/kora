@@ -244,6 +244,13 @@ def test_changed_test_modules_refuse_an_unusual_path(tmp_path: Path) -> None:
             + ("pytest", "-q", "tests/plugins/runtime/local/test_command.py"),
         ),
         (
+            "tests/plugins/runtime/local/test_pi_native_launch.py",
+            "local-runtime",
+            ("bash", "scripts/ci/run-local-runtime-tests.sh", "--core-wheel-pnpm")
+            + ("uv", "run", "--no-sync", "pytest", "-q")
+            + ("tests/plugins/runtime/local/test_pi_native_launch.py",),
+        ),
+        (
             "tests/plugins/storage/test_layout.py",
             "storage",
             ("uv", "run", "--no-sync", "pytest", "-q")

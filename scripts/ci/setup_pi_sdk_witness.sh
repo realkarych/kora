@@ -90,7 +90,7 @@ mkdir -- "$witness/installed/fixture"
 cp -- "$peer" "$witness/installed/fixture/"
 rm -rf -- "$build"
 
-python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" "$stage"
+python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" --emit-sha256 "$stage" > "$stages/ordinary-manifest.sha256"
 witness_sha256=$(python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" --emit-sha256 "$witness")
 if [[ -n ${GITHUB_ENV:-} ]]; then
   printf 'KORA_PI_SDK_STAGE=%s\n' "$stage" >> "$GITHUB_ENV"

@@ -12,6 +12,7 @@ from kora.plugins.harness.pi.bridge_protocol import (
     BridgeChannel,
     BridgeRefused,
 )
+from kora.plugins.harness.pi.file_call import PiFileCalls
 from kora.plugins.harness.pi.installation import InstallationRefused, PiInstallation
 from kora.plugins.runtime.local.bound_checkout import (
     BoundCheckout,
@@ -19,6 +20,7 @@ from kora.plugins.runtime.local.bound_checkout import (
     CheckoutFailure,
 )
 from kora.plugins.runtime.local.command import COMPONENT
+from kora.plugins.runtime.local.conformance_control import PiReadProcess
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.protocols.lifetime import (
     EnvironmentVariable,
@@ -123,6 +125,8 @@ class PiSession:
         cleanup_ns: int,
         term_ns: int,
         log: ComponentLogger | None = None,
+        staged_process: PiReadProcess | None = None,
+        files: PiFileCalls | None = None,
     ) -> None:
         self._require_ordinary_installation(installation)
         if cleanup_ns <= 0 or not 0 < term_ns <= cleanup_ns:
@@ -139,6 +143,8 @@ class PiSession:
         self._term_ns = term_ns
         self._reaper = reaper
         self._log = log
+        self._staged_process = staged_process
+        self._files = files
         self._identities = NativeIdentityReader(clock=self._clock)
         self._child_probe, self._watch_child = native_direct_child_wait()
         self._nonce: OperationId = new_operation_id()
@@ -170,6 +176,7 @@ class PiSession:
         if (
             asyncio.get_running_loop() is not self._loop
             or self._stopped
+            or (self._staged_process is not None and not self._staged_process.current())
             or self._release_task is not None
         ):
             raise BridgeRefused("stopped")
@@ -222,6 +229,9 @@ class PiSession:
             self._require_placement()
             await self.recheck_installation()
             self._require_placement()
+            if self._staged_process is not None:
+                await self._staged_process.before_spawn(self._nonce, self._cutoff_ns)
+                self._require_placement()
             self._gate = start_gated(
                 self._launch_recipe(),
                 self._nonce,
@@ -244,9 +254,13 @@ class PiSession:
         await self.recheck_installation()
 
     async def _connect(self) -> BridgeChannel:
-        await self._prepare()
+        registration = await self._prepare()
         try:
             await self._before_activation()
+            if self._staged_process is not None:
+                await self._staged_process.before_activation(
+                    registration, self._cutoff_ns
+                )
             self._require_placement()
             gate = self._process()
             self._activation_started = True
@@ -273,6 +287,7 @@ class PiSession:
             self.require_binding,
             self.recheck_installation,
             self.require_final_binding,
+            files=self._files,
             on_revoked=self._bridge_closed,
             usage_exit=self._usage_exit,
         )

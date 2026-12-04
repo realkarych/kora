@@ -38,11 +38,15 @@ class SupervisorDescriptors:
     readiness: int
     control: int
     request_digest: str
+    mode: str | None = None
 
     def environment(self) -> dict[str, str]:
+        control = f"{self.control}:{self.request_digest}"
         return {
             SUPERVISOR_READY_FD: str(self.readiness),
-            SUPERVISOR_CONTROL_FD: f"{self.control}:{self.request_digest}",
+            SUPERVISOR_CONTROL_FD: control
+            if self.mode is None
+            else f"{control}:{self.mode}",
         }
 
 

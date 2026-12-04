@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,6 +23,7 @@ from typing import Final, Protocol, cast
 
 import pytest
 
+from kora.cli.conformance import CommandResult
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import (
     CONFORMANCE_COMPONENT,
@@ -30,9 +31,10 @@ from kora.conformance.common import (
     context_for,
     utc_now,
 )
+from kora.conformance.lifetime import LifetimeError, ParentLifetime
 from kora.ir.cost import MAX_TOKEN
 from kora.ir.globs import Fuel
-from kora.ir.json import JsonObject, JsonValue
+from kora.ir.json import JsonObject, JsonObjectField, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.observability import Level, LoggingSettings
 from kora.plugins.harness.pi.bridge_protocol import (
@@ -73,8 +75,19 @@ from kora.plugins.runtime.local.bound_checkout import (
     BoundCheckoutError,
     CheckoutFailure,
 )
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_FILE,
+    PI_READ_FIXTURES,
+    PI_READ_KEY,
+    PI_READ_TEXT,
+    PiReadInputs,
+    PiReadIntent,
+    PiReadObserved,
+    pi_read_workload,
+)
 from kora.plugins.runtime.local.pi_session import PiSession, PiSessionGrant
 from kora.plugins.runtime.local.reaper import AdoptedReaper
+from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
 from kora.plugins.runtime.local.scoped_shell import (
     BASH_PATH,
     OUTPUT_BYTES,
@@ -90,9 +103,20 @@ from kora.protocols.common import (
 )
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import (
+    CleanupOutcome,
+    LifetimeReason,
+    LocalRuntimeRegistration,
     OperationId,
+    OriginalOutcome,
+    ProcessDomain,
     ProcessLaunch,
     ProcessRegistration,
+    ReservationRequest,
+    ResourceId,
+    ResourceKind,
+    ResourceState,
+    TemporaryTreeRegistration,
+    TemporaryTreeRequest,
     new_operation_id,
 )
 from kora.protocols.policy import (
@@ -107,18 +131,32 @@ from kora.protocols.secret_value import SecretScope, SecretValue
 from kora.protocols.time import Clock, SystemClock
 from kora.runner.agent import BoundPolicy
 from kora.runner.calls import CallScope
-from kora.runner.channels import ChannelError, ChannelFailure, cancel_task, wait_future
+from kora.runner.channels import (
+    BoundedChannel,
+    ChannelError,
+    ChannelFailure,
+    cancel_task,
+    wait_future,
+)
 from kora.runner.child_wait import (
     ChildWatch,
     KernelChildWatch,
     Readiness,
     native_direct_child_wait,
 )
-from kora.runner.identity import NativeIdentityReader
+from kora.runner.filesystem import DirectoryAnchor, FileIdentity
+from kora.runner.identity import IdentityState, NativeIdentityReader
 from kora.runner.installed_executable import ExecutablePin, verify_installed_executable
 from kora.runner.native_io import observed
 from kora.runner.process_stdio import GatedStdio, StdioReader, StdioStreams
-from kora.runner.processes import GatedProcess
+from kora.runner.processes import GatedProcess, start_gated
+from tests.conformance.lifetime_support import (
+    ControlledLifetimeClock,
+    dispose_test_owner,
+    installed_launcher,
+    limits,
+    retained_journal,
+)
 from tests.plugins.harness.claude.scripted_model import end_stream, sse, tool_stream
 from tests.plugins.harness.codex.selected_gated_stdio import native_environment
 from tests.plugins.policy.policy_support import layers, policy, workspace
@@ -149,7 +187,11 @@ from tests.plugins.runtime.local.test_scoped_shell import (
     python_command,
     subreaper,
 )
+from tests.support.configured_conformance import (
+    installed_conformance as installed_conformance,
+)
 from tests.support.local_peers import until
+from tests.support.provider_tooling import InstalledTooling
 
 SECOND: Final[int] = 1_000_000_000
 PROCESS_CLEANUP_NS: Final[int] = 6 * SECOND
@@ -5854,3 +5896,450 @@ async def test_pi_mcp_witness_is_excluded_from_ordinary_stage(
             await gate.release(natural=False)
             gate.assert_reaped()
     assert not changed.exists()
+
+
+async def receive_staged_pi_report(
+    listener: socket.socket,
+    finished: asyncio.Task[tuple[bytes, bytes]],
+) -> tuple[socket.socket, bytes]:
+    loop = asyncio.get_running_loop()
+    accepting = asyncio.create_task(loop.sock_accept(listener))
+    try:
+        await asyncio.wait((accepting, finished), return_when=asyncio.FIRST_COMPLETED)
+        if not accepting.done():
+            stdout, stderr = finished.result()
+            pytest.fail(
+                f"Installed Pi parent exited before its witness: {stdout!r}\n{stderr!r}"
+            )
+        endpoint, _ = accepting.result()
+        with endpoint:
+            endpoint.setblocking(False)
+            payload = bytearray()
+            while not payload.endswith(b"\n"):
+                chunk = await loop.sock_recv(endpoint, 4096)
+                assert chunk
+                payload.extend(chunk)
+                assert len(payload) <= 8192
+            return endpoint.dup(), bytes(payload)
+    finally:
+        if not accepting.done():
+            accepting.cancel()
+            await asyncio.gather(accepting, return_exceptions=True)
+
+
+def verify_pi_read_started(
+    observed: PiReadObserved, runner: int, started: NativeIdentityReader
+) -> None:
+    assert observed.sdk.process.pid != observed.read.process.pid
+    for registration in (observed.sdk, observed.read):
+        child = started.read(registration.process.pid).process
+        assert child is not None
+        assert not child.dead
+        assert child.identity == registration.process
+        assert child.parent_pid == runner
+        assert child.process_group_id == registration.process_group_id
+        assert child.session_id == registration.session_id
+        assert child.process_group_id == child.session_id == child.identity.pid
+
+
+async def installed_pi_read(
+    installed: InstalledTooling, stage: Path, witness: Path, mode: str
+) -> None:
+    home = witness / "home"
+    home.mkdir(mode=0o700)
+    config = witness / "config.json"
+    config.write_text('{"prefix":"installed-"}')
+    feedback = witness / "feedback"
+    data = witness / "data.json"
+    data.write_text(json.dumps({"feedback": str(feedback)}))
+    scan = DirectoryAnchor.open_path(stage)
+    try:
+        identity = scan.identity
+    finally:
+        scan.close()
+    manifest = (stage.parent / "ordinary-manifest.sha256").read_text().strip()
+    model_ready = asyncio.Event()
+    peer = ModelPeer(
+        response_gate=model_ready,
+        responses=(
+            tool_stream(MODEL, "read", {"path": PI_READ_FILE}),
+            end_stream(MODEL, 1),
+        ),
+        key=PI_READ_KEY,
+    )
+    loop = asyncio.get_running_loop()
+    reader = NativeIdentityReader()
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reports,
+    ):
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.setblocking(False)
+        _, port = cast(tuple[str, int], listener.getsockname())
+        server = await asyncio.start_server(
+            peer.accept, sock=listener.dup(), limit=16384
+        )
+        reports.bind(str(feedback))
+        reports.listen()
+        reports.setblocking(False)
+        outside = reader.read(os.getpid()).process
+        assert outside is not None
+        socket_stat = feedback.lstat()
+        metadata = os.fstat(listener.fileno())
+        inputs = PiReadInputs(
+            installation=str(stage),
+            identity=identity,
+            manifest="0" * 64 if mode == "substituted" else manifest,
+            port=port,
+            feedback=str(feedback),
+            feedback_identity=FileIdentity(
+                name=feedback.name,
+                device=socket_stat.st_dev,
+                inode=socket_stat.st_ino,
+                owner_uid=socket_stat.st_uid,
+            ),
+            feedback_owner=outside.identity,
+        )
+        environment = installed.environment({"HOME": str(home)})
+        reading, writing = os.pipe()
+        try:
+            if mode == "ordinary":
+                environment["KORA_CONFORMANCE_PI_READ_FD"] = str(reading)
+                argv = installed.command(
+                    "conformance",
+                    "harness",
+                    "launching",
+                    "--config",
+                    str(config),
+                    "--fixtures",
+                    PI_READ_FIXTURES,
+                    "--fixture-data",
+                    str(data),
+                )
+                inherited = (reading,)
+            else:
+                receipt = json.dumps(
+                    {
+                        "inputs": inputs.model_dump(mode="json"),
+                        "listener": [metadata.st_dev, metadata.st_ino, metadata.st_uid],
+                        "descriptor": listener.fileno(),
+                    }
+                )
+                argv = [
+                    str(installed.python),
+                    "-I",
+                    "-m",
+                    "kora_tooling_fixture.pi_lifetime_parent",
+                    receipt,
+                    str(config),
+                    str(data),
+                ]
+                inherited = (listener.fileno(),)
+            async with server:
+                process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=installed.outside,
+                    env=environment,
+                    pass_fds=inherited,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                finished = asyncio.create_task(process.communicate())
+                try:
+                    async with asyncio.timeout(45):
+                        if mode in ("ordinary", "substituted"):
+                            stdout, stderr = await asyncio.shield(finished)
+                            report = CommandResult.model_validate_json(stdout)
+                            assert report.outcome is OriginalOutcome.FAILED, stderr
+                            assert process.returncode == report.exit_code
+                            assert peer.connections == 0
+                            if mode == "ordinary":
+                                assert report.cleanup is not None
+                                assert report.cleanup.state is CleanupOutcome.CLOSED
+                                assert b'"reason":"identity_mismatch"' in stderr
+                            else:
+                                assert report.cleanup is None
+                            assert not (witness / "sockets").exists() or not tuple(
+                                (witness / "sockets").iterdir()
+                            )
+                            return
+                        fixture, payload = await receive_staged_pi_report(
+                            reports, finished
+                        )
+                        with fixture:
+                            report_data = decode_strict_json(payload, 8192, 4)
+                            assert isinstance(report_data, dict)
+                            pid, runner, root = (
+                                report_data["fixture"],
+                                report_data["runner"],
+                                report_data["root"],
+                            )
+                            assert isinstance(pid, int)
+                            assert isinstance(runner, int)
+                            assert isinstance(root, str)
+                            model_ready.set()
+                            prepared, payload = await receive_staged_pi_report(
+                                reports, finished
+                            )
+                            with prepared:
+                                observed = PiReadObserved.model_validate_json(payload)
+                                verify_pi_read_started(observed, runner, reader)
+                                assert len(peer.requests) == 1
+                                if mode == "exit":
+                                    await loop.sock_sendall(fixture, b"x")
+                                else:
+                                    clock = SystemClock()
+                                    channel = BoundedChannel(prepared, clock)
+                                    operation = observed.read.acquisition_operation_id
+                                    await channel.write_frame(
+                                        b"commit:" + operation.encode(),
+                                        clock.monotonic_ns() + SECOND,
+                                    )
+                                    complete, payload = await receive_staged_pi_report(
+                                        reports, finished
+                                    )
+                                    with complete:
+                                        assert payload == b"complete\n"
+                                    await loop.sock_sendall(fixture, b"a")
+                                stdout, stderr = await asyncio.shield(finished)
+                        report = CommandResult.model_validate_json(stdout)
+                        assert report.cleanup is not None, stderr
+                        assert report.cleanup.state is CleanupOutcome.CLOSED, (
+                            report,
+                            stderr,
+                        )
+                        assert not Path(root).exists()
+                        assert not tuple((witness / "sockets").iterdir())
+                        assert process.returncode == report.exit_code
+                        for registration in (observed.sdk, observed.read):
+                            assert_gone(registration.process)
+                            group = reader.group(registration.process_group_id)
+                            assert group.state is IdentityState.PRESENT
+                            assert not group.members
+                        assert all(request.authorized for request in peer.requests)
+                        if mode == "exit":
+                            assert report.outcome is OriginalOutcome.FAILED
+                            assert len(peer.requests) == 1
+                        else:
+                            assert report.outcome is OriginalOutcome.COMPLETE
+                            assert report.completed == report.expected == 10
+                            assert len(peer.requests) == 2
+                            result = tool_result(peer.requests[-1])
+                            assert result["tool_use_id"] == "toolu_scripted_0"
+                            assert result["content"] == PI_READ_TEXT
+                            assert result["is_error"] is False
+                finally:
+                    if process.returncode is None:
+                        process.send_signal(signal.SIGTERM)
+                    await asyncio.wait_for(asyncio.shield(finished), 16)
+                    model_ready.set()
+                    await asyncio.gather(*peer.tasks)
+        finally:
+            os.close(reading)
+            os.close(writing)
+
+
+@pytest.mark.asyncio
+async def test_installed_pi_read_closes_the_original_sdk_and_file_helper(
+    installed_conformance: InstalledTooling, stage_path: Path
+) -> None:
+    with TemporaryDirectory(prefix="kora-pi-read-", dir="/tmp") as temporary:
+        for mode in ("success", "exit", "ordinary", "substituted"):
+            witness = Path(temporary).resolve() / mode
+            witness.mkdir(mode=0o700)
+            await installed_pi_read(installed_conformance, stage_path, witness, mode)
+
+
+class StagedIntentOwner(ParentLifetime):
+    def cleanup_waits_for_registration(self) -> bool:
+        return self._cleanup_pending(self.invocation_cleanup)
+
+    async def receive_role(
+        self, parent: ResourceId, original: ProcessRegistration, channel: BoundedChannel
+    ) -> None:
+        await self._register_pi_role(
+            self.records[parent],
+            original,
+            channel,
+            "sdk",
+            await channel.read_frame(self.deadline(), 256),
+            self.deadline(),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registration", ["lost", "previous", "stopped"])
+async def test_staged_pi_intent_needs_current_registration_and_live_admission(
+    tmp_path: Path, registration: str, kora_capture: Capture
+) -> None:
+    clock = ControlledLifetimeClock()
+    owner = StagedIntentOwner(
+        clock=clock, limits=limits(), launcher=installed_launcher(tmp_path)
+    )
+    runtime: LocalRuntime | None = None
+    sockets = TemporaryDirectory(prefix="kora-pi-gate-", dir="/tmp")
+    try:
+        tree = await owner.reserve(
+            ReservationRequest(
+                operation_id=new_operation_id(), kind=ResourceKind.TEMPORARY_TREE
+            )
+        )
+        acquired = await owner.acquire(
+            tree.token, new_operation_id(), TemporaryTreeRequest()
+        )
+        await owner.acknowledge(tree.token, acquired.operation_id, acquired.revision)
+        original_root = acquired.registration
+        assert isinstance(original_root, TemporaryTreeRegistration)
+        path, _ = retained_journal(tmp_path, owner.invocation_id)
+        root = path.parent / tree.token.resource_id
+        (root / "checkout").mkdir(mode=0o700)
+        context = replace(
+            context_for(kora_capture), attempt_id=None, request_digest=None
+        )
+        runtime = await LocalRuntime.open(
+            LocalRuntimeConfiguration(state_root=str(root)),
+            context,
+            socket_directory=Path(sockets.name).resolve() / "s",
+            conformance=(owner, original_root),
+        )
+        here = NativeIdentityReader().read(os.getpid()).process
+        assert here is not None
+        workload = pi_read_workload(root, runtime.execution_domain_id, here.identity)
+        async with asyncio.timeout(15):
+            await runtime.submit(
+                workload.model_copy(
+                    update={
+                        "kind": "command",
+                        "resolved_config": JsonObjectField(
+                            {
+                                "cmd": [sys.executable, "-I", "-c", "pass"],
+                                "workspace": {"repo": "local"},
+                            }
+                        ),
+                    }
+                ),
+                context,
+            )
+        runtime_record = next(
+            record
+            for record in owner.records.values()
+            if record.entry.kind is ResourceKind.LOCAL_RUNTIME_DOMAIN
+        )
+        original_runtime = runtime_record.entry.registration
+        assert isinstance(original_runtime, LocalRuntimeRegistration)
+        original = original_runtime.runner
+        if registration != "lost":
+            original = ProcessRegistration(
+                process=here.identity,
+                acquisition_operation_id=new_operation_id(),
+                process_group_id=here.process_group_id,
+                session_id=here.session_id,
+            )
+        intent = PiReadIntent(role="sdk", operation=new_operation_id())
+        outside, inside = socket.socketpair()
+        with outside, inside:
+            controller = BoundedChannel(outside, clock)
+            supervisor = BoundedChannel(inside, clock)
+            receiving = asyncio.create_task(
+                owner.receive_role(
+                    runtime_record.entry.resource_id, original, controller
+                )
+            )
+            try:
+                await supervisor.write_frame(
+                    intent.model_dump_json().encode(), owner.deadline()
+                )
+                assert await supervisor.read_frame(
+                    owner.deadline(), 256
+                ) == intent.acknowledgement("intent")
+                path, snapshot = retained_journal(tmp_path, owner.invocation_id)
+                pending = next(
+                    entry
+                    for entry in snapshot.entries
+                    if entry.acquisition_id == intent.operation
+                )
+                assert pending.parent_resource_id == runtime_record.entry.resource_id
+                assert pending.state is ResourceState.ACQUIRING
+                assert pending.registration is None
+                if registration != "lost":
+                    working = owner.records[tree.token.resource_id].directory
+                    assert working is not None
+                    gate = start_gated(
+                        ProcessLaunch(
+                            executable=sys.executable,
+                            argv=(sys.executable, "-I", "-c", "raise SystemExit(88)"),
+                            environment=(),
+                            working_directory_resource_id=tree.token.resource_id,
+                            stdin=None,
+                            stdout=None,
+                            stderr=None,
+                            domain=ProcessDomain.DETACHED,
+                        ),
+                        intent.operation,
+                        working.descriptor,
+                        owner.deadline(),
+                        clock,
+                        NativeIdentityReader(clock=clock),
+                        wait_owner=AdoptedReaper(),
+                    )
+                    try:
+                        current = await gate.prepare()
+                        if registration == "stopped":
+                            owner.request_close(None)
+                            reported = current
+                            reason = LifetimeReason.EFFECT_UNSETTLED
+                        else:
+                            previous = original_runtime.runner.acquisition_operation_id
+                            reported = current.model_copy(
+                                update={"acquisition_operation_id": previous}
+                            )
+                            reason = LifetimeReason.IDENTITY_MISMATCH
+                        await supervisor.write_frame(
+                            reported.model_dump_json().encode(), owner.deadline()
+                        )
+                        with pytest.raises(LifetimeError) as refused:
+                            await receiving
+                        assert refused.value.reason is reason
+                    finally:
+                        status = await gate.release_unactivated(owner.deadline())
+                        assert status != 88
+                    if registration == "stopped":
+                        assert (
+                            owner.records[pending.resource_id].entry.registration
+                            == current
+                        )
+                        return
+                else:
+                    supervisor.close()
+                    with pytest.raises(ChannelError) as refused:
+                        await receiving
+                    assert refused.value.reason is ChannelFailure.CLOSED
+                assert owner.records[pending.resource_id].entry.registration is None
+            finally:
+                if not receiving.done():
+                    receiving.cancel()
+                    await asyncio.gather(receiving, return_exceptions=True)
+        closed = owner.request_close(None)
+        assert runtime_record.supervision is not None
+        await asyncio.wait_for(runtime_record.supervision, 5)
+        assert runtime_record.supervisor is not None
+        assert runtime_record.supervisor.confirmed
+        assert owner.cleanup_waits_for_registration()
+        assert not closed.done()
+        await dispose_test_owner(owner, clock)
+        assert closed.result().state is CleanupOutcome.UNKNOWN
+        assert path.is_file()
+        retained = root.stat()
+        assert (retained.st_dev, retained.st_ino, retained.st_uid) == (
+            original_root.device,
+            original_root.inode,
+            original_root.owner_uid,
+        )
+    finally:
+        try:
+            if runtime is not None:
+                await runtime.close()
+            await dispose_test_owner(owner, clock)
+        finally:
+            sockets.cleanup()

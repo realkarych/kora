@@ -76,6 +76,11 @@ from kora.plugins.runtime.local.control import (
     transfer_input,
     transfer_output,
 )
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_STAGE,
+    PI_READ_STAGE_ENV,
+    pi_read_workload,
+)
 from kora.plugins.runtime.local.services import (
     SERVICE_REFUSED,
     ServiceProbe,
@@ -2116,6 +2121,22 @@ class LocalRuntime:
         return digest
 
     async def submit(self, workload: Workload, ctx: ProtocolContext) -> Handle:
+        return await self._submit(workload, ctx, staged=False)
+
+    async def submit_pi_read_fixture(self, ctx: ProtocolContext) -> Handle:
+        if self._conformance is None or self._launch.first_grant:
+            raise refusal("workload_conflict")
+        return await self._submit(
+            pi_read_workload(
+                self._root_path, self.execution_domain_id, self._launch.identity
+            ),
+            ctx,
+            staged=True,
+        )
+
+    async def _submit(
+        self, workload: Workload, ctx: ProtocolContext, *, staged: bool
+    ) -> Handle:
         self.key(workload.attempt_id, ctx)
         if self._closing is not None:
             raise refusal("runtime_closed")
@@ -2123,7 +2144,7 @@ class LocalRuntime:
         if self._launch.first_grant and workload.kind != "command":
             raise refusal("workload_conflict")
         if self._conformance is not None and (
-            workload.kind != "command"
+            (workload.kind != "command" and not staged)
             or workload.checkout_request is not None
             or workload.publish is not None
             or workload.deadline is not None
@@ -2212,7 +2233,7 @@ class LocalRuntime:
             if attempt is None:
                 task = self.own_delivery(
                     self._launch_conformance(
-                        key, starting, submission, self._conformance
+                        key, starting, submission, self._conformance, staged=staged
                     )
                 )
                 self._conformance_attempt = (key, logical_digest, task)
@@ -2226,7 +2247,7 @@ class LocalRuntime:
             if pipe is None or pipe.reader is None:
                 raise refusal("lineage_unavailable")
             pipe.runner = entry.runner if pipe.runner is None else pipe.runner
-        if isinstance(entry, Running):
+        if isinstance(entry, Running) and not staged:
             task = asyncio.create_task(self.deliver(key, entry, workload, ctx))
             self._deliveries.add(task)
             try:
@@ -2241,6 +2262,8 @@ class LocalRuntime:
         starting: Starting,
         submission: Callable[[], Awaitable[Applied]],
         conformance: LocalConformance,
+        *,
+        staged: bool,
     ) -> None:
         authority, root = conformance
         binding = LocalRuntimeBinding(
@@ -2262,6 +2285,8 @@ class LocalRuntime:
         environment[CONFORMANCE_REGISTRY_ENV] = (
             self.registry.directory.identity.model_dump_json()
         )
+        if staged:
+            environment[PI_READ_STAGE_ENV] = PI_READ_STAGE
         try:
             acquisition = await authority.acquire(
                 reservation.token,
