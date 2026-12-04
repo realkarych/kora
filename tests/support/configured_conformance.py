@@ -1,11 +1,25 @@
 import os
+import sys
 from collections.abc import Generator
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 import pytest
+from pydantic import ValidationError
 
+from kora.cli.conformance import CommandResult
+from kora.conformance.io_helper import HelperError, read_journal
 from kora.ir.json import JsonObject
+from kora.protocols.lifetime import CleanupOutcome, ResourceState
+from kora.runner.filesystem import (
+    DirectoryAnchor,
+    DirectoryIdentity,
+    FilesystemError,
+    open_private_directory,
+)
 from tests.support.provider_tooling import (
     InstalledTooling,
     build_fixture_wheel,
@@ -13,6 +27,95 @@ from tests.support.provider_tooling import (
     install_tooling,
     prepare_wheelhouse,
 )
+
+
+@dataclass(frozen=True)
+class JournalObservation:
+    state: Literal[
+        "unavailable", "mismatch", "invocation_absent", "journal_absent", "visible"
+    ]
+    revision: int | None = None
+    terminal_inventory: bool = False
+
+
+def installed_conformance_state(home: Path) -> Path:
+    if sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+    elif sys.platform == "linux":
+        base = home / ".local" / "state"
+    else:
+        raise ValueError("unsupported conformance test platform")
+    return base / "kora" / "conformance"
+
+
+def installed_state_root_identity(state_root: Path) -> DirectoryIdentity | None:
+    try:
+        root = DirectoryAnchor.open_path(state_root)
+        try:
+            return root.identity
+        finally:
+            root.close()
+    except (OSError, FilesystemError):
+        return None
+
+
+def observe_installed_journal(
+    state_root: Path,
+    original_state_root: DirectoryIdentity | None,
+    runtime_root: Path,
+    report: CommandResult,
+) -> JournalObservation:
+    closure = report.cleanup
+    if (
+        closure is None
+        or closure.state is not CleanupOutcome.UNKNOWN
+        or closure.resource_id is not None
+        or closure.invocation_id != report.invocation_id
+        or closure.cleanup_reference is None
+        or closure.cleanup_reference.invocation_id != closure.invocation_id
+        or runtime_root.parent != state_root / closure.invocation_id
+    ):
+        return JournalObservation("mismatch")
+    if original_state_root is None:
+        return JournalObservation("unavailable")
+    name = closure.invocation_id
+    try:
+        with ExitStack() as resources:
+            root = DirectoryAnchor.open_path(state_root)
+            resources.callback(root.close)
+            if root.identity != original_state_root:
+                return JournalObservation("mismatch")
+            try:
+                invocation = open_private_directory(root, name)
+            except FileNotFoundError:
+                return JournalObservation("invocation_absent")
+            resources.callback(invocation.close)
+            try:
+                snapshot = read_journal(invocation)
+            except FileNotFoundError:
+                return JournalObservation("journal_absent")
+            if (
+                snapshot.invocation_id != name
+                or snapshot.generation != 1
+                or snapshot.root != root.identity
+                or snapshot.directory != invocation.identity
+                or snapshot.ancestors != root.ancestors
+                or snapshot.revision > closure.revision
+            ):
+                return JournalObservation("mismatch")
+            terminal_inventory = (
+                snapshot.revision == closure.revision
+                and snapshot.original_outcome is closure.original_outcome
+                and not snapshot.admission_open
+                and bool(snapshot.entries)
+                and not snapshot.pending_effects
+                and all(
+                    entry.state is ResourceState.CLOSED for entry in snapshot.entries
+                )
+            )
+            return JournalObservation("visible", snapshot.revision, terminal_inventory)
+    except (OSError, FilesystemError, HelperError, ValidationError):
+        return JournalObservation("unavailable")
 
 
 def vcs_configuration(root: Path) -> JsonObject:
