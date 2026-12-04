@@ -32,10 +32,11 @@ from kora.protocols.lifetime import (
 )
 from kora.protocols.time import SystemClock
 from kora.runner.gate import LOCAL_SUPERVISOR_MODULE
-from kora.runner.identity import IdentityState
+from kora.runner.identity import GroupObservation, IdentityState, NativeIdentityReader
 from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
     dispose_test_owner,
+    installed_launcher,
     limits,
     owned_lifetime,
     stall_barrier,
@@ -173,6 +174,98 @@ async def test_installed_local_runtime_owns_readiness_and_control_descriptors(
         assert not path.exists()
 
 
+async def active_runtime_tree(
+    parent: ParentLifetime, home: Path
+) -> tuple[Path, TemporaryTreeRegistration]:
+    reserved = await parent.reserve(
+        ReservationRequest(
+            operation_id=new_operation_id(), kind=ResourceKind.TEMPORARY_TREE
+        )
+    )
+    acquired = await parent.acquire(
+        reserved.token, new_operation_id(), TemporaryTreeRequest()
+    )
+    tree = acquired.registration
+    assert isinstance(tree, TemporaryTreeRegistration)
+    await parent.acknowledge(reserved.token, acquired.operation_id, acquired.revision)
+    base = (
+        home / "Library" / "Application Support"
+        if sys.platform == "darwin"
+        else home / "state"
+    )
+    return base / "kora" / "conformance" / parent.invocation_id / tree.name, tree
+
+
+class BoundaryGroupObservation(NativeIdentityReader):
+    def __init__(self, clock: ControlledLifetimeClock) -> None:
+        super().__init__(clock=clock)
+        self.phase_clock = clock
+        self.pending_group: int | None = None
+
+    def group(
+        self, process_group_id: int, deadline_ns: int | None = None
+    ) -> GroupObservation:
+        observed = super().group(process_group_id, deadline_ns)
+        if process_group_id == self.pending_group:
+            self.pending_group = None
+            self.phase_clock.advance(2)
+        return observed
+
+
+@pytest.mark.asyncio
+async def test_scoped_runtime_close_rechecks_force_boundary_after_native_scan(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    clock = ControlledLifetimeClock()
+    identities = BoundaryGroupObservation(clock)
+    owner = ParentLifetime(
+        clock=clock,
+        limits=limits(),
+        identities=identities,
+        launcher=installed_launcher(tmp_path),
+    )
+    with short_directory() as sockets:
+        runtime: LocalRuntime | None = None
+        try:
+            path, tree = await active_runtime_tree(owner, tmp_path)
+            ctx = runtime_context(kora_capture)
+            runtime = await LocalRuntime.open(
+                LocalRuntimeConfiguration(state_root=str(path)),
+                ctx,
+                socket_directory=sockets,
+                conformance=(owner, tree),
+            )
+            workload = command_workload(
+                runtime, "attempt-1", (sys.executable, "-I", "-c", "pass")
+            )
+            await asyncio.wait_for(runtime.submit(workload, ctx), 5)
+            record = next(
+                item
+                for item in owner.records.values()
+                if item.runtime_binding is not None
+            )
+            registration = record.entry.registration
+            assert isinstance(registration, LocalRuntimeRegistration)
+            process = record.process
+            assert process is not None
+            pid = registration.runner.process.pid
+            os.kill(pid, signal.SIGSTOP)
+            await until(lambda: os.waitpid(pid, os.WUNTRACED | os.WNOHANG)[0] == pid)
+            scoped = owner.request_close(record.entry.resource_id)
+            assert record.cleanup is not None
+            identities.pending_group = registration.runner.process_group_id
+            clock.advance(record.cleanup.killed - clock.monotonic_ns() - 1)
+            await until(lambda: process.closed)
+            assert process.returncode == -signal.SIGKILL
+            assert identities.pending_group is None
+            assert not scoped.done()
+            assert path.is_dir()
+        finally:
+            await dispose_test_owner(owner, clock)
+            if runtime is not None:
+                await runtime.close()
+
+
 @pytest.mark.asyncio
 async def test_installed_local_runtime_parent_refuses_uncertain_release(
     tmp_path: Path,
@@ -188,34 +281,13 @@ async def test_installed_local_runtime_parent_refuses_uncertain_release(
         )
         runtime: LocalRuntime | None = None
         try:
-            root = await parent.reserve(
-                ReservationRequest(
-                    operation_id=new_operation_id(), kind=ResourceKind.TEMPORARY_TREE
-                )
-            )
-            tree = await parent.acquire(
-                root.token, new_operation_id(), TemporaryTreeRequest()
-            )
-            assert isinstance(tree.registration, TemporaryTreeRegistration)
-            await parent.acknowledge(root.token, tree.operation_id, tree.revision)
-            base = (
-                tmp_path / "Library" / "Application Support"
-                if sys.platform == "darwin"
-                else tmp_path / "state"
-            )
-            path = (
-                base
-                / "kora"
-                / "conformance"
-                / parent.invocation_id
-                / tree.registration.name
-            )
+            path, tree = await active_runtime_tree(parent, tmp_path)
             ctx = runtime_context(kora_capture)
             runtime = await LocalRuntime.open(
                 LocalRuntimeConfiguration(state_root=str(path)),
                 ctx,
                 socket_directory=sockets,
-                conformance=(parent, tree.registration),
+                conformance=(parent, tree),
             )
             attempt = "attempt-1"
             workload = command_workload(

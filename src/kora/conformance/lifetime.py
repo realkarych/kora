@@ -1447,11 +1447,9 @@ class ParentLifetime:
             process = record.process or record.recovered
             supervisor = record.supervisor
             retain_reaper = supervisor is not None and supervisor.activated
-            if (
-                supervisor is not None
-                and supervisor.activated
-                and not supervisor.confirmed
-            ) or (record.runtime_binding is not None and record.recovered is not None):
+            if supervisor is not None and supervisor.activated:
+                settled = settled and supervisor.confirmed
+            if record.runtime_binding is not None and record.recovered is not None:
                 settled = False
             if process is None or process.closed:
                 continue
@@ -1692,6 +1690,7 @@ class ParentLifetime:
                 for key, control in self._cleanup_controls()
                 if control.start is not None and not control.result.done()
             ]
+            now = self.clock.monotonic_ns()
             for key, control in active:
                 self._advance_cleanup(key, control)
             if self.invocation_cleanup.result.done() and all(
@@ -1704,7 +1703,6 @@ class ParentLifetime:
             if not active:
                 await self.cleanup_changed.wait()
                 continue
-            now = self.clock.monotonic_ns()
             if any(control.final <= now for _, control in active):
                 continue
             control_deadline = min(
