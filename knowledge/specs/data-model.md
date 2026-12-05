@@ -96,12 +96,21 @@ Before driver decoding, SQLite returns at most 128 native bytes per selected ori
 |---|---|
 | Run creation, promotion, retry/clear, cancellation and lifecycle changes | Include the marker in the accepted transition, also when a settled failed run returns to running |
 | Current attempt/state/result acceptance, output promotion, recovery changes and reservation release | Mark when local readiness, completion or admission can change; historical-only late output never gains result authority |
+| First acceptance of a directed rollout completion | Mark the original run in the transaction that commits the receipt and exact recipient under its run lock |
 | Counter/usage updates and relevant effective-limit changes | Mark affected runs so aggregate budget/admission checks cannot miss new information: every usage upload, and a counter update that changes `usd` or a token count while a budget scope applies; unrelated diagnostics and other counter fields alone need not mark. No namespace policy or limit write, and no graph deploy or retire that changes a cap source, marks runs, because none holds a run lock: the independent admission-recheck predicate of scheduler.md section 8 finds the affected runs and takes each run's lock, and a raised limit takes effect at each held instance's admission `wake_at` |
 | Wait/event/approval resolution, current observation application and deadline expiry | Mark atomically with their accepted state/artifact changes; future due work still has its independent discovery predicate |
 | Body materialisation, branch decision/target state, wrapper export and collection | Mark atomically, including child-only recollection and every affected downstream clear |
 | Any other transition enabling a local scheduler pass | Mark in its transaction; the list above is not an exemption for an unlisted enabling transition |
 
 The scheduler clears the marker only under the same run lock after a fresh fixed-point check, in the same transaction as acknowledgement. At the ten-round cap it remains true if local work remains. Waiting for a future due time or external result can be a local fixed point because independent durable scans remain active ([scheduler section 8](scheduler.md#8-restart-and-multi-scheduler-safety)). `updated_at` is not a work-discovery watermark. A crash before acknowledgement leaves a candidate; after acknowledgement any later enabling change sets it again. No new generation or outbox is needed.
+
+#### Directed rollout receipt
+
+For the [single-recipient rollout completion](scheduler.md#directed-rollout-completion), a durable association binds the receipt and verified original rollout to the namespace, run and exact `wait.id`. First acceptance checks that wait's current eligibility under the original run lock and commits the receipt, this recipient and the run's scheduling marker atomically. An authorised exact replay uses the committed association even if the recorded wait is now closed or replaced. Replay is read-only and grants no authority to apply a result. A repeated completion with a fresh delivery key cannot transfer the association to a replacement activation.
+
+The committed recipient identifies the only wait that pass 6 may evaluate for that receipt. An `event_evaluation` row continues to record a completed evaluation of the pair, including a false result or match error, in the same transaction as any consumption. The evaluation record and the receipt's consumption history describe what has already happened. The recipient association is established at ingress. Canonical start receipts with `start_outcome` remain outside wait matching (section 13).
+
+Retiring pending work for a closed or replaced wait preserves the committed association used by authorised replay. Retirement records no match evaluation or consumption. The [Scheduler's restart rules](scheduler.md#8-restart-and-multi-scheduler-safety) govern discovery of unfinished retirement through run state changes.
 
 Future conformance uses real PostgreSQL and SQLite, injected clocks and explicit transaction barriers rather than sleeps:
 
