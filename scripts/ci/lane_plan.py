@@ -15,6 +15,7 @@ MAXIMUM_LANES = 23
 UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
+MACOS_EXTRA_LAUNCH_LANE = "local-runtime-launch-3"
 SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
 MACOS_STORAGE_SOURCE_LANE = "storage-source"
 LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
@@ -64,6 +65,12 @@ class Item:
     estimate: int
     key: str
     nodes: tuple[str, ...]
+
+
+def local_runtime_launch_lanes(operating_system: str) -> tuple[str, ...]:
+    if operating_system == "macos-15":
+        return (*LOCAL_RUNTIME_LAUNCH_LANES, MACOS_EXTRA_LAUNCH_LANE)
+    return LOCAL_RUNTIME_LAUNCH_LANES
 
 
 def module_of(node: str) -> str:
@@ -291,6 +298,10 @@ def recorded_table(
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
+        if lane == MACOS_EXTRA_LAUNCH_LANE and environment != "macos-15-3.11.17":
+            raise PlanFailure(
+                "the timing input has an unexpected lane for its platform"
+            )
         if (environment, lane) in lanes:
             raise PlanFailure("the timing input repeats a lane")
         lanes.add((environment, lane))
@@ -303,6 +314,7 @@ def recorded_table(
         if lane not in (
             *SPECIAL_LANES,
             *LEGACY_LAUNCH_LANES,
+            MACOS_EXTRA_LAUNCH_LANE,
             MACOS_STORAGE_SOURCE_LANE,
         ):
             environments.setdefault(environment, []).append(directory)

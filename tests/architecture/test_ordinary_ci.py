@@ -8,7 +8,12 @@ from typing import cast
 
 import pytest
 
-from scripts.ci.lane_plan import LOCAL_RUNTIME_LAUNCH_LANES, MAXIMUM_LANES
+from scripts.ci.lane_plan import (
+    LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_EXTRA_LAUNCH_LANE,
+    MAXIMUM_LANES,
+    local_runtime_launch_lanes,
+)
 from tests.measurements.storage_evidence_common import EvidenceFailure, junit_nodes
 from tests.scaffold_evidence import CHILD_NAMES
 
@@ -76,7 +81,7 @@ LANE_NAMES = [
     ("ubuntu-24.04", "local-runtime-pi", False),
     ("macos-15", "local-runtime-pi", False),
     ("macos-15", "local-runtime-launch", False),
-    ("ubuntu-24.04", "local-runtime-launch-3", False),
+    ("ubuntu-24.04", MACOS_EXTRA_LAUNCH_LANE, False),
     ("ubuntu-24.04", "general-0", False),
     ("macos-15", "general-10", True),
     ("macos-15", "general-13", True),
@@ -139,9 +144,12 @@ def test_lane_shell_admits_only_planned_lane_names(
         ("ubuntu-24.04", "3.15.0", "general-24", False),
         ("macos-15", "3.11.17", "general-24", False),
         ("ubuntu-24.04", "3.11.17", "general-25", False),
+        ("macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE, True),
+        ("macos-15", "3.15.0", MACOS_EXTRA_LAUNCH_LANE, False),
+        ("ubuntu-24.04", "3.11.17", MACOS_EXTRA_LAUNCH_LANE, False),
     ],
 )
-def test_lane_shell_restricts_the_extra_lane_to_ubuntu_python_floor(
+def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(
     tmp_path: Path, system: str, python: str, lane: str, admitted: bool
 ) -> None:
     result = subprocess.run(
@@ -162,12 +170,23 @@ def test_lane_shell_restricts_the_extra_lane_to_ubuntu_python_floor(
     assert (result.stdout == b"admitted") is admitted
 
 
-@pytest.mark.parametrize("system", ["ubuntu-24.04", "macos-15"])
-@pytest.mark.parametrize("lane", LOCAL_RUNTIME_LAUNCH_LANES)
+@pytest.mark.parametrize(
+    ("system", "lane"),
+    [
+        (system, lane)
+        for system in ("ubuntu-24.04", "macos-15")
+        for lane in local_runtime_launch_lanes(system)
+    ],
+)
 def test_native_launch_shell_selects_nonmeasurement_tests(
     tmp_path: Path, system: str, lane: str
 ) -> None:
-    environment = {**os.environ, "KORA_SCAFFOLD_OS": system, "KORA_SCAFFOLD_LANE": lane}
+    environment = {
+        **os.environ,
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": "3.11.17",
+        "KORA_SCAFFOLD_LANE": lane,
+    }
     commands = (
         'admit_lane\nlane_selection\nprintf "%s\\n" "${KORA_SCAFFOLD_SELECTION[@]}"'
     )

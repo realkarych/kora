@@ -391,7 +391,7 @@ jobs:
             pnpm --dir web install --frozen-lockfile
           fi
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
+        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
@@ -417,7 +417,7 @@ jobs:
           pnpm --dir web run build
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation

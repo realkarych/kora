@@ -680,7 +680,7 @@ def matrix_scenarios(
     conditions = " ".join(str(step.get("if", "")) for step in step_list(job))
     keys = set(MATRIX_REFERENCE.findall(conditions))
     if location in COMPUTED_MATRIX_ROWS:
-        keys.add("os")
+        keys.update(("os", "python"))
     rows = gate_rows(location, job)
     if rows is None:
         return None
@@ -1769,7 +1769,13 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
             "id": "pi_sdk_stage",
             "if": (
                 "${{ matrix.lane == 'local-runtime-launch-1' "
-                "|| matrix.lane == 'local-runtime-launch-2' }}"
+                "|| matrix.lane == 'local-runtime-launch-2'"
+                + (
+                    " || matrix.lane == 'local-runtime-launch-3'"
+                    if location == "ci.yml:scaffold-tests-macos"
+                    else ""
+                )
+                + " }}"
             ),
             "run": stage_command,
         }
@@ -1974,7 +1980,8 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         assert xcode["if"] == (
             "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
             "|| matrix.lane == 'local-runtime-launch-1' "
-            "|| matrix.lane == 'local-runtime-launch-2' }}"
+            "|| matrix.lane == 'local-runtime-launch-2' "
+            "|| matrix.lane == 'local-runtime-launch-3' }}"
         )
         assert str(xcode["run"]).splitlines() == [
             "sudo xcode-select --switch /Applications/Xcode_26.3.app",
