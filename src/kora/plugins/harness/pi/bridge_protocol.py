@@ -9,6 +9,7 @@ from typing import Final, Literal, Protocol, cast
 
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.json import JsonObject
+from kora.ir.text import fits_utf8
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.harness.pi.file_call import FileRequest, PiFileCalls
 from kora.plugins.harness.pi.mcp_witness_call import (
@@ -157,10 +158,21 @@ class BridgeChannel:
     async def credential(self, key: SecretValue | Callable[[], SecretValue]) -> None:
         await self._exchange("credential", "credential_ready", "prompt", key)
 
-    async def prompt(self, text: str) -> str:
-        if len(text) > MAX_PROMPT_BYTES or len(text.encode()) > MAX_PROMPT_BYTES:
+    async def prompt(
+        self, text: str, *, system_prompt_append: str | None = None
+    ) -> str:
+        if len(text) > MAX_PROMPT_BYTES or not fits_utf8(text, MAX_PROMPT_BYTES):
             raise BridgeRefused("protocol")
-        return await self._exchange("prompt", "terminal", None, text=text)
+        fields = {"text": text}
+        if system_prompt_append is not None:
+            if (
+                self._profile is not None
+                or len(system_prompt_append) > MAX_FRAME_BYTES
+                or not fits_utf8(system_prompt_append, MAX_FRAME_BYTES)
+            ):
+                raise BridgeRefused("protocol")
+            fields["system_prompt_append"] = system_prompt_append
+        return await self._exchange("prompt", "terminal", None, **fields)
 
     def revoke(self) -> None:
         if self._revoked:

@@ -125,7 +125,7 @@ function frameFields(source: Uint8Array): Record<string, string> {
   return parsed as Record<string, string>;
 }
 
-function emptyResources(): ResourceLoader {
+function hermeticResources(getAppendSystemPrompt: () => string[]): ResourceLoader {
   const extensions = { extensions: [], errors: [], runtime: createExtensionRuntime() };
   return {
     getExtensions: () => extensions,
@@ -135,11 +135,16 @@ function emptyResources(): ResourceLoader {
     getAgentsFiles: () => ({ agentsFiles: [] }),
     getSystemPrompt: () => undefined,
     getSystemPromptSource: () => undefined,
-    getAppendSystemPrompt: () => [],
+    getAppendSystemPrompt,
     getAppendSystemPromptSources: () => [],
     extendResources: () => { throw new Error(); },
     reload: async () => { throw new Error(); },
   };
+}
+
+function requireEmptyToolInventory(session: AgentSession): void {
+  if (session.getActiveToolNames().length || session.getCallableToolNames().length
+    || session.getAllTools().length || session.agent.state.tools.length) throw new Error();
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -628,6 +633,8 @@ class Bridge {
   private staged: (() => void) | undefined;
   private readonly challenges: string[] = [];
   private session: AgentSession | undefined;
+  private profile: Profile | undefined;
+  private systemPromptAppend: string[] = [];
   private models: ModelRuntime | undefined;
   private model: string | undefined;
   private key: string | undefined;
@@ -677,7 +684,10 @@ class Bridge {
   }
 
   private accept(fields: Record<string, string>): void {
-    const { kind, nonce, challenge, origin, model, key, text, id, call, result, profile, cutoff } = fields;
+    const {
+      kind, nonce, challenge, origin, model, key, text, id, call, result, profile, cutoff,
+      system_prompt_append: systemPromptAppend,
+    } = fields;
     const count = Object.keys(fields).length;
     if (!nonce || !exchangeId.test(nonce) || (this.nonce !== undefined && nonce !== this.nonce)) throw new Error();
     if (!this.staged && this.phase === "running" && count === 6
@@ -713,8 +723,10 @@ class Bridge {
       this.stage("starting", () => this.start(origin, model, profile ?? "text", deadline), "startup");
     } else if (this.phase === "credential" && kind === "credential" && count === 3 && key !== undefined) {
       this.stage("installing", () => this.installCredential(key), "credential");
-    } else if (this.phase === "prompt" && kind === "prompt" && count === 3 && text !== undefined) {
-      this.stage("running", () => this.prompt(text), "prompt");
+    } else if (this.phase === "prompt" && kind === "prompt" && text !== undefined
+      && (count === 3 && systemPromptAppend === undefined
+        || count === 4 && systemPromptAppend !== undefined && this.profile === "text")) {
+      this.stage("running", () => this.prompt(text, systemPromptAppend), "prompt");
     } else {
       throw new Error();
     }
@@ -761,7 +773,7 @@ class Bridge {
       noTools: "all",
       tools: names,
       customTools: definitions.map(({ tool }) => tool),
-      resourceLoader: emptyResources(),
+      resourceLoader: hermeticResources(() => this.systemPromptAppend),
       sessionManager: SessionManager.inMemory(workspace),
       settingsManager: SettingsManager.inMemory({
         compaction: { enabled: false },
@@ -810,6 +822,7 @@ class Bridge {
     };
     this.models = models;
     this.model = modelId;
+    this.profile = profile;
     this.phase = "credential";
     this.send({ kind: "ready" });
   }
@@ -861,13 +874,19 @@ class Bridge {
     }
   }
 
-  private async prompt(text: string): Promise<void> {
+  private async prompt(text: string, systemPromptAppend: string | undefined): Promise<void> {
     await this.pendingWrite;
     this.stop.signal.throwIfAborted();
     const session = this.session;
     if (!session || !this.exchange || !text.length || Buffer.byteLength(text) > promptLimit
-      || !this.key || text.includes(this.key)) throw new Error();
+      || !this.key || text.includes(this.key) || systemPromptAppend?.includes(this.key)) throw new Error();
 
+    if (systemPromptAppend !== undefined) {
+      requireEmptyToolInventory(session);
+      this.systemPromptAppend = [systemPromptAppend];
+      session.setActiveToolsByName([]);
+      requireEmptyToolInventory(session);
+    }
     this.exchange.prompt = text;
     await session.prompt(text, { expandPromptTemplates: false });
     if (this.phase !== "running") return;
