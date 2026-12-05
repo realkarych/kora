@@ -143,6 +143,50 @@ def test_usage_pricing_avoids_double_counting(
 
 
 @pytest.mark.parametrize(
+    (
+        "input_tokens",
+        "cache_creation_tokens",
+        "five_minute_rate",
+        "one_hour_rate",
+        "expected",
+    ),
+    [
+        pytest.param(1_000_000, 0, "3", "2", "1", id="known-zero-writes"),
+        pytest.param(0, 800_000, "12.5", "12.5", "10", id="equal-rates"),
+        pytest.param(0, 800_000, "3", "2", None, id="unequal-rates"),
+    ],
+)
+def test_usage_pricing_with_unknown_cache_ttl_split(
+    input_tokens: int,
+    cache_creation_tokens: int,
+    five_minute_rate: str,
+    one_hour_rate: str,
+    expected: str | None,
+) -> None:
+    row = UsageRow.model_validate(
+        usage_payload(
+            input_tokens=input_tokens,
+            cached_input_tokens=0,
+            cache_creation_tokens=cache_creation_tokens,
+            cache_creation_by_ttl=None,
+            output_tokens=0,
+            reasoning_tokens=0,
+        )
+    )
+    rates = {
+        **rates_payload("1"),
+        "cache_creation_5m": five_minute_rate,
+        "cache_creation_1h": one_hour_rate,
+    }
+    prices: object = loads(dumps({"model": rates}))
+    revision = PriceRevision.model_validate(revision_payload(prices))
+
+    amount = estimate_usage_usd(row, revision)
+
+    assert amount == expected
+
+
+@pytest.mark.parametrize(
     ("output_rate", "reasoning_rate", "expected"),
     [
         pytest.param("12.5", "12.5", "10", id="equal-rates"),
