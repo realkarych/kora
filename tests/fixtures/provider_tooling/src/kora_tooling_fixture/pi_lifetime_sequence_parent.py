@@ -121,7 +121,7 @@ class ObservedSequenceParent(ParentLifetime):
         try:
             await super()._wait_pi_progress(pending, deadline)
         except LifetimeError:
-            if self.closure_started.is_set():
+            if self._pi_stage_stopped.is_set():
                 assert len(self._pi_leased) == 1
                 call = next(
                     op
@@ -137,8 +137,24 @@ class ObservedSequenceParent(ParentLifetime):
             raise
 
 
+class ScopedStopParent(ObservedSequenceParent):
+    async def _wait_pi_progress(
+        self, pending: set[asyncio.Future[None] | asyncio.Task[Result]], deadline: int
+    ) -> None:
+        original = self.records[self._pi_leased[-1]]
+        if original.registry_fenced and not self._pi_stage_stopped.is_set():
+            scoped = self.request_close(original.entry.resource_id)
+            assert not scoped.done()
+            assert not self.closure_started.is_set()
+        await super()._wait_pi_progress(pending, deadline)
+
+
 class SequenceCommand(ConformanceCommand):
     _lifetime_type: ClassVar[type[ParentLifetime]] = ObservedSequenceParent
+
+
+class ScopedStopCommand(ConformanceCommand):
+    _lifetime_type: ClassVar[type[ParentLifetime]] = ScopedStopParent
 
 
 if __name__ == "__main__":

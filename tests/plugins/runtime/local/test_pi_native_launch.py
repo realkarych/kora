@@ -6393,7 +6393,7 @@ async def observe_pi_sequence(
 
     originals: list[ProcessRegistration] = []
     with ExitStack() as resources:
-        if mode in ("success", "stop"):
+        if mode in ("success", "stop", "scoped_stop"):
             response.set()
             held: socket.socket | None = None
             waiting: JsonObject | None = None
@@ -6417,6 +6417,7 @@ async def observe_pi_sequence(
             assert root != next_root
             if mode == "stop":
                 process.terminate()
+            if mode in ("stop", "scoped_stop"):
                 stopped, report = await pi_sequence_report(reports, finished)
                 with stopped:
                     assert report == {"staged_stop": True}
@@ -6468,7 +6469,9 @@ async def observe_pi_sequence(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["success", "unknown", "stop", "repeat", "ordinary"])
+@pytest.mark.parametrize(
+    "mode", ["success", "unknown", "stop", "scoped_stop", "repeat", "ordinary"]
+)
 async def test_installed_pi_sequence_admits_after_original_settlement(
     installed_conformance: InstalledTooling, stage_path: Path, mode: str
 ) -> None:
@@ -6541,11 +6544,21 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                 )
                 pass_fds: tuple[int, ...] = ()
             else:
+                program = (
+                    (
+                        "-c",
+                        "from kora_tooling_fixture.pi_lifetime_sequence_parent import "
+                        "main, ScopedStopCommand\n"
+                        "raise SystemExit("
+                        "main(ScopedStopCommand, pi_text_sequence=True))",
+                    )
+                    if mode == "scoped_stop"
+                    else ("-m", "kora_tooling_fixture.pi_lifetime_sequence_parent")
+                )
                 argv = (
                     str(installed_conformance.python),
                     "-I",
-                    "-m",
-                    "kora_tooling_fixture.pi_lifetime_sequence_parent",
+                    *program,
                     json.dumps(
                         {
                             "inputs": inputs.model_dump(mode="json"),
@@ -6615,11 +6628,15 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                             root = observation[0]
                             assert result.cleanup.state is CleanupOutcome.UNKNOWN
                             assert root.is_dir()
-                        if mode == "stop":
+                        if mode in ("stop", "scoped_stop"):
                             assert observation is not None
                             root, next_root, _ = observation
                             assert next_root is not None
-                            assert result.outcome is OriginalOutcome.CANCELLED
+                            assert result.outcome is (
+                                OriginalOutcome.CANCELLED
+                                if mode == "stop"
+                                else OriginalOutcome.FAILED
+                            )
                             assert result.cleanup.state is CleanupOutcome.CLOSED
                             assert not root.exists()
                             assert not next_root.exists()

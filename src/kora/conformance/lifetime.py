@@ -269,7 +269,8 @@ class ParentLifetime:
         self.pi_stage = pi_stage
         self._pi_attempts = PI_TEXT_ATTEMPTS if pi_text_sequence else (PI_READ_ATTEMPT,)
         self._pi_leased: list[ResourceId] = []
-        self._pi_waiting = False
+        self._pi_waiting: ResourceId | None = None
+        self._pi_stage_stopped = asyncio.Event()
         self._command_outcome_pending = await_command_outcome
         self.admission_open = True
         self.bootstrap_succeeded = False
@@ -802,9 +803,11 @@ class ParentLifetime:
         inputs = self.pi_stage
         index = len(self._pi_leased)
         reservation = record.entry
+        if self._pi_stage_stopped.is_set():
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
         if (
             inputs is None
-            or self._pi_waiting
+            or self._pi_waiting is not None
             or index >= len(self._pi_attempts)
             or binding.attempt_id != self._pi_attempts[index]
         ):
@@ -820,7 +823,7 @@ class ParentLifetime:
                 or previous.supervision is None
             ):
                 raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
-            self._pi_waiting = True
+            self._pi_waiting = record.entry.resource_id
             try:
                 await self._settle_pi_predecessor(previous, deadline)
             except _PiProgressStopped:
@@ -839,7 +842,7 @@ class ParentLifetime:
                 self._abandon_pi_progression()
                 raise
             finally:
-                self._pi_waiting = False
+                self._pi_waiting = None
         self._admit(record)
         if record.entry is not reservation:
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
@@ -858,7 +861,7 @@ class ParentLifetime:
         self.request_close(None)
 
     def _require_pi_progress(self, deadline: int) -> None:
-        if self.closure_started.is_set():
+        if self._pi_stage_stopped.is_set():
             raise _PiProgressStopped(LifetimeReason.EFFECT_UNSETTLED)
         self._admit()
         if self.clock.monotonic_ns() >= deadline:
@@ -872,7 +875,7 @@ class ParentLifetime:
         self._require_pi_progress(deadline)
         if not pending:
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
-        stopped = asyncio.create_task(self.closure_started.wait())
+        stopped = asyncio.create_task(self._pi_stage_stopped.wait())
         timeout = asyncio.create_task(self.clock.sleep_until(deadline))
         try:
             await asyncio.wait(
@@ -1495,6 +1498,12 @@ class ParentLifetime:
         )
         control.final = control.killed + duration_ns(self.limits.drain_seconds)
         control.selected = self._selected(resource_id)
+        if (
+            resource_id is None
+            or self._pi_waiting in control.selected
+            or any(key in control.selected for key in self._pi_leased)
+        ):
+            self._pi_stage_stopped.set()
         if resource_id is None:
             self.admission_open = False
             self.closure_started.set()
