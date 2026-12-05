@@ -5,7 +5,13 @@ import os
 import signal
 import socket
 from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from contextlib import (
+    AbstractContextManager,
+    AsyncExitStack,
+    ExitStack,
+    contextmanager,
+    nullcontext,
+)
 from csv import Error as CsvError
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -41,6 +47,7 @@ from kora.cel_eval.binding import BindingUnavailable
 from kora.db.completion import complete
 from kora.db.connection import (
     DEFAULT_CLOSE_DEADLINE_SECONDS,
+    CustodyUnavailable,
     Database,
     DatabaseConfigurationError,
     DatabaseSettings,
@@ -677,6 +684,38 @@ class _WorkerConfig(_ServingConfig):
         )
 
 
+class _PrivateLifespan(LifespanOn):
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+        self._finished = asyncio.Event()
+
+    async def main(self) -> None:
+        try:
+            await super().main()
+        finally:
+            self._finished.set()
+
+    async def shutdown(self) -> None:
+        await super().shutdown()
+        await self._finished.wait()
+
+
+class _PrivateConfig(_ServingConfig):
+    def load(self) -> None:
+        super().load()
+        self.lifespan_class = _PrivateLifespan
+
+
+class _PrivateListenerSocket(socket.socket):
+    def __init__(self, admit: Callable[[], AbstractContextManager[None]]) -> None:
+        super().__init__(socket.AF_INET, socket.SOCK_STREAM)
+        self._admit = admit
+
+    def listen(self, backlog: int = socket.SOMAXCONN) -> None:
+        with self._admit():
+            super().listen(backlog)
+
+
 class ApiServer(Server):
     log: ComponentLogger
     drain_deadline: float | None
@@ -699,10 +738,22 @@ class ApiServer(Server):
         worker_startup: bool = False,
         scheduler: ServingScheduler | None = None,
         tls_context: SSLContext | None = None,
+        require_live: Callable[[], None] | None = None,
+        bound: Callable[[int], None] | None = None,
         private_registration: PrivateRegistrationListener | None = None,
     ) -> None:
+        if require_live is not None and private_registration is not None:
+            raise ValueError(
+                "private OpenAPI and Worker registration require separate servers"
+            )
+        self._require_live = require_live
+        self._bound = bound
         self.private_registration = private_registration
-        config_type = _WorkerConfig if worker_startup else _ServingConfig
+        config_type: type[_ServingConfig] = _ServingConfig
+        if require_live is not None:
+            config_type = _PrivateConfig
+        elif worker_startup:
+            config_type = _WorkerConfig
         self._drain_started = asyncio.Event()
         config = config_type(
             app,
@@ -731,7 +782,10 @@ class ApiServer(Server):
         self._force_requested = asyncio.Event()
         self.drain_deadline = None
         self._lifespan_shutdown = None
-        self._startup_pending = worker_startup
+        self._startup_pending = worker_startup or require_live is not None
+        self._private_lifespan_started = False
+        self._private_opening = False
+        self._private_stop_received = False
         self._startup_timeout = None
         self._drain_unfinished = False
         self._scheduler = scheduler
@@ -787,11 +841,31 @@ class ApiServer(Server):
             self._startup_timeout.cancel()
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        received_at = self._loop.time()
+        startup_pending = self._startup_pending
+        if self._require_live is not None:
+            first_stop = not self._private_stop_received
+            self._private_stop_received = True
+            self._loop.call_soon_threadsafe(
+                self._handle_exit, sig, frame, received_at, startup_pending
+            )
+            if first_stop and self._private_opening:
+                raise _StoppedBeforeBind()
+        else:
+            self._handle_exit(sig, frame, received_at, startup_pending)
+
+    def _handle_exit(
+        self,
+        sig: int,
+        frame: FrameType | None,
+        received_at: float,
+        startup_pending: bool,
+    ) -> None:
         super().handle_exit(sig, frame)
         if self._scheduler is not None:
             self._loop.call_soon_threadsafe(self._scheduler.stop)
-        if self._startup_pending and self.drain_deadline is None:
-            deadline = self._loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
+        if startup_pending and self.drain_deadline is None:
+            deadline = received_at + DEFAULT_CLOSE_DEADLINE_SECONDS
             self.drain_deadline = deadline
             self._loop.call_soon_threadsafe(self._watch_startup_drain, deadline)
         if self.force_exit:
@@ -802,11 +876,16 @@ class ApiServer(Server):
             raise ServingFailure(ServingRefusal.STARTUP_FAILED)
         if self.should_exit:
             return
-        if self._tls_listener is None:
+        if self._require_live is not None:
+            try:
+                address = await self._start_private_http(self._require_live)
+            finally:
+                self._startup_pending = False
+        elif self._tls_listener is None:
             address = await self._start_http()
         else:
             address = await self._start_tls(self._tls_listener)
-        if address is None:
+        if address is None or self._private_stop_received:
             return
         match address:
             case ("127.0.0.1", int(port)) if 1 <= port <= 65535:
@@ -822,6 +901,8 @@ class ApiServer(Server):
                             exchange,
                         )
                     )
+                if self._bound is not None:
+                    self._bound(port)
                 if self._scheduler is not None and not self.should_exit:
                     self._scheduler_task = asyncio.create_task(
                         self._run_scheduler(self._scheduler)
@@ -848,6 +929,53 @@ class ApiServer(Server):
         if len(listeners) != 1:
             raise ServingFailure(ServingRefusal.BIND_FAILED)
         return listeners[0].getsockname()
+
+    async def _start_private_http(self, require_live: Callable[[], None]) -> object:
+        self._private_lifespan_started = True
+        await complete(self.lifespan.startup())
+        if self.lifespan.should_exit:
+            raise ServingFailure(ServingRefusal.STARTUP_FAILED)
+        admit = partial(self._admit_private_socket, require_live)
+        try:
+            with ExitStack() as unbound:
+                listener = unbound.enter_context(_PrivateListenerSocket(admit))
+                with admit():
+                    listener.bind((LOOPBACK, self.config.port))
+                address = listener.getsockname()
+                server = await self._loop.create_server(
+                    self._make_protocol,
+                    sock=listener,
+                    backlog=self.config.backlog,
+                    start_serving=False,
+                )
+                unbound.pop_all()
+            self.servers = [server]
+            await asyncio.sleep(0)
+            await server.start_serving()
+        except _StoppedBeforeBind:
+            return None
+        except OSError:
+            raise ServingFailure(ServingRefusal.BIND_FAILED) from None
+        self.started = True
+        return None if self.should_exit else address
+
+    @contextmanager
+    def _admit_private_socket(
+        self, require_live: Callable[[], None]
+    ) -> Generator[None]:
+        if self._private_stop_received or self.should_exit:
+            raise _StoppedBeforeBind()
+        try:
+            require_live()
+        except (CustodyUnavailable, OSError):
+            raise ServingFailure(ServingRefusal.STARTUP_FAILED) from None
+        try:
+            self._private_opening = True
+            if self._private_stop_received or self.should_exit:
+                raise _StoppedBeforeBind()
+            yield
+        finally:
+            self._private_opening = False
 
     async def _start_tls(self, listener: _TlsListener) -> object:
         await self.lifespan.startup()
@@ -916,7 +1044,9 @@ class ApiServer(Server):
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
+        deadline = self.drain_deadline
+        if self._require_live is None or deadline is None:
+            deadline = loop.time() + DEFAULT_CLOSE_DEADLINE_SECONDS
         self.drain_deadline = deadline
         self._publish_drain_start()
         connections = await self.seal_connections()
@@ -963,10 +1093,15 @@ class ApiServer(Server):
         for listener in self.servers:
             await listener.wait_closed()
         if (
-            (self._tls_listener is not None or self.private_registration is not None)
-            and self.started
-            and self._lifespan_shutdown is None
-        ):
+            self._private_lifespan_started
+            or (
+                self.started
+                and (
+                    self._tls_listener is not None
+                    or self.private_registration is not None
+                )
+            )
+        ) and self._lifespan_shutdown is None:
             self._lifespan_shutdown = asyncio.create_task(self.lifespan.shutdown())
         if self._lifespan_shutdown is not None:
             await self._lifespan_shutdown
@@ -1051,27 +1186,55 @@ async def sqlite_schema_ready_for_serving(database: Database) -> bool:
 
 
 async def serve_on_loop(
-    settings: DatabaseSettings,
+    settings: DatabaseSettings | Database,
     port: int,
     log: ComponentLogger,
     signals: ServingSignals,
     make_application: Callable[[Database], ASGIApp],
-    preparer: DeploymentPreparer | None,
+    preparer: DeploymentPreparer | None = None,
     worker_startup: bool = False,
     make_scheduler: Callable[[Database], ServingScheduler] | None = None,
     tls_context: SSLContext | None = None,
+    *,
+    prepare_private: Callable[[], Awaitable[bool]] | None = None,
+    require_live: Callable[[], None] | None = None,
+    bound: Callable[[int], None] | None = None,
 ) -> int:
+    private = isinstance(settings, Database) and settings.private_operations is not None
+    if (
+        private != (prepare_private is not None)
+        or private != (require_live is not None)
+        or (not private and (isinstance(settings, Database) or bound is not None))
+        or (
+            private
+            and (
+                preparer is not None
+                or worker_startup
+                or make_scheduler is not None
+                or tls_context is not None
+            )
+        )
+    ):
+        raise CustodyUnavailable
     try:
-        database = Database(settings, observe_sqlite_serving=True)
+        database = (
+            settings
+            if isinstance(settings, Database)
+            else Database(settings, observe_sqlite_serving=True)
+        )
     except DatabaseConfigurationError:
         return refuse(log, ServingRefusal.SQLITE_UNPREPARED, 78)
-    domain: AsyncExitStack | None = None
+    domain = AsyncExitStack() if private else None
     server: ApiServer | None = None
     failure: ServingRefusal | None = None
     try:
         try:
-            ready = await sqlite_schema_ready_for_serving(database)
-        except DBAPIError:
+            ready = (
+                await sqlite_schema_ready_for_serving(database)
+                if prepare_private is None
+                else await prepare_private()
+            )
+        except (DBAPIError, CustodyUnavailable):
             ready = False
         if not ready:
             failure = ServingRefusal.SQLITE_UNPREPARED
@@ -1100,6 +1263,8 @@ async def serve_on_loop(
                     worker_startup=worker_startup,
                     scheduler=scheduler,
                     tls_context=tls_context,
+                    require_live=require_live,
+                    bound=bound,
                 )
                 signals.server = server
                 if signals.received is None:
@@ -1112,7 +1277,8 @@ async def serve_on_loop(
         failure = ServingRefusal.STARTUP_FAILED
     finally:
         try:
-            in_time = await settle_serving(database, server, log, domain)
+            settlement = settle_serving(database, server, log, domain)
+            in_time = await complete(settlement) if private else await settlement
         except SchedulerFailure:
             failure = ServingRefusal.SCHEDULER_FAILED
             in_time = True

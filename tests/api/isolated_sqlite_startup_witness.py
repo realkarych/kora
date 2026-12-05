@@ -274,6 +274,16 @@ def require_settled_at(backing: Path, journal: Path, sequence: int) -> None:
         ).fetchall() == [(sequence, authority[2])]
 
 
+def require_participant_closed(backing: Path, journal: Path, sequence: int) -> None:
+    require_settled_at(backing, journal, sequence)
+    check_guards(journal, acquired=True)
+    with immutable(journal) as db:
+        assert db.execute("SELECT gate FROM recovery").fetchall() == [("closed",)]
+        assert db.execute(
+            "SELECT gate, closure_revision FROM participant"
+        ).fetchall() == [("closed", sequence)]
+
+
 def verify_native_startup(
     binding: LaunchBinding, backing: Path, main: Path, copies: Path, case: WitnessCase
 ) -> None:
@@ -315,17 +325,6 @@ def verify_native_startup(
                 ]
                 assert db.execute("SELECT count(*) FROM api_token").fetchone() == (2,)
                 assert db.execute("SELECT count(*) FROM price_table").fetchone() == (1,)
-
-        def closed() -> None:
-            require_settled_at(backing, journal, 5)
-            check_guards(journal, acquired=True)
-            with immutable(journal) as db:
-                assert db.execute("SELECT gate FROM recovery").fetchall() == [
-                    ("closed",)
-                ]
-                assert db.execute(
-                    "SELECT gate, closure_revision FROM participant"
-                ).fetchall() == [("closed", 5)]
 
         if checkout_withdrawn:
 
@@ -381,7 +380,11 @@ def verify_native_startup(
                 process, b"CONSTRAINT_RETIRED", observe=constraint_retired
             )
             expect_schema_barrier(process, b"NATIVE_READBACK", observe=readback)
-            expect_schema_barrier(process, b"NATIVE_CLOSED", observe=closed)
+            expect_schema_barrier(
+                process,
+                b"NATIVE_CLOSED",
+                observe=lambda: require_participant_closed(backing, journal, 5),
+            )
         output, _ = process.communicate(timeout=WITNESS_TIMEOUT)
         assert process.returncode == 0
         assert output == f"PREBIND {startup_outcome(case)}\n".encode("ascii")

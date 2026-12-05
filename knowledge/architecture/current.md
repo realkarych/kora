@@ -98,7 +98,7 @@ The [package layer table](detailed.md#package-layers) lists packages that do not
 
 `kora.testing.runner` composes the production local supervisor with the fake harness, an admitted private script and `allow_deny`. `kora.testing.local` constructs agent and command workloads against a temporary bare Git repository using the runner's system Git. These modules are built for tests; no production setting selects them. Script receipt and pre-start integrity checks belong to the local agent session. Virtual time, the fake runtime, scenarios and command overrides remain deferred under #265.
 
-The isolated Linux SQLite startup qualification lets the original active participant bootstrap the `example` namespace and scoped personal tokens, commit the baseline price, and verify the saved state through the same managed Database. The test observes actual checkout retirement and participant closure. Its authority comes from the original live isolated launch. [Isolated walking-skeleton qualification](../specs/first-slice.md#isolated-walking-skeleton-qualification)
+The isolated Linux SQLite startup qualification lets the original active participant bootstrap the `example` namespace and scoped personal tokens, commit the baseline price, and verify the saved state through the same managed Database. The same live child opens a private loopback listener after both writes settle. Its OpenAPI requests exercise guarded authentication, then the listener and application retire before the participant closes. The original live isolated launch supplies the authority. [Isolated walking-skeleton qualification](../specs/first-slice.md#isolated-walking-skeleton-qualification)
 
 ### Size
 

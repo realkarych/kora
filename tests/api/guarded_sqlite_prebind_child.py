@@ -96,6 +96,7 @@ class WitnessCase(StrEnum):
     MIGRATION_JOURNAL_WITHDRAWN = "migration_journal_withdrawn"
     PARTICIPANT = "participant"
     NATIVE_STARTUP = "native_startup"
+    PRIVATE_HTTP = "private_http"
     STARTUP_UNCERTAIN = "startup_uncertain"
     STARTUP_CHECKOUT_WITHDRAWN = "startup_checkout_withdrawn"
     PARTICIPANT_WITHDRAWN = "participant_withdrawn"
@@ -561,10 +562,10 @@ def start_bound_child(
             subprocess.Popen(
                 unprivileged(
                     API_UID,
-                    "child",
+                    *(() if case is WitnessCase.PRIVATE_HTTP else ("child",)),
                     str(startup_read),
                     str(scope_read),
-                    case.value,
+                    *(() if case is WitnessCase.PRIVATE_HTTP else (case.value,)),
                     module=module,
                 ),
                 env=fixture_environment(),
@@ -572,6 +573,7 @@ def start_bound_child(
                 if module == WITNESS_MODULE
                 else subprocess.PIPE,
                 stdout=subprocess.PIPE,
+                bufsize=0 if case is WitnessCase.PRIVATE_HTTP else -1,
                 pass_fds=(startup_read, scope_read),
             )
         )

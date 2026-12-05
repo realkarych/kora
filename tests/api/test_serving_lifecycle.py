@@ -4,14 +4,16 @@ import signal
 import socket
 import sys
 from pathlib import Path
+from typing import Literal
 
 import pytest
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from kora.api.exchange import COMPONENT
-from kora.api.serving import LOOPBACK, ApiServer
+from kora.api.serving import LOOPBACK, ApiServer, ServingSignals, serve_on_loop
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, Lifecycle, parse_database_url
+from kora.db.custody_models import CustodyUnavailable
 from kora.db.migrations import upgrade_database
 from tests.api.serving_lifecycle_child import PRIVATE_LIFESPAN_REASON, serving_event
 from tests.api.support import api_capture
@@ -238,3 +240,177 @@ async def test_sqlite_serving_close_waits_for_the_original_unit(
 
     assert database.lifecycle is Lifecycle.CLOSED
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_private_plain_http_forced_drain_finishes_lifespan_once(
+    api_capture: Capture,
+) -> None:
+    live = asyncio.Event()
+    request_started = asyncio.Event()
+    request_disconnected = asyncio.Event()
+    release_request = asyncio.Event()
+    bound_ports: list[int] = []
+    shutdowns = 0
+
+    async def application(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal shutdowns
+        if scope["type"] == "http":
+            assert (await receive())["type"] == "http.request"
+            request_started.set()
+            assert (await receive())["type"] == "http.disconnect"
+            request_disconnected.set()
+            await release_request.wait()
+            return
+        assert scope["type"] == "lifespan"
+        assert (await receive())["type"] == "lifespan.startup"
+        await send({"type": "lifespan.startup.complete"})
+        assert (await receive())["type"] == "lifespan.shutdown"
+        shutdowns += 1
+        await send({"type": "lifespan.shutdown.complete"})
+
+    owner = ApiServer(
+        application,
+        0,
+        api_capture.diagnostics.logger(COMPONENT),
+        require_live=live.set,
+        bound=bound_ports.append,
+    )
+    owner.config.load()
+    owner.lifespan = owner.config.lifespan_class(owner.config)
+    writer: asyncio.StreamWriter | None = None
+    stopping: asyncio.Task[None] | None = None
+
+    async with asyncio.timeout(SERVER_WAIT):
+        try:
+            await owner.startup()
+            assert owner.started
+            assert live.is_set()
+            (port,) = bound_ports
+            reader, writer = await asyncio.open_connection(LOOPBACK, port)
+            writer.write(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            await writer.drain()
+            await request_started.wait()
+
+            owner.handle_exit(signal.SIGTERM, None)
+            owner.handle_exit(signal.SIGINT, None)
+            await owner.shutdown()
+            stopping = asyncio.create_task(owner.drain())
+            await request_disconnected.wait()
+
+            assert await reader.read() == b""
+            assert shutdowns == 0
+        finally:
+            release_request.set()
+            if writer is not None:
+                writer.close()
+                await writer.wait_closed()
+            if stopping is None:
+                await owner.drain()
+            else:
+                await stopping
+    assert shutdowns == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["signal", "cancel", "prebind_signal"])
+async def test_private_http_joins_interrupted_lifespan_without_binding(
+    api_capture: Capture, stop: Literal["signal", "cancel", "prebind_signal"]
+) -> None:
+    starting = asyncio.Event()
+    finish_startup = asyncio.Event()
+    shutdown_acknowledged = asyncio.Event()
+    finish_lifespan = asyncio.Event()
+    lifespan_returned = asyncio.Event()
+    bound_ports: list[int] = []
+    live = asyncio.Event()
+
+    async def application(scope: Scope, receive: Receive, send: Send) -> None:
+        assert scope["type"] == "lifespan"
+        assert (await receive())["type"] == "lifespan.startup"
+        starting.set()
+        await finish_startup.wait()
+        await send({"type": "lifespan.startup.complete"})
+        assert (await receive())["type"] == "lifespan.shutdown"
+        await send({"type": "lifespan.shutdown.complete"})
+        shutdown_acknowledged.set()
+        await finish_lifespan.wait()
+        lifespan_returned.set()
+
+    def require_live() -> None:
+        live.set()
+        if stop == "prebind_signal":
+            owner.handle_exit(signal.SIGTERM, None)
+
+    owner = ApiServer(
+        application,
+        0,
+        api_capture.diagnostics.logger(COMPONENT),
+        require_live=require_live,
+        bound=bound_ports.append,
+    )
+    owner.config.load()
+    owner.lifespan = owner.config.lifespan_class(owner.config)
+
+    async def run_and_drain() -> None:
+        try:
+            await owner.startup()
+        finally:
+            await owner.drain()
+            owner.finish_startup_watch()
+            assert lifespan_returned.is_set()
+
+    original = asyncio.create_task(run_and_drain())
+    try:
+        async with asyncio.timeout(SERVER_WAIT):
+            await starting.wait()
+            if stop == "signal":
+                owner.handle_exit(signal.SIGTERM, None)
+            elif stop == "cancel":
+                original.cancel()
+            finish_startup.set()
+            await shutdown_acknowledged.wait()
+            after_shutdown_acknowledgement = asyncio.Event()
+            asyncio.get_running_loop().call_soon(after_shutdown_acknowledgement.set)
+            await after_shutdown_acknowledgement.wait()
+
+            assert not original.done()
+            assert not owner.servers
+            assert not bound_ports
+            assert live.is_set() is (stop == "prebind_signal")
+            if stop != "cancel":
+                assert owner.drain_deadline is not None
+
+            finish_lifespan.set()
+            if stop == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await original
+            else:
+                await original
+    finally:
+        finish_startup.set()
+        finish_lifespan.set()
+        await asyncio.wait((original,), timeout=SERVER_WAIT)
+
+
+@pytest.mark.asyncio
+async def test_ordinary_serving_refuses_a_private_prebind_callback(
+    api_capture: Capture, tmp_path: Path
+) -> None:
+    settings = parse_database_url(f"sqlite+aiosqlite:///{tmp_path / 'main.db'}")
+
+    def application(database: Database) -> ASGIApp:
+        raise AssertionError("invalid serving wiring constructed an application")
+
+    async def private_prebind() -> bool:
+        raise AssertionError("ordinary settings entered the private prebind")
+
+    with pytest.raises(CustodyUnavailable):
+        await serve_on_loop(
+            settings,
+            0,
+            api_capture.diagnostics.logger(COMPONENT),
+            ServingSignals(),
+            application,
+            prepare_private=private_prebind,
+        )

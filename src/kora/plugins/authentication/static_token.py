@@ -118,8 +118,12 @@ class StaticTokenAuthenticator:
         failure: str | None = None
         row: TokenRow | None = None
         try:
-            async with self._database.read_transaction() as connection:
-                row = await token_by_digest(connection, digest)
+            private = self._database.private_operations
+            if private is None:
+                async with self._database.read_transaction() as connection:
+                    row = await token_by_digest(connection, digest)
+            else:
+                row = await private.token(digest)
         except self._errors as error:
             failure = (
                 "authentication_unavailable"
