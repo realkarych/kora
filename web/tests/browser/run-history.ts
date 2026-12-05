@@ -25,6 +25,23 @@ type PaginationStep = 'start' | 'focus-reload' | 'tab-sign-out' | 'tab-earlier'
   | 'restored-focus' | 'append-event' | 'complete'
   | `${PageSelection}-${'enter' | 'response' | 'headers' | 'selector' | 'dom'}`
 type HeldReadDelivery = 'unobserved' | 'finished' | 'failed' | 'deadline'
+type BodyCaptureStep = 'response-pause' | 'response-metadata' | 'body-acquisition'
+  | 'response-continuation' | 'body-validation'
+type BodyCaptureRefusal = BodyCaptureStep | 'response-pause-deadline'
+type ReadRefusal = BodyCaptureRefusal
+  | 'observer-setup' | 'response-match' | 'response-match-deadline'
+  | 'response-agreement' | 'exercise' | 'request-settlement' | 'detach'
+type LatestReadEvidence = {
+  firstRequest: 'unobserved' | 'latest' | 'earlier' | 'other'
+  firstRequestStart: 'unobserved' | 'before-action' | 'after-action-start'
+  repetition: 'unobserved' | 'single-observed' | 'repeated'
+  playwrightResponse: 'unobserved' | 'matched-first-request' | 'deadline' | 'refused'
+  captureStep: 'unobserved' | BodyCaptureStep | 'complete'
+  captureRefusal: 'unobserved' | BodyCaptureRefusal
+  captureAgreement: 'unobserved' | 'same-url' | 'different-url'
+  firstRefusal: 'unobserved' | ReadRefusal
+  detach: 'unobserved' | 'started' | 'settled' | 'refused'
+}
 
 const browserTimeoutMs = 10000
 const pageByteLimit = 1024 * 1024
@@ -87,6 +104,18 @@ const canonicalCursor = string(canonical.next_cursor)
 let canonicalRows = pageItems(canonical)
 const canonicalEarlierRows = pageItems(object(bootstrap.earlier_page))
 
+const latestRead: LatestReadEvidence = {
+  firstRequest: 'unobserved',
+  firstRequestStart: 'unobserved',
+  repetition: 'unobserved',
+  playwrightResponse: 'unobserved',
+  captureStep: 'unobserved',
+  captureRefusal: 'unobserved',
+  captureAgreement: 'unobserved',
+  firstRefusal: 'unobserved',
+  detach: 'unobserved',
+}
+
 const evidence = {
   status: 'failed',
   stage: 'certificate',
@@ -103,6 +132,7 @@ const evidence = {
     failedStep: null as PaginationStep | null,
     contextSettled: false,
     ownerSettled: false,
+    latestRead,
   },
   sharedSession: { delivery: 'unobserved' as HeldReadDelivery, staleCheckReached: false },
   routes: {} as Partial<Record<RouteClass, number[]>>,
@@ -329,63 +359,164 @@ function waitEventPage(page: Page, path = eventPath): Promise<Response> {
   return page.waitForResponse(response => isPageRead(response.request(), path))
 }
 
-async function observePageBody(devtools: CDPSession): Promise<{ url: string; body: Document }> {
+function recordReadRefusal(observation: LatestReadEvidence | undefined, refusal: ReadRefusal): void {
+  if (observation?.firstRefusal === 'unobserved') observation.firstRefusal = refusal
+}
+
+function observingRead(
+  observation: LatestReadEvidence | undefined,
+): observation is LatestReadEvidence & { detach: 'unobserved' } {
+  return observation?.detach === 'unobserved'
+}
+
+async function detachReadObserver(
+  devtools: CDPSession, observation: LatestReadEvidence | undefined, readFailed: boolean,
+): Promise<void> {
+  if (observation !== undefined) observation.detach = 'started'
+  try {
+    await devtools.detach()
+    if (observation !== undefined) observation.detach = 'settled'
+  } catch (error) {
+    if (observation === undefined) throw error
+    observation.detach = 'refused'
+    recordReadRefusal(observation, 'detach')
+    if (!readFailed) throw error
+  }
+}
+
+async function observePageBody(
+  devtools: CDPSession, observation: LatestReadEvidence | undefined,
+): Promise<{ url: string; body: Document }> {
+  let metadataRefusal: Error | undefined
+  let pauseDeadline: Error | undefined
   const paused = new Promise<{ requestId: string; url: string; length: number }>((resolve, reject) => {
     devtools.once('Fetch.requestPaused', event => {
       const length = Number(event.responseHeaders?.find(header => header.name.toLowerCase() === 'content-length')?.value)
       if (event.responseStatusCode !== 200 || !Number.isSafeInteger(length) || length < 1 || length > pageByteLimit) {
-        reject(new Error('Unexpected event response metadata'))
+        metadataRefusal = new Error('Unexpected event response metadata')
+        reject(metadataRefusal)
       } else resolve({ requestId: event.requestId, url: event.request.url, length })
     })
   })
   const timeout = AbortSignal.timeout(browserTimeoutMs)
-  const { requestId, url, length } = await Promise.race([paused, once(timeout, 'abort').then(() => {
-    throw new Error('Event response capture deadline')
-  })])
-  const wire = await devtools.send('Fetch.getResponseBody', { requestId })
-  await devtools.send('Fetch.continueResponse', { requestId })
-  const bytes = Buffer.from(wire.body, wire.base64Encoded ? 'base64' : 'utf8')
-  assert.equal(bytes.length, length)
-  const document: unknown = JSON.parse(bytes.toString('utf8'))
-  return { url, body: object(document) }
+  let step: BodyCaptureStep = 'response-pause'
+  const advance = (next: BodyCaptureStep) => {
+    step = next
+    if (observingRead(observation)) observation.captureStep = next
+  }
+  advance('response-pause')
+  try {
+    const { requestId, url, length } = await Promise.race([paused, once(timeout, 'abort').then(() => {
+      pauseDeadline = new Error('Event response capture deadline')
+      throw pauseDeadline
+    })])
+    advance('body-acquisition')
+    const wire = await devtools.send('Fetch.getResponseBody', { requestId })
+    advance('response-continuation')
+    await devtools.send('Fetch.continueResponse', { requestId })
+    advance('body-validation')
+    const bytes = Buffer.from(wire.body, wire.base64Encoded ? 'base64' : 'utf8')
+    assert.equal(bytes.length, length)
+    const document: unknown = JSON.parse(bytes.toString('utf8'))
+    const body = object(document)
+    if (observingRead(observation)) observation.captureStep = 'complete'
+    return { url, body }
+  } catch (error) {
+    if (error === metadataRefusal && metadataRefusal !== undefined) advance('response-metadata')
+    if (observingRead(observation)) {
+      const refusal = error === pauseDeadline && pauseDeadline !== undefined ? 'response-pause-deadline' : step
+      observation.captureRefusal = refusal
+      recordReadRefusal(observation, refusal)
+    }
+    throw error
+  }
 }
 
 async function checkPageRead(
   page: Page, exercise: (response: Promise<PageRead>, began: number) => Promise<Response>,
+  observation?: LatestReadEvidence,
 ): Promise<void> {
-  const devtools = await page.context().newCDPSession(page)
+  let devtools: CDPSession
+  try {
+    devtools = await page.context().newCDPSession(page)
+  } catch (error) {
+    recordReadRefusal(observation, 'observer-setup')
+    throw error
+  }
   const pending = pendingReads.get(page)
   const starts: { request: Request | null; repeated: boolean } = { request: null, repeated: false }
+  let actionStarted = false
   const record = (request: Request) => {
     if (!isPageRead(request, eventPath)) return
-    if (starts.request === null) starts.request = request
-    else starts.repeated = true
+    if (starts.request !== null) {
+      starts.repeated = true
+      if (observation !== undefined) observation.repetition = 'repeated'
+      return
+    }
+    starts.request = request
+    if (observation !== undefined) {
+      const selector = new URL(request.url()).searchParams
+      const limits = selector.getAll('limit')
+      const cursors = selector.getAll('cursor')
+      observation.firstRequest = 'other'
+      if (limits.length === 1 && limits[0] === '20') {
+        if (cursors.length === 0) observation.firstRequest = 'latest'
+        if (cursors.length === 1 && cursors[0] === canonicalCursor) observation.firstRequest = 'earlier'
+      }
+      observation.firstRequestStart = actionStarted ? 'after-action-start' : 'before-action'
+      observation.repetition = 'single-observed'
+    }
   }
   page.on('request', record)
+  let readStep: ReadRefusal = 'observer-setup'
+  let readFailed = false
   try {
     assert(pending !== undefined && pending.size === 0)
     await devtools.send('Fetch.enable', {
       patterns: [{ urlPattern: origin + eventPath + '*', requestStage: 'Response' }],
     })
-    const observed = Promise.all([
-      page.waitForResponse(response => response.request() === starts.request),
-      observePageBody(devtools),
-    ]).then(([response, captured]) => {
-      assert.equal(response.url(), captured.url)
+    const response = page.waitForResponse(response => {
+      const matched = response.request() === starts.request
+      if (matched && observingRead(observation)) observation.playwrightResponse = 'matched-first-request'
+      return matched
+    })
+    if (observation !== undefined) {
+      void response.catch((error: unknown) => {
+        if (observingRead(observation)) {
+          const deadline = error instanceof Error && error.name === 'TimeoutError'
+          observation.playwrightResponse = deadline ? 'deadline' : 'refused'
+          recordReadRefusal(observation, deadline ? 'response-match-deadline' : 'response-match')
+        }
+      })
+    }
+    const observed = Promise.all([response, observePageBody(devtools, observation)]).then(([response, captured]) => {
+      const responseUrl = response.url()
+      if (observingRead(observation)) {
+        observation.captureAgreement = responseUrl === captured.url ? 'same-url' : 'different-url'
+        if (observation.captureAgreement === 'different-url') recordReadRefusal(observation, 'response-agreement')
+      }
+      assert.equal(responseUrl, captured.url)
       return { response, body: captured.body }
     })
     void observed.catch(() => undefined)
-    const response = await exercise(observed, Date.now())
-    const request = response.request()
+    readStep = 'exercise'
+    actionStarted = true
+    const exercised = await exercise(observed, Date.now())
+    readStep = 'request-settlement'
+    const request = exercised.request()
     const terminal = pending.get(request)
     if (terminal !== undefined) {
       await once(terminal, 'settled', { signal: AbortSignal.timeout(browserTimeoutMs) })
     }
     assert(!starts.repeated && request === starts.request)
     validatedReads.add(request)
+  } catch (error) {
+    readFailed = true
+    recordReadRefusal(observation, readStep)
+    throw error
   } finally {
     page.off('request', record)
-    await devtools.detach()
+    await detachReadObserver(devtools, observation, readFailed)
   }
 }
 
@@ -594,7 +725,7 @@ async function paginate(page: Page): Promise<void> {
     const read = await observed
     await latest(page, read, began)
     return read.response
-  })
+  }, latestRead)
   paginationStep('complete')
 }
 

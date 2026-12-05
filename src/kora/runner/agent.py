@@ -379,6 +379,7 @@ class AgentHost:
         self._finalization_cancelled = False
         self._has_result = False
         self._result_work: NativeResultWork | None = None
+        self._first_closure_settled = False
 
     def start(
         self,
@@ -489,7 +490,9 @@ class AgentHost:
             await self._cancel_timer(timer)
         ended = await self._ended(hosted, run)
         clock = self._services.clock
-        complete = await sink.settle(clock.monotonic_ns() + SYNC_DEADLINE_NS)
+        settlement = await sink.settlement(clock.monotonic_ns() + SYNC_DEADLINE_NS)
+        if ended and settlement.drained:
+            self._first_closure_settled = True
         if sink.omitted():
             self._services.log.emit(JOURNAL_GAP, omitted=sink.omitted())
         if not ended:
@@ -513,7 +516,7 @@ class AgentHost:
                 kind="result",
                 result=result,
                 cause=sink.cause(),
-                journal_complete=complete,
+                journal_complete=settlement.complete,
             ),
             sink,
             measurement=measurement,
@@ -787,6 +790,9 @@ class AgentHost:
 
     async def finished(self) -> None:
         await asyncio.shield(self._started().supervised)
+
+    def first_closure_settled(self) -> bool:
+        return self._first_closure_settled
 
     def result_reference(self) -> ResultFile | None:
         with self._lock:

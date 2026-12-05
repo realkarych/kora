@@ -6,16 +6,18 @@ import socket
 import subprocess
 import sys
 from collections import deque
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Never
 
 import pytest
 
 from kora.cli.conformance import CommandResult
 from kora.conformance.controllers import duration_ns
 from kora.conformance.io_helper import InstalledIOHelperLauncher
+from kora.conformance.journal import JournalEntry, JournalSnapshot
 from kora.conformance.lifetime import ParentLifetime
 from kora.conformance.result import ChildInput, ChildResult, InputFiles
 from kora.conformance.transport import LifetimeEndpoint
@@ -23,6 +25,7 @@ from kora.ir.json import JsonObject
 from kora.plugins.runtime.local.services import service_cgroup
 from kora.protocols.lifetime import (
     CleanupOutcome,
+    CleanupReference,
     ClosureReport,
     EnvironmentVariable,
     OriginalOutcome,
@@ -31,6 +34,7 @@ from kora.protocols.lifetime import (
     ProcessOutput,
     ReservationRequest,
     ResourceKind,
+    ResourceState,
     TemporaryTreeRequest,
     new_operation_id,
 )
@@ -42,12 +46,20 @@ from kora.runner.channels import (
     ChannelFailure,
     cancel_task,
 )
+from kora.runner.filesystem import DirectoryAnchor, DirectoryIdentity, FilesystemError
+from kora.runner.identity import NativeIdentityReader
 from tests.conformance.test_lifetime_cleanup_controls import dispose_test_owner
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.clock import ProbeClock
 from tests.support.configured_conformance import (
+    JournalObservation,
+    installed_conformance_state,
+    installed_state_root_identity,
+    observe_installed_journal,
+    vcs_configuration,
+)
+from tests.support.configured_conformance import (
     installed_conformance as installed_conformance,
 )
-from tests.support.configured_conformance import vcs_configuration
 from tests.support.provider_tooling import REPOSITORY, InstalledTooling
 
 
@@ -980,6 +992,187 @@ async def test_launching_drain_closes_inherited_pipes(
             await asyncio.gather(communication, return_exceptions=True)
 
 
+def observed_pid(pid: int | None) -> str:
+    if pid is None or pid <= 0:
+        return "unavailable"
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "absent"
+    except OSError:
+        return "unavailable"
+    return "pid_present"
+
+
+def observed_directory(path: Path) -> str:
+    try:
+        directory = DirectoryAnchor.open_path(path)
+        directory.close()
+    except FileNotFoundError:
+        return "absent"
+    except (OSError, FilesystemError):
+        return "unavailable"
+    return "present"
+
+
+def observed_socket_directory(path: Path) -> str:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with os.scandir(descriptor) as entries:
+                return "empty" if next(entries, None) is None else "not_empty"
+        finally:
+            os.close(descriptor)
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unavailable"
+
+
+def fail_installed_fixture_exit_cleanup(
+    report: CommandResult,
+    closure: ClosureReport,
+    exit_code: int,
+    state_root: Path,
+    original_state_root: DirectoryIdentity | None,
+    runtime_root: Path,
+    sockets: Path,
+    supervisor_pid: int,
+    command_pid: int | None,
+) -> Never:
+    journal = observe_installed_journal(
+        state_root, original_state_root, runtime_root, report
+    )
+    runtime_directory = (
+        observed_directory(runtime_root)
+        if runtime_root.parent == state_root / closure.invocation_id
+        else "unavailable"
+    )
+    pytest.fail(
+        f"Expected CLOSED after fixture exit, got {closure.state.value}. "
+        f"Original outcome={closure.original_outcome.value}, "
+        f"nonzero exit={exit_code != 0}, revision={closure.revision}, "
+        f"unresolved records={closure.unresolved_count}. "
+        f"After CLI exit, command PID={observed_pid(command_pid)}, "
+        f"socket directory={observed_socket_directory(sockets)}, "
+        f"supervisor PID={observed_pid(supervisor_pid)}, "
+        f"Runtime directory={runtime_directory}, "
+        f"invocation journal={journal.state}, visible revision={journal.revision}, "
+        f"terminal inventory visible={journal.terminal_inventory}.",
+        pytrace=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("current", JournalObservation("visible", 21, True)),
+        ("previous", JournalObservation("visible", 20)),
+        ("wrong_directory", JournalObservation("mismatch")),
+        ("wrong_report", JournalObservation("mismatch")),
+        ("wrong_feedback", JournalObservation("mismatch")),
+        ("linked_invocation", JournalObservation("unavailable")),
+        ("missing_root", JournalObservation("unavailable")),
+        ("missing_invocation", JournalObservation("invocation_absent")),
+        ("missing_journal", JournalObservation("journal_absent")),
+        ("oversized_journal", JournalObservation("unavailable")),
+        ("replaced_root", JournalObservation("mismatch")),
+    ],
+)
+def test_installed_fixture_exit_observes_exact_journal(
+    tmp_path: Path, case: str, expected: JournalObservation
+) -> None:
+    state_root = installed_conformance_state(tmp_path)
+    invocation_id = new_operation_id()
+    invocation_path = state_root / invocation_id
+    runtime_root = invocation_path / new_operation_id()
+    closure = ClosureReport(
+        invocation_id=invocation_id,
+        resource_id=None,
+        revision=21,
+        original_outcome=OriginalOutcome.FAILED,
+        state=CleanupOutcome.UNKNOWN,
+        cleanup_outcome=CleanupOutcome.UNKNOWN,
+        unresolved_count=0,
+        samples=(),
+        cleanup_reference=CleanupReference(invocation_id=invocation_id),
+    )
+    report = CommandResult(
+        outcome=OriginalOutcome.FAILED,
+        reason="cleanup_unknown",
+        invocation_id=new_operation_id() if case == "wrong_report" else invocation_id,
+        cleanup=closure,
+    )
+    if case != "missing_root":
+        state_root.mkdir(mode=0o700, parents=True)
+    original_state_root = installed_state_root_identity(state_root)
+    if case == "replaced_root":
+        state_root.rename(state_root.with_name("previous-state-root"))
+        state_root.mkdir(mode=0o700)
+    if case == "linked_invocation":
+        invocation_path.symlink_to(tmp_path, target_is_directory=True)
+    if case in {
+        "current",
+        "previous",
+        "wrong_directory",
+        "missing_journal",
+        "oversized_journal",
+    }:
+        invocation_path.mkdir(mode=0o700)
+    if case == "oversized_journal":
+        oversized = invocation_path / "journal"
+        oversized.touch(mode=0o600, exist_ok=False)
+        with oversized.open("r+b") as journal_file:
+            journal_file.truncate(1_048_577)
+    if case in {"current", "previous", "wrong_directory"}:
+        owner = NativeIdentityReader().read(os.getpid()).process
+        assert owner is not None
+        revision = 20 if case == "previous" else 21
+        with ExitStack() as resources:
+            root = DirectoryAnchor.open_path(state_root)
+            resources.callback(root.close)
+            directory = DirectoryAnchor.open_path(invocation_path)
+            resources.callback(directory.close)
+            snapshot = JournalSnapshot(
+                invocation_id=invocation_id,
+                owner=owner.identity,
+                generation=1,
+                revision=revision,
+                admission_open=False,
+                original_outcome=OriginalOutcome.FAILED,
+                root=root.identity,
+                directory=root.identity
+                if case == "wrong_directory"
+                else directory.identity,
+                ancestors=root.ancestors,
+                entries=(
+                    JournalEntry(
+                        resource_id=runtime_root.name,
+                        parent_resource_id=None,
+                        kind=ResourceKind.TEMPORARY_TREE,
+                        state=ResourceState.CLOSED,
+                        revision=revision,
+                        tree_name=runtime_root.name,
+                    ),
+                ),
+            )
+            descriptor = os.open(
+                "journal",
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory.descriptor,
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as journal_file:
+                journal_file.write(snapshot.model_dump_json())
+    if case == "wrong_feedback":
+        runtime_root = state_root / new_operation_id() / runtime_root.name
+
+    assert (
+        observe_installed_journal(state_root, original_state_root, runtime_root, report)
+        == expected
+    )
+
+
 async def installed_launching_run(
     installed: InstalledTooling, tmp_path: Path, mode: str
 ) -> tuple[CommandResult, int, Path, int, bytes]:
@@ -1029,6 +1222,8 @@ async def installed_launching_run(
             process = asyncio.subprocess.Process(transport, protocol, loop)
             communication = asyncio.create_task(process.communicate())
             feedback = asyncio.create_task(loop.sock_accept(listener))
+            state_root = installed_conformance_state(home)
+            original_state_root: DirectoryIdentity | None = None
             try:
                 async with asyncio.timeout(40):
                     await asyncio.wait(
@@ -1062,17 +1257,39 @@ async def installed_launching_run(
                             assert isinstance(command_pid, int)
                             os.kill(command_pid, 0)
                         await loop.sock_sendall(connection, b"a")
+                        if (
+                            mode == "runtime_fixture_exit"
+                            and root.parent.parent == state_root
+                        ):
+                            original_state_root = installed_state_root_identity(
+                                state_root
+                            )
                     if mode == "installed_cancel":
                         process.send_signal(signal.SIGINT)
                     stdout, stderr = await asyncio.shield(communication)
                     assert process.returncode is not None
                     report = CommandResult.model_validate_json(stdout)
+                    sockets = Path(temporary) / "sockets"
+                    if (
+                        mode == "runtime_fixture_exit"
+                        and report.cleanup is not None
+                        and report.cleanup.state is CleanupOutcome.UNKNOWN
+                    ):
+                        fail_installed_fixture_exit_cleanup(
+                            report,
+                            report.cleanup,
+                            process.returncode,
+                            state_root,
+                            original_state_root,
+                            root,
+                            sockets,
+                            pid,
+                            command_pid,
+                        )
                     if command_pid is not None:
                         with pytest.raises(ProcessLookupError):
                             os.kill(command_pid, 0)
-                        assert not tuple((Path(temporary) / "sockets").iterdir()), (
-                            report
-                        )
+                        assert not tuple(sockets.iterdir()), report
                     return report, pid, root, process.returncode, stdout + stderr
             finally:
                 await cancel_task(feedback)
@@ -1129,7 +1346,10 @@ async def test_installed_local_runtime_parent_confirms_closure(
     assert not root.exists()
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
-    assert str(root).encode() not in output
+    if str(root).encode() in output:
+        pytest.fail(
+            "Installed conformance disclosed the Runtime directory", pytrace=False
+        )
 
 
 @pytest.mark.asyncio

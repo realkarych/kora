@@ -14,7 +14,7 @@ from pydantic import Field, StrictStr
 from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
     CHILDREN,
-    LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_EXTRA_LAUNCH_LANE,
     MACOS_STORAGE_SOURCE_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
@@ -28,6 +28,7 @@ from scripts.ci.lane_plan import (
     junit_milliseconds,
     lane_count,
     load_table,
+    local_runtime_launch_lanes,
     module_of,
     recorded_table,
     table_text,
@@ -60,6 +61,12 @@ LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py",
 )
+MACOS = "macos-15"
+INSTALLED_PI_READ = (
+    f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py"
+    "::test_installed_pi_read_closes_the_original_sdk_and_file_helper"
+)
+MACOS_LAUNCH_POSITIONS = (0, 0, 1, 1, 2)
 LAUNCH_SELECTION_FILE = "selection.txt"
 LAUNCH_SELECTION_ARGUMENT = f"@{LAUNCH_SELECTION_FILE}"
 SPECIAL_PATHS = (*STORAGE_ARGUMENTS, LOCAL_RUNTIME_PATH)
@@ -69,9 +76,13 @@ SPECIAL_MATRIX_ARGUMENTS = {
         *(f"--ignore={path}" for path in LOCAL_RUNTIME_LAUNCH_MODULES),
         LOCAL_RUNTIME_PATH,
     ),
-    **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, (LAUNCH_SELECTION_ARGUMENT,)),
+    **dict.fromkeys(local_runtime_launch_lanes(MACOS), (LAUNCH_SELECTION_ARGUMENT,)),
 }
-SINGLE_REPORT_LANES = (*SPECIAL_LANES, MACOS_STORAGE_SOURCE_LANE)
+SINGLE_REPORT_LANES = (
+    *SPECIAL_LANES,
+    MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_STORAGE_SOURCE_LANE,
+)
 COLLECTION_FILES = frozenset({"complete.txt", "complete.stderr", "complete.exit"})
 MAXIMUM_EVIDENCE_BYTES = 16777216
 SCHEDULED_LIFETIME_MODULES = (
@@ -111,7 +122,6 @@ LOCAL_RUNTIME_CONTRACTS = (
 )
 LOCAL_CAPTURE_FIXTURE = "test_command_capture.test_command_capture_on_full_disk"
 COUNT = re.compile(r"[1-9][0-9]*")
-MACOS = "macos-15"
 PLATFORM_MACOS_EVENTS = frozenset({"pull_request", "push"})
 COMPLETE_MACOS_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 EVENTS = PLATFORM_MACOS_EVENTS | COMPLETE_MACOS_EVENTS
@@ -149,8 +159,10 @@ def general_lanes(count: int) -> tuple[str, ...]:
     return tuple(f"general-{index}" for index in range(1, count + 1))
 
 
-def environment_lanes(count: int) -> tuple[str, ...]:
-    return (*SPECIAL_LANES, *general_lanes(count))
+def special_lanes(operating_system: str) -> tuple[str, ...]:
+    if operating_system == MACOS:
+        return (*SPECIAL_LANES, MACOS_EXTRA_LAUNCH_LANE)
+    return SPECIAL_LANES
 
 
 def evidenced_general_lanes(
@@ -165,7 +177,7 @@ def evidenced_general_lanes(
 
 def evidenced_lanes(operating_system: str, count: int, event: str) -> tuple[str, ...]:
     return (
-        *SPECIAL_LANES,
+        *special_lanes(operating_system),
         *((MACOS_STORAGE_SOURCE_LANE,) if operating_system == MACOS else ()),
         *evidenced_general_lanes(operating_system, count, event),
     )
@@ -185,7 +197,7 @@ def lane_arguments(operating_system: str, lane: str) -> tuple[str, ...]:
         ignored = tuple(f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES)
         return (*ignored, *STORAGE_SOURCE_ARGUMENTS)
     arguments = matrix_arguments(operating_system, lane)
-    if lane in ("local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES):
+    if lane in ("local-runtime", *local_runtime_launch_lanes(operating_system)):
         return (*LOCAL_RUNTIME_SELECTION, *arguments)
     return arguments
 
@@ -259,7 +271,7 @@ Identifier = Annotated[StrictStr, Field(pattern=r"^[1-9][0-9]*$")]
 Lane = Annotated[
     StrictStr,
     Field(
-        pattern=r"^(?:general-[1-9][0-9]*|storage(?:-source)?|local-runtime(?:-launch-[12])?)$"
+        pattern=r"^(?:general-[1-9][0-9]*|storage(?:-source)?|local-runtime(?:-launch-[123])?)$"
     ),
 ]
 
@@ -365,7 +377,7 @@ def collection_nodes(path: Path) -> frozenset[str]:
 
 
 def local_runtime_partition(
-    nodes: tuple[str, ...],
+    nodes: tuple[str, ...], operating_system: str
 ) -> dict[str, tuple[str, ...]]:
     launch_nodes: list[str] = []
     broad_nodes: list[str] = []
@@ -381,10 +393,23 @@ def local_runtime_partition(
     if {module_of(node) for node in launch_nodes} != set(LOCAL_RUNTIME_LAUNCH_MODULES):
         raise EvidenceFailure("local-runtime collection lacks a launcher module")
     partition = {"local-runtime": tuple(broad_nodes)}
+    lanes = local_runtime_launch_lanes(operating_system)
     ordered = sorted(launch_nodes)
-    for index, lane in enumerate(LOCAL_RUNTIME_LAUNCH_LANES):
-        assigned = frozenset(ordered[index::2])
-        partition[lane] = tuple(node for node in launch_nodes if node in assigned)
+    positions = (0, 1)
+    owners: dict[str, int] = {}
+    if operating_system == MACOS:
+        if INSTALLED_PI_READ not in ordered:
+            raise EvidenceFailure(
+                "macOS launcher collection lacks the installed Pi Read test"
+            )
+        ordered.remove(INSTALLED_PI_READ)
+        owners[INSTALLED_PI_READ] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
+        positions = MACOS_LAUNCH_POSITIONS
+    owners.update(
+        (node, positions[index % len(positions)]) for index, node in enumerate(ordered)
+    )
+    for index, lane in enumerate(lanes):
+        partition[lane] = tuple(node for node in launch_nodes if owners[node] == index)
     return partition
 
 
@@ -405,10 +430,16 @@ def launch_selection_bytes(nodes: tuple[str, ...]) -> bytes:
     return encoded
 
 
-def write_launch_selection(complete: Path, lane: str, runner_temp: Path) -> Path:
-    if lane not in LOCAL_RUNTIME_LAUNCH_LANES:
-        raise EvidenceFailure("unknown native launcher lane")
-    selected = local_runtime_partition(validated_collection(complete))[lane]
+def write_launch_selection(
+    complete: Path, operating_system: str, python: str, lane: str, runner_temp: Path
+) -> Path:
+    if not any((operating_system, python) == leg[:2] for leg in ENVIRONMENTS) or (
+        lane not in local_runtime_launch_lanes(operating_system)
+    ):
+        raise EvidenceFailure("unknown native launcher environment or lane")
+    selected = local_runtime_partition(
+        validated_collection(complete), operating_system
+    )[lane]
     encoded = launch_selection_bytes(selected)
     runner_temp = runner_temp.resolve(strict=True)
     if runner_temp.is_relative_to(Path.cwd().resolve()):
@@ -443,9 +474,9 @@ def expected_files(lane: str) -> frozenset[str]:
     files = {"tests.stdout", "tests.stderr", "tests.exit"}
     if lane in SINGLE_REPORT_LANES:
         files.add("junit.xml")
-        if lane in (*LOCAL_RUNTIME_LAUNCH_LANES, MACOS_STORAGE_SOURCE_LANE):
+        if lane in (*local_runtime_launch_lanes(MACOS), MACOS_STORAGE_SOURCE_LANE):
             files.update(COLLECTION_FILES)
-        if lane in LOCAL_RUNTIME_LAUNCH_LANES:
+        if lane in local_runtime_launch_lanes(MACOS):
             files.add(LAUNCH_SELECTION_FILE)
     else:
         files.update(COLLECTION_FILES)
@@ -575,7 +606,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
     rows: dict[str, list[MatrixRow]] = {"linux": [], "macos": [], "macos_general": []}
     for system, python, databases in ENVIRONMENTS:
         count = counts[environment_key(system, python)]
-        for lane in (STATIC_CHECK_LANE, *environment_lanes(count)):
+        for lane in (STATIC_CHECK_LANE, *special_lanes(system), *general_lanes(count)):
             rows[matrix_of(system, lane)].append(
                 {
                     "os": system,
@@ -592,7 +623,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
 def matrix_of(operating_system: str, lane: str) -> str:
     if operating_system != MACOS:
         return "linux"
-    if lane in SPECIAL_LANES or lane == STATIC_CHECK_LANE:
+    if lane in special_lanes(operating_system) or lane == STATIC_CHECK_LANE:
         return "macos"
     return "macos_general"
 
@@ -779,11 +810,11 @@ def verify_local_runtime_lanes(
     reports: Mapping[str, Mapping[str, frozenset[str]]],
 ) -> None:
     collections: list[frozenset[str]] = []
-    for lane in LOCAL_RUNTIME_LAUNCH_LANES:
+    for lane in local_runtime_launch_lanes(operating_system):
         directory = root / artifact_name(run_attempt, operating_system, python, lane)
         nodes = validated_collection(directory / "complete.txt")
         collections.append(frozenset(nodes))
-        partition = local_runtime_partition(nodes)
+        partition = local_runtime_partition(nodes, operating_system)
         selection = evidence_bytes(directory / LAUNCH_SELECTION_FILE)
         if selection != launch_selection_bytes(partition[lane]):
             raise EvidenceFailure(
@@ -794,7 +825,7 @@ def verify_local_runtime_lanes(
                 raise EvidenceFailure(
                     "local-runtime lanes do not match their collection partition"
                 )
-    if collections[0] != collections[1]:
+    if any(nodes != collections[0] for nodes in collections[1:]):
         raise EvidenceFailure("launcher lanes collected different tests")
 
 
@@ -941,9 +972,9 @@ def main(arguments: list[str]) -> None:
                     f"{lane} {name}: {len(child.nodes)} tests, "
                     f"{child.milliseconds / 1000:.1f} s planned\n"
                 )
-        case ["select-launch", complete, lane, runner_temp]:
+        case ["select-launch", complete, operating_system, python, lane, runner_temp]:
             selection_path = write_launch_selection(
-                Path(complete), lane, Path(runner_temp)
+                Path(complete), operating_system, python, lane, Path(runner_temp)
             )
             sys.stdout.write(f"{selection_path}\n")
         case [
