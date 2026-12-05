@@ -261,6 +261,7 @@ class AgentSession:
         self._control: DirectoryAnchor | None = None
         self._host: AgentHost | None = None
         self._finished: asyncio.Task[None] | None = None
+        self._settled = False
         self._closing: asyncio.Task[None] | None = None
 
     def capture_prelaunch(
@@ -486,6 +487,8 @@ class AgentSession:
             await host.finished()
         finally:
             await self._close_launches()
+        with self._lock:
+            self._settled = True
 
     async def _close_launches(self) -> None:
         if self._launch_cleanup is None:
@@ -846,6 +849,23 @@ class AgentSession:
         if finished is None or not finished.done():
             return Completion.PENDING
         return Completion.COMPLETE
+
+    def first_closure_ready(self, *, retry: bool = False) -> None:
+        with self._lock:
+            if self._journal.closed:
+                raise delivery_error("journal_unavailable")
+            if (
+                self._fenced
+                or self._stage is _Stage.FAILED
+                or self._workspace.state is WorkspaceState.FAILED
+            ):
+                raise delivery_error("workload_unsettled")
+            finished = self._finished
+            if finished is None or not finished.done():
+                raise delivery_error("workload_busy")
+            host = self._host
+            if not self._settled or host is None or not host.first_closure_settled():
+                raise delivery_error("workload_unsettled")
 
     def result_reference(self) -> ControlFileRef | None:
         host = self._host

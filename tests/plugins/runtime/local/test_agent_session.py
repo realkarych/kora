@@ -21,6 +21,8 @@ from kora.conformance.common import context_for, kora_capture
 from kora.executor.digests import object_digest
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.plugins.harness.fake import FakeHarness
+from kora.plugins.harness.fake.script import ScriptSource
 from kora.plugins.runtime.local.agent import (
     SCRIPT_LIMIT,
     AgentSession,
@@ -41,9 +43,18 @@ from kora.plugins.runtime.local.workspace import Admitted
 from kora.protocols.common import ProtocolContext
 from kora.protocols.deadlines import ExecutionDeadline
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.harness import AgentExecution, LaunchInputs
+from kora.protocols.harness import (
+    AgentExecution,
+    EventSink,
+    LaunchContext,
+    LaunchInputs,
+    SessionResult,
+    SessionSpec,
+)
 from kora.protocols.identity import Handle, ProcessIdentity
+from kora.protocols.policy import PolicyClient
 from kora.protocols.runtime import (
+    SessionFailedObservation,
     SessionObservation,
     SessionResultObservation,
     Workload,
@@ -51,10 +62,18 @@ from kora.protocols.runtime import (
 from kora.protocols.secret_value import SecretRevealRefused, SecretScope
 from kora.protocols.time import Clock, SystemClock
 from kora.protocols.vcs import WorkspaceRef
-from kora.runner.agent import INTERRUPT_GRACE_NS, STOP_DEADLINE_NS, ResultPreparation
+from kora.runner.agent import (
+    CANCEL_SETTLE_NS,
+    INTERRUPT_GRACE_NS,
+    KILL_SETTLE_NS,
+    STOP_DEADLINE_NS,
+    ResultPreparation,
+)
+from kora.runner.calls import CallScope
 from kora.runner.channels import ChannelError, ChannelFailure
-from kora.runner.filesystem import open_local_directory
+from kora.runner.filesystem import FilesystemError, open_local_directory
 from kora.runner.identity import NativeIdentityReader
+from kora.runner.journal import SYNC_DEADLINE_NS
 from kora.runner.peers import kernel_source
 from kora.runner.registry import (
     AttemptKey,
@@ -67,9 +86,13 @@ from kora.runner.session_result import (
     FINALIZATION_NAME,
     RESULT_DIRECTORY,
     RESULT_NAME,
+    PreparedObservation,
+    ResultFile,
     digest_of,
     prepare_observation,
+    read_observation,
 )
+from kora.runner.sink import BATCH_WINDOW_NS, QUEUE_RECORDS
 from kora.testing.local import TESTING_PRICE_TABLE, script_chunks, script_item
 from kora.testing.local import testing_runner_command as runner_command
 from kora.testing.runner import AllowDenyPolicies
@@ -102,8 +125,14 @@ from tests.runner.agent_support import (
     PAUSE,
     FakeResolver,
     GatedClock,
+    GatedScript,
+    HeldWriter,
+    JournalProxy,
+    ObservedFakeHarness,
+    SteppedClock,
     execution,
     journal_threads_exited,
+    make_world,
     script,
 )
 from tests.support.local_delivery import ReapedSession
@@ -311,6 +340,7 @@ async def agent_session(
     bind_socket: bool = True,
     prepare_result: ResultPreparation = prepare_observation,
     registration: tuple[AttemptKey, ProcessIdentity] | None = None,
+    stop_error: tuple[type[Exception], str] | None = None,
 ) -> AsyncGenerator[tuple[AgentSession, Path]]:
     attempt = private_directory(tmp_path.resolve(), "attempt")
     directory = open_local_directory(attempt)
@@ -333,9 +363,18 @@ async def agent_session(
     finally:
         session.fence()
         session.close_journal()
-        await session.stop()
-        await reaper.stop()
-        directory.close()
+        try:
+            if stop_error is None:
+                await session.stop()
+            else:
+                error, message = stop_error
+                with pytest.raises(error, match=message):
+                    await session.stop()
+        finally:
+            try:
+                await reaper.stop()
+            finally:
+                directory.close()
 
 
 async def started(runtime: LocalRuntime, ctx: ProtocolContext) -> Handle:
@@ -932,6 +971,7 @@ async def test_agent_final_refusals_settle_the_observation(
             asyncio.to_thread(session.supervise, SUBMITTER, False, work, lambda: None)
         )
         unobserved = refusal_of(lambda: session.session_observation(SUBMITTER))
+        unsettled = refusal_of(session.first_closure_ready)
     recorded = kinds(attempt / "journal.jsonl")
 
     expected = (
@@ -940,6 +980,7 @@ async def test_agent_final_refusals_settle_the_observation(
     assert (first.code, first.retryable) == (expected, False)
     assert repeated.code == expected
     assert unobserved == ("session_unobserved", False)
+    assert unsettled == ("workload_unsettled", False)
     assert "runner.session_spec" not in recorded
 
 
@@ -1065,6 +1106,411 @@ async def test_agent_session_revokes_pending_launch_before_waiting_for_its_host(
     assert session.result_reference() is None
     assert journal_threads_exited()
     assert writer_threads_exited()
+
+
+async def start_detached_agent(session: AgentSession, work: Workload) -> None:
+    session.accept(SUBMITTER, None, work)
+    await unless_busy(
+        lambda: asyncio.to_thread(
+            session.supervise, SUBMITTER, False, work, lambda: None
+        )
+    )
+
+
+async def finished_agent(session: AgentSession) -> None:
+    await until(lambda: session.completion() is Completion.COMPLETE)
+
+
+class HeldSessionResult:
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def __call__(
+        self, result: SessionObservation, forms: tuple[str, ...], stop: threading.Event
+    ) -> PreparedObservation:
+        self.thread = threading.current_thread()
+        self.entered.set()
+        if not self.release.wait(CONDITION_SECONDS):
+            raise TimeoutError("the held preparation was not released")
+        return prepare_observation(result, forms, stop)
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_waits_for_finished_session(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    source = GatedScript(script([turn("first"), result()]))
+    held = HeldSessionResult()
+    target = tmp_path.resolve() / "sdk-target"
+    executable = b"#!/bin/sh\nexit 0\n"
+    target.write_bytes(executable)
+    target.chmod(0o500)
+    binary = ExpectedBinary(
+        target, hashlib.sha256(executable).hexdigest(), len(executable)
+    )
+    sources = AgentSources(
+        FakeResolver(source, context_for(kora_capture)),
+        AllowDenyPolicies(),
+        binary=binary,
+    )
+    registry = kora_capture.diagnostics.registry
+    baseline = registry.count(), registry.retained_bytes()
+
+    async with agent_session(
+        tmp_path, kora_capture, sources, SystemClock(), prepare_result=held
+    ) as (session, attempt):
+        try:
+            await start_detached_agent(session, detached_workload({}))
+            await until(source.entered.is_set)
+            launches = session.launches()
+            assert launches is not None
+            launch = await launches.allocate(LaunchInputs({}, attempt / "candidate"))
+            source.release.set()
+            await until(held.entered.is_set)
+            busy = await asyncio.to_thread(refusal_of, session.first_closure_ready)
+            held_registrations = registry.count(), registry.retained_bytes()
+            launch_owned = not launch.result.done() and launch.cli_path.exists()
+        finally:
+            source.release.set()
+            held.release.set()
+        await finished_agent(session)
+        session.first_closure_ready()
+
+        assert busy == ("workload_busy", True)
+        assert launch_owned
+        assert all(
+            held_value > value
+            for held_value, value in zip(held_registrations, baseline, strict=True)
+        )
+        assert launch.result.done()
+        assert launch.result.result().cause == "launch_failed"
+        assert not launches.pending
+        assert launches.directory.closed
+        assert not launch.cli_path.parent.exists()
+        assert not (attempt / "harness").exists()
+        assert held.thread is not None
+        assert not held.thread.is_alive()
+        assert (registry.count(), registry.retained_bytes()) == baseline
+        with pytest.raises(SecretRevealRefused):
+            launches.token.reveal()
+        recorded = kinds(attempt / "journal.jsonl")
+        assert recorded.index("turn") < recorded.index("runner.session_result")
+        await asyncio.to_thread(session.first_closure_ready, retry=True)
+
+
+class UnconfirmedHarness(FakeHarness):
+    def __init__(
+        self, source: ScriptSource, scope: CallScope, ctx: ProtocolContext
+    ) -> None:
+        super().__init__(source, scope, ctx)
+        self.entered = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        self.release = asyncio.Event()
+        self.ended = asyncio.Event()
+
+    def kill(self) -> None:
+        return None
+
+    async def run(
+        self,
+        spec: SessionSpec,
+        policy: PolicyClient,
+        sink: EventSink,
+        launches: LaunchContext,
+    ) -> SessionResult:
+        sink.emit("turn", {"message_id": "held", "truncated": False})
+        self.entered.set()
+        try:
+            try:
+                await self.release.wait()
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                await self.release.wait()
+            raise KoraProtocolError("kill_unconfirmed", "fixture refusal", False, {})
+        finally:
+            self.ended.set()
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_refuses_unconfirmed_kill(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    resolver = FakeResolver(
+        script([]), context_for(kora_capture), adapter_type=UnconfirmedHarness
+    )
+    sources = AgentSources(resolver, AllowDenyPolicies())
+    work = detached_workload(
+        {"limits": {"max_events": 1, "stall_after_us": "900000000"}}
+    )
+    clock = SteppedClock()
+    kill_due = INTERRUPT_GRACE_NS + KILL_SETTLE_NS
+    cancel_due = kill_due + CANCEL_SETTLE_NS
+
+    async with agent_session(tmp_path, kora_capture, sources, clock) as (
+        session,
+        attempt,
+    ):
+        await start_detached_agent(session, work)
+        adapter = resolver.adapters[0]
+        assert isinstance(adapter, UnconfirmedHarness)
+        try:
+            await until(adapter.entered.is_set)
+            for deadline in (INTERRUPT_GRACE_NS, kill_due, cancel_due):
+                await asyncio.wait_for(clock.requested(deadline), CONDITION_SECONDS)
+                await clock.advance_to(deadline)
+            await finished_agent(session)
+            error = (
+                refusal_of(session.first_closure_ready),
+                refusal_of(partial(session.first_closure_ready, retry=True)),
+            )
+            ended_at_refusal = adapter.ended.is_set()
+            reference = session.session_observation(SUBMITTER)
+            control = open_local_directory(attempt / "control")
+            try:
+                observation = read_observation(
+                    control,
+                    ResultFile(reference.name, reference.size, reference.digest),
+                )
+            finally:
+                control.close()
+        finally:
+            adapter.release.set()
+            await until(adapter.ended.is_set)
+
+    assert adapter.cancelled.is_set()
+    assert not ended_at_refusal
+    assert error == (("workload_unsettled", False),) * 2
+    assert isinstance(observation, SessionFailedObservation)
+    assert observation.code == "kill_unconfirmed"
+    assert session.completion() is Completion.COMPLETE
+    assert session.result_work_settled()
+    assert not (attempt / "control" / "launch").exists()
+    assert journal_threads_exited()
+    assert writer_threads_exited()
+
+
+class AdapterReportedUnconfirmed(FakeHarness):
+    async def run(
+        self,
+        spec: SessionSpec,
+        policy: PolicyClient,
+        sink: EventSink,
+        launches: LaunchContext,
+    ) -> SessionResult:
+        raise KoraProtocolError("kill_unconfirmed", "fixture refusal", False, {})
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_accepts_adapter_kill_unconfirmed(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    resolver = FakeResolver(
+        script([]), context_for(kora_capture), adapter_type=AdapterReportedUnconfirmed
+    )
+    sources = AgentSources(resolver, AllowDenyPolicies())
+    async with agent_session(tmp_path, kora_capture, sources, SystemClock()) as (
+        session,
+        attempt,
+    ):
+        await start_detached_agent(session, detached_workload({}))
+        await finished_agent(session)
+
+        session.first_closure_ready()
+
+        assert "runner.session_failed" in kinds(attempt / "journal.jsonl")
+
+
+class FailedSupervisionHarness(FakeHarness):
+    async def run(
+        self,
+        spec: SessionSpec,
+        policy: PolicyClient,
+        sink: EventSink,
+        launches: LaunchContext,
+    ) -> SessionResult:
+        raise ValueError("supervision failed")
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_refuses_failed_supervision(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    resolver = FakeResolver(
+        script([]), context_for(kora_capture), adapter_type=FailedSupervisionHarness
+    )
+    sources = AgentSources(resolver, AllowDenyPolicies())
+    async with agent_session(
+        tmp_path,
+        kora_capture,
+        sources,
+        SystemClock(),
+        stop_error=(ValueError, "supervision failed"),
+    ) as (session, attempt):
+        await start_detached_agent(session, detached_workload({}))
+        await finished_agent(session)
+
+        refusal = refusal_of(session.first_closure_ready)
+
+        assert refusal == ("workload_unsettled", False)
+        assert not (attempt / "control" / "launch").exists()
+        assert not (attempt / "harness").exists()
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_refuses_failed_launch_cleanup(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    source = GatedScript(script([result()]))
+    sources = AgentSources(
+        FakeResolver(source, context_for(kora_capture)), AllowDenyPolicies()
+    )
+    async with agent_session(
+        tmp_path,
+        kora_capture,
+        sources,
+        SystemClock(),
+        stop_error=(FilesystemError, "launch_cleanup_incomplete"),
+    ) as (session, attempt):
+        await start_detached_agent(session, detached_workload({}))
+        await until(source.entered.is_set)
+        blocked = attempt / "control" / "launch" / "blocked"
+        blocked.mkdir(mode=0o700)
+        blocked.chmod(0)
+        try:
+            source.release.set()
+            await finished_agent(session)
+            refusal = refusal_of(session.first_closure_ready)
+
+            assert refusal == ("workload_unsettled", False)
+            assert blocked.is_dir()
+            assert "runner.session_result" in kinds(attempt / "journal.jsonl")
+        finally:
+            blocked.chmod(0o700)
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_refuses_failed_start(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    sources = AgentSources(ProductionResolver(), AllowDenyPolicies())
+    async with agent_session(
+        tmp_path, kora_capture, sources, SystemClock(), bind_socket=False
+    ) as (session, _):
+        start = await protocol_error(
+            start_detached_agent(session, detached_workload({}))
+        )
+
+        with pytest.raises(KoraProtocolError) as denied:
+            session.first_closure_ready()
+
+        assert start.code == "launch_rejected"
+        assert denied.value.code == "workload_unsettled"
+        assert not denied.value.retryable
+        assert denied.value.details == {}
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_journal_closed_takes_precedence(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    sources = AgentSources(ProductionResolver(), AllowDenyPolicies())
+    async with agent_session(tmp_path, kora_capture, sources, SystemClock()) as (
+        session,
+        _,
+    ):
+        idle = refusal_of(session.first_closure_ready)
+        session.fence()
+        fenced = refusal_of(session.first_closure_ready)
+        session.close_journal()
+
+        closed = refusal_of(session.first_closure_ready)
+
+        assert idle == ("workload_busy", True)
+        assert fenced == ("workload_unsettled", False)
+        assert closed == ("journal_unavailable", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["late", "halted"])
+async def test_agent_host_first_closure_refuses_unconfirmed_journal(
+    tmp_path: Path, kora_capture: Capture, status: str
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    held = HeldWriter(journal=world.journal)
+    writer = held if status == "late" else JournalProxy(world.journal, "turn", "fail")
+    clock = world.clock
+    host = world.host(world.resolver(script([turn("first"), result()])), journal=writer)
+    try:
+        host.start(world.workload(), world.workspace())
+        if status == "late":
+            await until(held.entered.is_set)
+            await asyncio.wait_for(clock.requested(SYNC_DEADLINE_NS), CONDITION_SECONDS)
+            await clock.advance_to(SYNC_DEADLINE_NS)
+            held.gate.set()
+
+        await asyncio.wait_for(host.finished(), CONDITION_SECONDS)
+
+        assert not host.first_closure_settled()
+        assert not world.journal.closed
+        observation = host.observation()
+        assert isinstance(observation, SessionResultObservation)
+        assert observation.journal_complete is (status == "late")
+    finally:
+        held.gate.set()
+        try:
+            await asyncio.wait_for(host.stop(), CONDITION_SECONDS)
+        finally:
+            world.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_first_closure_accepts_journal_gap(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    writer = HeldWriter(journal=world.journal)
+    clock = world.clock
+    source = GatedScript(script([result()]))
+    resolver = FakeResolver(
+        source, context_for(kora_capture), adapter_type=ObservedFakeHarness
+    )
+    host = world.host(resolver, journal=writer)
+    turn_data: JsonObject = {"message_id": "held", "truncated": False}
+    try:
+        host.start(world.workload(), world.workspace())
+        await until(source.entered.is_set)
+        adapter = resolver.adapters[0]
+        assert isinstance(adapter, ObservedFakeHarness)
+        sink = adapter.runner_sink
+        assert sink is not None
+        sink.emit("turn", turn_data)
+        await clock.advance_to(BATCH_WINDOW_NS)
+        await until(writer.entered.is_set)
+        for _ in range(QUEUE_RECORDS):
+            sink.emit("turn", turn_data)
+
+        source.release.set()
+        await asyncio.wait_for(
+            clock.requested(clock.monotonic_ns() + SYNC_DEADLINE_NS), CONDITION_SECONDS
+        )
+        writer.gate.set()
+        await asyncio.wait_for(host.finished(), CONDITION_SECONDS)
+
+        assert host.first_closure_settled()
+        observation = host.observation()
+        assert isinstance(observation, SessionResultObservation)
+        assert not observation.journal_complete
+        assert sink.omitted() == 1
+        assert "runner.journal_gap" in world.kinds()
+    finally:
+        writer.gate.set()
+        source.release.set()
+        try:
+            await asyncio.wait_for(host.stop(), CONDITION_SECONDS)
+        finally:
+            world.close()
 
 
 @pytest.mark.asyncio
