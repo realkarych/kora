@@ -5,6 +5,7 @@ import pytest
 
 from kora.cel import (
     ABSENT,
+    Code,
     Diagnostic,
     Field,
     JsonValue,
@@ -126,6 +127,20 @@ def test_cel_paths_accept_selection_and_literal_indexes() -> None:
     assert keyed.steps == (Field("artifacts"), Field("implement.change"))
     assert mixed.steps == (Field("items"), Position(1), Field("name"))
     assert len(limit.steps) == 33
+
+
+def test_cel_paths_accept_maximum_signed_list_index() -> None:
+    maximum = "items[9223372036854775807]"
+    overflow = "items[9223372036854775808]"
+
+    path = parsed_path(maximum)
+    diagnostic = rejected_path(overflow)
+
+    assert path.steps == (Field("items"), Position(9_223_372_036_854_775_807))
+    assert diagnostic.code is Code.SYNTAX
+    assert diagnostic.reason is Reason.INVALID_LITERAL
+    assert type(diagnostic.offset) is int
+    assert diagnostic.offset == 6
 
 
 def test_cel_paths_walker_follows_cel_indexing() -> None:
