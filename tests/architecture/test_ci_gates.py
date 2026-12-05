@@ -297,7 +297,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": "3.11.17",
+        "KORA_SCAFFOLD_PYTHON": "3.11.17" if lane == MACOS_EXTRA_LAUNCH_LANE else None,
         "KORA_SCAFFOLD_LANE": lane,
     }
 
