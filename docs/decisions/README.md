@@ -46,7 +46,7 @@ Each record lists the identifiers it absorbs: `DD-n` from the flat register [kno
 | [ADR-0028](0028-optional-claude-sdk-stack.md) | Optional Claude SDK dependency stack separate from kora's shared HTTP client | decision and exact body wording accepted 2026-11-02 |
 | [ADR-0029](0029-installed-api-serving-stack.md) | Optional installed API server, ordinary SQLite ownership, and a separate PostgreSQL startup boundary | implementation plan accepted 2026-11-22, wording reviewed and accepted by the project owner on 2026-11-22 |
 | [ADR-0030](0030-pi-sdk-candidate-process.md) | Run the Pi SDK in a managed candidate process | design and implementation plan accepted 2026-11-27; wording pending owner review |
-| [ADR-0031](0031-run-event-position-maintenance.md) | One maintenance window to prepare run-event positions in an existing ordinary installation, from `first_claim_catalog_0035` to `run_event_position_0036` | original decision and plan accepted, with [line-by-line wording review by the project owner on 2026-11-27](https://github.com/realkarych/kora/pull/1998#verification); revised edition [reviewed by the MVP program coordinator under delegation on 2026-12-02](../review-ledger.md#other-wording-records) |
+| [ADR-0031](0031-run-event-position-maintenance.md) | One maintenance window to prepare run-event positions in an existing ordinary installation, from `first_claim_catalog_0035` to `run_event_position_0036` | original decision and plan accepted, with [line-by-line wording review by the project owner on 2026-11-27](https://github.com/realkarych/kora/pull/1998#issue-6654245137); revised edition [reviewed by the MVP program coordinator under delegation on 2026-12-02](../review-ledger.md#other-wording-records) |
 
 ## Writing a new record
 
