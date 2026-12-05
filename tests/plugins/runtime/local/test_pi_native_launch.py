@@ -763,6 +763,7 @@ async def test_pi_sdk_uses_closed_session_and_reaps(
         assert request.document["messages"] == [
             {"role": "user", "content": [{"type": "text", "text": PROMPT}]}
         ]
+        assert "<addendum>" not in model_system_text(request.document)
         assert AMBIENT not in repr(request.document)
         assert FIXTURE_KEY not in repr(request.document)
         assert FIXTURE_KEY not in repr(gate.recipe)
@@ -1000,6 +1001,214 @@ def test_pi_installation_refuses_changed_entry(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("include_text", [False, True], ids=["empty", "frame-limit"])
+async def test_pi_sdk_applies_prompt_append_without_changing_user_text(
+    installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    include_text: bool,
+) -> None:
+    user_text = '/fixture-template "déjà"\nKeep this user text literal.'
+    append = ""
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
+        if include_text:
+            user_text += "u" * (MAX_PROMPT_BYTES - len(user_text.encode()))
+            assert len(user_text.encode()) == MAX_PROMPT_BYTES
+            append = 'Fixture configuration: "Привет"\n'
+            encoded = private_pi_frame(
+                gate, "prompt", text=user_text, system_prompt_append=append
+            )
+            append += "x" * (MAX_FRAME_BYTES - len(encoded))
+            assert (
+                len(
+                    private_pi_frame(
+                        gate, "prompt", text=user_text, system_prompt_append=append
+                    )
+                )
+                == MAX_FRAME_BYTES
+            )
+        await gate.start(peer.origin)
+        registration = gate.owner.registration
+        await gate.key(kora_capture)
+        assert peer.requests == []
+        assert await gate.prompt(user_text, system_prompt_append=append) == "done"
+        assert gate.owner.registration is registration
+        assert await gate.release(natural=True) == 0
+        gate.assert_reaped()
+
+    (request,) = peer.requests
+    assert request.authorized
+    assert request.document.get("tools", []) == []
+    assert request.document["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": user_text}]}
+    ]
+    rendered = model_system_text(request.document)
+    assert "You are a coding assistant running inside pi," in rendered
+    assert user_text not in rendered
+    assert rendered.count("<addendum>") == int(include_text)
+    if include_text:
+        assert f"<addendum>\n{append}\n</addendum>" in rendered
+        assert "Fixture configuration:" not in repr(kora_capture.finish())
+
+
+def model_system_text(document: JsonObject) -> str:
+    system = document["system"]
+    assert isinstance(system, list)
+    instructions: list[str] = []
+    for block in system:
+        assert isinstance(block, dict)
+        assert block.get("type") == "text"
+        text = block["text"]
+        assert isinstance(text, str)
+        instructions.append(text)
+    return "\n".join(instructions)
+
+
+def private_pi_frame(gate: PiGate, kind: str, /, **fields: str) -> bytes:
+    return (
+        json.dumps(
+            {"kind": kind, "nonce": gate.nonce, **fields},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+        + b"\n"
+    )
+
+
+async def activate_private_pi_frame(
+    gate: PiGate, kind: str, reply: str, /, **fields: str
+) -> bytes:
+    reader, writer = gate.streams
+    challenge = new_operation_id()
+    activate = private_pi_frame(gate, "activate", challenge=challenge)
+    writer.write(private_pi_frame(gate, kind, **fields) + activate)
+    async with asyncio.timeout(5):
+        await writer.drain()
+        response = decode_strict_json(await reader.readuntil(b"\n"), MAX_FRAME_BYTES, 1)
+    assert response == {"kind": reply, "nonce": gate.nonce, "challenge": challenge}
+    return activate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["credential-in-append", "frame-overflow", "user-text-overflow"]
+)
+async def test_pi_sdk_refuses_invalid_prompt_append(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, reason: str
+) -> None:
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
+        await gate.start(peer.origin)
+        await gate.key(kora_capture)
+        user_text = PROMPT
+        append = ""
+        if reason == "credential-in-append":
+            append = f'Fixture configuration: "{FIXTURE_KEY}"\n'
+        elif reason == "frame-overflow":
+            user_text = '"é"\n'
+            encoded = private_pi_frame(
+                gate, "prompt", text=user_text, system_prompt_append=append
+            )
+            newlines, remainder = divmod(MAX_FRAME_BYTES + 1 - len(encoded), 2)
+            user_text += "\n" * newlines + "x" * remainder
+            assert len(user_text.encode()) <= MAX_PROMPT_BYTES
+            assert (
+                len(private_pi_frame(gate, "prompt", text=user_text)) <= MAX_FRAME_BYTES
+            )
+            assert (
+                len(
+                    private_pi_frame(
+                        gate, "prompt", text=user_text, system_prompt_append=append
+                    )
+                )
+                == MAX_FRAME_BYTES + 1
+            )
+        else:
+            user_text = "é" + "u" * (MAX_PROMPT_BYTES - 1)
+            assert len(user_text.encode()) == MAX_PROMPT_BYTES + 1
+            assert (
+                len(
+                    private_pi_frame(
+                        gate, "prompt", text=user_text, system_prompt_append=append
+                    )
+                )
+                < MAX_FRAME_BYTES
+            )
+        with pytest.raises(BridgeRefused) as refused:
+            await gate.prompt(user_text, system_prompt_append=append)
+        assert str(refused.value) == "pi_bridge_refused"
+        assert refused.value.code == (
+            "prompt" if reason == "credential-in-append" else "protocol"
+        )
+        await gate.release(natural=False)
+        gate.assert_reaped()
+    assert peer.connections == 0
+    assert peer.requests == []
+    assert FIXTURE_KEY not in repr(kora_capture.finish())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["credential", "bash-prompt", "frame-overflow"])
+async def test_pi_sdk_refuses_misplaced_append_at_native_boundary(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture, phase: str
+) -> None:
+    async with (
+        model_peer() as peer,
+        witness(installation, tmp_path, capture=kora_capture) as gate,
+    ):
+        if phase == "bash-prompt":
+            await gate.connect()
+            await activate_private_pi_frame(
+                gate,
+                "init",
+                "ready",
+                origin=peer.origin,
+                model=MODEL,
+                profile="bash",
+                cutoff=str(gate.cutoff_ns),
+            )
+        else:
+            await gate.start(peer.origin)
+        reader, writer = gate.streams
+        key = kora_capture.scope.admit(FIXTURE_KEY).reveal()
+        if phase == "credential":
+            record = private_pi_frame(
+                gate, "credential", key=key, system_prompt_append=""
+            )
+        else:
+            await activate_private_pi_frame(
+                gate, "credential", "credential_ready", key=key
+            )
+            append = ""
+            if phase == "frame-overflow":
+                encoded = private_pi_frame(
+                    gate, "prompt", text=PROMPT, system_prompt_append=append
+                )
+                append = "x" * (MAX_FRAME_BYTES + 1 - len(encoded))
+            record = private_pi_frame(
+                gate, "prompt", text=PROMPT, system_prompt_append=append
+            )
+        writer.write(record)
+        async with asyncio.timeout(5):
+            await writer.drain()
+            failure = decode_strict_json(
+                await reader.readuntil(b"\n"), MAX_FRAME_BYTES, 1
+            )
+        assert isinstance(failure, dict)
+        assert failure.get("kind") == "failure"
+        assert failure.get("code") == "protocol"
+        assert await gate.release(natural=True) == 1
+        gate.assert_reaped()
+    assert peer.connections == 0
+    assert peer.requests == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "record",
     [
@@ -1048,26 +1257,12 @@ async def test_pi_sdk_refuses_unactivated_prompt(
     ):
         await gate.start(peer.origin)
         reader, writer = gate.streams
-        challenge = new_operation_id()
-        activate = (
-            f'{{"kind":"activate","nonce":"{gate.nonce}","challenge":"{challenge}"}}\n'
-        ).encode()
         key = kora_capture.scope.admit(FIXTURE_KEY).reveal()
-        credential = (
-            f'{{"kind":"credential","nonce":"{gate.nonce}","key":"{key}"}}\n'
-        ).encode()
-        writer.write(credential + activate)
-        async with asyncio.timeout(5):
-            ready = decode_strict_json(
-                await reader.readuntil(b"\n"), MAX_FRAME_BYTES, 1
-            )
-        assert ready == {
-            "kind": "credential_ready",
-            "nonce": gate.nonce,
-            "challenge": challenge,
-        }
-        prompt = (
-            f'{{"kind":"prompt","nonce":"{gate.nonce}","text":"{PROMPT}"}}\n'.encode()
+        activate = await activate_private_pi_frame(
+            gate, "credential", "credential_ready", key=key
+        )
+        prompt = private_pi_frame(
+            gate, "prompt", text=PROMPT, system_prompt_append='Only after "activate".\n'
         )
         proof = {"eof": b"", "malformed": b'{"kind":"activate"}\n', "stale": activate}
 
@@ -1082,6 +1277,7 @@ async def test_pi_sdk_refuses_unactivated_prompt(
     assert isinstance(failure, dict)
     assert failure.get("code") == ("stopped" if activation == "eof" else "protocol")
     assert failure.get("kind") == "failure"
+    assert peer.connections == 0
     assert peer.requests == []
     assert result == 1
     gate.assert_reaped()

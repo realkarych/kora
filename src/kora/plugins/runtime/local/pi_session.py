@@ -472,9 +472,11 @@ class PiSession:
 
         await channel.credential(scoped_key)
 
-    async def prompt(self, text: str) -> str:
+    async def prompt(
+        self, text: str, *, system_prompt_append: str | None = None
+    ) -> str:
         channel = await self._checked_channel()
-        return await channel.prompt(text)
+        return await channel.prompt(text, system_prompt_append=system_prompt_append)
 
     def usage(self) -> tuple[tuple[UsageRow, ...], UsageCoverage]:
         return self._require_channel().usage_snapshot()
