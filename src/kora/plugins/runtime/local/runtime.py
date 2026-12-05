@@ -77,8 +77,11 @@ from kora.plugins.runtime.local.control import (
     transfer_output,
 )
 from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_ATTEMPT,
     PI_READ_STAGE,
     PI_READ_STAGE_ENV,
+    PI_TEXT_ATTEMPTS,
+    PiTextAttempt,
     pi_read_workload,
 )
 from kora.plugins.runtime.local.services import (
@@ -2124,11 +2127,22 @@ class LocalRuntime:
         return await self._submit(workload, ctx, staged=False)
 
     async def submit_pi_read_fixture(self, ctx: ProtocolContext) -> Handle:
+        return await self._submit_staged_pi(PI_READ_ATTEMPT, ctx)
+
+    async def submit_pi_text_fixture(
+        self, attempt: PiTextAttempt, ctx: ProtocolContext
+    ) -> Handle:
+        return await self._submit_staged_pi(attempt, ctx)
+
+    async def _submit_staged_pi(self, attempt_id: str, ctx: ProtocolContext) -> Handle:
         if self._conformance is None or self._launch.first_grant:
             raise refusal("workload_conflict")
         return await self._submit(
             pi_read_workload(
-                self._root_path, self.execution_domain_id, self._launch.identity
+                self._root_path,
+                self.execution_domain_id,
+                self._launch.identity,
+                attempt_id,
             ),
             ctx,
             staged=True,
@@ -2316,7 +2330,7 @@ class LocalRuntime:
             if accepted.result is not ActivationResult.ACTIVE:
                 raise refusal("runner_starting")
         except BaseException as error:
-            if (
+            if not (staged and key.attempt_id in PI_TEXT_ATTEMPTS) and (
                 not isinstance(error, KoraProtocolError)
                 or error.code != "deadline_expired"
             ):

@@ -44,12 +44,14 @@ from kora.plugins.runtime.local.installation import (
 from kora.plugins.runtime.local.installation import RunnerRefused as RunnerRefused
 from kora.plugins.runtime.local.pi_read_session import (
     pi_read_session,
+    pi_text_session,
     report_pi_read_complete,
 )
 from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_ATTEMPT,
     PI_READ_STAGE,
     PI_READ_STAGE_ENV,
+    PI_TEXT_ATTEMPTS,
     pi_read_workload,
 )
 from kora.plugins.runtime.local.production import production_sources
@@ -529,9 +531,10 @@ async def supervise_pi_read(
                 arguments.state_root,
                 arguments.execution_domain_id,
                 start.submitter.process,
+                arguments.attempt_id,
             )
             if (
-                arguments.attempt_id != PI_READ_ATTEMPT
+                arguments.attempt_id not in (PI_READ_ATTEMPT, *PI_TEXT_ATTEMPTS)
                 or binding.attempt_id != arguments.attempt_id
                 or binding.execution_domain_id != arguments.execution_domain_id
                 or binding.launch_nonce != arguments.nonce
@@ -556,15 +559,20 @@ async def supervise_pi_read(
                 raise RunnerRefused("fenced")
             reaper.start()
             try:
-                complete = await pi_read_session(
-                    arguments.state_root,
-                    stage,
-                    workload,
-                    diagnostics,
-                    control,
-                    reaper,
-                    clock,
-                )
+                if arguments.attempt_id == PI_READ_ATTEMPT:
+                    complete = await pi_read_session(
+                        arguments.state_root,
+                        stage,
+                        workload,
+                        diagnostics,
+                        control,
+                        reaper,
+                        clock,
+                    )
+                else:
+                    complete = await pi_text_session(
+                        arguments.state_root, stage, diagnostics, control, reaper, clock
+                    )
             finally:
                 await reaper.stop()
             if control.stopped.is_set() and not control.clean_stop:
@@ -580,7 +588,9 @@ async def supervise_pi_read(
         )
         endpoint.shutdown(socket.SHUT_WR)
         if complete:
-            await report_pi_read_complete(stage, clock)
+            await report_pi_read_complete(
+                stage, clock, wait_for_exit=arguments.attempt_id in PI_TEXT_ATTEMPTS
+            )
     except (ChannelError, ValidationError, TimeoutError, ValueError):
         raise RunnerRefused("fenced") from None
     finally:
