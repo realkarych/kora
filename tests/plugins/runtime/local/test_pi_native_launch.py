@@ -6242,8 +6242,13 @@ async def installed_pi_read(
                     stderr=asyncio.subprocess.PIPE,
                 )
                 finished = asyncio.create_task(process.communicate())
+                timeout = asyncio.timeout(45)
+                complete_remaining_ms: int | None = None
+                ack_remaining_ms: int | None = None
                 try:
-                    async with asyncio.timeout(45):
+                    async with timeout:
+                        deadline = timeout.when()
+                        assert deadline is not None
                         if mode in ("ordinary", "substituted"):
                             stdout, stderr = await asyncio.shield(finished)
                             report = CommandResult.model_validate_json(stdout)
@@ -6297,7 +6302,13 @@ async def installed_pi_read(
                                     )
                                     with complete:
                                         assert payload == b"complete\n"
+                                        complete_remaining_ms = round(
+                                            (deadline - loop.time()) * 1000
+                                        )
                                     await loop.sock_sendall(fixture, b"a")
+                                    ack_remaining_ms = round(
+                                        (deadline - loop.time()) * 1000
+                                    )
                                 stdout, stderr = await asyncio.shield(finished)
                         report = CommandResult.model_validate_json(stdout)
                         assert report.cleanup is not None, stderr
@@ -6325,6 +6336,23 @@ async def installed_pi_read(
                             assert result["tool_use_id"] == "toolu_scripted_0"
                             assert result["content"] == PI_READ_TEXT
                             assert result["is_error"] is False
+                except TimeoutError as failure:
+                    if mode == "success" and timeout.expired():
+                        stdout_eof = (
+                            None if process.stdout is None else process.stdout.at_eof()
+                        )
+                        stderr_eof = (
+                            None if process.stderr is None else process.stderr.at_eof()
+                        )
+                        failure.add_note(
+                            f"complete_remaining_ms={complete_remaining_ms} "
+                            f"ack_remaining_ms={ack_remaining_ms} "
+                            f"returncode={process.returncode} "
+                            f"communicate_done={finished.done()} "
+                            f"communicate_cancelled={finished.cancelled()} "
+                            f"stdout_eof={stdout_eof} stderr_eof={stderr_eof}"
+                        )
+                    raise
                 finally:
                     if process.returncode is None:
                         process.send_signal(signal.SIGTERM)
