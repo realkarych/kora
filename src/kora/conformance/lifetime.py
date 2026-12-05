@@ -161,6 +161,10 @@ class LifetimeError(Exception):
         super().__init__(reason.value)
 
 
+class _PiProgressStopped(LifetimeError):
+    pass
+
+
 async def owned_result(task: asyncio.Task[OwnedResult]) -> OwnedResult:
     if not task.done():
         await asyncio.wait((task,))
@@ -788,11 +792,16 @@ class ParentLifetime:
             self.records[resource].pi_sdk is not None for resource in self._pi_leased
         )
 
+    def _require_pi_launch_route(self, attempt_id: str, *, staged: bool) -> None:
+        if self.pi_stage is not None and attempt_id in self._pi_attempts and not staged:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+
     async def _lease_pi_stage(
         self, record: ResourceRecord, binding: LocalRuntimeBinding, deadline: int
     ) -> PiReadBootstrap:
         inputs = self.pi_stage
         index = len(self._pi_leased)
+        reservation = record.entry
         if (
             inputs is None
             or self._pi_waiting
@@ -814,6 +823,8 @@ class ParentLifetime:
             self._pi_waiting = True
             try:
                 await self._settle_pi_predecessor(previous, deadline)
+            except _PiProgressStopped:
+                raise self._refuse(LifetimeReason.EFFECT_UNSETTLED) from None
             except (
                 ChannelError,
                 FilesystemError,
@@ -830,6 +841,8 @@ class ParentLifetime:
             finally:
                 self._pi_waiting = False
         self._admit(record)
+        if record.entry is not reservation:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         if self.clock.monotonic_ns() >= deadline:
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
         self._pi_leased.append(record.entry.resource_id)
@@ -844,13 +857,20 @@ class ParentLifetime:
         self.retain_unverified_resources()
         self.request_close(None)
 
+    def _require_pi_progress(self, deadline: int) -> None:
+        if self.closure_started.is_set():
+            raise _PiProgressStopped(LifetimeReason.EFFECT_UNSETTLED)
+        self._admit()
+        if self.clock.monotonic_ns() >= deadline:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+
     async def _wait_pi_progress(
         self,
         pending: set[asyncio.Future[None] | asyncio.Task[Result]],
         deadline: int,
     ) -> None:
-        self._admit()
-        if not pending or self.clock.monotonic_ns() >= deadline:
+        self._require_pi_progress(deadline)
+        if not pending:
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
         stopped = asyncio.create_task(self.closure_started.wait())
         timeout = asyncio.create_task(self.clock.sleep_until(deadline))
@@ -861,21 +881,20 @@ class ParentLifetime:
         finally:
             await cancel_task(stopped)
             await cancel_task(timeout)
-        self._admit()
-        if self.clock.monotonic_ns() >= deadline:
-            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        self._require_pi_progress(deadline)
 
     async def _settle_pi_predecessor(
         self, record: ResourceRecord, deadline: int
     ) -> None:
         binding = record.runtime_binding
         registration = record.entry.registration
+        process = record.process
         supervisor = record.supervisor
         supervision = record.supervision
         if (
             binding is None
             or not isinstance(registration, LocalRuntimeRegistration)
-            or record.process is None
+            or process is None
             or supervisor is None
             or supervision is None
         ):
@@ -889,8 +908,16 @@ class ParentLifetime:
         records = [owned for key, owned in self.records.items() if key in selected]
         self._fence(selected)
         await self._fence_runtime_registry(record, registration, deadline)
+        reapable = asyncio.create_task(process.settle(deadline))
+        reapable.add_done_callback(consume_failure)
+        try:
+            await self._wait_pi_progress({reapable}, deadline)
+            reapable.result()
+        finally:
+            if not reapable.done():
+                await cancel_task(reapable)
         while self.clock.monotonic_ns() < deadline:
-            self._admit()
+            self._require_pi_progress(deadline)
             pending = self._cleanup_pending(selected)
             settled = self._cleanup_processes(records, deadline, release=not pending)
             if settled and not pending:
@@ -933,6 +960,7 @@ class ParentLifetime:
                 staged = any(
                     item.name == PI_READ_STAGE_ENV for item in launch.environment
                 )
+                self._require_pi_launch_route(request.binding.attempt_id, staged=staged)
                 registry = verified_registry(request, staged=staged)
                 if (
                     request.binding != record.runtime_binding

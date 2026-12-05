@@ -6417,6 +6417,9 @@ async def observe_pi_sequence(
             assert root != next_root
             if mode == "stop":
                 process.terminate()
+                stopped, report = await pi_sequence_report(reports, finished)
+                with stopped:
+                    assert report == {"staged_stop": True}
             await loop.sock_sendall(held, b"a")
         else:
             endpoint, waiting = await pi_sequence_report(reports, finished)
@@ -6612,6 +6615,14 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                             root = observation[0]
                             assert result.cleanup.state is CleanupOutcome.UNKNOWN
                             assert root.is_dir()
+                        if mode == "stop":
+                            assert observation is not None
+                            root, next_root, _ = observation
+                            assert next_root is not None
+                            assert result.outcome is OriginalOutcome.CANCELLED
+                            assert result.cleanup.state is CleanupOutcome.CLOSED
+                            assert not root.exists()
+                            assert not next_root.exists()
                 finally:
                     response.set()
                     if process.returncode is None:

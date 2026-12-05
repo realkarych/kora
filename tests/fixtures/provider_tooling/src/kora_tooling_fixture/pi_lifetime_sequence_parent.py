@@ -2,8 +2,11 @@ import asyncio
 import json
 from typing import ClassVar
 
+import pytest
+
 from kora.conformance.command import ConformanceCommand
 from kora.conformance.lifetime import (
+    LifetimeError,
     ParentLifetime,
     ResourceRecord,
     Result,
@@ -12,6 +15,7 @@ from kora.conformance.lifetime import (
 from kora.plugins.runtime.local.pi_read_session import pi_feedback
 from kora.plugins.runtime.local.pi_read_stage import PI_TEXT_ATTEMPTS
 from kora.protocols.lifetime import (
+    LifetimeReason,
     LocalRuntimeLaunch,
     LocalRuntimeRegistration,
     ProcessRegistration,
@@ -76,12 +80,22 @@ class ObservedSequenceParent(ParentLifetime):
             assert successor.entry.acquisition_id is None
             assert successor.process is None
             assert successor.member_capacity == 0
+            with pytest.raises(LifetimeError) as ordinary:
+                self._require_pi_launch_route(
+                    call.request.binding.attempt_id, staged=False
+                )
+            assert ordinary.value.reason is LifetimeReason.IDENTITY_MISMATCH
             assert self.transport_pending > 0
             assert any(slot.wire and slot.task is task for slot in self.ordinary_slots)
             execution, charged = request_size(call.request)
             assert execution
             assert charged > 0
-            assert self.execution_bytes >= charged
+            assert self.execution_bytes == sum(
+                size
+                for op in self.operations.values()
+                for is_execution, size in (request_size(op.request),)
+                if is_execution
+            )
             runner = original.entry.registration
             assert isinstance(runner, LocalRuntimeRegistration)
             sdk = (
@@ -104,7 +118,23 @@ class ObservedSequenceParent(ParentLifetime):
                 ).encode(),
                 deadline,
             )
-        await super()._wait_pi_progress(pending, deadline)
+        try:
+            await super()._wait_pi_progress(pending, deadline)
+        except LifetimeError:
+            if self.closure_started.is_set():
+                assert len(self._pi_leased) == 1
+                call = next(
+                    op
+                    for op in self.operations.values()
+                    if op.task is asyncio.current_task()
+                )
+                assert call.resource_id is not None
+                successor = self.records[call.resource_id]
+                assert successor.entry.acquisition_id is None
+                assert successor.process is None
+                assert successor.member_capacity == 0
+                await self._report(b'{"staged_stop":true}', deadline)
+            raise
 
 
 class SequenceCommand(ConformanceCommand):
