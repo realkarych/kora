@@ -2,7 +2,7 @@ import asyncio
 import os
 import socket
 import stat
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Coroutine
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
@@ -10,7 +10,7 @@ from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
 from kora.observability import ProcessDiagnostics
 from kora.plugins.harness.pi.file_call import FileOperation, PiFileCalls
-from kora.plugins.harness.pi.installation import verify_pi_installation
+from kora.plugins.harness.pi.installation import PiInstallation, verify_pi_installation
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.plugins.runtime.local.command import COMPONENT
 from kora.plugins.runtime.local.conformance_control import (
@@ -23,6 +23,7 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_FILE,
     PI_READ_KEY,
     PI_READ_MODEL,
+    PI_TEXT_ATTEMPTS,
     PiReadBootstrap,
     PiReadInputs,
     PiReadObserved,
@@ -87,6 +88,17 @@ async def pi_feedback(inputs: PiReadInputs) -> AsyncGenerator[socket.socket]:
 PI_CLEANUP_NS: int = 4_000_000_000
 
 
+async def verify_staged_pi(stage: PiReadBootstrap, clock: Clock) -> PiInstallation:
+    return await asyncio.to_thread(
+        verify_pi_installation,
+        Path(stage.inputs.installation),
+        stage.cutoff_ns,
+        clock,
+        expected_digest=stage.inputs.manifest,
+        expected_directory=stage.inputs.identity,
+    )
+
+
 async def pi_read_session(
     state_root: Path,
     stage: PiReadBootstrap,
@@ -96,16 +108,8 @@ async def pi_read_session(
     reaper: AdoptedReaper,
     clock: Clock,
 ) -> bool:
-    installation_root = Path(stage.inputs.installation)
     cutoff = stage.cutoff_ns
-    installation = await asyncio.to_thread(
-        verify_pi_installation,
-        installation_root,
-        cutoff,
-        clock,
-        expected_digest=stage.inputs.manifest,
-        expected_directory=stage.inputs.identity,
-    )
+    installation = await verify_staged_pi(stage, clock)
 
     policy = ConfiguredPolicies({"allow_deny": {}}, diagnostics).configured
     if policy is None:
@@ -233,40 +237,109 @@ async def pi_read_session(
             terminal = await session.prompt("Read the bound fixture file.")
             return terminal == "done" and read.registration is not None
 
-        active = asyncio.create_task(exercise())
-        stopping = asyncio.create_task(control.stopped.wait())
-        complete = False
-        try:
-            await asyncio.wait((active, stopping), return_when=asyncio.FIRST_COMPLETED)
-            if active.done() and not stopping.done():
-                complete = active.result()
-        finally:
-            if not complete:
-                session.stop()
+        return await run_staged_pi(
+            session, control, exercise(), resources, clock, scoped
+        )
+
+
+async def run_staged_pi(
+    session: PiSession,
+    control: ConformanceControl,
+    exercise: Coroutine[object, object, bool],
+    resources: ExitStack,
+    clock: Clock,
+    scoped: ScopedFile | None = None,
+) -> bool:
+    active = asyncio.create_task(exercise)
+    stopping = asyncio.create_task(control.stopped.wait())
+    complete = False
+    try:
+        await asyncio.wait((active, stopping), return_when=asyncio.FIRST_COMPLETED)
+        if active.done() and not stopping.done():
+            complete = active.result()
+    finally:
+        if not complete:
+            session.stop()
+        if scoped is not None:
             scoped.stop()
-            active.cancel()
-            await asyncio.gather(active, return_exceptions=True)
-            await cancel_task(stopping)
+        active.cancel()
+        await asyncio.gather(active, return_exceptions=True)
+        await cancel_task(stopping)
+        try:
+            settled = scoped is None or await scoped.settle(
+                clock.monotonic_ns() + PI_CLEANUP_NS
+            )
+        finally:
+            if scoped is not None and scoped.occupied:
+                resources.pop_all()
             try:
-                settled = await scoped.settle(clock.monotonic_ns() + PI_CLEANUP_NS)
+                status = await session.release(natural=complete)
             finally:
-                if scoped.occupied:
+                if not session.closed:
                     resources.pop_all()
-                try:
-                    status = await session.release(natural=complete)
-                finally:
-                    if not session.closed:
-                        resources.pop_all()
-            if not settled or not session.closed or (complete and status != 0):
-                raise RunnerRefused("ownership")
+        if not settled or not session.closed or (complete and status != 0):
+            raise RunnerRefused("ownership")
+    return complete
+
+
+async def pi_text_session(
+    state_root: Path,
+    stage: PiReadBootstrap,
+    diagnostics: ProcessDiagnostics,
+    control: ConformanceControl,
+    reaper: AdoptedReaper,
+    clock: Clock,
+) -> bool:
+    installation = await verify_staged_pi(stage, clock)
+    attempt = stage.binding.attempt_id
+    if attempt not in PI_TEXT_ATTEMPTS:
+        raise RunnerRefused("fenced")
+    with ExitStack() as resources:
+        checkout = BoundCheckout.capture(state_root / "checkout")
+        resources.callback(checkout.close)
+        placement = BoundCheckout.capture(state_root / "pi-home")
+        resources.callback(placement.close)
+        secrets = SecretScope(diagnostics)
+        resources.callback(secrets.release)
+        sdk = PiReadProcess(control, "sdk")
+        session = PiSession(
+            installation,
+            PiSessionGrant(
+                checkout,
+                placement,
+                stage.binding.state_root_resource_id,
+                secrets,
+                clock,
+                stage.cutoff_ns,
+            ),
+            reaper,
+            cleanup_ns=PI_CLEANUP_NS,
+            term_ns=1_000_000_000,
+            log=diagnostics.logger(COMPONENT).bind(attempt_id=attempt),
+            staged_process=sdk,
+        )
+
+        async def exercise() -> bool:
+            await session.start(f"http://127.0.0.1:{stage.inputs.port}", PI_READ_MODEL)
+            await session.credential(lambda: secrets.admit(PI_READ_KEY))
+            return await session.prompt(attempt) == "done"
+
+        complete = await run_staged_pi(session, control, exercise(), resources, clock)
+        if complete and sdk.registration is None:
+            raise RunnerRefused("ownership")
         return complete
 
 
-async def report_pi_read_complete(stage: PiReadBootstrap, clock: Clock) -> None:
+async def report_pi_read_complete(
+    stage: PiReadBootstrap, clock: Clock, *, wait_for_exit: bool = False
+) -> None:
     async with (
         asyncio.timeout(
             max(0, (stage.cutoff_ns - clock.monotonic_ns()) / 1_000_000_000)
         ),
         pi_feedback(stage.inputs) as reporter,
     ):
-        await asyncio.get_running_loop().sock_sendall(reporter, b"complete\n")
+        loop = asyncio.get_running_loop()
+        await loop.sock_sendall(reporter, b"complete\n")
+        if wait_for_exit and await loop.sock_recv(reporter, 1) != b"a":
+            raise RunnerRefused("ownership")
