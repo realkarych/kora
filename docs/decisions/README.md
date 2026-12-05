@@ -16,7 +16,7 @@ Each record lists the identifiers it absorbs: `DD-n` from the flat register [kno
 
 | record | decision | status |
 |---|---|---|
-| [ADR-0001](0001-own-control-plane.md) | Own control plane, with a Temporal-backed execution backend kept possible | accepted, amended 2026-10-16, 2026-10-19, 2026-10-21, 2026-10-23, 2026-11-11 and 2026-11-27 |
+| [ADR-0001](0001-own-control-plane.md) | Own control plane, with a Temporal-backed execution backend kept possible | accepted, amended 2026-10-16, 2026-10-19, 2026-10-21, 2026-10-23, 2026-11-11, 2026-11-27 and [2026-12-02 for canonical MVP acceptance on Git and Codex](0001-own-control-plane.md#mvp-acceptance-amendment-of-2026-12-02) |
 | [ADR-0002](0002-ai-first-api-and-thin-clients.md) | AI-first: the HTTP API is the single implementation, every surface is a thin client, agent nodes never operate kora | accepted, amended 2026-10-16 and 2026-10-19 |
 | [ADR-0003](0003-scheduler-and-workers-over-http.md) | Scheduler and workers are separate processes; workers reach the control plane only through the HTTP API | accepted |
 | [ADR-0004](0004-harness-adapters-over-vendor-sdks.md) | Harness adapters drive harnesses through vendor interfaces (Claude Agent SDK, Codex app-server and Pi SDK in MVP; an ACP adapter after MVP); harness versions are fixed per installation; kora enforces the limits | accepted, amended 2026-10-16 and 2026-11-27 |
@@ -46,7 +46,7 @@ Each record lists the identifiers it absorbs: `DD-n` from the flat register [kno
 | [ADR-0028](0028-optional-claude-sdk-stack.md) | Optional Claude SDK dependency stack separate from kora's shared HTTP client | decision and exact body wording accepted 2026-11-02 |
 | [ADR-0029](0029-installed-api-serving-stack.md) | Optional installed API server, ordinary SQLite ownership, and a separate PostgreSQL startup boundary | implementation plan accepted 2026-11-22, wording reviewed and accepted by the project owner on 2026-11-22 |
 | [ADR-0030](0030-pi-sdk-candidate-process.md) | Run the Pi SDK in a managed candidate process | design and implementation plan accepted 2026-11-27; wording pending owner review |
-| [ADR-0031](0031-run-event-position-maintenance.md) | One maintenance window to prepare run-event positions in an existing ordinary installation | design and implementation plan accepted 2026-11-27, wording pending owner review |
+| [ADR-0031](0031-run-event-position-maintenance.md) | One maintenance window to prepare run-event positions in an existing ordinary installation, from `first_claim_catalog_0035` to `run_event_position_0036` | original decision and plan accepted, with [line-by-line wording review by the project owner on 2026-11-27](https://github.com/realkarych/kora/pull/1998#verification); revised edition [reviewed by the MVP program coordinator under delegation on 2026-12-02](../review-ledger.md#other-wording-records) |
 
 ## Writing a new record
 
