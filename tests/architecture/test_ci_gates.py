@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.lane_plan import LOCAL_RUNTIME_LAUNCH_LANES, MAXIMUM_LANES
+from scripts.ci.lane_plan import (
+    LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_EXTRA_LAUNCH_LANE,
+    MAXIMUM_LANES,
+    local_runtime_launch_lanes,
+)
 from tests.support.workflows import table, workflow_document
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,11 +47,14 @@ LANE_OUTCOMES = {
     f"general-{MAXIMUM_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
-    **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, TESTS_ONLY),
+    **dict.fromkeys(local_runtime_launch_lanes(MACOS), TESTS_ONLY),
     "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
 }
 PLATFORM_LANES = tuple(
-    (platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES
+    (platform, lane)
+    for platform in (LINUX, MACOS)
+    for lane in LANE_OUTCOMES
+    if lane != MACOS_EXTRA_LAUNCH_LANE or platform == MACOS
 )
 UNPLANNED_LANES = (
     "general-0",
@@ -58,7 +66,6 @@ UNPLANNED_LANES = (
     "static-checks-1",
     "local-runtime-launch",
     "local-runtime-pi",
-    "local-runtime-launch-3",
 )
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
@@ -234,7 +241,7 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
         ),
         "DISTRIBUTIONS_OUTCOME": "success" if lane == "static-checks" else "skipped",
         "PI_SDK_STAGE_OUTCOME": (
-            "success" if lane in LOCAL_RUNTIME_LAUNCH_LANES else "skipped"
+            "success" if lane in local_runtime_launch_lanes(platform) else "skipped"
         ),
         "WORKFLOW_CANCELLED": "false",
     }
@@ -290,7 +297,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": None,
+        "KORA_SCAFFOLD_PYTHON": "3.11.17",
         "KORA_SCAFFOLD_LANE": lane,
     }
 
@@ -343,6 +350,27 @@ def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
     assert (result.returncode == 0) is admitted
 
 
+@pytest.mark.parametrize(
+    ("system", "python"),
+    [(LINUX, "3.11.17"), (MACOS, "3.15.0"), (MACOS, "")],
+)
+def test_third_launcher_guard_refuses_every_other_environment(
+    tmp_path: Path, system: str, python: str
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(MACOS, MACOS_EXTRA_LAUNCH_LANE),
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": MACOS_EXTRA_LAUNCH_LANE,
+        },
+        tmp_path / "output",
+    )
+
+    assert result.returncode != 0
+
+
 @pytest.mark.parametrize(("platform", "lane"), PLATFORM_LANES)
 def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     tmp_path: Path, platform: str, lane: str
@@ -350,6 +378,7 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     values: dict[str, str | None] = {
         **expected_lane_outcomes(platform, lane),
         "KORA_SCAFFOLD_OS": platform,
+        "KORA_SCAFFOLD_PYTHON": "3.11.17",
         "KORA_SCAFFOLD_LANE": lane,
     }
 

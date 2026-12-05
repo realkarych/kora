@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from kora.ir.json import JsonObject, parse_json_object
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_EXTRA_LAUNCH_LANE,
     MACOS_STORAGE_SOURCE_LANE,
     MAXIMUM_LANES,
     TARGET_MILLISECONDS,
@@ -21,6 +22,7 @@ from scripts.ci.lane_plan import (
     Table,
     assign,
     identity,
+    local_runtime_launch_lanes,
     module_of,
 )
 from tests.measurements.storage_evidence_common import EvidenceFailure
@@ -29,6 +31,7 @@ from tests.scaffold_evidence import (
     CHILD_NAMES,
     ENVIRONMENTS,
     INSTALLED_CONFORMANCE,
+    INSTALLED_PI_READ,
     SCHEDULED_LANES,
     STORAGE_ARGUMENTS,
     STORAGE_SOURCE_ARGUMENTS,
@@ -94,9 +97,15 @@ LAUNCH_NODES = (
     f"{LAUNCH_MODULES[0]}::Case::test_param[zeta]",
 )
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
-LAUNCH_ASSIGNMENTS = {
+LINUX_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: LAUNCH_NODES[:3],
     SECOND_LAUNCH: LAUNCH_NODES[3:],
+}
+MACOS_LAUNCH_NODES = (*LAUNCH_NODES, INSTALLED_PI_READ)
+MACOS_LAUNCH_ASSIGNMENTS = {
+    FIRST_LAUNCH: (LAUNCH_NODES[2], LAUNCH_NODES[3], LAUNCH_NODES[4]),
+    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5]),
+    MACOS_EXTRA_LAUNCH_LANE: (LAUNCH_NODES[1], INSTALLED_PI_READ),
 }
 LANES = 2
 COUNTS = {environment_key(system, python): LANES for system, python, _ in ENVIRONMENTS}
@@ -131,6 +140,10 @@ def selection_text(nodes: tuple[str, ...]) -> str:
     return "".join(f"{node}\n" for node in nodes)
 
 
+def launch_nodes(operating_system: str) -> tuple[str, ...]:
+    return MACOS_LAUNCH_NODES if operating_system == "macos-15" else LAUNCH_NODES
+
+
 def complete_nodes(operating_system: str, *extra: str) -> tuple[str, ...]:
     return (
         *GENERAL_NODES,
@@ -138,7 +151,7 @@ def complete_nodes(operating_system: str, *extra: str) -> tuple[str, ...]:
         *(INSTALLED_NODES if operating_system == "macos-15" else ()),
         *extra,
         *local_nodes(operating_system),
-        *LAUNCH_NODES,
+        *launch_nodes(operating_system),
     )
 
 
@@ -187,9 +200,16 @@ def lane_files(directory: Path, lane: str, operating_system: str) -> None:
         write_junit(directory / "junit.xml", identities(STORAGE_NODES))
     elif lane == "local-runtime":
         write_junit(directory / "junit.xml", identities(local_nodes(operating_system)))
-    elif lane in LAUNCH_ASSIGNMENTS:
-        collection_files(directory, (*local_nodes(operating_system), *LAUNCH_NODES))
-        assigned = LAUNCH_ASSIGNMENTS[lane]
+    elif lane in local_runtime_launch_lanes(operating_system):
+        collection_files(
+            directory, (*local_nodes(operating_system), *launch_nodes(operating_system))
+        )
+        assignments = (
+            MACOS_LAUNCH_ASSIGNMENTS
+            if operating_system == "macos-15"
+            else LINUX_LAUNCH_ASSIGNMENTS
+        )
+        assigned = assignments[lane]
         (directory / "selection.txt").write_text(selection_text(assigned))
         write_junit(directory / "junit.xml", identities(assigned))
     else:
@@ -256,11 +276,12 @@ def event_evidence(root: Path, event: str) -> None:
 
 def local_total() -> int:
     return sum(
-        len(local_nodes(system)) + len(LAUNCH_NODES) for system, _, _ in ENVIRONMENTS
+        len(local_nodes(system)) + len(launch_nodes(system))
+        for system, _, _ in ENVIRONMENTS
     )
 
 
-@pytest.mark.parametrize("lane", LOCAL_RUNTIME_LAUNCH_LANES)
+@pytest.mark.parametrize("lane", local_runtime_launch_lanes("macos-15"))
 def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
     tmp_path: Path,
     lane: str,
@@ -291,7 +312,7 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 
     assert current in selected
     assert previous not in selected
-    assert result.lanes == 19
+    assert result.lanes == 20
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
@@ -304,7 +325,7 @@ def test_scaffold_receipts_prove_complete_planned_execution(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        19,
+        20,
         31 + local_total(),
     )
 
@@ -320,7 +341,7 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        17,
+        18,
         31 - len(GENERAL_NODES) + local_total(),
     )
 
@@ -341,7 +362,7 @@ def test_platform_event_evidence_refuses_a_general_macos_lane(
         "storage",
         MACOS_STORAGE_SOURCE_LANE,
         "local-runtime",
-        *LOCAL_RUNTIME_LAUNCH_LANES,
+        *local_runtime_launch_lanes("macos-15"),
     ],
 )
 @pytest.mark.parametrize(
@@ -408,10 +429,14 @@ def test_macos_local_runtime_requires_the_exact_per_lane_partition(
         ordinary = lane_directory(tmp_path, "macos-15", "3.11.17", "local-runtime")
         write_junit(
             ordinary / "junit.xml",
-            identities((*local_nodes("macos-15"), LAUNCH_NODES[0])),
+            identities(
+                (*local_nodes("macos-15"), MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][0])
+            ),
         )
         rehash(ordinary, ["junit.xml"])
-    write_junit(launch / "junit.xml", identities(LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][1:]))
+    write_junit(
+        launch / "junit.xml", identities(MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][1:])
+    )
     rehash(launch, ["junit.xml"])
 
     with pytest.raises(
@@ -445,10 +470,10 @@ def test_scaffold_evidence_refuses_inadmissible_launcher_execution(
     tmp_path: Path, event: str, corruption: str, match: str
 ) -> None:
     event_evidence(tmp_path, event)
-    second = lane_directory(tmp_path, "macos-15", "3.11.17", SECOND_LAUNCH)
+    third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
     first = lane_directory(tmp_path, "macos-15", "3.11.17", FIRST_LAUNCH)
-    report = second / "junit.xml"
-    receipt = second / "receipt.json"
+    report = third / "junit.xml"
+    receipt = third / "receipt.json"
     if corruption in {
         "wrong OS",
         "run_id",
@@ -475,30 +500,36 @@ def test_scaffold_evidence_refuses_inadmissible_launcher_execution(
             fields[corruption] = replacements[corruption]
         receipt.write_text(json.dumps(fields))
     elif corruption == "failed exit":
-        (second / "tests.exit").write_text("1\n")
-        rehash(second, ["tests.exit"])
+        (third / "tests.exit").write_text("1\n")
+        rehash(third, ["tests.exit"])
     elif corruption in {"failure", "skipped"}:
-        classname, _, name = identity(LAUNCH_NODES[-1]).rpartition(".")
+        classname, _, name = identity(INSTALLED_PI_READ).rpartition(".")
         report.write_text(
             f'<testsuite><testcase classname="{classname}" name="{name}">'
             f"<{corruption}/></testcase></testsuite>"
         )
-        rehash(second, ["junit.xml"])
+        rehash(third, ["junit.xml"])
     elif corruption == "duplicate":
         write_junit(
-            report, identities((*LAUNCH_ASSIGNMENTS[SECOND_LAUNCH], LAUNCH_NODES[0]))
+            report,
+            identities(
+                (
+                    *MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE],
+                    MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][0],
+                )
+            ),
         )
-        rehash(second, ["junit.xml"])
+        rehash(third, ["junit.xml"])
     elif corruption == "foreign":
         write_junit(report, frozenset({"tests.foreign.test_value"}))
-        rehash(second, ["junit.xml"])
+        rehash(third, ["junit.xml"])
     else:
         first_report = first / "junit.xml"
-        first_data, second_data = first_report.read_bytes(), report.read_bytes()
-        first_report.write_bytes(second_data)
+        first_data, third_data = first_report.read_bytes(), report.read_bytes()
+        first_report.write_bytes(third_data)
         report.write_bytes(first_data)
         rehash(first, ["junit.xml"])
-        rehash(second, ["junit.xml"])
+        rehash(third, ["junit.xml"])
 
     with pytest.raises(EvidenceFailure, match=match):
         verify(tmp_path, event=event)
@@ -533,7 +564,7 @@ def test_macos_local_runtime_refuses_incomplete_or_mismatched_native_evidence(
         (launch / "complete.exit").write_text("2\n")
         rehash(launch, ["complete.exit"])
     else:
-        nodes = (*local_nodes("macos-15"), *LAUNCH_NODES)
+        nodes = (*local_nodes("macos-15"), *MACOS_LAUNCH_NODES)
         if corruption == "missing summary":
             complete.write_text("\n".join(nodes))
         elif corruption == "foreign module":
@@ -558,7 +589,7 @@ def test_macos_local_runtime_collection_requires_each_launcher_module(
 ) -> None:
     complete_evidence(tmp_path)
     launch = lane_directory(tmp_path, "macos-15", "3.11.17", FIRST_LAUNCH)
-    kept = tuple(node for node in LAUNCH_NODES if module_of(node) != module)
+    kept = tuple(node for node in MACOS_LAUNCH_NODES if module_of(node) != module)
     collection_files(launch, (*local_nodes("macos-15"), *kept))
     rehash(launch, ["complete.txt"])
 
@@ -566,21 +597,51 @@ def test_macos_local_runtime_collection_requires_each_launcher_module(
         verify(tmp_path)
 
 
+def test_macos_launcher_requires_installed_pi_read_when_inventories_agree(
+    tmp_path: Path,
+) -> None:
+    pull_request_evidence(tmp_path)
+    for lane in local_runtime_launch_lanes("macos-15"):
+        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        collection_files(directory, (*local_nodes("macos-15"), *LAUNCH_NODES))
+        rehash(directory, ["complete.txt"])
+    third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
+    without_installed = MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE][:-1]
+    (third / "selection.txt").write_text(selection_text(without_installed))
+    write_junit(third / "junit.xml", identities(without_installed))
+    rehash(third, ["selection.txt", "junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="lacks the installed Pi Read test"):
+        verify(tmp_path, event="pull_request")
+
+
+def test_linux_launcher_artifact_cannot_supply_a_third_lane(tmp_path: Path) -> None:
+    pull_request_evidence(tmp_path)
+    source = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
+    foreign = lane_directory(
+        tmp_path, "ubuntu-24.04", "3.11.17", MACOS_EXTRA_LAUNCH_LANE
+    )
+    shutil.copytree(source, foreign)
+
+    with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
+        verify(tmp_path, event="pull_request")
+
+
 def test_launch_selection_preserves_each_native_collection_order(
     tmp_path: Path,
 ) -> None:
     complete_evidence(tmp_path)
-    second = lane_directory(tmp_path, "macos-15", "3.11.17", SECOND_LAUNCH)
-    nodes = (*local_nodes("macos-15"), *reversed(LAUNCH_NODES))
-    collection_files(second, nodes)
-    (second / "selection.txt").write_text(
-        selection_text(LAUNCH_ASSIGNMENTS[SECOND_LAUNCH][::-1])
+    third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
+    nodes = (*local_nodes("macos-15"), *reversed(MACOS_LAUNCH_NODES))
+    collection_files(third, nodes)
+    (third / "selection.txt").write_text(
+        selection_text(MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE][::-1])
     )
-    rehash(second, ["complete.txt", "selection.txt"])
+    rehash(third, ["complete.txt", "selection.txt"])
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 19, 31 + local_total())
+    assert result == Verification(3, 20, 31 + local_total())
 
 
 @pytest.mark.parametrize(
@@ -588,7 +649,7 @@ def test_launch_selection_preserves_each_native_collection_order(
     [
         ("missing", "unexpected file coverage"),
         ("order", "differs from its ordered assignment"),
-        ("wrong half", "differs from its ordered assignment"),
+        ("wrong lane", "differs from its ordered assignment"),
         ("line endings", "differs from its ordered assignment"),
         ("inconsistent collection", "launcher lanes collected different tests"),
     ],
@@ -597,65 +658,102 @@ def test_scaffold_requires_exact_launcher_selection_and_full_inventories(
     tmp_path: Path, corruption: str, match: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    second = lane_directory(tmp_path, "macos-15", "3.11.17", SECOND_LAUNCH)
-    selection = second / "selection.txt"
-    assigned = LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
+    third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
+    selection = third / "selection.txt"
+    assigned = MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE]
     if corruption == "missing":
         selection.unlink()
     elif corruption == "inconsistent collection":
         alternate = LAUNCH_NODES[2].replace("test_value", "test_alternate")
         nodes = (
             *local_nodes("macos-15"),
-            *LAUNCH_NODES[:2],
+            *MACOS_LAUNCH_NODES[:2],
             alternate,
-            *LAUNCH_NODES[3:],
+            *MACOS_LAUNCH_NODES[3:],
         )
-        collection_files(second, nodes)
-        rehash(second, ["complete.txt"])
+        collection_files(third, nodes)
+        rehash(third, ["complete.txt"])
     else:
         replacements = {
             "order": selection_text(assigned[::-1]),
-            "wrong half": selection_text(LAUNCH_ASSIGNMENTS[FIRST_LAUNCH]),
+            "wrong lane": selection_text(MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH]),
             "line endings": selection_text(assigned).replace("\n", "\r\n"),
         }
         selection.write_bytes(replacements[corruption].encode())
-        rehash(second, ["selection.txt"])
+        rehash(third, ["selection.txt"])
 
     with pytest.raises(EvidenceFailure, match=match):
         verify(tmp_path, event="pull_request")
 
 
-@pytest.mark.parametrize("lane", LOCAL_RUNTIME_LAUNCH_LANES)
+@pytest.mark.parametrize(
+    ("platform", "lane", "assigned"),
+    [
+        *(
+            ("ubuntu-24.04", lane, nodes)
+            for lane, nodes in LINUX_LAUNCH_ASSIGNMENTS.items()
+        ),
+        *(
+            ("macos-15", lane, nodes)
+            for lane, nodes in MACOS_LAUNCH_ASSIGNMENTS.items()
+        ),
+    ],
+)
 def test_native_launch_producer_writes_the_assigned_node_ids(
-    tmp_path: Path, lane: str
+    tmp_path: Path, platform: str, lane: str, assigned: tuple[str, ...]
 ) -> None:
     collected = tmp_path / "complete.txt"
-    collected.write_text(collection_text((*local_nodes("macos-15"), *LAUNCH_NODES)))
+    collected.write_text(
+        collection_text((*local_nodes(platform), *launch_nodes(platform)))
+    )
     runner_temp = tmp_path / "runner temp"
     runner_temp.mkdir()
 
-    selection = write_launch_selection(collected, lane, runner_temp)
+    selection = write_launch_selection(
+        collected, platform, "3.11.17", lane, runner_temp
+    )
 
     assert selection.parent.parent == runner_temp.resolve()
     assert selection.name == "selection.txt"
     assert selection.is_file()
     assert not selection.is_symlink()
-    assert selection.read_bytes() == selection_text(LAUNCH_ASSIGNMENTS[lane]).encode()
+    assert selection.read_bytes() == selection_text(assigned).encode()
     assert (tmp_path / "selection.txt").read_bytes() == selection.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("system", "python"),
+    [("ubuntu-24.04", "3.11.17"), ("macos-15", "3.15.0")],
+)
+def test_native_launch_producer_refuses_a_third_lane_outside_macos_floor(
+    tmp_path: Path, system: str, python: str
+) -> None:
+    collected = tmp_path / "complete.txt"
+
+    with pytest.raises(
+        EvidenceFailure, match="unknown native launcher environment or lane"
+    ):
+        write_launch_selection(
+            collected, system, python, MACOS_EXTRA_LAUNCH_LANE, tmp_path
+        )
 
 
 def test_native_launch_producer_preserves_existing_evidence_file(
     tmp_path: Path,
 ) -> None:
     collected = tmp_path / "complete.txt"
-    collected.write_text(collection_text((*local_nodes("macos-15"), *LAUNCH_NODES)))
+    collected.write_text(
+        collection_text((*local_nodes("macos-15"), *MACOS_LAUNCH_NODES))
+    )
     companion = tmp_path / "selection.txt"
     companion.write_bytes(b"existing evidence\n")
     runner_temp = tmp_path / "runner temp"
     runner_temp.mkdir()
 
     with pytest.raises(FileExistsError):
-        write_launch_selection(collected, FIRST_LAUNCH, runner_temp)
+        write_launch_selection(
+            collected, "macos-15", "3.11.17", FIRST_LAUNCH, runner_temp
+        )
 
     assert companion.read_bytes() == b"existing evidence\n"
 
@@ -684,6 +782,8 @@ def test_native_launch_producer_refuses_malformed_input_before_writing(
             "tests.scaffold_evidence",
             "select-launch",
             str(collected),
+            "ubuntu-24.04",
+            "3.11.17",
             FIRST_LAUNCH,
             str(runner_temp),
         ],
@@ -710,7 +810,7 @@ def test_native_launch_producer_refuses_malformed_input_before_writing(
 def test_launcher_argument_file_only_encodes_canonical_ids_from_the_four_modules(
     invalid_node: str,
 ) -> None:
-    selected = (*LAUNCH_ASSIGNMENTS[FIRST_LAUNCH], invalid_node)
+    selected = (*LINUX_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH], invalid_node)
 
     with pytest.raises(EvidenceFailure, match="invalid node ID"):
         launch_selection_bytes(selected)
@@ -723,7 +823,7 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     complete_evidence(tmp_path)
     launch = lane_directory(tmp_path, "ubuntu-24.04", python, SECOND_LAUNCH)
     ordinary = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime")
-    assigned = LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
+    assigned = LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
     pi_node = LAUNCH_NODES[4]
     write_junit(
         launch / "junit.xml",
@@ -1412,9 +1512,11 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         "local-runtime",
         FIRST_LAUNCH,
         SECOND_LAUNCH,
+        MACOS_EXTRA_LAUNCH_LANE,
     ]
     assert [row["lane"] for row in rows["macos_general"]] == ["general-1"]
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
+    assert all(row["lane"] != MACOS_EXTRA_LAUNCH_LANE for row in rows["linux"])
     assert rows["macos"][0]["pytest-arguments"] == " ".join(STORAGE_SOURCE_ARGUMENTS)
     assert rows["macos"][1]["pytest-arguments"] == INSTALLED_CONFORMANCE
     assert [
@@ -1433,7 +1535,8 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
                 )
             )
         ] * environments
-        for lane in LOCAL_RUNTIME_LAUNCH_LANES:
+        platform = "ubuntu-24.04" if matrix == "linux" else "macos-15"
+        for lane in local_runtime_launch_lanes(platform):
             assert [
                 row["pytest-arguments"] for row in rows[matrix] if row["lane"] == lane
             ] == ["@selection.txt"] * environments
@@ -1565,7 +1668,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 1 + 2 * 4 + 5
+    assert verify_scaffold(*arguments).lanes == 24 + 1 + 2 * 4 + 6
 
 
 @pytest.mark.parametrize(
