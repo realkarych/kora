@@ -1,5 +1,6 @@
 import asyncio
 import os
+import signal
 import sys
 from pathlib import Path
 from time import monotonic_ns
@@ -9,6 +10,7 @@ from pydantic import Field, model_validator
 
 from kora.conformance.controllers import duration_ns
 from kora.conformance.io_helper import InstalledIOHelperLauncher
+from kora.conformance.journal import JournalSnapshot
 from kora.conformance.lifetime import LifetimeError, ParentLifetime
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.lifetime import (
@@ -22,6 +24,7 @@ from kora.protocols.lifetime import (
     Reservation,
     ReservationRequest,
     ResourceKind,
+    ResourceState,
     TemporaryTreeRequest,
     new_operation_id,
 )
@@ -104,6 +107,60 @@ def report_stage(stage: str) -> None:
 class PairPreparationRefused(Exception):
     def __init__(self) -> None:
         super().__init__("expected pair acquisition refusal")
+
+
+class InterruptedPiJournalProbe(ParentLifetime):
+    def __init__(self, home: Path, phase: str) -> None:
+        super().__init__(
+            launcher=InstalledIOHelperLauncher(home=home, state_home=home / "state")
+        )
+        self.phase = phase
+
+    def interrupt(self) -> None:
+        os.write(1, self.invocation_id.encode("ascii"))
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    async def _publish_journal(
+        self, snapshot: JournalSnapshot, deadline: int, *, publisher_bytes: int = 0
+    ) -> None:
+        await super()._publish_journal(
+            snapshot, deadline, publisher_bytes=publisher_bytes
+        )
+        state = {
+            "intent": ResourceState.ACQUIRING,
+            "identity": ResourceState.GATED,
+        }.get(self.phase)
+        if any(
+            entry.kind is ResourceKind.PROCESS_DOMAIN and entry.state is state
+            for entry in snapshot.entries
+        ):
+            self.interrupt()
+
+
+async def interrupt_pi_journal(home: Path, phase: str) -> None:
+    owner = InterruptedPiJournalProbe(home, phase)
+    tree = await owner.reserve(
+        ReservationRequest(
+            operation_id=new_operation_id(), kind=ResourceKind.TEMPORARY_TREE
+        )
+    )
+    acquired = await owner.acquire(
+        tree.token, new_operation_id(), TemporaryTreeRequest()
+    )
+    await owner.acknowledge(tree.token, acquired.operation_id, acquired.revision)
+    argv = (
+        None
+        if phase == "before_publication"
+        else (
+            sys.executable,
+            "-I",
+            "-c",
+            "open('activated', 'xb').close()",
+        )
+    )
+    await prepare_process(owner, tree, "gone", [], argv=argv)
+    assert phase == "before_publication"
+    owner.interrupt()
 
 
 async def prepare_process(
@@ -286,10 +343,10 @@ async def retain(home: Path, mode: str, phase: str = "complete") -> None:
 if __name__ == "__main__":
     if STAGE_PROGRESS is not None:
         os.set_inheritable(STAGE_PROGRESS, False)
-    asyncio.run(
-        retain(
-            Path(sys.argv[1]),
-            sys.argv[2],
-            sys.argv[3] if len(sys.argv) > 3 else "complete",
-        )
-    )
+    home = Path(sys.argv[1])
+    mode = sys.argv[2]
+    phase = sys.argv[3] if len(sys.argv) > 3 else "complete"
+    if mode == "pi_journal_cut":
+        asyncio.run(interrupt_pi_journal(home, phase))
+    else:
+        asyncio.run(retain(home, mode, phase))

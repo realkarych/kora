@@ -31,6 +31,7 @@ from kora.conformance.common import (
     context_for,
     utc_now,
 )
+from kora.conformance.journal import JournalSnapshot
 from kora.conformance.lifetime import LifetimeError, ParentLifetime
 from kora.ir.cost import MAX_TOKEN
 from kora.ir.globs import Fuel
@@ -106,6 +107,9 @@ from kora.protocols.common import (
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import (
     CleanupOutcome,
+    CleanupReference,
+    ClosureReport,
+    InvocationId,
     LifetimeReason,
     LocalRuntimeRegistration,
     OperationId,
@@ -6224,11 +6228,28 @@ async def installed_pi_read(
                         "descriptor": listener.fileno(),
                     }
                 )
+                launcher = {
+                    "before_checkpoint": (
+                        "-c",
+                        "from kora_tooling_fixture.pi_lifetime_recovery_parent import "
+                        "main, BeforeSettlementCommand\n"
+                        "raise SystemExit(main(BeforeSettlementCommand))",
+                    ),
+                    "late_unknown": (
+                        "-c",
+                        "from kora_tooling_fixture.pi_lifetime_parent import "
+                        "main, RetainedSettlementCommand\n"
+                        "raise SystemExit(main(RetainedSettlementCommand))",
+                    ),
+                    "recovery": (
+                        "-m",
+                        "kora_tooling_fixture.pi_lifetime_recovery_parent",
+                    ),
+                }.get(mode, ("-m", "kora_tooling_fixture.pi_lifetime_parent"))
                 argv = [
                     str(installed.python),
                     "-I",
-                    "-m",
-                    "kora_tooling_fixture.pi_lifetime_parent",
+                    *launcher,
                     receipt,
                     str(config),
                     str(data),
@@ -6312,8 +6333,37 @@ async def installed_pi_read(
                                         (deadline - loop.time()) * 1000
                                     )
                                 stdout, stderr = await asyncio.shield(finished)
+                        if mode in ("before_checkpoint", "recovery"):
+                            assert process.returncode == -signal.SIGKILL
+                            assert not stdout
+                            await recover_installed_pi_read(
+                                installed,
+                                environment,
+                                Path(root),
+                                observed,
+                                durable=mode == "recovery",
+                                exercise_replaced_tree=mode == "recovery",
+                            )
+                            assert len(peer.requests) == 2
+                            read = tool_result(peer.requests[-1])
+                            assert read["content"] == PI_READ_TEXT
+                            assert read["is_error"] is False
+                            return
                         report = CommandResult.model_validate_json(stdout)
                         assert report.cleanup is not None, stderr
+                        if mode == "late_unknown":
+                            assert report.cleanup.state is CleanupOutcome.UNKNOWN
+                            assert report.reason == "cleanup_unknown"
+                            assert process.returncode == report.exit_code
+                            assert report.exit_code != 0
+                            await recover_installed_pi_read(
+                                installed,
+                                environment,
+                                Path(root),
+                                observed,
+                                durable=True,
+                            )
+                            return
                         assert report.cleanup.state is CleanupOutcome.CLOSED, (
                             report,
                             stderr,
@@ -6366,12 +6416,133 @@ async def installed_pi_read(
             os.close(writing)
 
 
+async def recover_installed_pi_read(
+    installed: InstalledTooling,
+    environment: dict[str, str],
+    root: Path,
+    observed: PiReadObserved,
+    *,
+    durable: bool,
+    exercise_replaced_tree: bool = False,
+) -> None:
+    assert root.is_dir()
+    journal = JournalSnapshot.model_validate_json(
+        (root.parent / "journal").read_bytes()
+    )
+    (tree,) = [entry for entry in journal.entries if entry.resource_id == root.name]
+    assert tree.state is ResourceState.ACTIVE
+    (domain,) = [
+        entry for entry in journal.entries if entry.parent_resource_id == root.name
+    ]
+    assert isinstance(domain.registration, LocalRuntimeRegistration)
+    expected = ResourceState.CLOSED if durable else ResourceState.ACTIVE
+    assert domain.state is expected
+    roles = [
+        entry
+        for entry in journal.entries
+        if entry.parent_resource_id == domain.resource_id
+    ]
+    assert len(roles) == 2
+    registrations = [entry.registration for entry in roles]
+    assert observed.sdk in registrations
+    assert observed.read in registrations
+    assert all(entry.state is expected for entry in roles)
+    if exercise_replaced_tree:
+        retained = root.with_name(root.name + "-retained")
+        original = root.stat()
+        root.rename(retained)
+        root.mkdir(mode=0o700)
+        marker = root / "outside-owner"
+        marker.write_bytes(b"test-owned substitute")
+        try:
+            result = await installed_pi_cleanup(
+                installed, environment, journal.invocation_id
+            )
+            assert result.state is CleanupOutcome.UNKNOWN
+            assert result.cleanup_reference == CleanupReference(
+                invocation_id=journal.invocation_id
+            )
+            assert marker.read_bytes() == b"test-owned substitute"
+            retained_identity = retained.stat()
+            assert (retained_identity.st_dev, retained_identity.st_ino) == (
+                original.st_dev,
+                original.st_ino,
+            )
+            snapshot = JournalSnapshot.model_validate_json(
+                (root.parent / "journal").read_bytes()
+            )
+            closed = {entry.resource_id: entry for entry in snapshot.entries}
+            for process in (domain, *roles):
+                assert closed[process.resource_id] == process
+            assert closed[tree.resource_id].state is not ResourceState.CLOSED
+        finally:
+            marker.unlink(missing_ok=True)
+            if root.exists():
+                root.rmdir()
+            if retained.exists():
+                retained.rename(root)
+    result = await installed_pi_cleanup(installed, environment, journal.invocation_id)
+    if durable:
+        assert result.state is CleanupOutcome.CLOSED
+        assert not root.parent.exists()
+    else:
+        assert result.state is CleanupOutcome.UNKNOWN
+        assert result.cleanup_reference == CleanupReference(
+            invocation_id=journal.invocation_id
+        )
+        assert root.is_dir()
+        retained_snapshot = JournalSnapshot.model_validate_json(
+            (root.parent / "journal").read_bytes()
+        )
+        (uncertain,) = [
+            entry
+            for entry in retained_snapshot.entries
+            if entry.resource_id == domain.resource_id
+        ]
+        assert uncertain.registration == domain.registration
+        assert uncertain.state is not ResourceState.CLOSED
+
+
+async def installed_pi_cleanup(
+    installed: InstalledTooling,
+    environment: dict[str, str],
+    invocation_id: InvocationId,
+) -> ClosureReport:
+    recovery = await asyncio.create_subprocess_exec(
+        *installed.command("conformance", "cleanup", invocation_id),
+        cwd=installed.outside,
+        env=environment,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await recovery.communicate()
+        result = CommandResult.model_validate_json(stdout)
+        assert result.invocation_id == invocation_id, stderr
+        assert result.cleanup is not None, stderr
+        expected = 0 if result.cleanup.state is CleanupOutcome.CLOSED else 1
+        assert recovery.returncode == result.exit_code == expected, stderr
+        return result.cleanup
+    finally:
+        if recovery.returncode is None:
+            recovery.terminate()
+            await asyncio.wait_for(recovery.communicate(), 16)
+
+
 @pytest.mark.asyncio
 async def test_installed_pi_read_closes_the_original_sdk_and_file_helper(
     installed_conformance: InstalledTooling, stage_path: Path
 ) -> None:
     with TemporaryDirectory(prefix="kora-pi-read-", dir="/tmp") as temporary:
-        for mode in ("success", "exit", "ordinary", "substituted"):
+        for mode in (
+            "success",
+            "exit",
+            "ordinary",
+            "substituted",
+            "recovery",
+            "before_checkpoint",
+            "late_unknown",
+        ):
             witness = Path(temporary).resolve() / mode
             witness.mkdir(mode=0o700)
             await installed_pi_read(installed_conformance, stage_path, witness, mode)
@@ -6421,7 +6592,7 @@ async def observe_pi_sequence(
 
     originals: list[ProcessRegistration] = []
     with ExitStack() as resources:
-        if mode in ("success", "stop", "scoped_stop"):
+        if mode in ("success", "stop", "scoped_stop", "publication_stop"):
             response.set()
             held: socket.socket | None = None
             waiting: JsonObject | None = None
@@ -6450,6 +6621,10 @@ async def observe_pi_sequence(
                 with stopped:
                     assert report == {"staged_stop": True}
             await loop.sock_sendall(held, b"a")
+            if mode == "publication_stop":
+                stopped, report = await pi_sequence_report(reports, finished)
+                with stopped:
+                    assert report == {"publication_stop": True}
         else:
             endpoint, waiting = await pi_sequence_report(reports, finished)
             with endpoint:
@@ -6498,7 +6673,16 @@ async def observe_pi_sequence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "mode", ["success", "unknown", "stop", "scoped_stop", "repeat", "ordinary"]
+    "mode",
+    [
+        "success",
+        "unknown",
+        "stop",
+        "scoped_stop",
+        "publication_stop",
+        "repeat",
+        "ordinary",
+    ],
 )
 async def test_installed_pi_sequence_admits_after_original_settlement(
     installed_conformance: InstalledTooling, stage_path: Path, mode: str
@@ -6572,15 +6756,19 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                 )
                 pass_fds: tuple[int, ...] = ()
             else:
+                command = {
+                    "scoped_stop": "ScopedStopCommand",
+                    "publication_stop": "PublicationStopCommand",
+                }.get(mode)
                 program = (
                     (
                         "-c",
                         "from kora_tooling_fixture.pi_lifetime_sequence_parent import "
-                        "main, ScopedStopCommand\n"
+                        f"main, {command}\n"
                         "raise SystemExit("
-                        "main(ScopedStopCommand, pi_text_sequence=True))",
+                        f"main({command}, pi_text_sequence=True))",
                     )
-                    if mode == "scoped_stop"
+                    if command is not None
                     else ("-m", "kora_tooling_fixture.pi_lifetime_sequence_parent")
                 )
                 argv = (
@@ -6656,7 +6844,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                             root = observation[0]
                             assert result.cleanup.state is CleanupOutcome.UNKNOWN
                             assert root.is_dir()
-                        if mode in ("stop", "scoped_stop"):
+                        if mode in ("stop", "scoped_stop", "publication_stop"):
                             assert observation is not None
                             root, next_root, _ = observation
                             assert next_root is not None

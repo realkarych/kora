@@ -629,7 +629,7 @@ class LifetimeEndpoint:
             control
             + self.owner.input_control_bytes
             + self.owner.control_bytes
-            + self.owner.mutations.inventory().journal_bytes
+            + self.owner.charged_journal_bytes
             > self.owner.limits.max_control_recovery_bytes
             or execution + self.owner.input_execution_bytes + self.owner.execution_bytes
             > self.owner.limits.max_execution_snapshot_bytes

@@ -71,7 +71,7 @@ from kora.protocols.lifetime import (
     new_operation_id,
 )
 from kora.protocols.time import Clock, SystemClock
-from kora.runner.channels import BoundedChannel, ChannelError, cancel_task
+from kora.runner.channels import BoundedChannel, ChannelError, cancel_task, wait_future
 from kora.runner.child_wait import ChildWatch, DirectChildProbe
 from kora.runner.filesystem import DirectoryAnchor, DirectoryIdentity, FilesystemError
 from kora.runner.gate import ExecutionConfig
@@ -96,6 +96,8 @@ Request: TypeAlias = (
 Result: TypeAlias = Reservation | Acquisition | ActivationAcknowledgement
 OPERATION_ID: TypeAdapter[OperationId] = TypeAdapter(OperationId)
 CLOSURE_REPORT_BYTES: int = 16384
+STAGED_PI_LEAF_REPORT_BYTES: int = 1024
+JOURNAL_PUBLISHER_IDENTITY_BYTES: int = 1652
 CLOSURE_CONTROL_BYTES: int = CLOSURE_REPORT_BYTES + 2048
 CLEANUP_DRIVER_BYTES: int = 4096
 MEMBER_CONTROL_BYTES: int = 2048
@@ -149,6 +151,15 @@ class CleanupEffect:
     permit: CleanupPermit
 
 
+@dataclass(frozen=True)
+class PiSettlementPublication:
+    runtime_id: ResourceId
+    selected: frozenset[ResourceId]
+    task: asyncio.Task[object]
+    finished: asyncio.Future[None]
+    journal_bytes: int
+
+
 @dataclass(eq=False)
 class OrdinarySlot:
     wire: bool
@@ -198,6 +209,8 @@ class ResourceRecord:
     supervision: asyncio.Task[None] | None = None
     collected: ExitAnchor | None = None
     pi_sdk: ResourceId | None = None
+    pi_role: PiReadRole | None = None
+    pi_closed_revision: int | None = None
 
 
 @dataclass
@@ -271,6 +284,8 @@ class ParentLifetime:
         self._pi_leased: list[ResourceId] = []
         self._pi_waiting: ResourceId | None = None
         self._pi_stage_stopped = asyncio.Event()
+        self._pi_publication: PiSettlementPublication | None = None
+        self._unconfirmed_pi_journal_bytes = 0
         self._command_outcome_pending = await_command_outcome
         self.admission_open = True
         self.bootstrap_succeeded = False
@@ -465,6 +480,15 @@ class ParentLifetime:
         return self.transport_control_bytes + self.direct_control_bytes
 
     @property
+    def charged_journal_bytes(self) -> int:
+        publication = self._pi_publication
+        return max(
+            self.mutations.inventory().journal_bytes,
+            self._unconfirmed_pi_journal_bytes,
+            0 if publication is None else publication.journal_bytes,
+        )
+
+    @property
     def input_execution_bytes(self) -> int:
         return self.transport_execution_bytes + self.direct_execution_bytes
 
@@ -475,7 +499,7 @@ class ParentLifetime:
         if (
             self.control_bytes
             + self.input_control_bytes
-            + self.mutations.inventory().journal_bytes
+            + self.charged_journal_bytes
             + control
             > self.limits.max_control_recovery_bytes
             or self.execution_bytes + self.input_execution_bytes + execution_bytes
@@ -511,8 +535,11 @@ class ParentLifetime:
                 charge.transfer()
             self._release_slot(slot)
 
-    def snapshot(self) -> JournalSnapshot:
+    def snapshot(
+        self, settling: dict[ResourceId, JournalEntry] | None = None
+    ) -> JournalSnapshot:
         previous = self.mutations.snapshot
+        replacements = {} if settling is None else settling
         return JournalSnapshot(
             invocation_id=self.invocation_id,
             owner=self.owner,
@@ -524,9 +551,31 @@ class ParentLifetime:
             root=None if previous is None else previous.root,
             directory=None if previous is None else previous.directory,
             ancestors=() if previous is None else previous.ancestors,
-            entries=tuple(record.entry for record in self.records.values()),
+            entries=tuple(
+                replacements[key]
+                if key in replacements
+                else self._journal_entry(record)
+                for key, record in self.records.items()
+            ),
             pending_effects=self._pending_effects(),
         )
+
+    @staticmethod
+    def _closed_pi_entry(record: ResourceRecord, revision: int) -> JournalEntry:
+        return JournalEntry.model_validate(
+            {
+                **record.entry.model_dump(),
+                "state": ResourceState.CLOSED,
+                "reason": LifetimeReason.COMPLETE,
+                "revision": revision,
+            }
+        )
+
+    def _journal_entry(self, record: ResourceRecord) -> JournalEntry:
+        revision = record.pi_closed_revision
+        if revision is None or record.entry.state is ResourceState.CLOSED:
+            return record.entry
+        return self._closed_pi_entry(record, revision)
 
     def _pending_effects(self) -> tuple[OperationId, ...]:
         return tuple(
@@ -542,16 +591,23 @@ class ParentLifetime:
             raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
 
     async def _persist(self, deadline: int) -> None:
-        self.revision += 1
-        snapshot = self.snapshot()
-        if (
-            len(snapshot.model_dump_json().encode())
-            + self.control_bytes
-            + self.input_control_bytes
-            > self.limits.max_control_recovery_bytes
-        ):
+        try:
+            while self._pi_publication is not None:
+                await wait_future(self._pi_publication.finished, deadline, self.clock)
+        except ChannelError as error:
             self.admission_open = False
-            raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
+            raise LifetimeError(LifetimeReason.JOURNAL_UNAVAILABLE) from error
+        if self._unconfirmed_pi_journal_bytes:
+            raise self._refuse(LifetimeReason.JOURNAL_UNAVAILABLE)
+        self.revision += 1
+        await self._publish_journal(self.snapshot(), deadline)
+
+    async def _publish_journal(
+        self, snapshot: JournalSnapshot, deadline: int, *, publisher_bytes: int = 0
+    ) -> None:
+        self._require_journal_capacity(
+            len(snapshot.model_dump_json().encode()) + publisher_bytes
+        )
         try:
             await self.mutations.publish(snapshot, deadline)
         except (
@@ -563,6 +619,14 @@ class ParentLifetime:
         ) as error:
             self.admission_open = False
             raise LifetimeError(LifetimeReason.JOURNAL_UNAVAILABLE) from error
+
+    def _require_journal_capacity(self, journal_bytes: int) -> None:
+        if (
+            journal_bytes + self.control_bytes + self.input_control_bytes
+            > self.limits.max_control_recovery_bytes
+        ):
+            self.admission_open = False
+            raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
 
     def _refuse(self, reason: LifetimeReason) -> LifetimeError:
         self.diagnostics.emit("refused", reason, len(self.records))
@@ -608,7 +672,7 @@ class ParentLifetime:
             if execution
             else self.control_bytes
             + self.input_control_bytes
-            + self.mutations.inventory().journal_bytes
+            + self.charged_journal_bytes
             + size
             > self.limits.max_control_recovery_bytes
         ):
@@ -643,7 +707,7 @@ class ParentLifetime:
         if (
             self.control_bytes
             + self.input_control_bytes
-            + self.mutations.inventory().journal_bytes
+            + self.charged_journal_bytes
             + CLOSURE_CONTROL_BYTES
             > self.limits.max_control_recovery_bytes
         ):
@@ -655,7 +719,7 @@ class ParentLifetime:
             self.limits.max_control_recovery_bytes
             - self.control_bytes
             - self.input_control_bytes
-            - self.mutations.inventory().journal_bytes
+            - self.charged_journal_bytes
             - self.limits.max_control_frame_bytes
             - CLOSURE_CONTROL_BYTES
         )
@@ -925,6 +989,12 @@ class ParentLifetime:
             pending = self._cleanup_pending(selected)
             settled = self._cleanup_processes(records, deadline, release=not pending)
             if settled and not pending:
+                scope = self._settled_pi_domain(record)
+                if not scope:
+                    raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+                await self._persist_pi_settlement(record, scope, deadline)
+                self._require_pi_progress(deadline)
+                self._credit_pi_settlement(scope)
                 return
             waiters: set[asyncio.Future[None] | asyncio.Task[Result]] = set(
                 self._process_waiters(selected)
@@ -937,6 +1007,141 @@ class ParentLifetime:
             )
             await self._wait_pi_progress(waiters, deadline)
         raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+
+    def _settled_pi_domain(self, runtime: ResourceRecord) -> tuple[ResourceRecord, ...]:
+        registration = runtime.entry.registration
+        supervisor = runtime.supervisor
+        process = runtime.process
+        if (
+            not isinstance(registration, LocalRuntimeRegistration)
+            or supervisor is None
+            or process is None
+            or not process.closed
+            or process.returncode is None
+            or not runtime.fenced
+            or not runtime.registry_fenced
+            or runtime.entry.state is ResourceState.UNKNOWN
+            or not supervisor.confirmed
+            or supervisor.channel is None
+            or not supervisor.channel.closed
+            or supervisor.channel.close_failed
+            or supervisor.stage is None
+            or supervisor.stage.invocation != self.invocation_id
+            or supervisor.stage.binding != registration.binding
+            or runtime.runtime_binding != registration.binding
+        ):
+            return ()
+        selected = self._selected(runtime.entry.resource_id)
+        if self._cleanup_pending(selected):
+            return ()
+        leaves = {
+            key: self.records[key]
+            for key in selected
+            if key != runtime.entry.resource_id
+        }
+        roles: set[PiReadRole] = set()
+        for key, leaf in leaves.items():
+            role = leaf.pi_role
+            if (
+                role is None
+                or role in roles
+                or (role == "sdk" and key != runtime.pi_sdk)
+                or leaf.entry.parent_resource_id != runtime.entry.resource_id
+                or not isinstance(leaf.entry.registration, ProcessRegistration)
+                or leaf.entry.state is ResourceState.UNKNOWN
+                or not leaf.fenced
+                or leaf.recovered is None
+                or not leaf.recovered.closed
+                or leaf.collected is None
+                or not leaf.collected.reaped
+            ):
+                return ()
+            roles.add(role)
+        return (
+            (runtime, *leaves.values()) if roles == set(supervisor.stage.roles) else ()
+        )
+
+    async def _persist_pi_settlement(
+        self, runtime: ResourceRecord, scope: tuple[ResourceRecord, ...], deadline: int
+    ) -> None:
+        task = asyncio.current_task()
+        if task is None or self._pi_publication is not None:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        if self._unconfirmed_pi_journal_bytes:
+            raise self._refuse(LifetimeReason.JOURNAL_UNAVAILABLE)
+        self.revision += 1
+        revision = self.revision
+        settled = {
+            record.entry.resource_id: (
+                record.entry
+                if record.entry.state is ResourceState.CLOSED
+                else self._closed_pi_entry(record, revision)
+            )
+            for record in scope
+        }
+        snapshot = self.snapshot(settled)
+        journal_bytes = (
+            len(snapshot.model_dump_json().encode()) + JOURNAL_PUBLISHER_IDENTITY_BYTES
+        )
+        self._require_journal_capacity(journal_bytes)
+        publication = PiSettlementPublication(
+            runtime.entry.resource_id,
+            frozenset(settled),
+            task,
+            asyncio.get_running_loop().create_future(),
+            journal_bytes,
+        )
+        self._pi_publication = publication
+        acknowledged = False
+        try:
+            await self._publish_journal(
+                snapshot,
+                deadline,
+                publisher_bytes=JOURNAL_PUBLISHER_IDENTITY_BYTES,
+            )
+            saved = self.mutations.snapshot
+            if (
+                saved is None
+                or saved.revision != revision
+                or {
+                    entry.resource_id: entry
+                    for entry in saved.entries
+                    if entry.resource_id in settled
+                }
+                != settled
+            ):
+                self.admission_open = False
+                raise self._refuse(LifetimeReason.JOURNAL_UNAVAILABLE)
+            for record in scope:
+                record.pi_closed_revision = settled[record.entry.resource_id].revision
+            acknowledged = True
+        finally:
+            if not acknowledged:
+                self.admission_open = False
+                self._unconfirmed_pi_journal_bytes = journal_bytes
+            self._pi_publication = None
+            publication.finished.set_result(None)
+            self.cleanup_changed.set()
+
+    def _credit_pi_settlement(self, scope: tuple[ResourceRecord, ...]) -> None:
+        if any(record.entry.state is ResourceState.UNKNOWN for record in scope):
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        for record in scope:
+            members = record.member_capacity
+            if members == 0:
+                continue
+            record.member_capacity = 0
+            self.control_bytes -= members * MEMBER_CONTROL_BYTES
+            if record.pi_role is None:
+                continue
+            resource = record.entry.resource_id
+            control = record.cleanup
+            if (
+                self._selected(resource) == {resource}
+                and control is not None
+                and (control.start is None or control.selected == {resource})
+            ):
+                self.control_bytes -= CLOSURE_REPORT_BYTES - STAGED_PI_LEAF_REPORT_BYTES
 
     async def _acquire(
         self, record: ResourceRecord, operation_id: str, request: Request, deadline: int
@@ -1265,8 +1470,10 @@ class ParentLifetime:
             )
             await self._persist(deadline)
             self._admit(runtime)
-            if intent is not None and intent.role == "sdk":
-                runtime.pi_sdk = resource
+            if intent is not None:
+                command.pi_role = intent.role
+                if intent.role == "sdk":
+                    runtime.pi_sdk = resource
             await channel.write_frame(
                 b"owned" if intent is None else intent.acknowledgement("registration"),
                 deadline,
@@ -1562,8 +1769,13 @@ class ParentLifetime:
         )
 
     def _cleanup_pending(self, selected: set[str]) -> bool:
+        publication = self._pi_publication
         return (
             not self._bootstrap.done()
+            or (
+                publication is not None
+                and not publication.selected.isdisjoint(selected)
+            )
             or any(
                 (record.supervision is not None and not record.supervision.done())
                 or (
@@ -1620,6 +1832,13 @@ class ParentLifetime:
             return True
         if origin.cleanup is not None:
             return origin.cleanup.resource_id in control.selected
+        publication = self._pi_publication
+        if (
+            publication is not None
+            and origin.task is publication.task
+            and publication.runtime_id in control.selected
+        ):
+            return True
         return any(
             operation.task is origin.task and operation.resource_id in control.selected
             for operation in self.operations.values()
@@ -1718,6 +1937,17 @@ class ParentLifetime:
     async def _publish_cleanup(self, control: CleanupControl) -> None:
         await self._persist(control.final)
         control.published = True
+
+    async def _settle_pi_for_cleanup(
+        self,
+        runtime: ResourceRecord,
+        scope: tuple[ResourceRecord, ...],
+        control: CleanupControl,
+    ) -> None:
+        await self._persist_pi_settlement(runtime, scope, control.final)
+        if self.clock.monotonic_ns() >= control.final:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        self._credit_pi_settlement(scope)
 
     async def _publish_command_outcome(self, control: CleanupControl) -> None:
         await self._persist(control.final)
@@ -1829,6 +2059,10 @@ class ParentLifetime:
         records = [
             record for key, record in self.records.items() if key in control.selected
         ]
+        if resource_id is None:
+            for record in records:
+                if record.pi_closed_revision is not None:
+                    record.entry = self._journal_entry(record)
         if not safe:
             for record in records:
                 if record.entry.state is not ResourceState.CLOSED:
@@ -1967,6 +2201,19 @@ class ParentLifetime:
                     return
         if self.cleanup_effect is not None:
             return
+        if resource_id is None:
+            for runtime_id in self._pi_leased:
+                runtime = self.records[runtime_id]
+                if runtime.pi_closed_revision is not None:
+                    continue
+                scope = self._settled_pi_domain(runtime)
+                if scope:
+                    self._start_cleanup_effect(
+                        control,
+                        runtime_id,
+                        self._settle_pi_for_cleanup(runtime, scope, control),
+                    )
+                    return
         for record in reversed(records):
             if record.directory is not None and not record.directory.closed:
                 self._start_cleanup_effect(

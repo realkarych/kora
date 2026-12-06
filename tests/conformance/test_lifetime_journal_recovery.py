@@ -10,14 +10,24 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from kora.conformance.io_helper import InstalledIOHelperLauncher
+from kora.conformance.controllers import HELPER_ORIGIN_BYTES
+from kora.conformance.io_helper import HelperError, InstalledIOHelperLauncher
 from kora.conformance.journal import JournalSnapshot
-from kora.conformance.lifetime import LifetimeError, ParentLifetime
+from kora.conformance.lifetime import (
+    CLEANUP_DRIVER_BYTES,
+    CLOSURE_CONTROL_BYTES,
+    MEMBER_CONTROL_BYTES,
+    RECOVERY_ATTEMPT_BYTES,
+    LifetimeError,
+    ParentLifetime,
+)
 from kora.protocols.lifetime import (
     CleanupOutcome,
     CleanupReference,
+    LifetimeReason,
     ProcessRegistration,
     ResourceKind,
+    ResourceState,
 )
 from kora.protocols.time import SystemClock
 from kora.runner.channels import ChannelError, ChannelFailure
@@ -37,13 +47,95 @@ from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
     HandoffProgress,
     assert_recovered_processes_absent,
+    close_recovered_test_owner,
     dispose_test_owner,
+    installed_launcher,
     join_live_probe,
     journal_file,
     limits,
     retained_live_invocation,
 )
 from tests.conformance.progress_guard import Progress
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "state"),
+    [
+        ("intent", ResourceState.ACQUIRING),
+        ("identity", ResourceState.GATED),
+        ("before_publication", ResourceState.ACTIVE),
+    ],
+)
+async def test_recovery_keeps_full_reservations_before_durable_process_closure(
+    tmp_path: Path, phase: str, state: ResourceState
+) -> None:
+    probe = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        str(Path(__file__).with_name("lifetime_recovery_probe.py")),
+        str(tmp_path),
+        "pi_journal_cut",
+        phase,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(probe.communicate(), 12)
+        assert probe.returncode == -signal.SIGKILL, stderr
+    finally:
+        if probe.returncode is None:
+            probe.kill()
+            await asyncio.wait_for(probe.wait(), 5)
+    reference = CleanupReference(invocation_id=stdout.decode("ascii"))
+    path = journal_file(tmp_path, reference.invocation_id)
+    data = path.read_bytes()
+    snapshot = JournalSnapshot.model_validate_json(data)
+    tree, original = snapshot.entries
+    assert original.state is state
+    assert tree.state is ResourceState.ACTIVE
+    workspace = path.parent / tree.resource_id
+    assert workspace.is_dir()
+    assert not (workspace / "activated").exists()
+    clock = ControlledLifetimeClock()
+    owner = ParentLifetime(
+        clock=clock,
+        limits=limits(),
+        launcher=installed_launcher(tmp_path),
+        recovery=reference,
+    )
+    try:
+        if phase == "intent":
+            assert snapshot.pending_effects == (original.acquisition_id,)
+            assert original.registration is None
+            with pytest.raises(LifetimeError) as refused:
+                await owner.ready()
+            cause = refused.value.__cause__
+            assert isinstance(cause, HelperError)
+            assert cause.reason is LifetimeReason.EFFECT_UNSETTLED
+            assert path.read_bytes() == data
+            assert workspace.is_dir()
+        else:
+            assert not snapshot.pending_effects
+            await owner.ready()
+            recovered = owner.records[original.resource_id]
+            assert recovered.entry.registration == original.registration
+            assert recovered.recovered is not None
+            assert recovered.member_capacity > 0
+            assert owner.control_bytes == (
+                (len(snapshot.entries) + 1) * CLOSURE_CONTROL_BYTES
+                + CLEANUP_DRIVER_BYTES
+                + RECOVERY_ATTEMPT_BYTES
+                + (owner.limits.max_outstanding_operations + 1) * HELPER_ORIGIN_BYTES
+                + recovered.member_capacity * MEMBER_CONTROL_BYTES
+            )
+            report = await close_recovered_test_owner(
+                owner, clock, (recovered.recovered,)
+            )
+            assert report.state is CleanupOutcome.CLOSED
+            assert not workspace.exists()
+    finally:
+        await dispose_test_owner(owner, clock)
 
 
 async def reap_recovered(

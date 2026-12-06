@@ -4,10 +4,18 @@ import socket
 import stat
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 from kora.__main__ import CLI_COMPONENT, CONFORMANCE_FINISHED, run_interruptible
 from kora.cli.conformance import CommandResult
 from kora.conformance.command import ConformanceCommand
+from kora.conformance.lifetime import (
+    CLOSURE_REPORT_BYTES,
+    MEMBER_CONTROL_BYTES,
+    STAGED_PI_LEAF_REPORT_BYTES,
+    ParentLifetime,
+    ResourceRecord,
+)
 from kora.conformance.result import ChildInput, InputFiles
 from kora.observability import LoggingSettings, configure_process
 from kora.plugins.harness.pi.installation import verify_pi_installation
@@ -17,7 +25,12 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PiReadInputs,
 )
 from kora.protocols.common import BoundaryModel
-from kora.protocols.lifetime import OriginalOutcome
+from kora.protocols.lifetime import (
+    LocalRuntimeRegistration,
+    OriginalOutcome,
+    ResourceId,
+    ResourceState,
+)
 from kora.protocols.metadata import ProtocolName
 from kora.protocols.time import SystemClock
 from kora.runner.filesystem import DirectoryAnchor
@@ -30,6 +43,93 @@ class ParentInput(BoundaryModel):
     inputs: PiReadInputs
     descriptor: int
     listener: tuple[int, int, int]
+
+
+class ObservedSettlementParent(ParentLifetime):
+    settlement_credits: int = 0
+    settled_leaves: tuple[ResourceId, ...] = ()
+
+    def _credit_pi_settlement(self, scope: tuple[ResourceRecord, ...]) -> None:
+        runtime, *leaves = scope
+        registration = runtime.entry.registration
+        assert isinstance(registration, LocalRuntimeRegistration)
+        root = self.records[registration.binding.state_root_resource_id]
+        assert root.directory is not None
+        assert not root.directory.closed
+        assert root.entry.state is ResourceState.ACTIVE
+        assert runtime.entry.state is not ResourceState.CLOSED
+        assert runtime.registry_fenced
+        assert runtime.process is not None
+        assert runtime.process.closed
+        assert runtime.process.returncode is not None
+        assert leaves
+        assert all(
+            leaf.recovered is not None and leaf.recovered.closed for leaf in leaves
+        )
+        assert runtime.supervisor is not None
+        assert runtime.supervisor.stage is not None
+        assert {leaf.pi_role for leaf in leaves} == set(runtime.supervisor.stage.roles)
+        saved = self.mutations.snapshot
+        assert saved is not None
+        selected = {record.entry.resource_id for record in scope}
+        closed = {
+            entry.resource_id: entry
+            for entry in saved.entries
+            if entry.resource_id in selected
+        }
+        before = self.control_bytes
+        process_credit = (
+            sum(record.member_capacity for record in scope) * MEMBER_CONTROL_BYTES
+        )
+        assert process_credit > 0
+        report_credit = len(leaves) * (
+            CLOSURE_REPORT_BYTES - STAGED_PI_LEAF_REPORT_BYTES
+        )
+        for record in scope:
+            entry = closed[record.entry.resource_id]
+            assert entry.state is ResourceState.CLOSED
+            assert entry.registration == record.entry.registration
+            assert entry.acquisition_id == record.entry.acquisition_id
+        super()._credit_pi_settlement(scope)
+        assert self.control_bytes == before - process_credit - report_credit
+        super()._credit_pi_settlement(scope)
+        assert self.control_bytes == before - process_credit - report_credit
+        self.settlement_credits += 1
+        self.settled_leaves += tuple(leaf.entry.resource_id for leaf in leaves)
+
+
+class ReadSettlementCommand(ConformanceCommand):
+    _lifetime_type: ClassVar[type[ParentLifetime]] = ObservedSettlementParent
+
+    async def run(self, request: ChildInput) -> CommandResult:
+        result = await super().run(request)
+        if result.outcome is OriginalOutcome.COMPLETE:
+            assert isinstance(self.owner, ObservedSettlementParent)
+            assert self.owner.settlement_credits == 1
+            assert len(self.owner.settled_leaves) == 2
+            assert result.cleanup is not None
+            for leaf in self.owner.settled_leaves:
+                late = self.owner.request_close(leaf)
+                report = await asyncio.shield(late)
+                assert self.owner.request_close(leaf) is late
+                assert report.state is result.cleanup.state
+                assert report.resource_id == leaf
+                assert not report.samples
+                assert (
+                    len(report.model_dump_json().encode())
+                    <= STAGED_PI_LEAF_REPORT_BYTES
+                )
+        return result
+
+
+class RetainedSettlementParent(ObservedSettlementParent):
+    def _credit_pi_settlement(self, scope: tuple[ResourceRecord, ...]) -> None:
+        super()._credit_pi_settlement(scope)
+        self.retain_unverified_resources()
+
+
+class RetainedSettlementCommand(ReadSettlementCommand):
+    _lifetime_type: ClassVar[type[ParentLifetime]] = RetainedSettlementParent
 
 
 def verify_listener(receipt: ParentInput) -> None:
@@ -119,7 +219,7 @@ async def exercise(
 
 
 def main(
-    command_type: type[ConformanceCommand] = ConformanceCommand,
+    command_type: type[ConformanceCommand] = ReadSettlementCommand,
     *,
     pi_text_sequence: bool = False,
 ) -> int:
