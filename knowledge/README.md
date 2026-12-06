@@ -10,6 +10,8 @@ The [separate raw-crash storage proposal](research/separate-raw-crash-storage-20
 
 The [installed VCS Git step timing record](research/installed-vcs-git-timing-2026-11-07.md) holds the source failures, timing format and reading rule for the hosted macOS preparation deadline under #887 and #895. It does not attribute the failure; the [Git selection record](research/installed-vcs-git-selection-2026-11-07.md) does. The [partial preparation record](research/installed-vcs-partial-preparation-2026-11-11.md) maps the failures cited in #1355 to their fixes and covers cleanup of a failed preparation's Git output.
 
+The [ordinary SQLite catalog admission record](research/ordinary-sqlite-catalog-admission-2026-12-06.md) gives the verified native ownership cases and remaining cold WAL and installed-path requirements for #1999 and #2211.
+
 The [aiosqlite failed-connect thread record](research/aiosqlite-failed-connect-thread-2026-11-07.md) holds the failed CI runs, the cause, the reproduction and the thread-count reading rule for the SQLite connection lifecycle under #918.
 
 The [macOS eject refusal record](research/storage-pressure-eject-refusal-2026-11-06.md) holds the failure table, Apple source citations, decision and reading rule for refused storage-pressure fixture releases under #302 and #886.
