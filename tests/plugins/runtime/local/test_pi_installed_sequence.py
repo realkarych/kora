@@ -1,0 +1,358 @@
+import asyncio
+import json
+import os
+import signal
+import socket
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import cast
+
+import pytest
+
+from kora.cli.conformance import CommandResult
+from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import decode_strict_json
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_KEY,
+    PI_TEXT_ATTEMPTS,
+    PI_TEXT_FIXTURES,
+    PiReadInputs,
+)
+from kora.protocols.lifetime import (
+    CleanupOutcome,
+    OriginalOutcome,
+    ProcessRegistration,
+)
+from kora.runner.filesystem import DirectoryAnchor, FileIdentity
+from kora.runner.identity import NativeIdentityReader
+from tests.plugins.runtime.local.pi_native_support import (
+    ModelPeer,
+    receive_staged_pi_report,
+)
+from tests.plugins.runtime.local.pi_native_support import (
+    stage_path as stage_path,
+)
+from tests.plugins.runtime.local.test_scoped_shell import (
+    assert_gone,
+)
+from tests.support.configured_conformance import (
+    installed_conformance as installed_conformance,
+)
+from tests.support.provider_tooling import InstalledTooling
+
+
+async def pi_sequence_report(
+    listener: socket.socket, finished: asyncio.Task[tuple[bytes, bytes]]
+) -> tuple[socket.socket, JsonObject]:
+    endpoint, payload = await receive_staged_pi_report(listener, finished)
+    if payload == b"complete\n":
+        return endpoint, {"complete": True}
+    decoded = decode_strict_json(payload, 8192, 12)
+    assert isinstance(decoded, dict)
+    return endpoint, decoded
+
+
+async def observe_pi_sequence(
+    reports: socket.socket,
+    process: asyncio.subprocess.Process,
+    finished: asyncio.Task[tuple[bytes, bytes]],
+    response: asyncio.Event,
+    received: asyncio.Event,
+    mode: str,
+) -> tuple[Path, Path | None, tuple[ProcessRegistration, ...]]:
+    loop = asyncio.get_running_loop()
+    reader = NativeIdentityReader()
+    endpoint, first = await pi_sequence_report(reports, finished)
+    with endpoint:
+        assert first["attempt"] == PI_TEXT_ATTEMPTS[0]
+        runner = first["runner"]
+        assert isinstance(runner, int)
+        original = reader.read(runner).process
+        assert original is not None
+        root_value = first["root"]
+        assert isinstance(root_value, str)
+        root = Path(root_value)
+        await received.wait()
+        if mode == "repeat":
+            response.set()
+            first_complete, body = await pi_sequence_report(reports, finished)
+            with first_complete:
+                assert body == {"complete": True}
+                await loop.sock_sendall(first_complete, b"a")
+        await loop.sock_sendall(endpoint, b"a")
+        if mode == "repeat":
+            return root, None, ()
+
+    originals: list[ProcessRegistration] = []
+    with ExitStack() as resources:
+        if mode in ("success", "stop", "scoped_stop", "publication_stop"):
+            response.set()
+            held: socket.socket | None = None
+            waiting: JsonObject | None = None
+            while held is None or waiting is None:
+                endpoint, report = await pi_sequence_report(reports, finished)
+                resources.enter_context(endpoint)
+                if "waiting" in report:
+                    if report["fenced"] is True:
+                        waiting = report
+                else:
+                    assert report == {"complete": True}
+                    held = endpoint
+            assert waiting["runner"] == runner
+            running = reader.read(runner).process
+            assert running is not None
+            assert running.identity == original.identity
+            originals.append(ProcessRegistration.model_validate(waiting["sdk"]))
+            next_value = waiting["next"]
+            assert isinstance(next_value, str)
+            next_root = root.parent / next_value
+            assert root != next_root
+            if mode == "stop":
+                process.terminate()
+            if mode in ("stop", "scoped_stop"):
+                stopped, report = await pi_sequence_report(reports, finished)
+                with stopped:
+                    assert report == {"staged_stop": True}
+            await loop.sock_sendall(held, b"a")
+            if mode == "publication_stop":
+                stopped, report = await pi_sequence_report(reports, finished)
+                with stopped:
+                    assert report == {"publication_stop": True}
+        else:
+            endpoint, waiting = await pi_sequence_report(reports, finished)
+            with endpoint:
+                assert waiting["fenced"] is False
+                assert waiting["waiting"] == PI_TEXT_ATTEMPTS[1]
+                assert waiting["runner"] == runner
+                running = reader.read(runner).process
+                assert running is not None
+                assert running.identity == original.identity
+                sdk = ProcessRegistration.model_validate(waiting["sdk"])
+                originals.append(sdk)
+                next_value = waiting["next"]
+                assert isinstance(next_value, str)
+                next_root = root.parent / next_value
+                os.kill(runner, signal.SIGKILL)
+            response.set()
+
+        if mode == "success":
+            started = False
+            completed = False
+            while not started or not completed or len(originals) != 2:
+                endpoint, report = await pi_sequence_report(reports, finished)
+                with endpoint:
+                    if "fixture" in report:
+                        assert report["attempt"] == PI_TEXT_ATTEMPTS[1]
+                        assert report["root"] == str(next_root)
+                        assert report["runner"] != runner
+                        assert_gone(original.identity)
+                        await loop.sock_sendall(endpoint, b"a")
+                        started = True
+                    elif "confirmed" in report:
+                        assert report["confirmed"] == PI_TEXT_ATTEMPTS[1]
+                        sdk = ProcessRegistration.model_validate(report["sdk"])
+                        assert sdk.process != originals[0].process
+                        assert (
+                            sdk.acquisition_operation_id
+                            != originals[0].acquisition_operation_id
+                        )
+                        originals.append(sdk)
+                    else:
+                        assert report == {"complete": True}
+                        await loop.sock_sendall(endpoint, b"a")
+                        completed = True
+    return root, next_root, tuple(originals)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success",
+        "unknown",
+        "stop",
+        "scoped_stop",
+        "publication_stop",
+        "repeat",
+        "ordinary",
+    ],
+)
+async def test_installed_pi_sequence_admits_after_original_settlement(
+    installed_conformance: InstalledTooling, stage_path: Path, mode: str
+) -> None:
+    with TemporaryDirectory(prefix="kora-pi-seq-", dir="/tmp") as temporary:
+        workspace = Path(temporary).resolve()
+        home = workspace / "home"
+        home.mkdir(mode=0o700)
+        config = workspace / "config.json"
+        config.write_text('{"prefix":"installed-"}')
+        data = workspace / "data.json"
+        feedback = workspace / "feedback"
+        fixture_data = {"feedback": str(feedback)}
+        if mode == "repeat":
+            fixture_data["mode"] = mode
+        data.write_text(json.dumps(fixture_data))
+        response = asyncio.Event()
+        model = ModelPeer(response_gate=response, key=PI_READ_KEY)
+        reader = NativeIdentityReader()
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reports,
+        ):
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            _, port = cast(tuple[str, int], listener.getsockname())
+            server = await asyncio.start_server(
+                model.accept, sock=listener.dup(), limit=16384
+            )
+            reports.bind(str(feedback))
+            reports.listen()
+            reports.setblocking(False)
+            listening = os.fstat(listener.fileno())
+            outside = reader.read(os.getpid()).process
+            assert outside is not None
+            feedback_entry = feedback.lstat()
+            stage = DirectoryAnchor.open_path(stage_path)
+            try:
+                inputs = PiReadInputs(
+                    installation=str(stage_path),
+                    identity=stage.identity,
+                    manifest=(stage_path.parent / "ordinary-manifest.sha256")
+                    .read_text()
+                    .strip(),
+                    port=port,
+                    feedback=str(feedback),
+                    feedback_identity=FileIdentity(
+                        name=feedback.name,
+                        device=feedback_entry.st_dev,
+                        inode=feedback_entry.st_ino,
+                        owner_uid=feedback_entry.st_uid,
+                    ),
+                    feedback_owner=outside.identity,
+                )
+            finally:
+                stage.close()
+            environment = installed_conformance.environment({"HOME": str(home)})
+            if mode == "ordinary":
+                argv = installed_conformance.command(
+                    "conformance",
+                    "harness",
+                    "launching",
+                    "--fixtures",
+                    PI_TEXT_FIXTURES,
+                    "--config",
+                    str(config),
+                    "--fixture-data",
+                    str(data),
+                    "--harness-output-profile",
+                    "terminal-text",
+                )
+                pass_fds: tuple[int, ...] = ()
+            else:
+                command = {
+                    "scoped_stop": "ScopedStopCommand",
+                    "publication_stop": "PublicationStopCommand",
+                }.get(mode)
+                program = (
+                    (
+                        "-c",
+                        "from kora_tooling_fixture.pi_lifetime_sequence_parent import "
+                        f"main, {command}\n"
+                        "raise SystemExit("
+                        f"main({command}, pi_text_sequence=True))",
+                    )
+                    if command is not None
+                    else ("-m", "kora_tooling_fixture.pi_lifetime_sequence_parent")
+                )
+                argv = (
+                    str(installed_conformance.python),
+                    "-I",
+                    *program,
+                    json.dumps(
+                        {
+                            "inputs": inputs.model_dump(mode="json"),
+                            "descriptor": listener.fileno(),
+                            "listener": (
+                                listening.st_dev,
+                                listening.st_ino,
+                                listening.st_uid,
+                            ),
+                        }
+                    ),
+                    str(config),
+                    str(data),
+                )
+                pass_fds = (listener.fileno(),)
+            async with server, asyncio.timeout(55):
+                process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    env=environment,
+                    pass_fds=pass_fds,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                finished = asyncio.create_task(process.communicate())
+                try:
+                    observation = None
+                    if mode != "ordinary":
+                        observation = await observe_pi_sequence(
+                            reports, process, finished, response, model.received, mode
+                        )
+                    stdout, stderr = await asyncio.shield(finished)
+                    result = CommandResult.model_validate_json(stdout)
+                    assert result.cleanup is not None
+                    assert PI_READ_KEY.encode() not in stdout + stderr
+                    if mode == "success":
+                        assert observation is not None
+                        root, next_root, originals = observation
+                        assert next_root is not None
+                        assert process.returncode == 0, (stdout, stderr)
+                        assert (result.completed, result.expected) == (10, 10)
+                        assert result.cleanup.state is CleanupOutcome.CLOSED
+                        assert not root.exists()
+                        assert not next_root.exists()
+                        assert len(originals) == 2
+                        for native in originals:
+                            assert reader.read(native.process.pid).process is None
+                        assert [
+                            request.document["messages"] for request in model.requests
+                        ] == [
+                            [
+                                {
+                                    "role": "user",
+                                    "content": [{"type": "text", "text": attempt}],
+                                }
+                            ]
+                            for attempt in PI_TEXT_ATTEMPTS
+                        ]
+                        assert all(
+                            not request.document.get("tools")
+                            for request in model.requests
+                        )
+                    else:
+                        assert process.returncode != 0, (stdout, stderr)
+                        assert len(model.requests) <= (0 if mode == "ordinary" else 1)
+                        if mode == "unknown":
+                            assert observation is not None
+                            root = observation[0]
+                            assert result.cleanup.state is CleanupOutcome.UNKNOWN
+                            assert root.is_dir()
+                        if mode in ("stop", "scoped_stop", "publication_stop"):
+                            assert observation is not None
+                            root, next_root, _ = observation
+                            assert next_root is not None
+                            assert result.outcome is (
+                                OriginalOutcome.CANCELLED
+                                if mode == "stop"
+                                else OriginalOutcome.FAILED
+                            )
+                            assert result.cleanup.state is CleanupOutcome.CLOSED
+                            assert not root.exists()
+                            assert not next_root.exists()
+                finally:
+                    response.set()
+                    if process.returncode is None:
+                        process.terminate()
+                    await asyncio.wait_for(asyncio.shield(finished), 18)
+                    await asyncio.gather(*model.tasks)

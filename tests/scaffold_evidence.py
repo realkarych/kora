@@ -57,15 +57,20 @@ STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
+INSTALLED_PI_READ_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_read.py"
+INSTALLED_PI_SEQUENCE_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_sequence.py"
+INSTALLED_PI_MODULES = (INSTALLED_PI_READ_MODULE, INSTALLED_PI_SEQUENCE_MODULE)
 LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py",
     f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py",
+    *INSTALLED_PI_MODULES,
+    f"{LOCAL_RUNTIME_PATH}/test_pi_native_tools.py",
 )
 MACOS = "macos-15"
 INSTALLED_PI_READ = (
-    f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py"
+    f"{INSTALLED_PI_READ_MODULE}"
     "::test_installed_pi_read_closes_the_original_sdk_and_file_helper"
 )
 MACOS_LAUNCH_POSITIONS = (0, 0, 1, 1, 2)

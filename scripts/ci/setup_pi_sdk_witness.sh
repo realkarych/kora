@@ -6,7 +6,10 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 if [[ ${1:-} == changed-test && $# == 1 ]]; then
   status=0
   git -C "$repo" diff --quiet --no-ext-diff --no-textconv --diff-filter=AMR HEAD^1 HEAD -- \
-    tests/plugins/runtime/local/test_pi_native_launch.py || status=$?
+    tests/plugins/runtime/local/test_pi_native_launch.py \
+    tests/plugins/runtime/local/test_pi_native_tools.py \
+    tests/plugins/runtime/local/test_pi_installed_read.py \
+    tests/plugins/runtime/local/test_pi_installed_sequence.py || status=$?
   case $status in
     0) exit 0 ;;
     1) ;;

@@ -126,7 +126,8 @@ run_general_lane() {
 requires_pi_core_wheel_pnpm() {
   test "$KORA_SCAFFOLD_OS" = ubuntu-24.04 &&
     grep -Eq \
-      '^tests/plugins/runtime/local/test_pi_native_launch\.py::test_installed_pi_(read_closes_the_original_sdk_and_file_helper|sequence_admits_after_original_settlement\[[a-z_]+\])$' \
+      -e '^tests/plugins/runtime/local/test_pi_installed_read\.py::test_installed_pi_read_closes_the_original_sdk_and_file_helper$' \
+      -e '^tests/plugins/runtime/local/test_pi_installed_sequence\.py::test_installed_pi_sequence_admits_after_original_settlement\[[a-z_]+\]$' \
       "$1"
 }
 

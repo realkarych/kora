@@ -99,6 +99,9 @@ LAUNCH_MODULES = (
     "tests/plugins/runtime/local/test_bound_native_launch.py",
     "tests/plugins/runtime/local/test_claude_runtime_launcher.py",
     "tests/plugins/runtime/local/test_pi_native_launch.py",
+    "tests/plugins/runtime/local/test_pi_installed_read.py",
+    "tests/plugins/runtime/local/test_pi_installed_sequence.py",
+    "tests/plugins/runtime/local/test_pi_native_tools.py",
 )
 LAUNCH_NODES = (
     f"{LAUNCH_MODULES[0]}::Case::test_param[alpha::beta/gamma]",
@@ -107,16 +110,19 @@ LAUNCH_NODES = (
     f"{LAUNCH_MODULES[2]}::test_value",
     f"{LAUNCH_MODULES[3]}::test_pi_sdk_uses_closed_session_and_reaps",
     f"{LAUNCH_MODULES[0]}::Case::test_param[zeta]",
+    INSTALLED_PI_READ,
+    f"{LAUNCH_MODULES[5]}::test_installed_pi_sequence_admits_after_original_settlement[success]",
+    f"{LAUNCH_MODULES[6]}::test_pi_bash_executes_exact_approved_call_once",
 )
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
-    FIRST_LAUNCH: LAUNCH_NODES[:3],
-    SECOND_LAUNCH: LAUNCH_NODES[3:],
+    FIRST_LAUNCH: (*LAUNCH_NODES[:3], *LAUNCH_NODES[7:]),
+    SECOND_LAUNCH: LAUNCH_NODES[3:7],
 }
-MACOS_LAUNCH_NODES = (*LAUNCH_NODES, INSTALLED_PI_READ)
+MACOS_LAUNCH_NODES = LAUNCH_NODES
 MACOS_LAUNCH_ASSIGNMENTS = {
-    FIRST_LAUNCH: (LAUNCH_NODES[2], LAUNCH_NODES[3], LAUNCH_NODES[4]),
-    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5]),
+    FIRST_LAUNCH: (LAUNCH_NODES[2], LAUNCH_NODES[3], LAUNCH_NODES[4], LAUNCH_NODES[7]),
+    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5], LAUNCH_NODES[8]),
     MACOS_EXTRA_LAUNCH_LANE: (LAUNCH_NODES[1], INSTALLED_PI_READ),
 }
 LANES = 2
@@ -624,9 +630,18 @@ def test_macos_launcher_requires_installed_pi_read_when_inventories_agree(
     tmp_path: Path,
 ) -> None:
     pull_request_evidence(tmp_path)
+    altered = tuple(
+        node.replace(
+            "::test_installed_pi_read_closes_the_original_sdk_and_file_helper",
+            "::test_other_read",
+        )
+        if node == INSTALLED_PI_READ
+        else node
+        for node in MACOS_LAUNCH_NODES
+    )
     for lane in local_runtime_launch_lanes("macos-15"):
         directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
-        collection_files(directory, (*local_nodes("macos-15"), *LAUNCH_NODES))
+        collection_files(directory, (*local_nodes("macos-15"), *altered))
         rehash(directory, ["complete.txt"])
     third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
     without_installed = MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE][:-1]
