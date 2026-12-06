@@ -178,6 +178,8 @@ Only affirmative absence with the existing empty-domain confirmation establishes
 
 For a Darwin direct child, `NOTE_EXIT` can precede a zombie and an ordinary identity read can report absence while `waitpid(WNOHANG)` still returns zero.
 `GatedProcess.settle` arms one shared non-consuming change watch before probing.
+The ordinary conformance cleanup driver shares that watch when an exited direct child can still become reapable within the original close deadline.
+Ending one cleanup scope preserves the watch for another active scope or explicit settlement that still needs it.
 Success requires a separate `proc_pidinfo(PROC_PIDTBSDINFO)` read with a nonzero argument confirming that the retained child is a zombie, plus a fresh settled domain observation.
 The probe checks parent, PID, start time and process group.
 A child that has yet to become a zombie can wait only with a freshly validated live or settled domain.
@@ -186,6 +188,7 @@ Unknown anchors, unknown, mismatched, incomplete or failed probe/watch facts, an
 Watch completion only requests a new check within the original deadline.
 Linux direct children use non-consuming `waitid` confirmation without the Darwin watch.
 Only `release` collects a child, after capture EOF.
+The conformance cleanup release rechecks its deadline after native domain validation and before consuming the wait.
 A zero `waitpid` result preserves ownership for the existing cleanup retry.
 An elapsed deadline takes priority over success and concurrent release.
 Checks around the probe leave the call non-interrupting and establish no new kernel-latency bound.

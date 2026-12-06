@@ -316,6 +316,7 @@ class ParentLifetime:
         self._cleanup_driver.add_done_callback(self._driver_complete)
 
     def _driver_complete(self, task: asyncio.Task[None]) -> None:
+        self._stop_cleanup_reap_waits(set())
         if task.cancelled():
             return
         error = task.exception()
@@ -1764,7 +1765,16 @@ class ParentLifetime:
                 continue
             if self.clock.monotonic_ns() >= deadline:
                 return False
-            observed = process.observe(deadline)
+            closing_child = (
+                process
+                if stop is not None and isinstance(process, GatedProcess)
+                else None
+            )
+            if closing_child is None:
+                observed = process.observe(deadline)
+                reap_ready = True
+            else:
+                observed, reap_ready = closing_child.observe_for_cleanup(deadline)
             record.observed_live_processes = len(observed.live_members)
             captured = (
                 not isinstance(observed, ProcessObservation) or observed.capture_eof
@@ -1775,11 +1785,15 @@ class ParentLifetime:
             if (
                 observed.settled
                 and captured
+                and reap_ready
                 and (collected is None or collected.reaped)
             ):
                 if release:
                     try:
-                        process.release(deadline)
+                        if closing_child is None:
+                            process.release(deadline)
+                        else:
+                            closing_child.release_for_cleanup(deadline)
                     except ProcessError:
                         settled = False
                     else:
@@ -2004,6 +2018,11 @@ class ParentLifetime:
                 return
         self._finish_cleanup(resource_id, control, safe=True)
 
+    def _stop_cleanup_reap_waits(self, selected: set[ResourceId]) -> None:
+        for key, record in self.records.items():
+            if key not in selected and record.process is not None:
+                record.process.stop_cleanup_reap_wait()
+
     async def _drive_cleanup(self) -> None:
         while True:
             self.cleanup_changed.clear()
@@ -2026,13 +2045,15 @@ class ParentLifetime:
             now = self.clock.monotonic_ns()
             for key, control in active:
                 self._advance_cleanup(key, control)
-            if self.invocation_cleanup.result.done() and all(
-                control.result.done() for _, control in active
-            ):
-                return
-            active = [
+            remaining = [
                 (key, control) for key, control in active if not control.result.done()
             ]
+            selected = set[str]().union(*(control.selected for _, control in remaining))
+            if len(remaining) != len(active):
+                self._stop_cleanup_reap_waits(selected)
+            active = remaining
+            if self.invocation_cleanup.result.done() and not active:
+                return
             if not active:
                 await self.cleanup_changed.wait()
                 continue
@@ -2064,8 +2085,7 @@ class ParentLifetime:
             changed = asyncio.create_task(self.cleanup_changed.wait())
             timeout = asyncio.create_task(self.clock.sleep_until(deadline))
             pending: set[asyncio.Future[None] | asyncio.Task[bool]] = {changed, timeout}
-            selected = set[str]().union(*(control.selected for _, control in active))
-            pending.update(self._process_waiters(selected))
+            pending.update(self._process_waiters(selected, include_cleanup_reap=True))
             pending.update(
                 helper.anchor.readiness
                 for helper in self.mutations.helpers
@@ -2084,13 +2104,19 @@ class ParentLifetime:
                         if not waiter.cancelled():
                             raise
 
-    def _process_waiters(self, selected: set[str]) -> set[asyncio.Future[None]]:
+    def _process_waiters(
+        self, selected: set[str], *, include_cleanup_reap: bool = False
+    ) -> set[asyncio.Future[None]]:
         pending: set[asyncio.Future[None]] = set()
         for key in selected:
             record = self.records[key]
             process = record.process or record.recovered
             if process is not None and not process.closed:
                 pending.update(process.readiness())
+                if include_cleanup_reap and isinstance(process, GatedProcess):
+                    reap_change = process.cleanup_reap_change
+                    if reap_change is not None:
+                        pending.add(reap_change)
                 collected = record.collected
                 if collected is not None and not collected.next_change.done():
                     pending.add(collected.next_change)
@@ -2127,6 +2153,11 @@ class ParentLifetime:
             ),
             pending_process_readiness=sum(
                 len(process.readiness())
+                + int(
+                    isinstance(process, GatedProcess)
+                    and (reap_change := process.cleanup_reap_change) is not None
+                    and not reap_change.done()
+                )
                 for record in self.records.values()
                 if (process := record.process or record.recovered) is not None
                 and not process.closed
