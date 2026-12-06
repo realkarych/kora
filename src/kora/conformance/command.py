@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
+from typing import ClassVar
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -20,7 +21,11 @@ from kora.conformance.lifetime import LifetimeError, ParentLifetime, resume_clos
 from kora.conformance.result import ChildInput, ChildResult
 from kora.conformance.transport import LifetimeEndpoint
 from kora.observability import ProcessDiagnostics
-from kora.plugins.runtime.local.pi_read_stage import PI_READ_FIXTURES, PiReadInputs
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_FIXTURES,
+    PI_TEXT_FIXTURES,
+    PiReadInputs,
+)
 from kora.protocols.lifetime import (
     CleanupOutcome,
     CleanupReference,
@@ -51,6 +56,8 @@ from kora.runner.processes import GatedProcess, ProcessError
 
 
 class ConformanceCommand:
+    _lifetime_type: ClassVar[type[ParentLifetime]] = ParentLifetime
+
     def __init__(
         self,
         diagnostics: ProcessDiagnostics,
@@ -61,9 +68,10 @@ class ConformanceCommand:
         child_probe: DirectChildProbe | None = None,
         child_watch: Callable[[int], ChildWatch] | None = None,
         pi_stage: PiReadInputs | None = None,
+        pi_text_sequence: bool = False,
     ) -> None:
         self.diagnostics = diagnostics
-        self.owner = ParentLifetime(
+        self.owner = self._lifetime_type(
             clock=clock,
             launcher=launcher,
             identities=identities,
@@ -71,7 +79,9 @@ class ConformanceCommand:
             child_watch=child_watch,
             await_command_outcome=True,
             pi_stage=pi_stage,
+            pi_text_sequence=pi_text_sequence,
         )
+        self._pi_fixtures = PI_TEXT_FIXTURES if pi_text_sequence else PI_READ_FIXTURES
         self.startup: DirectoryAnchor | None = None
         self.process: GatedProcess | None = None
         self.listeners: list[socket.socket] = []
@@ -308,7 +318,11 @@ class ConformanceCommand:
         if self.owner.pi_stage is not None and (
             request.protocol is not ProtocolName.HARNESS
             or request.name != "launching"
-            or request.fixtures != PI_READ_FIXTURES
+            or request.fixtures != self._pi_fixtures
+            or (
+                self._pi_fixtures == PI_TEXT_FIXTURES
+                and request.harness_output_profile != "terminal-text"
+            )
         ):
             raise ValueError("staged_selector")
         deadline = self.owner.deadline()
@@ -331,6 +345,11 @@ class ConformanceCommand:
         self.result = reading.result()
         if not self.result.accepted or self.process is None:
             raise ValueError("checks_refused")
+        if (
+            self._pi_fixtures == PI_TEXT_FIXTURES
+            and not self.owner.staged_pi_attempts_registered()
+        ):
+            raise ValueError("staged_attempts_incomplete")
         self.owner.request_close(None)
         final = self.owner.invocation_cleanup.final
         try:

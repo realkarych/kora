@@ -11,7 +11,11 @@ from kora.conformance.command import ConformanceCommand
 from kora.conformance.result import ChildInput, InputFiles
 from kora.observability import LoggingSettings, configure_process
 from kora.plugins.harness.pi.installation import verify_pi_installation
-from kora.plugins.runtime.local.pi_read_stage import PI_READ_FIXTURES, PiReadInputs
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_FIXTURES,
+    PI_TEXT_FIXTURES,
+    PiReadInputs,
+)
 from kora.protocols.common import BoundaryModel
 from kora.protocols.lifetime import OriginalOutcome
 from kora.protocols.metadata import ProtocolName
@@ -62,7 +66,14 @@ def is_listening(listener: socket.socket) -> bool:
     return listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
 
 
-async def exercise(receipt: ParentInput, config: str, data: str) -> CommandResult:
+async def exercise(
+    receipt: ParentInput,
+    config: str,
+    data: str,
+    command_type: type[ConformanceCommand],
+    *,
+    pi_text_sequence: bool,
+) -> CommandResult:
     clock = SystemClock()
     verify_listener(receipt)
     installation = Path(receipt.inputs.installation)
@@ -84,15 +95,19 @@ async def exercise(receipt: ParentInput, config: str, data: str) -> CommandResul
     request = ChildInput(
         protocol=ProtocolName.HARNESS,
         name="launching",
-        fixtures=PI_READ_FIXTURES,
+        fixtures=PI_TEXT_FIXTURES if pi_text_sequence else PI_READ_FIXTURES,
         files=InputFiles(configuration=config, fixture_data=data),
+        harness_output_profile="terminal-text" if pi_text_sequence else None,
     )
     diagnostics = configure_process(
         CLI_COMPONENT, LoggingSettings(), os.urandom(16).hex(), clock.now
     )
     try:
-        result = await ConformanceCommand(
-            diagnostics, pi_stage=receipt.inputs, clock=clock
+        result = await command_type(
+            diagnostics,
+            pi_stage=receipt.inputs,
+            clock=clock,
+            pi_text_sequence=pi_text_sequence,
         ).run(request)
         diagnostics.logger(CLI_COMPONENT).emit(
             CONFORMANCE_FINISHED,
@@ -103,12 +118,24 @@ async def exercise(receipt: ParentInput, config: str, data: str) -> CommandResul
         diagnostics.shutdown()
 
 
-def main() -> int:
+def main(
+    command_type: type[ConformanceCommand] = ConformanceCommand,
+    *,
+    pi_text_sequence: bool = False,
+) -> int:
     try:
         receipt, config, data = sys.argv[1:]
         inputs = ParentInput.model_validate_json(receipt)
         result, interrupted = asyncio.run(
-            run_interruptible(exercise(inputs, config, data))
+            run_interruptible(
+                exercise(
+                    inputs,
+                    config,
+                    data,
+                    command_type,
+                    pi_text_sequence=pi_text_sequence,
+                )
+            )
         )
     except (OSError, ValueError):
         result = CommandResult(outcome=OriginalOutcome.FAILED, reason="refused")
