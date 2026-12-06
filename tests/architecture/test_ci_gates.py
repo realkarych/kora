@@ -371,6 +371,62 @@ def test_third_launcher_guard_refuses_every_other_environment(
     assert result.returncode != 0
 
 
+@pytest.mark.parametrize(
+    ("tests", "upload", "admitted"),
+    [
+        ("success", "success", True),
+        ("skipped", "success", False),
+        ("failure", "success", False),
+        ("cancelled", "success", False),
+        ("success", "skipped", False),
+        ("success", "failure", False),
+        ("success", "cancelled", False),
+    ],
+)
+def test_linux_floor_static_guard_requires_storage_tests_and_upload(
+    tmp_path: Path, tests: str, upload: str, admitted: bool
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(LINUX, "static-checks"),
+            "KORA_SCAFFOLD_OS": LINUX,
+            "KORA_SCAFFOLD_PYTHON": "3.11.17",
+            "KORA_SCAFFOLD_LANE": "static-checks",
+            "TESTS_OUTCOME": tests,
+            "UPLOAD_OUTCOME": upload,
+        },
+        tmp_path / "output",
+    )
+
+    assert (result.returncode == 0) is admitted
+
+
+@pytest.mark.parametrize(
+    ("system", "python", "admitted"),
+    [
+        (LINUX, "3.11.17", True),
+        (LINUX, "3.15.0", False),
+        (MACOS, "3.11.17", False),
+    ],
+)
+def test_extra_installed_storage_guard_requires_linux_floor(
+    tmp_path: Path, system: str, python: str, admitted: bool
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(LINUX, "storage"),
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": "storage-installed-2",
+        },
+        tmp_path / "output",
+    )
+
+    assert (result.returncode == 0) is admitted
+
+
 @pytest.mark.parametrize(("platform", "lane"), PLATFORM_LANES)
 def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     tmp_path: Path, platform: str, lane: str
@@ -378,7 +434,7 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     values: dict[str, str | None] = {
         **expected_lane_outcomes(platform, lane),
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": "3.11.17",
+        "KORA_SCAFFOLD_PYTHON": "3.15.0" if platform == LINUX else "3.11.17",
         "KORA_SCAFFOLD_LANE": lane,
     }
 
