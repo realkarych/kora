@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import socket
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
@@ -10,6 +11,7 @@ from typing import cast
 import pytest
 
 from kora.cli.conformance import CommandResult
+from kora.conformance.io_helper import read_journal
 from kora.conformance.journal import JournalSnapshot
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.plugins.runtime.local.pi_read_stage import (
@@ -27,6 +29,7 @@ from kora.protocols.lifetime import (
     InvocationId,
     LocalRuntimeRegistration,
     OriginalOutcome,
+    ProcessRegistration,
     ResourceState,
 )
 from kora.protocols.time import SystemClock
@@ -35,6 +38,7 @@ from kora.runner.channels import (
 )
 from kora.runner.filesystem import DirectoryAnchor, FileIdentity
 from kora.runner.identity import IdentityState, NativeIdentityReader
+from kora.runner.processes import ExitAnchor
 from tests.plugins.harness.claude.scripted_model import end_stream, tool_stream
 from tests.plugins.runtime.local.pi_native_support import (
     MODEL,
@@ -171,6 +175,12 @@ async def installed_pi_read(
                         "-m",
                         "kora_tooling_fixture.pi_lifetime_recovery_parent",
                     ),
+                    "held_recovery": (
+                        "-c",
+                        "from kora_tooling_fixture.pi_lifetime_recovery_parent import "
+                        "main, HeldRecoveryCommand\n"
+                        "raise SystemExit(main(HeldRecoveryCommand))",
+                    ),
                 }.get(mode, ("-m", "kora_tooling_fixture.pi_lifetime_parent"))
                 argv = [
                     str(installed.python),
@@ -232,9 +242,15 @@ async def installed_pi_read(
                             prepared, payload = await receive_staged_pi_report(
                                 reports, finished
                             )
-                            with prepared:
+                            with prepared, ExitStack() as process_watches:
                                 observed = PiReadObserved.model_validate_json(payload)
                                 verify_pi_read_started(observed, runner, reader)
+                                supervisor_watch = None
+                                if mode == "held_recovery":
+                                    supervisor_watch = ExitAnchor(
+                                        runner, direct_child=False
+                                    )
+                                    process_watches.callback(supervisor_watch.close)
                                 assert len(peer.requests) == 1
                                 if mode == "exit":
                                     await loop.sock_sendall(fixture, b"x")
@@ -254,6 +270,25 @@ async def installed_pi_read(
                                         complete_remaining_ms = round(
                                             (deadline - loop.time()) * 1000
                                         )
+                                    if mode == "held_recovery":
+                                        assert supervisor_watch is not None
+                                        await refuse_pi_recovery_while_pytest_is_live(
+                                            installed,
+                                            environment,
+                                            process,
+                                            finished,
+                                            fixture,
+                                            Path(root),
+                                            pid,
+                                            supervisor_watch,
+                                            observed,
+                                        )
+                                        assert len(peer.requests) == 2
+                                        assert (
+                                            tool_result(peer.requests[-1])["content"]
+                                            == PI_READ_TEXT
+                                        )
+                                        return
                                     await loop.sock_sendall(fixture, b"a")
                                     ack_remaining_ms = round(
                                         (deadline - loop.time()) * 1000
@@ -269,6 +304,7 @@ async def installed_pi_read(
                                 observed,
                                 durable=mode == "recovery",
                                 exercise_replaced_tree=mode == "recovery",
+                                guarded=mode == "recovery",
                             )
                             assert len(peer.requests) == 2
                             read = tool_result(peer.requests[-1])
@@ -350,11 +386,11 @@ async def recover_installed_pi_read(
     *,
     durable: bool,
     exercise_replaced_tree: bool = False,
+    guarded: bool = False,
 ) -> None:
     assert root.is_dir()
-    journal = JournalSnapshot.model_validate_json(
-        (root.parent / "journal").read_bytes()
-    )
+    journal = read_pi_recovery_journal(root)
+    assert (journal.staged is not None) is guarded
     (tree,) = [entry for entry in journal.entries if entry.resource_id == root.name]
     assert tree.state is ResourceState.ACTIVE
     (domain,) = [
@@ -394,9 +430,7 @@ async def recover_installed_pi_read(
                 original.st_dev,
                 original.st_ino,
             )
-            snapshot = JournalSnapshot.model_validate_json(
-                (root.parent / "journal").read_bytes()
-            )
+            snapshot = read_pi_recovery_journal(root)
             closed = {entry.resource_id: entry for entry in snapshot.entries}
             for process in (domain, *roles):
                 assert closed[process.resource_id] == process
@@ -417,9 +451,7 @@ async def recover_installed_pi_read(
             invocation_id=journal.invocation_id
         )
         assert root.is_dir()
-        retained_snapshot = JournalSnapshot.model_validate_json(
-            (root.parent / "journal").read_bytes()
-        )
+        retained_snapshot = read_pi_recovery_journal(root)
         (uncertain,) = [
             entry
             for entry in retained_snapshot.entries
@@ -434,25 +466,100 @@ async def installed_pi_cleanup(
     environment: dict[str, str],
     invocation_id: InvocationId,
 ) -> ClosureReport:
+    result = await installed_pi_cleanup_result(installed, environment, invocation_id)
+    assert result.invocation_id == invocation_id
+    assert result.cleanup is not None
+    return result.cleanup
+
+
+async def installed_pi_cleanup_result(
+    installed: InstalledTooling,
+    environment: dict[str, str],
+    invocation_id: InvocationId,
+) -> CommandResult:
+    aliased = {
+        key: f"//./{value.lstrip('/')}"
+        if key in ("HOME", "XDG_STATE_HOME") and value.startswith("/")
+        else value
+        for key, value in environment.items()
+    }
     recovery = await asyncio.create_subprocess_exec(
         *installed.command("conformance", "cleanup", invocation_id),
         cwd=installed.outside,
-        env=environment,
+        env=aliased,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
         stdout, stderr = await recovery.communicate()
         result = CommandResult.model_validate_json(stdout)
-        assert result.invocation_id == invocation_id, stderr
-        assert result.cleanup is not None, stderr
-        expected = 0 if result.cleanup.state is CleanupOutcome.CLOSED else 1
-        assert recovery.returncode == result.exit_code == expected, stderr
-        return result.cleanup
+        assert recovery.returncode == result.exit_code, stderr
+        return result
     finally:
         if recovery.returncode is None:
             recovery.terminate()
             await asyncio.wait_for(recovery.communicate(), 16)
+
+
+def read_pi_recovery_journal(root: Path) -> JournalSnapshot:
+    invocation = DirectoryAnchor.open_path(root.parent)
+    try:
+        return read_journal(invocation)
+    finally:
+        invocation.close()
+
+
+async def refuse_pi_recovery_while_pytest_is_live(
+    installed: InstalledTooling,
+    environment: dict[str, str],
+    parent: asyncio.subprocess.Process,
+    finished: asyncio.Task[tuple[bytes, bytes]],
+    fixture: socket.socket,
+    root: Path,
+    pid: int,
+    supervisor_watch: ExitAnchor,
+    observed: PiReadObserved,
+) -> None:
+    clock = SystemClock()
+    deadline = clock.monotonic_ns() + 8 * SECOND
+    reader = NativeIdentityReader(clock=clock)
+    journal = read_pi_recovery_journal(root)
+    assert journal.staged is not None
+    (child,) = [
+        entry.registration
+        for entry in journal.entries
+        if entry.resource_id == journal.staged.fixture
+    ]
+    assert isinstance(child, ProcessRegistration)
+    assert child.process.pid == pid
+    await supervisor_watch.wait(deadline, clock)
+    assert_gone(observed.sdk.process)
+    assert_gone(observed.read.process)
+    child_anchor = ExitAnchor(pid, direct_child=False)
+    try:
+        parent.kill()
+        assert (await asyncio.shield(finished))[0] == b""
+        assert parent.returncode == -signal.SIGKILL
+        file = root.parent / "journal"
+        saved = file.read_bytes()
+        refused = await installed_pi_cleanup_result(
+            installed, environment, journal.invocation_id
+        )
+        assert refused.reason == "refused"
+        assert refused.exit_code == 1
+        assert refused.cleanup is None
+        assert file.read_bytes() == saved
+        assert root.exists()
+        retained = reader.read(pid).process
+        assert retained is not None
+        assert retained.identity == child.process
+        assert not retained.dead
+    finally:
+        try:
+            await asyncio.get_running_loop().sock_sendall(fixture, b"x")
+            await child_anchor.wait(deadline, clock)
+        finally:
+            child_anchor.close()
 
 
 @pytest.mark.asyncio
@@ -466,6 +573,7 @@ async def test_installed_pi_read_closes_the_original_sdk_and_file_helper(
             "ordinary",
             "substituted",
             "recovery",
+            "held_recovery",
             "before_checkpoint",
             "late_unknown",
         ):

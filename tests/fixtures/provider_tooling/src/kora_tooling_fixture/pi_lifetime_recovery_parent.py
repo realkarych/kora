@@ -33,5 +33,13 @@ class BeforeSettlementCommand(ConformanceCommand):
     _lifetime_type: ClassVar[type[ParentLifetime]] = BeforeSettlementParent
 
 
+class HeldRecoveryCommand(ConformanceCommand):
+    _staged_recovery: ClassVar[bool] = True
+
+
+class GuardedSettlementCommand(InterruptedSettlementCommand):
+    _staged_recovery: ClassVar[bool] = True
+
+
 if __name__ == "__main__":
-    raise SystemExit(main(InterruptedSettlementCommand))
+    raise SystemExit(main(GuardedSettlementCommand))

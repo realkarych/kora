@@ -6,12 +6,19 @@ import time
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
 from enum import StrEnum
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO, Final, Literal, Protocol, cast
 
 from kora.protocols.identity_records import ProcessIdentity
 from kora.protocols.lifetime_records import ProcessRegistration
 from kora.protocols.time import Clock, SystemClock
+from kora.runner.procfs import (
+    BLOCK_BYTES,
+    mount_table_hides_processes,
+    namespace_status_matches,
+    scope_identifier,
+)
 
 STATUS_CAPACITY_BYTES: Final[int] = 4096
 OWNER_STATUS_BYTES: Final[int] = 16384
@@ -267,39 +274,18 @@ class GetHostUuid(Protocol):
     def __call__(self, result: object, timeout: object) -> int: ...
 
 
-VISIBLE_PROCFS_OPTIONS: frozenset[str] = frozenset({"hidepid=0", "hidepid=off"})
-
-
-def hides_processes(option: str) -> bool:
-    if option.startswith("hidepid="):
-        return option not in VISIBLE_PROCFS_OPTIONS
-    return option == "subset=pid"
-
-
 def mount_hides_processes(mountinfo: bytes) -> bool:
-    if len(mountinfo) > 1048576:
-        return True
-    for line in mountinfo.decode("utf-8", "surrogateescape").splitlines():
-        fields, separator, rest = line.partition(" - ")
-        mount = fields.split(" ")
-        described = rest.split(" ")
-        if separator and len(mount) >= 5 and mount[4] == "/proc":
-            if len(described) < 3 or described[0] != "proc":
-                return True
-            if any(hides_processes(option) for option in described[2].split(",")):
-                return True
-    return False
+    return mount_table_hides_processes(BytesIO(mountinfo))
 
 
 def procfs_hides_processes() -> bool:
-    with open("/proc/self/mountinfo", "rb") as source:
-        return mount_hides_processes(source.read(1048577))
+    with open("/proc/self/mountinfo", "rb", buffering=0) as source:
+        return mount_table_hides_processes(source)
 
 
 def procfs_is_own() -> bool:
-    status = Path("/proc/self/status").read_text()
-    lines = [line for line in status.splitlines() if line.startswith("NSpid:")]
-    return len(lines) == 1 and lines[0].split() == ["NSpid:", str(os.getpid())]
+    with open("/proc/self/status", "rb", buffering=BLOCK_BYTES) as source:
+        return namespace_status_matches(source, os.getpid())
 
 
 def observer_namespace() -> str | None:
@@ -469,9 +455,11 @@ class NativeIdentityReader:
             self._namespace = self._boot
         elif sys.platform == "linux":
             try:
-                self._host = Path("/etc/machine-id").read_text().strip()
-                self._boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            except OSError:
+                with open("/etc/machine-id", "rb", buffering=0) as host:
+                    self._host = scope_identifier(host)
+                with open("/proc/sys/kernel/random/boot_id", "rb", buffering=0) as boot:
+                    self._boot = scope_identifier(boot)
+            except (OSError, UnicodeError):
                 self._host = None
                 self._boot = None
             self._namespace = observer_namespace()

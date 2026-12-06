@@ -8,6 +8,7 @@ from kora.conformance.diagnostics import FinalRemovalObservation
 from kora.conformance.io_helper import (
     BootstrapMutation,
     HelperError,
+    InstalledIOHelperLauncher,
     IOHelper,
     IOHelperLauncher,
     Mutation,
@@ -183,6 +184,7 @@ class MutationOwner:
                 invocation_id=reference.invocation_id,
                 owner=owner,
                 expected_root=self.expected_root,
+                cutoff=deadline,
             ),
             None,
             deadline,
@@ -193,10 +195,7 @@ class MutationOwner:
         directory = self.directory
         if directory is None:
             raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
-        if (
-            len(snapshot.model_dump_json().encode())
-            > self.limits.max_control_recovery_bytes
-        ):
+        if snapshot.encoded_size() > self.limits.max_control_recovery_bytes:
             raise HelperError(LifetimeReason.CAPACITY_EXCEEDED)
         result = await self.perform(
             PublishMutation(
@@ -260,7 +259,12 @@ class MutationOwner:
                     if self.claim is None:
                         raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
                     descriptors = (directory.descriptor, self.claim)
-                helper = self.launcher.start(descriptors, self.clock)
+                if isinstance(mutation, RecoverMutation) and isinstance(
+                    self.launcher, InstalledIOHelperLauncher
+                ):
+                    helper = self.launcher.start(descriptors, self.clock, recovery=True)
+                else:
+                    helper = self.launcher.start(descriptors, self.clock)
                 helper.final_removal = final_removal
                 self.helpers.append(helper)
                 self.origins[helper] = HelperOrigin(
@@ -308,9 +312,7 @@ class MutationOwner:
                 for anchor in (self.root, self.directory)
             ),
             claim_descriptors=int(self.claim is not None),
-            journal_bytes=0
-            if self.snapshot is None
-            else len(self.snapshot.model_dump_json().encode()),
+            journal_bytes=0 if self.snapshot is None else self.snapshot.encoded_size(),
             retained_origins=len(self.origins),
             cleanup_permits=len(
                 {
