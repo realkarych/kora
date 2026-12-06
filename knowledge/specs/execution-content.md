@@ -118,6 +118,8 @@ Ready upload recovery requires its original grant. First seal additionally requi
 
 The sealing transaction uses the existing atomic attempt/Claim source writer. It writes `execution_request`, `execution_policy`, `attempt_claim_read_admission` and increments `source_revision` together with `execution_request_content` and completion binding. The existing complete descriptor cap is 16 KiB, including ContentRef and wrappers. A failure rolls back all metadata effects and leaves the original upload cleanup-owned. No runtime allocation, workspace preparation, secret resolution or submit precedes durable bytes and the successful seal.
 
+The selected December SQL v4 command commits the [write-once `command_inputs` receipt](execution-request.md#original-sql-command-seal-receipt) with this same owner and completion binding. In the same transaction hand over the complete ordered cohort to the exact sealed input owners. Metadata replay uses the saved association after stage cleanup. The request and each sealed input continue to have their own retained eligibility, availability and hold.
+
 An active/recovery hold names the exact request owner. Recovery loads the recorded body and policy; it never renders current configuration or substitutes current inputs. Content expiry retains the digest, compact policy/bindings and descriptor with explicit availability. Prompt/feedback and equivalent derived content require the existing transcripts capability. No permanent canonical-body copy is hidden in admission, replay or diagnostics records.
 
 ## 5. Result transfer and acceptance proposals
