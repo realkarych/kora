@@ -9,12 +9,12 @@ from tests.architecture.test_ordinary_ci import selected_files
 from tests.scaffold_evidence import (
     ENVIRONMENTS,
     INSTALLED_CONFORMANCE,
-    MACOS_STORAGE_SOURCE_LANE,
     SCHEDULED_LANES,
     SCHEDULED_LIFETIME_MODULES,
     SCHEDULED_MACOS_STORAGE_MODULES,
     STORAGE_ARGUMENTS,
     STORAGE_SOURCE_ARGUMENTS,
+    STORAGE_SOURCE_LANE,
     lane_arguments,
 )
 from tests.support.workflows import job_of, repository_workflows, table
@@ -179,8 +179,8 @@ def test_pull_request_and_daily_selections_partition_every_test_module(
     assert pull_request | scheduled == every_module
 
 
-def test_linux_storage_keeps_its_complete_selection() -> None:
-    arguments = lane_arguments("ubuntu-24.04", "storage")
+def test_upper_linux_storage_keeps_its_complete_selection() -> None:
+    arguments = lane_arguments("ubuntu-24.04", "3.15.0", "storage")
 
     assert (
         *storage_selection("ubuntu-24.04", "storage"),
@@ -190,9 +190,9 @@ def test_linux_storage_keeps_its_complete_selection() -> None:
 
 
 def test_macos_storage_partitions_the_original_selection() -> None:
-    source = lane_arguments("macos-15", MACOS_STORAGE_SOURCE_LANE)
-    installed = lane_arguments("macos-15", "storage")
-    ignores = storage_selection("macos-15", MACOS_STORAGE_SOURCE_LANE)
+    source = lane_arguments("macos-15", "3.11.17", STORAGE_SOURCE_LANE)
+    installed = lane_arguments("macos-15", "3.11.17", "storage")
+    ignores = storage_selection("macos-15", STORAGE_SOURCE_LANE)
     expected_ignores = tuple(
         f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES
     )

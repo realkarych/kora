@@ -379,12 +379,17 @@ def write_receipt(
 
 
 def timing_lane_directory(
-    root: Path, lane: str, attempt: str | None, *, system: str = "ubuntu-24.04"
+    root: Path,
+    lane: str,
+    attempt: str | None,
+    *,
+    system: str = "ubuntu-24.04",
+    python: str = "3.11.17",
 ) -> Path:
     prefix = (
         "scaffold-tests" if attempt is None else f"scaffold-tests-attempt-{attempt}"
     )
-    return root / f"{prefix}-{system}-3.11.17-{lane}"
+    return root / f"{prefix}-{system}-{python}-{lane}"
 
 
 def recorded_lane(
@@ -407,6 +412,17 @@ def recorded_lane(
     cases = {identity(node): seconds for node in nodes}
     (directory / "child-1.xml").write_text(junit_text(cases))
     return directory
+
+
+@pytest.mark.parametrize("lane", ["storage-source", "storage-installed-2"])
+def test_timing_import_rejects_floor_storage_in_upper_linux(
+    tmp_path: Path, lane: str
+) -> None:
+    artifact = timing_lane_directory(tmp_path, lane, "2", python="3.15.0")
+    artifact.mkdir()
+
+    with pytest.raises(PlanFailure, match="unexpected lane for its platform"):
+        recorded_table(tmp_path, validated_collection, frozenset())
 
 
 @pytest.mark.parametrize("attempt", [None, "2"])
@@ -464,9 +480,19 @@ def test_refresh_records_milliseconds_and_tests_per_module(
         ("local-runtime-pi", "macos-15", "0", "2", None),
         ("storage-source", "macos-15", "0", "2", None),
         ("storage-source", "macos-15", "1", "2", "one green complete master run"),
+        ("storage-source", "ubuntu-24.04", "0", "2", None),
+        ("storage-source", "ubuntu-24.04", "1", "2", "one green complete master run"),
+        ("storage-installed-2", "ubuntu-24.04", "0", "2", None),
         (
-            "storage-source",
+            "storage-installed-2",
             "ubuntu-24.04",
+            "0",
+            "1",
+            "one green complete master run",
+        ),
+        (
+            "storage-installed-2",
+            "macos-15",
             "0",
             "2",
             "unexpected lane for its platform",

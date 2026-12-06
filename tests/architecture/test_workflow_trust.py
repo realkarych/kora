@@ -258,6 +258,14 @@ MACOS = "macos-15"
 MACOS_PARALLEL_LIMIT = 2
 MACOS_PLATFORMS = frozenset({"macos", "macos_general"})
 MACOS_STORAGE_PREPARER = "scaffold-macos-storage-prepare"
+LINUX_LANE_JOB = "ci.yml:scaffold-tests"
+LINUX_STORAGE_TESTS_CONDITION = (
+    "matrix.lane != 'static-checks' || matrix.python == '3.11.17'"
+)
+LINUX_RECEIPT_LANE_EXPRESSION = (
+    "${{ matrix.lane == 'static-checks' && matrix.python == '3.11.17' "
+    "&& 'storage-source' || matrix.lane }}"
+)
 MACOS_RECEIPT_LANE_EXPRESSION = (
     "${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}"
 )
@@ -694,6 +702,13 @@ def matrix_scenarios(
 
 def expected_outcome(step: dict[str, object], scenario: dict[str, str]) -> str:
     condition = str(step.get("if", ""))
+    if LINUX_STORAGE_TESTS_CONDITION in condition:
+        return (
+            "skipped"
+            if scenario.get("lane") == STATIC_CHECK_LANE
+            and scenario.get("python") != "3.11.17"
+            else "success"
+        )
     for key, value in scenario.items():
         admitted = re.findall(rf"matrix\.{re.escape(key)} == '([^']*)'", condition)
         excluded = re.findall(rf"matrix\.{re.escape(key)} != '([^']*)'", condition)
@@ -1718,6 +1733,8 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
     conditions: dict[str, str | None] = dict(STATIC_CHECK_CONDITIONS)
     if location == MACOS_PLATFORM_JOB:
         conditions["tests"] = None
+    elif location == LINUX_LANE_JOB:
+        conditions["tests"] = f"${{{{ {LINUX_STORAGE_TESTS_CONDITION} }}}}"
     return [
         *(
             [f"{location}: static check commands {commands}"]
@@ -1934,7 +1951,7 @@ def lane_job_step(workflows: Workflows, job: str, identity: str) -> dict[str, ob
 def test_scaffold_artifact_names_and_download_use_the_same_attempt() -> None:
     workflows = repository_workflows()
     producer_lanes = {
-        "scaffold-tests": "${{ matrix.lane }}",
+        "scaffold-tests": LINUX_RECEIPT_LANE_EXPRESSION,
         "scaffold-tests-macos": MACOS_RECEIPT_LANE_EXPRESSION,
         "scaffold-tests-macos-general": "${{ matrix.lane }}",
     }
@@ -2603,9 +2620,33 @@ def test_macos_static_checks_publish_storage_on_the_same_matrix_row() -> None:
         table(completion["env"])["UPLOAD_OUTCOME"]
         == "${{ steps.evidence_upload.outcome }}"
     )
-    assert lane_job_step(workflows, "scaffold-tests", "tests")["if"] == (
-        "${{ matrix.lane != 'static-checks' }}"
-    )
     assert table(step_list(evidence)[-1]["env"])["MACOS_LANES_RESULT"] == (
         "${{ needs.scaffold-tests-macos.result }}"
+    )
+
+
+def test_linux_floor_static_checks_own_source_storage_evidence() -> None:
+    workflows = repository_workflows()
+    job = "scaffold-tests"
+    linux = job_of(workflows, "ci.yml", job)
+    route = LINUX_RECEIPT_LANE_EXPRESSION
+    steps = step_list(linux)
+    tests = lane_job_step(workflows, job, "tests")
+    upload = lane_job_step(workflows, job, "evidence_upload")
+    static = lane_job_step(workflows, job, "static_checks")
+    final_sync = lane_job_step(workflows, job, "final_sync")
+    completion = steps[-1]
+
+    assert table(linux["env"])["KORA_SCAFFOLD_LANE"] == "${{ matrix.lane }}"
+    assert str(table(linux["env"])["KORA_SCAFFOLD_DIRECTORY"]).endswith(f"-{route}")
+    assert tests["if"] == f"${{{{ {LINUX_STORAGE_TESTS_CONDITION} }}}}"
+    assert table(tests["env"]) == {"KORA_SCAFFOLD_LANE": route}
+    assert upload["if"] == f"${{{{ always() && ({LINUX_STORAGE_TESTS_CONDITION}) }}}}"
+    assert str(table(upload["with"])["name"]).endswith(f"-{route}")
+    assert steps.index(static) < steps.index(tests) < steps.index(upload)
+    assert steps.index(upload) < steps.index(final_sync) < steps.index(completion)
+    assert table(completion["env"])["TESTS_OUTCOME"] == "${{ steps.tests.outcome }}"
+    assert (
+        table(completion["env"])["UPLOAD_OUTCOME"]
+        == "${{ steps.evidence_upload.outcome }}"
     )
