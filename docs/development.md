@@ -405,7 +405,11 @@ Stage and run the witness from the repository root after setting up the project'
     sed -n 's/^KORA_PI_MCP_WITNESS_MANIFEST_SHA256=//p' "$pi_setup_env"
   )"
   export KORA_PI_SDK_STAGE KORA_PI_MCP_WITNESS_MANIFEST_SHA256
-  uv run --no-sync pytest -q tests/plugins/runtime/local/test_pi_native_launch.py
+  uv run --no-sync pytest -q \
+    tests/plugins/runtime/local/test_pi_native_launch.py \
+    tests/plugins/runtime/local/test_pi_native_tools.py \
+    tests/plugins/runtime/local/test_pi_installed_read.py \
+    tests/plugins/runtime/local/test_pi_installed_sequence.py
 )
 ```
 

@@ -33,48 +33,65 @@ def sourced(script: Path, commands: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("system", "node", "required"),
+    ("system", "module", "node", "required"),
     [
         (
             "ubuntu-24.04",
+            "test_pi_installed_read.py",
             "test_installed_pi_read_closes_the_original_sdk_and_file_helper",
             True,
         ),
         (
             "ubuntu-24.04",
+            "test_pi_installed_sequence.py",
             "test_installed_pi_sequence_admits_after_original_settlement[success]",
             True,
         ),
         (
             "ubuntu-24.04",
+            "test_pi_installed_sequence.py",
             "test_installed_pi_sequence_admits_after_original_settlement[scoped_stop]",
             True,
         ),
         (
             "ubuntu-24.04",
+            "test_pi_installed_sequence.py",
             "test_installed_pi_sequence_admits_after_original_settlement[ordinary]",
             True,
         ),
         (
             "ubuntu-24.04",
+            "test_pi_installed_sequence.py",
             "test_installed_pi_sequence_admits_after_original_settlement_extra[success]",
             False,
         ),
-        ("ubuntu-24.04", "test_pi_sdk_uses_closed_session_and_reaps", False),
+        (
+            "ubuntu-24.04",
+            "test_pi_native_launch.py",
+            "test_pi_sdk_uses_closed_session_and_reaps",
+            False,
+        ),
+        (
+            "ubuntu-24.04",
+            "test_pi_native_tools.py",
+            "test_installed_pi_read_closes_the_original_sdk_and_file_helper",
+            False,
+        ),
         (
             "macos-15",
+            "test_pi_installed_sequence.py",
             "test_installed_pi_sequence_admits_after_original_settlement[success]",
             False,
         ),
     ],
 )
 def test_lane_shell_selects_pinned_pnpm_for_installed_pi_wheels(
-    tmp_path: Path, system: str, node: str, required: bool
+    tmp_path: Path, system: str, module: str, node: str, required: bool
 ) -> None:
     selection = tmp_path / "selection.txt"
     selection.write_text(
         "tests/plugins/runtime/local/test_launcher.py::test_role_launch\n"
-        f"tests/plugins/runtime/local/test_pi_native_launch.py::{node}\n"
+        f"tests/plugins/runtime/local/{module}::{node}\n"
     )
     completed = subprocess.run(
         [*sourced(LANE_SCRIPT, 'requires_pi_core_wheel_pnpm "$2"'), str(selection)],

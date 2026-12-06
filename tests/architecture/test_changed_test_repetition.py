@@ -38,6 +38,16 @@ from tests.support.workflows import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+PI_SDK_STAGE_SCRIPT = "scripts/ci/setup_pi_sdk_witness.sh"
+PI_NATIVE_PATHS = tuple(
+    f"tests/plugins/runtime/local/{module}.py"
+    for module in (
+        "test_pi_native_launch",
+        "test_pi_native_tools",
+        "test_pi_installed_read",
+        "test_pi_installed_sequence",
+    )
+)
 
 PASSING_TEST = "def test_passes() -> None:\n    assert True\n"
 MEASURED_TEST = (
@@ -235,6 +245,36 @@ def test_changed_test_modules_refuse_an_unusual_path(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("path", "requires_stage"),
+    [
+        *((path, True) for path in PI_NATIVE_PATHS),
+        ("tests/plugins/runtime/local/test_launcher.py", False),
+    ],
+)
+def test_changed_pi_sdk_stage_uses_exact_module_paths(
+    tmp_path: Path, path: str, requires_stage: bool
+) -> None:
+    repository = initialized(tmp_path).resolve()
+    write(repository, PI_SDK_STAGE_SCRIPT, (ROOT / PI_SDK_STAGE_SCRIPT).read_text())
+    commit(repository, "stage recipe")
+    write(repository, path, PASSING_TEST)
+    commit(repository, "test module")
+    runner = tmp_path / "runner"
+    runner.mkdir()
+
+    completed = subprocess.run(
+        ["/bin/bash", PI_SDK_STAGE_SCRIPT, "changed-test"],
+        cwd=repository,
+        env={**os.environ, "RUNNER_TEMP": str(runner)},
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert (completed.returncode != 0) is requires_stage
+
+
+@pytest.mark.parametrize(
     ("path", "lane", "command"),
     [
         (
@@ -243,12 +283,17 @@ def test_changed_test_modules_refuse_an_unusual_path(tmp_path: Path) -> None:
             ("bash", "scripts/ci/run-local-runtime-tests.sh", "uv", "run", "--no-sync")
             + ("pytest", "-q", "tests/plugins/runtime/local/test_command.py"),
         ),
-        (
-            "tests/plugins/runtime/local/test_pi_native_launch.py",
-            "local-runtime",
-            ("bash", "scripts/ci/run-local-runtime-tests.sh", "--core-wheel-pnpm")
-            + ("uv", "run", "--no-sync", "pytest", "-q")
-            + ("tests/plugins/runtime/local/test_pi_native_launch.py",),
+        *(
+            (
+                path,
+                "local-runtime",
+                ("bash", "scripts/ci/run-local-runtime-tests.sh")
+                + (("--core-wheel-pnpm",) if wheel else ())
+                + ("uv", "run", "--no-sync", "pytest", "-q", path),
+            )
+            for path, wheel in zip(
+                PI_NATIVE_PATHS, (False, False, True, True), strict=True
+            )
         ),
         (
             "tests/plugins/storage/test_layout.py",

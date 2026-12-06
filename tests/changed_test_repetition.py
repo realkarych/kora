@@ -12,6 +12,7 @@ from statistics import median
 
 from scripts.ci.lane_plan import Durations, load_table
 from tests.scaffold_evidence import (
+    INSTALLED_PI_MODULES,
     LOCAL_RUNTIME_PATH,
     STORAGE_ARGUMENTS,
     environment_key,
@@ -133,11 +134,7 @@ def lane_of(path: str) -> str:
 def lane_command(path: str) -> Command:
     lane = lane_of(path)
     if lane == "local-runtime":
-        build_inputs = (
-            ("--core-wheel-pnpm",)
-            if path == "tests/plugins/runtime/local/test_pi_native_launch.py"
-            else ()
-        )
+        build_inputs = ("--core-wheel-pnpm",) if path in INSTALLED_PI_MODULES else ()
         return (
             "bash",
             "scripts/ci/run-local-runtime-tests.sh",
