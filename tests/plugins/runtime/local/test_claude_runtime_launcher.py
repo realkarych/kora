@@ -398,10 +398,11 @@ async def test_configured_credential_stays_in_cli_environment(
     [
         TerminalReplay({"answer": "[redacted]"}),
         TerminalReplay({"clean": ["é\\\n", True, -0.0]}),
+        TerminalReplay([{"nested": [True, {"text": "漢🦉"}]} for _ in range(350)]),
         TerminalReplay(None),
         TerminalReplay({"answer": KEY}, matches=True),
     ],
-    ids=["already-masked", "clean", "null", "registered-match"],
+    ids=["already-masked", "clean", "dense-text", "null", "registered-match"],
 )
 @pytest.mark.asyncio
 async def test_configured_file_credential_protects_live_and_completed_result(

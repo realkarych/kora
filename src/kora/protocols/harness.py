@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -58,9 +59,11 @@ from kora.ir.json import (
     fits_utf8,
     parse_value,
     spend_string,
+    validate_owned_json,
 )
 from kora.ir.scalars import Digest
 from kora.ir.tool_patterns import MAX_PATTERN_CHARACTERS, MAX_PATTERNS
+from kora.ir.vcs_ref_json import refuse_constant, unique_object
 from kora.protocols.boundary import refusal_discriminator
 from kora.protocols.common import BoundaryModel
 from kora.protocols.evidence import Code, record_kind
@@ -567,9 +570,40 @@ class RunnerOutcome:
     signal: int | None
 
 
+@dataclass(frozen=True, repr=False, slots=True)
+class _RawResultText:
+    text: str
+
+
+def _candidate_value(value: object) -> JsonValue:
+    if type(value) is not _RawResultText:
+        return bounded_value(value)
+    try:
+        owned = cast(
+            "JsonValue",
+            json.loads(
+                value.text,
+                object_pairs_hook=unique_object,
+                parse_constant=refuse_constant,
+            ),
+        )
+        return validate_owned_json(owned, CanonicalBudget(MAX_CANONICAL_BYTES))
+    except (ValueError, RecursionError):
+        raise refused() from None
+
+
 class OutputCandidate(BoundaryModel):
     source: Literal["structured_output", "result_text"]
-    value: BoundedJsonValue
+    value: Annotated[object, PlainValidator(_candidate_value), WithJsonSchema({})]
+
+    @classmethod
+    def from_result_text(cls, text: object) -> Self | None:
+        if not isinstance(text, str):
+            return None
+        try:
+            return cls(source="result_text", value=_RawResultText(text))
+        except ValidationError:
+            return None
 
 
 class ErrorSummary(BoundaryModel):

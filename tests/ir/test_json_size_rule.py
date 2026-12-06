@@ -2,12 +2,17 @@ import json
 from collections.abc import Callable
 
 import pytest
+from pydantic_core import to_json
 
 from kora.ir.json import (
     MAX_CANONICAL_BYTES,
+    CanonicalBudget,
     JsonObject,
     JsonShapeError,
+    JsonValue,
+    json_text_remaining,
     parse_json_object,
+    validate_owned_json,
 )
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.metadata import ProviderMetadataError, parse_config_schema
@@ -125,3 +130,41 @@ def test_json_size_rule(case: str) -> None:
     rule = refused_rule(action)
 
     assert rule == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "",
+        ("".join(map(chr, range(32))) + '"\\\x7f\u0085\u2028é漢🦉') * 7,
+        "a" * 127 + '"\\\x00🦉',
+        "🦉" * 127 + '\r"\\é',
+    ],
+    ids=["null", "empty", "unicode-and-controls", "mixed-boundary", "wide-boundary"],
+)
+def test_owned_json_text_cost_matches_both_encoders(text: str | None) -> None:
+    expected = json.dumps(text, ensure_ascii=False).encode()
+    assert to_json(text) == expected
+    assert json_text_remaining(text, len(expected)) == 0
+    assert (
+        refused_rule(lambda: json_text_remaining(text, len(expected) - 1))
+        == "json_size"
+    )
+
+
+def test_owned_json_validation_retains_the_decoded_containers() -> None:
+    members: list[JsonValue] = [True, None, -0.0]
+    row: JsonObject = {"\x00é": members}
+    value: list[JsonValue] = [row, []]
+    exact = len(to_json(value))
+    budget = CanonicalBudget(exact)
+
+    assert validate_owned_json(value, budget) is value
+    assert budget.remaining == 0
+    assert value[0] is row
+    assert row["\x00é"] is members
+    assert (
+        refused_rule(lambda: validate_owned_json(value, CanonicalBudget(exact - 1)))
+        == "json_size"
+    )
