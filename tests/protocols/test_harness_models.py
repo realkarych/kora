@@ -359,3 +359,68 @@ def test_output_values_past_their_bound_are_refused(value: JsonValue) -> None:
 
     with pytest.raises(ValidationError):
         OutputCandidate.model_validate(document)
+
+
+def test_caller_owned_output_candidate_still_detaches_nested_values() -> None:
+    items: list[JsonValue] = [True, None]
+    supplied: dict[str, JsonValue] = {"items": items}
+    candidate = OutputCandidate(source="result_text", value=supplied)
+
+    items.append(False)
+    supplied["other"] = {"value": 1}
+
+    assert candidate.model_dump(mode="json") == {
+        "source": "result_text",
+        "value": {"items": [True, None]},
+    }
+
+
+def test_owned_result_text_preserves_raw_whitespace_and_explicit_null() -> None:
+    candidate = OutputCandidate.from_result_text(" " * MAX_CANONICAL_BYTES + "\nnull\t")
+    assert candidate is not None
+    assert candidate.model_dump(mode="json") == {"source": "result_text", "value": None}
+    assert OutputCandidate.from_result_text(None) is None
+    assert OutputCandidate.from_result_text("") is None
+
+
+def test_owned_result_text_accepts_existing_depth_and_byte_boundaries() -> None:
+    nested = "[" * DEFAULT_MAX_DEPTH + "null" + "]" * DEFAULT_MAX_DEPTH
+    exact = '"' + "a" * (MAX_CANONICAL_BYTES - 2) + '"'
+    assert OutputCandidate.from_result_text(nested) is not None
+    assert OutputCandidate.from_result_text("[" + nested + "]") is None
+    assert OutputCandidate.from_result_text(exact) is not None
+    assert OutputCandidate.from_result_text(exact[:-1] + 'a"') is None
+
+
+def test_owned_result_text_keeps_escaped_null_unicode_and_signed_zero() -> None:
+    text = r'{"\u0000":"é漢🦉\u0000","number":-0.0}'
+    candidate = OutputCandidate.from_result_text(text)
+    assert candidate is not None
+    assert (
+        candidate.model_dump_json() == '{"source":"result_text","value":' + text + "}"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'{"a":1,"\u0061":2}',
+        r'"\ud800"',
+        r'{"\udfff":0}',
+        "[NaN]",
+        "[1e400]",
+        "1" + "0" * 4215,
+        "null false",
+    ],
+    ids=[
+        "duplicate",
+        "surrogate-value",
+        "surrogate-key",
+        "nan",
+        "float-overflow",
+        "integer-size",
+        "trailing-root",
+    ],
+)
+def test_owned_result_text_refuses_out_of_domain_json(text: str) -> None:
+    assert OutputCandidate.from_result_text(text) is None

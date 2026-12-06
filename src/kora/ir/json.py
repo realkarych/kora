@@ -96,6 +96,49 @@ def parse_value(
     raise JsonShapeError("json_scalar")
 
 
+def validate_owned_json(
+    value: JsonValue, budget: CanonicalBudget, depth: int = 0
+) -> JsonValue:
+    if isinstance(value, list | dict):
+        if depth >= DEFAULT_MAX_DEPTH:
+            raise JsonShapeError("json_depth")
+        budget.spend(2 + max(len(value) - 1, 0))
+        if isinstance(value, list):
+            for item in value:
+                validate_owned_json(item, budget, depth + 1)
+        else:
+            for name, item in value.items():
+                _spend_owned_text(budget, name)
+                budget.spend(1)
+                validate_owned_json(item, budget, depth + 1)
+    elif value is None or isinstance(value, str):
+        _spend_owned_text(budget, value)
+    else:
+        parse_value(value, DEFAULT_MAX_DEPTH, depth, budget)
+    return value
+
+
+def json_text_remaining(value: str | None, remaining: int) -> int:
+    budget = CanonicalBudget(remaining)
+    _spend_owned_text(budget, value)
+    return budget.remaining
+
+
+def _spend_owned_text(budget: CanonicalBudget, value: str | None) -> None:
+    if value is None:
+        budget.spend(4)
+    elif value.isascii() and value.isprintable():
+        spend_string(budget, value, "json_scalar", 0)
+    else:
+        budget.spend(len(value) + 2)
+        for offset in range(0, len(value), 128):
+            part = value[offset : offset + 128]
+            encoded = canonical_string(part)
+            if encoded is None:
+                raise JsonShapeError("json_scalar")
+            budget.spend(len(encoded) - len(part) - 2)
+
+
 def parse_integer(value: int, budget: CanonicalBudget) -> int:
     if value.bit_length() > MAX_INTEGER_BITS:
         raise JsonShapeError("json_size")

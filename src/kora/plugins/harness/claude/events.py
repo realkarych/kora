@@ -419,7 +419,7 @@ class ClaudeEvents:
         except ValueError:
             self.structured = None
             self.output_refused = True
-        self.result_text = text_candidate(result)
+        self.result_text = OutputCandidate.from_result_text(result)
         self.text_outcome = (
             TextOutcome.ACCEPTED
             if self.result_text is not None
@@ -677,28 +677,3 @@ class ClaudeEvents:
         self._sink.emit(kind, payload)
         if kind == "turn":
             self.turns += 1
-
-
-def unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON member")
-        result[key] = value
-    return result
-
-
-def invalid_constant(_value: str) -> object:
-    raise ValueError("non-finite JSON number")
-
-
-def text_candidate(value: object) -> OutputCandidate | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed: object = json.loads(
-            value, object_pairs_hook=unique_members, parse_constant=invalid_constant
-        )
-        return OutputCandidate(source="result_text", value=parsed)
-    except (ValueError, RecursionError):
-        return None
