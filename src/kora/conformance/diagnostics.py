@@ -1,3 +1,6 @@
+from dataclasses import dataclass
+from enum import StrEnum
+
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -6,7 +9,8 @@ from kora.observability import (
     Level,
     current_diagnostics,
 )
-from kora.protocols.lifetime import InvocationId, LifetimeReason
+from kora.protocols.lifetime import InvocationId, LifetimeReason, Revision
+from kora.protocols.time import Clock
 
 COMPONENT: str = CATALOG.register_component("conformance.lifetime")
 EVENTS: dict[str, EventSpec] = {
@@ -36,6 +40,65 @@ EVENTS: dict[str, EventSpec] = {
 }
 
 
+FINAL_REMOVAL_UNKNOWN: EventSpec = CATALOG.register(
+    EventSpec(
+        "conformance.lifetime.final_removal_unknown",
+        COMPONENT,
+        Level.DEBUG,
+        "invocation root removal remains unconfirmed",
+        {
+            "invocation_id": FieldKind.STRING,
+            "revision": FieldKind.INTEGER,
+            "requested": FieldKind.BOOLEAN,
+            "reply": FieldKind.STRING,
+            "reap": FieldKind.STRING,
+            "release": FieldKind.STRING,
+        },
+    )
+)
+
+
+class RemovalPhase(StrEnum):
+    UNCONFIRMED = "unconfirmed"
+    BEFORE = "before_cutoff"
+    LATE = "at_or_after_cutoff"
+    REFUSED_BEFORE = "refused_before_cutoff"
+    REFUSED_LATE = "refused_at_or_after_cutoff"
+    NONZERO_BEFORE = "nonzero_before_cutoff"
+    NONZERO_LATE = "nonzero_at_or_after_cutoff"
+
+
+@dataclass
+class FinalRemovalObservation:
+    clock: Clock
+    deadline: int
+    reply: RemovalPhase = RemovalPhase.UNCONFIRMED
+    reap: RemovalPhase = RemovalPhase.UNCONFIRMED
+    release: RemovalPhase = RemovalPhase.UNCONFIRMED
+
+    def observed(self, before: RemovalPhase, late: RemovalPhase) -> RemovalPhase:
+        return before if self.clock.monotonic_ns() < self.deadline else late
+
+    def record_reply(self, reason: LifetimeReason) -> None:
+        if reason is not LifetimeReason.COMPLETE:
+            self.reply = self.observed(
+                RemovalPhase.REFUSED_BEFORE, RemovalPhase.REFUSED_LATE
+            )
+        else:
+            self.reply = self.observed(RemovalPhase.BEFORE, RemovalPhase.LATE)
+
+    def record_reap(self, returncode: int) -> None:
+        if returncode == 0:
+            self.reap = self.observed(RemovalPhase.BEFORE, RemovalPhase.LATE)
+        else:
+            self.reap = self.observed(
+                RemovalPhase.NONZERO_BEFORE, RemovalPhase.NONZERO_LATE
+            )
+
+    def record_release(self) -> None:
+        self.release = self.observed(RemovalPhase.BEFORE, RemovalPhase.LATE)
+
+
 class LifetimeDiagnostics:
     def __init__(self, invocation_id: InvocationId) -> None:
         self.invocation_id = invocation_id
@@ -51,4 +114,34 @@ class LifetimeDiagnostics:
                 invocation_id=self.invocation_id,
                 reason=reason.value,
                 resources=resources,
+            )
+
+    def observe_final_removal(
+        self, clock: Clock, deadline: int
+    ) -> FinalRemovalObservation | None:
+        if self.logger is None or not self.logger.is_enabled(Level.DEBUG):
+            return None
+        return FinalRemovalObservation(clock, deadline)
+
+    def final_removal_unknown(
+        self,
+        revision: Revision,
+        requested: bool,
+        observation: FinalRemovalObservation | None,
+    ) -> None:
+        if self.logger is not None and self.logger.is_enabled(Level.DEBUG):
+            self.logger.emit(
+                FINAL_REMOVAL_UNKNOWN,
+                invocation_id=self.invocation_id,
+                revision=revision,
+                requested=requested,
+                reply=RemovalPhase.UNCONFIRMED.value
+                if observation is None
+                else observation.reply.value,
+                reap=RemovalPhase.UNCONFIRMED.value
+                if observation is None
+                else observation.reap.value,
+                release=RemovalPhase.UNCONFIRMED.value
+                if observation is None
+                else observation.release.value,
             )

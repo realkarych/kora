@@ -54,6 +54,7 @@ from tests.support.configured_conformance import (
     JournalObservation,
     installed_conformance_state,
     installed_state_root_identity,
+    observe_final_removal,
     observe_installed_journal,
     vcs_configuration,
 )
@@ -1039,6 +1040,7 @@ def fail_installed_fixture_exit_cleanup(
     sockets: Path,
     supervisor_pid: int,
     command_pid: int | None,
+    stderr: bytes,
 ) -> Never:
     journal = observe_installed_journal(
         state_root, original_state_root, runtime_root, report
@@ -1058,9 +1060,159 @@ def fail_installed_fixture_exit_cleanup(
         f"supervisor PID={observed_pid(supervisor_pid)}, "
         f"Runtime directory={runtime_directory}, "
         f"invocation journal={journal.state}, visible revision={journal.revision}, "
-        f"terminal inventory visible={journal.terminal_inventory}.",
+        f"terminal inventory visible={journal.terminal_inventory}. "
+        f"Parent final removal={observe_final_removal(stderr, report)}.",
         pytrace=False,
     )
+
+
+@pytest.mark.parametrize(
+    ("changing", "expected"),
+    [
+        (
+            "valid",
+            "requested=True, reply=before_cutoff, "
+            "reap=unconfirmed, release=unconfirmed",
+        ),
+        ("wrong_revision", "ambiguous"),
+        ("wrong_id", "ambiguous"),
+        ("unrequested_reply", "ambiguous"),
+        ("release_without_reap", "ambiguous"),
+        ("reap_before_reply", "ambiguous"),
+        (
+            "early_boundary",
+            "requested=False, reply=unconfirmed, reap=unconfirmed, release=unconfirmed",
+        ),
+        ("duplicate", "ambiguous"),
+        ("duplicate_key", "unavailable"),
+        ("unknown_field", "unavailable"),
+        ("truncated", "unavailable"),
+        ("as_raw_text", "unavailable"),
+        ("overlong_line", "unavailable"),
+        ("overflow", "unavailable"),
+        ("too_many_lines", "unavailable"),
+    ],
+)
+def test_installed_final_removal_projects_only_exact_parent_event(
+    changing: str, expected: str
+) -> None:
+    invocation_id = "a" * 32
+    report = CommandResult(
+        outcome=OriginalOutcome.FAILED,
+        reason="cleanup_unknown",
+        invocation_id=invocation_id,
+        cleanup=ClosureReport(
+            invocation_id=invocation_id,
+            resource_id=None,
+            revision=21,
+            state=CleanupOutcome.UNKNOWN,
+            original_outcome=OriginalOutcome.FAILED,
+            cleanup_outcome=CleanupOutcome.UNKNOWN,
+            unresolved_count=0,
+            samples=(),
+            cleanup_reference=CleanupReference(invocation_id=invocation_id),
+        ),
+    )
+    record: JsonObject = {
+        "schema_version": 1,
+        "timestamp": "private-not-projected",
+        "level": "DEBUG",
+        "component": "conformance.lifetime",
+        "event": "conformance.lifetime.final_removal_unknown",
+        "message": "private-not-projected",
+        "logger": "kora",
+        "instance_id": "parent",
+        "invocation_id": invocation_id,
+        "revision": 21,
+        "requested": True,
+        "reply": "before_cutoff",
+        "reap": "unconfirmed",
+        "release": "unconfirmed",
+    }
+    if changing == "wrong_revision":
+        record["revision"] = 20
+    if changing == "wrong_id":
+        record["invocation_id"] = "b" * 32
+    if changing in {"unrequested_reply", "early_boundary"}:
+        record["requested"] = False
+    if changing == "early_boundary":
+        record["reply"] = "unconfirmed"
+    if changing == "release_without_reap":
+        record["release"] = "before_cutoff"
+    if changing == "reap_before_reply":
+        record["reply"] = "at_or_after_cutoff"
+        record["reap"] = "before_cutoff"
+    if changing == "unknown_field":
+        record["data"] = "private-not-projected"
+    stderr = json.dumps(record).encode() + b"\n"
+    if changing == "duplicate":
+        stderr *= 2
+    if changing == "duplicate_key":
+        stderr = stderr.replace(b'"reply":', b'"reply":"unconfirmed","reply":')
+    if changing == "truncated":
+        stderr = stderr[:-2]
+    if changing == "as_raw_text":
+        stderr = b"private-not-projected\n"
+    if changing == "overlong_line":
+        stderr = b" " * 4097 + stderr
+    if changing == "overflow":
+        stderr = b" " * 65536 + stderr
+    if changing == "too_many_lines":
+        stderr = b"{}\n" * 256 + stderr
+    assert observe_final_removal(stderr, report) == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "projection"),
+    [
+        (
+            "early",
+            "requested=False, reply=unconfirmed, reap=unconfirmed, release=unconfirmed",
+        ),
+        (
+            "held",
+            "requested=True, reply=before_cutoff, reap=unconfirmed, "
+            "release=unconfirmed",
+        ),
+        (
+            "fallback",
+            "requested=True, reply=unconfirmed, reap=nonzero_before_cutoff, "
+            "release=unconfirmed",
+        ),
+        ("disabled", "unavailable"),
+        ("positive", "unavailable"),
+    ],
+)
+def test_installed_final_removal_uses_original_parent_observations(
+    installed_conformance: InstalledTooling, tmp_path: Path, mode: str, projection: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    process = subprocess.run(
+        [
+            str(installed_conformance.python),
+            "-I",
+            str(Path(__file__).with_name("final_removal_observation_probe.py")),
+            str(home),
+            mode,
+        ],
+        env=installed_conformance.environment({"HOME": str(home)}),
+        cwd=installed_conformance.outside,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    assert process.returncode == 0
+    report = CommandResult.model_validate_json(process.stdout)
+    assert report.cleanup is not None
+    assert report.cleanup.original_outcome is OriginalOutcome.FAILED
+    assert report.cleanup.state is (
+        CleanupOutcome.CLOSED if mode == "positive" else CleanupOutcome.UNKNOWN
+    )
+    assert observe_final_removal(process.stderr, report) == projection
+    assert process.stderr.count(
+        b'"event":"conformance.lifetime.final_removal_unknown"'
+    ) == (0 if mode in {"disabled", "positive"} else 1)
 
 
 @pytest.mark.parametrize(
@@ -1200,12 +1352,16 @@ async def installed_launching_run(
                 "--fixture-data",
                 str(data),
             )
+            environment = {"HOME": str(home)}
+            if mode == "runtime_fixture_exit":
+                environment["KORA_LOG_FORMAT"] = "json"
+                environment["KORA_LOG_COMPONENT_LEVELS"] = "conformance.lifetime=DEBUG"
             if mode.startswith("runtime_") and service_cgroup(sys.platform) is not None:
                 arguments = [
                     "/bin/bash",
                     str(REPOSITORY / "scripts/ci/run-local-runtime-tests.sh"),
                     "/usr/bin/env",
-                    f"HOME={home}",
+                    *(f"{name}={value}" for name, value in environment.items()),
                     *arguments,
                 ]
             transport, protocol = await loop.subprocess_exec(
@@ -1214,7 +1370,7 @@ async def installed_launching_run(
                 ),
                 *arguments,
                 cwd=installed.outside,
-                env=installed.environment({"HOME": str(home)}),
+                env=installed.environment(environment),
                 stdin=None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -1285,6 +1441,7 @@ async def installed_launching_run(
                             sockets,
                             pid,
                             command_pid,
+                            stderr,
                         )
                     if command_pid is not None:
                         with pytest.raises(ProcessLookupError):

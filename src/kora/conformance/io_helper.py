@@ -9,7 +9,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
@@ -46,6 +46,9 @@ from kora.runner.filesystem import (
     verify_private,
 )
 from kora.runner.identity import IdentityState, NativeIdentityReader, complete_identity
+
+if TYPE_CHECKING:
+    from kora.conformance.diagnostics import FinalRemovalObservation
 
 
 class BootstrapMutation(BoundaryModel):
@@ -174,12 +177,21 @@ class IOHelper:
         self.closed = False
         self.descriptors: tuple[int, ...] = ()
         self.result: MutationResult | None = None
+        self.final_removal: FinalRemovalObservation | None = None
 
     async def execute(self, mutation: Mutation, deadline_ns: int) -> MutationResult:
         await self.channel.write_record(MUTATION.dump_json(mutation), deadline_ns)
         result = MutationResult.model_validate_json(
             await self.channel.read_record(deadline_ns, 1048576)
         )
+        if (
+            self.final_removal is not None
+            and not result.descriptor_count
+            and result.directory is None
+            and result.root is None
+            and result.journal is None
+        ):
+            self.final_removal.record_reply(result.reason)
         if result.descriptor_count:
             await self.channel.write_frame(DESCRIPTORS_READY, deadline_ns)
             await self.receive_descriptors(result.descriptor_count, deadline_ns)
@@ -279,6 +291,8 @@ class IOHelper:
         if returncode is None:
             return False
         self.process.returncode = returncode
+        if self.final_removal is not None:
+            self.final_removal.record_reap(returncode)
         if self._reap_watch is not None:
             self._reap_watch.close()
             self._reap_watch = None
