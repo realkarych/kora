@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from kora.conformance.harness import HarnessCase, HarnessCaseContext
-from kora.plugins.runtime.local.pi_read_stage import PI_READ_FILE, PI_READ_TEXT
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_FILE,
+    PI_READ_TEXT,
+    PiTextAttempt,
+)
 from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
 from kora.protocols.common import ProtocolContext
 from kora.protocols.lifetime import (
@@ -42,10 +46,12 @@ class PiReadContext(ContextOwner):
 
 
 async def run_case(
-    owner: PiReadContext,
+    owner: ContextOwner,
     lifetime: ConformanceLifetime,
     feedback: str,
     protocol: ProtocolContext,
+    *,
+    attempt: PiTextAttempt | None = None,
 ) -> None:
     context = replace(protocol, attempt_id=None, request_digest=None)
     tree = await lifetime.reserve(
@@ -57,7 +63,8 @@ async def run_case(
     checkout = root / "checkout"
     checkout.mkdir(mode=0o700)
     (root / "pi-home").mkdir(mode=0o700)
-    (checkout / PI_READ_FILE).write_text(PI_READ_TEXT)
+    if attempt is None:
+        (checkout / PI_READ_FILE).write_text(PI_READ_TEXT)
     async with asyncio.timeout(28):
         runtime = await LocalRuntime.open(
             LocalRuntimeConfiguration(state_root=str(root)),
@@ -66,18 +73,24 @@ async def run_case(
             conformance=(lifetime, registration),
         )
         try:
-            handle = await runtime.submit_pi_read_fixture(context)
+            handle = (
+                await runtime.submit_pi_read_fixture(context)
+                if attempt is None
+                else await runtime.submit_pi_text_fixture(attempt, context)
+            )
             entry = runtime.registry.entry(runtime.registry.key(handle.attempt_id))
             assert isinstance(entry, Running)
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reporter:
                 reporter.setblocking(False)
                 loop = asyncio.get_running_loop()
                 await loop.sock_connect(reporter, feedback)
-                evidence = {
+                evidence: dict[str, int | str] = {
                     "fixture": os.getpid(),
                     "runner": entry.runner.pid,
                     "root": str(root),
                 }
+                if attempt is not None:
+                    evidence["attempt"] = attempt
                 await loop.sock_sendall(reporter, json.dumps(evidence).encode() + b"\n")
                 decision = await loop.sock_recv(reporter, 1)
                 if decision == b"x":

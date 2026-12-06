@@ -21,6 +21,9 @@ PI_READ_STAGE_ENV: str = "KORA_LOCAL_STAGE_PI_READ"
 PI_READ_STAGE: str = "pi-read"
 PI_READ_ATTEMPT: str = "owned-pi-read"
 PI_READ_FIXTURES: str = "kora_tooling_fixture.fixtures_pi_lifetime"
+PI_TEXT_FIXTURES: str = "kora_tooling_fixture.fixtures_pi_sequence"
+PiTextAttempt: TypeAlias = Literal["owned-pi-failure", "owned-pi-logging"]
+PI_TEXT_ATTEMPTS: tuple[PiTextAttempt, ...] = ("owned-pi-failure", "owned-pi-logging")
 PI_READ_FILE: str = "fixture.txt"
 PI_READ_TEXT: str = "The installed Pi helper read the bound file."
 PI_READ_MODEL: str = "claude-sonnet-4-5-20250929"
@@ -45,6 +48,12 @@ class PiReadBootstrap(BoundaryModel):
     invocation: ResourceId
     cutoff_ns: Annotated[int, Field(gt=0)]
 
+    @property
+    def roles(self) -> tuple[PiReadRole, ...]:
+        return (
+            ("sdk", "read") if self.binding.attempt_id == PI_READ_ATTEMPT else ("sdk",)
+        )
+
 
 class PiReadObserved(BoundaryModel):
     sdk: ProcessRegistration
@@ -59,11 +68,16 @@ class PiReadIntent(BoundaryModel):
         return f"{self.role}:{self.operation}:{phase}".encode()
 
 
-def pi_read_workload(root: Path, domain: str, dispatcher: ProcessIdentity) -> Workload:
+def pi_read_workload(
+    root: Path,
+    domain: str,
+    dispatcher: ProcessIdentity,
+    attempt_id: str = PI_READ_ATTEMPT,
+) -> Workload:
     checkout = str(root / "checkout")
-    request = JsonObjectField({"node": PI_READ_ATTEMPT})
+    request = JsonObjectField({"node": attempt_id})
     return Workload(
-        attempt_id=PI_READ_ATTEMPT,
+        attempt_id=attempt_id,
         execution_domain_id=domain,
         dispatcher_id="conformance",
         execution_request=request,
@@ -72,7 +86,7 @@ def pi_read_workload(root: Path, domain: str, dispatcher: ProcessIdentity) -> Wo
         resolved_config=JsonObjectField({"harness": "pi", "model": PI_READ_MODEL}),
         workspace=WorkspaceTarget(root=checkout, host_path=checkout),
         checkout=WorkspaceRef(
-            attempt_id=PI_READ_ATTEMPT,
+            attempt_id=attempt_id,
             root=checkout,
             repo="local",
             commit="c0ffee",

@@ -123,6 +123,13 @@ run_general_lane() {
   preserve_ordinary_evidence
 }
 
+requires_pi_core_wheel_pnpm() {
+  test "$KORA_SCAFFOLD_OS" = ubuntu-24.04 &&
+    grep -Eq \
+      '^tests/plugins/runtime/local/test_pi_native_launch\.py::test_installed_pi_(read_closes_the_original_sdk_and_file_helper|sequence_admits_after_original_settlement\[[a-z_]+\])$' \
+      "$1"
+}
+
 run_special_lane() {
   local selection
   local test_arguments=("${KORA_SCAFFOLD_ARGUMENTS[@]}")
@@ -138,8 +145,7 @@ run_special_lane() {
     selection="$(uv run --no-sync python -m tests.scaffold_evidence select-launch \
       "$KORA_SCAFFOLD_DIRECTORY/complete.txt" "$KORA_SCAFFOLD_OS" "$KORA_SCAFFOLD_PYTHON" \
       "$KORA_SCAFFOLD_LANE" "$RUNNER_TEMP")"
-    if [[ $KORA_SCAFFOLD_OS == ubuntu-24.04 ]] && grep -Fxq \
-      'tests/plugins/runtime/local/test_pi_native_launch.py::test_installed_pi_read_closes_the_original_sdk_and_file_helper' "$selection"; then
+    if requires_pi_core_wheel_pnpm "$selection"; then
       KORA_TEST_LAUNCH+=(--core-wheel-pnpm)
     fi
     test_arguments=("@$selection")
