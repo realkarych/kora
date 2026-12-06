@@ -24,7 +24,7 @@ from kora.conformance.common import (
 )
 from kora.ir import ErrorClass
 from kora.ir.config import NodeLimits
-from kora.ir.cost import PriceRevision
+from kora.ir.cost import Completeness, PriceRevision
 from kora.ir.json import JsonObject
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
@@ -240,10 +240,21 @@ class NoLaunches:
 
 
 @dataclass(frozen=True)
+class UsageObservation:
+    has_rows: bool
+    completeness: Completeness
+
+
+@dataclass(frozen=True)
 class HostedRun:
     result: SessionResult
     events: tuple[NormalisedEvent, ...]
     trace: tuple[tuple[str, str], ...]
+
+    def usage_observation(self) -> UsageObservation:
+        return UsageObservation(
+            bool(self.result.usage), self.result.usage_coverage.completeness
+        )
 
 
 class HarnessHost:
@@ -462,23 +473,25 @@ def test_harness_usage_completeness(
 ) -> None:
     reported = hosted(
         kora_harness_host, kora_harness_exercise, kora_capture, HarnessCase.USAGE
-    )
+    ).usage_observation()
     silent = hosted(
         kora_harness_host, kora_harness_exercise, kora_capture, HarnessCase.NO_USAGE
-    )
+    ).usage_observation()
 
     check_harness_usage_completeness(reported, silent)
 
 
-def check_harness_usage_completeness(reported: HostedRun, silent: HostedRun) -> None:
-    check(bool(reported.result.usage), "reported usage yields model rows")
+def check_harness_usage_completeness(
+    reported: UsageObservation, silent: UsageObservation
+) -> None:
+    check(reported.has_rows, "reported usage yields model rows")
     check(
-        reported.result.usage_coverage.completeness == "complete",
+        reported.completeness == "complete",
         "complete final usage is complete",
     )
-    check(not silent.result.usage, "no usage yields no model rows")
+    check(not silent.has_rows, "no usage yields no model rows")
     check(
-        silent.result.usage_coverage.completeness == "unavailable",
+        silent.completeness == "unavailable",
         "no usage is unavailable",
     )
 
