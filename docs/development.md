@@ -409,7 +409,8 @@ Stage and run the witness from the repository root after setting up the project'
     tests/plugins/runtime/local/test_pi_native_launch.py \
     tests/plugins/runtime/local/test_pi_native_tools.py \
     tests/plugins/runtime/local/test_pi_installed_read.py \
-    tests/plugins/runtime/local/test_pi_installed_sequence.py
+    tests/plugins/runtime/local/test_pi_installed_sequence.py \
+    tests/plugins/runtime/local/test_pi_installed_suite.py
 )
 ```
 
