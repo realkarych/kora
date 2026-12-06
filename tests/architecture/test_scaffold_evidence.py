@@ -33,6 +33,8 @@ from tests.scaffold_evidence import (
     ENVIRONMENTS,
     INSTALLED_CONFORMANCE,
     INSTALLED_PI_READ,
+    INSTALLED_PI_SUITE,
+    PI_SUITE_MODULE,
     SCHEDULED_LANES,
     STORAGE_ARGUMENTS,
     STORAGE_SOURCE_ARGUMENTS,
@@ -101,6 +103,7 @@ LAUNCH_MODULES = (
     "tests/plugins/runtime/local/test_pi_native_launch.py",
     "tests/plugins/runtime/local/test_pi_installed_read.py",
     "tests/plugins/runtime/local/test_pi_installed_sequence.py",
+    PI_SUITE_MODULE,
     "tests/plugins/runtime/local/test_pi_native_tools.py",
 )
 LAUNCH_NODES = (
@@ -112,7 +115,8 @@ LAUNCH_NODES = (
     f"{LAUNCH_MODULES[0]}::Case::test_param[zeta]",
     INSTALLED_PI_READ,
     f"{LAUNCH_MODULES[5]}::test_installed_pi_sequence_admits_after_original_settlement[success]",
-    f"{LAUNCH_MODULES[6]}::test_pi_bash_executes_exact_approved_call_once",
+    f"{LAUNCH_MODULES[7]}::test_pi_bash_executes_exact_approved_call_once",
+    INSTALLED_PI_SUITE,
 )
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
@@ -122,7 +126,12 @@ LINUX_LAUNCH_ASSIGNMENTS = {
 MACOS_LAUNCH_NODES = LAUNCH_NODES
 MACOS_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (LAUNCH_NODES[2], LAUNCH_NODES[3], LAUNCH_NODES[4], LAUNCH_NODES[7]),
-    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5], LAUNCH_NODES[8]),
+    SECOND_LAUNCH: (
+        LAUNCH_NODES[0],
+        LAUNCH_NODES[5],
+        LAUNCH_NODES[8],
+        INSTALLED_PI_SUITE,
+    ),
     MACOS_EXTRA_LAUNCH_LANE: (LAUNCH_NODES[1], INSTALLED_PI_READ),
 }
 LANES = 2

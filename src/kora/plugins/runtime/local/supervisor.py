@@ -9,7 +9,7 @@ import socket
 import sys
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import ExitStack
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,8 +51,16 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_ATTEMPT,
     PI_READ_STAGE,
     PI_READ_STAGE_ENV,
+    PI_SUITE_ATTEMPTS,
     PI_TEXT_ATTEMPTS,
     pi_read_workload,
+)
+from kora.plugins.runtime.local.pi_suite_exchange import (
+    DIGEST,
+    Frame,
+    PiSuiteExchange,
+    PiSuiteWire,
+    accept_pi_fixture,
 )
 from kora.plugins.runtime.local.production import production_sources
 from kora.plugins.runtime.local.reaper import AdoptedReaper
@@ -522,6 +530,9 @@ async def supervise_pi_read(
     reaper = AdoptedReaper()
     try:
         prepared = prepare_registration(arguments)
+        endpoints = AsyncExitStack()
+        endpoints.callback(prepared.close)
+        exchange: PiSuiteExchange | None = None
         try:
             await prepared.register(identity, clock)
             log.emit(REGISTERED)
@@ -530,23 +541,17 @@ async def supervise_pi_read(
             binding = stage.binding
             start = prepared.entry
             running = prepared.registry.read(prepared.key)
-            workload = pi_read_workload(
-                arguments.state_root,
-                arguments.execution_domain_id,
-                start.submitter.process,
-                arguments.attempt_id,
-            )
+            is_suite = arguments.attempt_id in PI_SUITE_ATTEMPTS
             if (
-                arguments.attempt_id not in (PI_READ_ATTEMPT, *PI_TEXT_ATTEMPTS)
+                arguments.attempt_id
+                not in (PI_READ_ATTEMPT, *PI_TEXT_ATTEMPTS, *PI_SUITE_ATTEMPTS)
                 or binding.attempt_id != arguments.attempt_id
                 or binding.execution_domain_id != arguments.execution_domain_id
                 or binding.launch_nonce != arguments.nonce
                 or binding.request_digest != arguments.request_digest
-                or binding.request_digest != workload.execution_request_digest
                 or binding.state_root_resource_id != arguments.state_root.name
                 or stage.invocation != arguments.state_root.parent.name
-                or start.workload_digest != workload_digest(workload)
-                or start.submitter.dispatcher_id != workload.dispatcher_id
+                or stage.fixture != (start.submitter.process if is_suite else None)
                 or start.gate_closed
                 or start.deadline is not None
                 or running is None
@@ -560,9 +565,45 @@ async def supervise_pi_read(
                 or prepared.bound is None
             ):
                 raise RunnerRefused("fenced")
+            input_digest: str | None = None
+            if stage.fixture is not None:
+                peer = await accept_pi_fixture(
+                    prepared.bound.listener,
+                    stage.fixture,
+                    clock,
+                    stage.cutoff_ns,
+                    control.stopped,
+                )
+                endpoints.callback(peer.close)
+                wire = PiSuiteWire(
+                    peer,
+                    clock,
+                    stage.cutoff_ns,
+                    lambda: (
+                        not control.stopped.is_set()
+                        and prepared.registry.read(prepared.key) == running
+                    ),
+                )
+                await endpoints.enter_async_context(wire.stop_with(control.stopped))
+                _, receipt = await wire.read(Frame.DIGEST)
+                input_digest = DIGEST.validate_python(receipt.decode("ascii"))
+                exchange = PiSuiteExchange(wire, input_digest)
+            workload = pi_read_workload(
+                arguments.state_root,
+                arguments.execution_domain_id,
+                start.submitter.process,
+                arguments.attempt_id,
+                input_digest,
+            )
+            if (
+                binding.request_digest != workload.execution_request_digest
+                or start.workload_digest != workload_digest(workload)
+                or start.submitter.dispatcher_id != workload.dispatcher_id
+            ):
+                raise RunnerRefused("fenced")
             reaper.start()
             try:
-                if arguments.attempt_id == PI_READ_ATTEMPT:
+                if "read" in stage.roles:
                     complete = await pi_read_session(
                         arguments.state_root,
                         stage,
@@ -571,10 +612,17 @@ async def supervise_pi_read(
                         control,
                         reaper,
                         clock,
+                        exchange,
                     )
                 else:
                     complete = await pi_text_session(
-                        arguments.state_root, stage, diagnostics, control, reaper, clock
+                        arguments.state_root,
+                        stage,
+                        diagnostics,
+                        control,
+                        reaper,
+                        clock,
+                        exchange,
                     )
             finally:
                 await reaper.stop()
@@ -585,12 +633,14 @@ async def supervise_pi_read(
             if socket_entry(prepared.bound.directory, prepared.name) is not None:
                 raise RunnerRefused("ownership")
         finally:
-            prepared.close()
+            await endpoints.aclose()
         await control.channel.write_frame(
             b"closed", clock.monotonic_ns() + 1_000_000_000
         )
         endpoint.shutdown(socket.SHUT_WR)
-        if complete:
+        if exchange is not None and not (complete or control.stopped.is_set()):
+            raise RunnerRefused("fenced")
+        if complete and exchange is None:
             await report_pi_read_complete(
                 stage, clock, wait_for_exit=arguments.attempt_id in PI_TEXT_ATTEMPTS
             )

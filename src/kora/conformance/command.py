@@ -23,6 +23,7 @@ from kora.conformance.transport import LifetimeEndpoint
 from kora.observability import ProcessDiagnostics
 from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_FIXTURES,
+    PI_SUITE_FIXTURES,
     PI_TEXT_FIXTURES,
     PiReadInputs,
 )
@@ -70,7 +71,10 @@ class ConformanceCommand:
         child_watch: Callable[[int], ChildWatch] | None = None,
         pi_stage: PiReadInputs | None = None,
         pi_text_sequence: bool = False,
+        pi_suite: bool = False,
     ) -> None:
+        if pi_suite and (pi_stage is None or pi_text_sequence):
+            raise ValueError("staged_selector")
         self.diagnostics = diagnostics
         self.owner = self._lifetime_type(
             clock=clock,
@@ -82,8 +86,11 @@ class ConformanceCommand:
             pi_stage=pi_stage,
             pi_text_sequence=pi_text_sequence,
             staged_recovery=self._staged_recovery,
+            pi_suite=pi_suite,
         )
         self._pi_fixtures = PI_TEXT_FIXTURES if pi_text_sequence else PI_READ_FIXTURES
+        if pi_suite:
+            self._pi_fixtures = PI_SUITE_FIXTURES
         self.startup: DirectoryAnchor | None = None
         self.process: GatedProcess | None = None
         self.listeners: list[socket.socket] = []
@@ -320,10 +327,11 @@ class ConformanceCommand:
     async def _execute(self, request: ChildInput) -> None:
         if self.owner.pi_stage is not None and (
             request.protocol is not ProtocolName.HARNESS
-            or request.name != "launching"
+            or request.name
+            != ("pi" if self._pi_fixtures == PI_SUITE_FIXTURES else "launching")
             or request.fixtures != self._pi_fixtures
             or (
-                self._pi_fixtures == PI_TEXT_FIXTURES
+                self._pi_fixtures in (PI_TEXT_FIXTURES, PI_SUITE_FIXTURES)
                 and request.harness_output_profile != "terminal-text"
             )
         ):
@@ -349,7 +357,7 @@ class ConformanceCommand:
         if not self.result.accepted or self.process is None:
             raise ValueError("checks_refused")
         if (
-            self._pi_fixtures == PI_TEXT_FIXTURES
+            self._pi_fixtures in (PI_TEXT_FIXTURES, PI_SUITE_FIXTURES)
             and not self.owner.staged_pi_attempts_registered()
         ):
             raise ValueError("staged_attempts_incomplete")

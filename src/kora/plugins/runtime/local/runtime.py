@@ -14,7 +14,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -28,6 +28,7 @@ from kora.executor.digests import object_digest
 from kora.executor.launcher import ProcessLauncher, StepLauncher
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.plugins.harness.pi.staged import PiSuiteInput, PiSuiteSummary
 from kora.plugins.runtime.local.channel import (
     ENVELOPE_BYTES,
     MESSAGE_PROGRESS_NS,
@@ -66,6 +67,8 @@ from kora.plugins.runtime.local.configuration import StateRoot as StateRoot
 from kora.plugins.runtime.local.control import (
     ListenerRefused,
     attached_request,
+    attested,
+    connected,
     deliver_workload,
     observe_command,
     observe_finalization,
@@ -80,9 +83,16 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_ATTEMPT,
     PI_READ_STAGE,
     PI_READ_STAGE_ENV,
+    PI_SUITE_ATTEMPTS,
     PI_TEXT_ATTEMPTS,
     PiTextAttempt,
     pi_read_workload,
+)
+from kora.plugins.runtime.local.pi_suite_exchange import (
+    PiSuiteWire,
+    encoded_input,
+    payload_digest,
+    run_pi_exchange,
 )
 from kora.plugins.runtime.local.services import (
     SERVICE_REFUSED,
@@ -119,6 +129,7 @@ from kora.protocols.evidence import (
     NormalCompletionQuiescence,
     TerminationReceipt,
 )
+from kora.protocols.harness import EventSink
 from kora.protocols.history import (
     GrantHistoryPage,
     GrantHistoryPosition,
@@ -139,6 +150,7 @@ from kora.protocols.lifetime import (
     TemporaryTreeRegistration,
     new_operation_id,
 )
+from kora.protocols.policy import PolicyClient
 from kora.protocols.runtime import (
     CommandObservation,
     RuntimeCapabilities,
@@ -149,7 +161,7 @@ from kora.protocols.runtime import (
     Workload,
 )
 from kora.protocols.time import Clock
-from kora.protocols.vcs import WorkspaceTarget
+from kora.protocols.vcs import WorkspaceRef, WorkspaceTarget
 from kora.runner.channels import ChannelError, ChannelFailure, wait_future
 from kora.runner.filesystem import (
     RELEASE_DEPTH,
@@ -2134,6 +2146,58 @@ class LocalRuntime:
     ) -> Handle:
         return await self._submit_staged_pi(attempt, ctx)
 
+    async def run_pi_suite(
+        self,
+        attempt: str,
+        ctx: ProtocolContext,
+        inputs: PiSuiteInput,
+        policy: PolicyClient,
+        sink: EventSink,
+    ) -> PiSuiteSummary:
+        if self._conformance is None or attempt not in PI_SUITE_ATTEMPTS:
+            raise refusal("workload_conflict")
+        data = encoded_input(inputs)
+        digest = payload_digest(data)
+        workload = pi_read_workload(
+            self._root_path,
+            self.execution_domain_id,
+            self._launch.identity,
+            attempt,
+            digest,
+        )
+        await self._submit(workload, ctx, staged=True)
+        key = self.key(attempt, ctx)
+        running = await self.entry(key)
+        if (
+            not isinstance(workload.checkout, WorkspaceRef)
+            or not isinstance(running, Running)
+            or running.gate_closed
+            or running.request_digest != workload.execution_request_digest
+            or running.workload_digest != workload_digest(workload)
+            or running.submitter.process != self._launch.identity
+        ):
+            raise refusal("workload_conflict")
+        deadline = ctx.clock.monotonic_ns() + 30_000_000_000
+        with closing(ExitAnchor(running.runner.pid, direct_child=False)) as original:
+            if not original.live_now():
+                raise refusal("workload_conflict")
+            with await connected(running.socket_path, ctx.clock, deadline) as endpoint:
+                await attested(endpoint, running.runner, self._peers, self.executor)
+                wire = PiSuiteWire(
+                    endpoint,
+                    ctx.clock,
+                    deadline,
+                    lambda: self.registry.entry(key) == running,
+                )
+                async with asyncio.timeout(30):
+                    summary = await run_pi_exchange(
+                        wire, data, digest, workload.checkout, policy, sink
+                    )
+            await original.wait(deadline, ctx.clock)
+            if ctx.clock.monotonic_ns() >= deadline:
+                raise ChannelError(ChannelFailure.DEADLINE)
+            return summary
+
     async def _submit_staged_pi(self, attempt_id: str, ctx: ProtocolContext) -> Handle:
         if self._conformance is None or self._launch.first_grant:
             raise refusal("workload_conflict")
@@ -2330,7 +2394,9 @@ class LocalRuntime:
             if accepted.result is not ActivationResult.ACTIVE:
                 raise refusal("runner_starting")
         except BaseException as error:
-            if not (staged and key.attempt_id in PI_TEXT_ATTEMPTS) and (
+            if not (
+                staged and key.attempt_id in (*PI_TEXT_ATTEMPTS, *PI_SUITE_ATTEMPTS)
+            ) and (
                 not isinstance(error, KoraProtocolError)
                 or error.code != "deadline_expired"
             ):

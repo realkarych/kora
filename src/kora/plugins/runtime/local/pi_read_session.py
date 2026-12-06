@@ -5,12 +5,15 @@ import stat
 from collections.abc import AsyncGenerator, Coroutine
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
 from kora.observability import ProcessDiagnostics
+from kora.plugins.harness.pi.bridge_protocol import BridgeReportedFailure
 from kora.plugins.harness.pi.file_call import FileOperation, PiFileCalls
 from kora.plugins.harness.pi.installation import PiInstallation, verify_pi_installation
+from kora.plugins.harness.pi.staged import PiSuiteOutcome
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.plugins.runtime.local.command import COMPONENT
 from kora.plugins.runtime.local.conformance_control import (
@@ -19,16 +22,25 @@ from kora.plugins.runtime.local.conformance_control import (
 )
 from kora.plugins.runtime.local.installation import RunnerRefused
 from kora.plugins.runtime.local.pi_read_stage import (
-    PI_READ_ATTEMPT,
     PI_READ_FILE,
     PI_READ_KEY,
     PI_READ_MODEL,
+    PI_SUITE_ATTEMPTS,
     PI_TEXT_ATTEMPTS,
     PiReadBootstrap,
     PiReadInputs,
     PiReadObserved,
 )
 from kora.plugins.runtime.local.pi_session import PiSession, PiSessionGrant
+from kora.plugins.runtime.local.pi_suite_exchange import (
+    PAYLOAD_BYTES,
+    Frame,
+    PiSuiteExchange,
+    PiSuiteLimit,
+    encoded_outcome,
+    payload_digest,
+    remaining_json_text,
+)
 from kora.plugins.runtime.local.production import ConfiguredPolicies
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.runtime.local.scoped_file import ScopedFile
@@ -48,10 +60,11 @@ from kora.protocols.runtime import Workload
 from kora.protocols.secret_value import SecretScope
 from kora.protocols.time import Clock
 from kora.protocols.vcs import WorkspaceRef
-from kora.runner.channels import BoundedChannel, cancel_task
+from kora.runner.channels import BoundedChannel, ChannelError, cancel_task
 from kora.runner.filesystem import DirectoryAnchor
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.peers import PeerRefused, kernel_source
+from kora.runner.usage import UsageLedger
 
 
 @asynccontextmanager
@@ -107,6 +120,7 @@ async def pi_read_session(
     control: ConformanceControl,
     reaper: AdoptedReaper,
     clock: Clock,
+    exchange: PiSuiteExchange | None = None,
 ) -> bool:
     cutoff = stage.cutoff_ns
     installation = await verify_staged_pi(stage, clock)
@@ -114,11 +128,12 @@ async def pi_read_session(
     policy = ConfiguredPolicies({"allow_deny": {}}, diagnostics).configured
     if policy is None:
         raise RunnerRefused("installation_invalid")
-    log = diagnostics.logger(COMPONENT).bind(attempt_id=PI_READ_ATTEMPT)
+    attempt = stage.binding.attempt_id
+    log = diagnostics.logger(COMPONENT).bind(attempt_id=attempt)
     context = ProtocolContext(
         namespace_id="conformance",
         run_id=None,
-        attempt_id=PI_READ_ATTEMPT,
+        attempt_id=attempt,
         logger=log,
         secrets=None,
         secret_admission=None,
@@ -212,6 +227,7 @@ async def pi_read_session(
             workload.checkout,
             "conformance.pi",
             admit_read,
+            exchange,
         )
         session = PiSession(
             installation,
@@ -222,6 +238,7 @@ async def pi_read_session(
                 secrets,
                 clock,
                 cutoff,
+                staged_current=None if exchange is None else exchange.can_dispatch,
             ),
             reaper,
             cleanup_ns=PI_CLEANUP_NS,
@@ -231,15 +248,21 @@ async def pi_read_session(
             files=files,
         )
 
+        if exchange is not None:
+            return await run_pi_suite(
+                session, control, stage, resources, clock, secrets, exchange, scoped
+            )
+
         async def exercise() -> bool:
             await session.start(f"http://127.0.0.1:{stage.inputs.port}", PI_READ_MODEL)
             await session.credential(lambda: secrets.admit(PI_READ_KEY))
             terminal = await session.prompt("Read the bound fixture file.")
             return terminal == "done" and read.registration is not None
 
-        return await run_staged_pi(
+        complete, _ = await run_staged_pi(
             session, control, exercise(), resources, clock, scoped
         )
+        return complete
 
 
 async def run_staged_pi(
@@ -249,13 +272,15 @@ async def run_staged_pi(
     resources: ExitStack,
     clock: Clock,
     scoped: ScopedFile | None = None,
-) -> bool:
+    *,
+    peer: asyncio.Task[None] | None = None,
+) -> tuple[bool, int | None]:
     active = asyncio.create_task(exercise)
-    stopping = asyncio.create_task(control.stopped.wait())
+    stopping = peer if peer is not None else asyncio.create_task(control.stopped.wait())
     complete = False
     try:
         await asyncio.wait((active, stopping), return_when=asyncio.FIRST_COMPLETED)
-        if active.done() and not stopping.done():
+        if active.done() and not stopping.done() and not control.stopped.is_set():
             complete = active.result()
     finally:
         if not complete:
@@ -264,7 +289,8 @@ async def run_staged_pi(
             scoped.stop()
         active.cancel()
         await asyncio.gather(active, return_exceptions=True)
-        await cancel_task(stopping)
+        if peer is None:
+            await cancel_task(stopping)
         try:
             settled = scoped is None or await scoped.settle(
                 clock.monotonic_ns() + PI_CLEANUP_NS
@@ -277,9 +303,90 @@ async def run_staged_pi(
             finally:
                 if not session.closed:
                     resources.pop_all()
-        if not settled or not session.closed or (complete and status != 0):
+        if (
+            not settled
+            or not session.closed
+            or (peer is None and complete and status != 0)
+        ):
             raise RunnerRefused("ownership")
-    return complete
+    return complete, status
+
+
+async def run_pi_suite(
+    session: PiSession,
+    control: ConformanceControl,
+    stage: PiReadBootstrap,
+    resources: ExitStack,
+    clock: Clock,
+    secrets: SecretScope,
+    exchange: PiSuiteExchange,
+    scoped: ScopedFile | None = None,
+) -> bool:
+    terminal: str | None = None
+    status: Literal["completed", "failed", "max_events"] | None = None
+
+    async def exercise() -> bool:
+        nonlocal terminal, status
+        await session.start(f"http://127.0.0.1:{stage.inputs.port}", PI_READ_MODEL)
+        await session.credential(lambda: secrets.admit(PI_READ_KEY))
+        inputs = await exchange.inputs()
+        attempt = stage.binding.attempt_id
+        if (inputs.append is not None) != (attempt == PI_SUITE_ATTEMPTS[2]) or (
+            inputs.max_events == 3
+        ) != (attempt == PI_SUITE_ATTEMPTS[5]):
+            raise RunnerRefused("fenced")
+        try:
+            terminal = await session.prompt(
+                inputs.prompt, system_prompt_append=inputs.append
+            )
+        except PiSuiteLimit:
+            status = "max_events"
+            return False
+        except BridgeReportedFailure as error:
+            if error.code != "prompt":
+                raise
+            status = "failed"
+        else:
+            try:
+                remaining_json_text(terminal, PAYLOAD_BYTES)
+            except ChannelError:
+                terminal = None
+                return False
+            status = "completed"
+        return True
+
+    watching = asyncio.create_task(exchange.watch())
+    try:
+        _, code = await run_staged_pi(
+            session,
+            control,
+            exercise(),
+            resources,
+            clock,
+            scoped,
+            peer=watching,
+        )
+        if control.stopped.is_set() or exchange.lost.is_set() or status is None:
+            return False
+        expected = {"completed": 0, "failed": 1}
+        if code is None or expected.get(status, code) != code:
+            raise RunnerRefused("ownership")
+        usage, coverage = (
+            session.usage() if scoped is None else ((), UsageLedger().coverage(False))
+        )
+        outcome = PiSuiteOutcome(
+            status=status, terminal=terminal, usage=usage, coverage=coverage
+        )
+        try:
+            payload = encoded_outcome(outcome)
+            expected_receipt = payload_digest(payload).encode()
+            confirmation = exchange.ask(Frame.OUTCOME, payload, Frame.DIGEST)
+            del outcome, terminal, usage, coverage, payload
+            return await confirmation == expected_receipt
+        except (ChannelError, RunnerRefused):
+            return False
+    finally:
+        await cancel_task(watching)
 
 
 async def pi_text_session(
@@ -289,10 +396,11 @@ async def pi_text_session(
     control: ConformanceControl,
     reaper: AdoptedReaper,
     clock: Clock,
+    exchange: PiSuiteExchange | None = None,
 ) -> bool:
     installation = await verify_staged_pi(stage, clock)
     attempt = stage.binding.attempt_id
-    if attempt not in PI_TEXT_ATTEMPTS:
+    if exchange is None and attempt not in PI_TEXT_ATTEMPTS:
         raise RunnerRefused("fenced")
     with ExitStack() as resources:
         checkout = BoundCheckout.capture(state_root / "checkout")
@@ -311,6 +419,7 @@ async def pi_text_session(
                 secrets,
                 clock,
                 stage.cutoff_ns,
+                staged_current=None if exchange is None else exchange.can_dispatch,
             ),
             reaper,
             cleanup_ns=PI_CLEANUP_NS,
@@ -319,12 +428,19 @@ async def pi_text_session(
             staged_process=sdk,
         )
 
+        if exchange is not None:
+            return await run_pi_suite(
+                session, control, stage, resources, clock, secrets, exchange
+            )
+
         async def exercise() -> bool:
             await session.start(f"http://127.0.0.1:{stage.inputs.port}", PI_READ_MODEL)
             await session.credential(lambda: secrets.admit(PI_READ_KEY))
             return await session.prompt(attempt) == "done"
 
-        complete = await run_staged_pi(session, control, exercise(), resources, clock)
+        complete, _ = await run_staged_pi(
+            session, control, exercise(), resources, clock
+        )
         if complete and sdk.registration is None:
             raise RunnerRefused("ownership")
         return complete

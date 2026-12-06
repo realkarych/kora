@@ -84,6 +84,8 @@ class PiSessionGrant:
         scope: SecretScope,
         clock: Clock,
         cutoff_ns: int,
+        *,
+        staged_current: Callable[[], bool] | None = None,
     ) -> None:
         self.binding: Final = PiSessionBinding(
             checkout, placement, directory_id, scope, clock, cutoff_ns
@@ -91,12 +93,14 @@ class PiSessionGrant:
         self._loop = asyncio.get_running_loop()
         self._holder: object | None = None
         self._revoked = False
+        self._staged_current = staged_current
 
     def require_current(self) -> None:
         if (
             asyncio.get_running_loop() is not self._loop
             or self._revoked
             or self.binding.scope.released
+            or (self._staged_current is not None and not self._staged_current())
         ):
             raise BridgeRefused("stopped")
         if self.binding.clock.monotonic_ns() >= self.binding.cutoff_ns:

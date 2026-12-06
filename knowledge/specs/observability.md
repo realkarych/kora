@@ -303,6 +303,10 @@ The installed parent emits `conformance.lifetime.final_removal_unknown` once at 
 
 Enable the event with `KORA_LOG_COMPONENT_LEVELS=conformance.lifetime=DEBUG`. The existing sink carries the event. Sampling uses bounded in-memory state without extra I/O or waits. Scoped and recovery operations keep their existing diagnostics. The installed test uses JSON stderr from the exact parent and projects only the fixed phase values on an unexpected UNKNOWN after matching the primary report identity. `test_installed_final_removal_uses_original_parent_observations` checks the actual reply, fallback reap and release boundaries. `test_installed_final_removal_projects_only_exact_parent_event` checks the projection and its fixed unavailable or ambiguous result.
 
+### Installed staged Pi conformance
+
+The staged Pi adapter under [#1956](https://github.com/realkarych/kora/issues/1956) emits `harness.pi.staged_refused` at INFO through the callback's existing context logger after a confirmed refusal of the original SDK. The event carries no fields. It grants no admission or settlement authority. `test_installed_pi_harness_suite` runs the installed failure and logging checks with a real SDK refusal and verifies the bounded error and content-free captured diagnostics through the normal executor.
+
 ### All eleven provider protocols
 
 Every provider inherits its injected caller-bound context logger and the common conformance rules. Authentication uses `AuthenticationContext.logger`; other protocols retain `ProtocolContext.logger`. Its first implementation issue assumes the row below; shared conformance covers bound context and failure ownership using installed implementations, with real core integration and protocol fakes where appropriate.

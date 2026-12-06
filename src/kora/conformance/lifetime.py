@@ -40,6 +40,8 @@ from kora.conformance.journal import (
 from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_ATTEMPT,
     PI_READ_STAGE_ENV,
+    PI_SUITE_ATTEMPTS,
+    PI_SUITE_CONTROL_BYTES,
     PI_TEXT_ATTEMPTS,
     PiReadBootstrap,
     PiReadInputs,
@@ -262,6 +264,7 @@ class ParentLifetime:
         pi_stage: PiReadInputs | None = None,
         pi_text_sequence: bool = False,
         staged_recovery: bool = False,
+        pi_suite: bool = False,
     ) -> None:
         self.limits = limits if limits is not None else LifetimeLimits()
         self.clock = clock if clock is not None else SystemClock()
@@ -292,6 +295,9 @@ class ParentLifetime:
         self._staged_recovery = staged_recovery
         self._staged_scope: StagedJournalScope | None = None
         self._pi_attempts = PI_TEXT_ATTEMPTS if pi_text_sequence else (PI_READ_ATTEMPT,)
+        if pi_suite:
+            self._pi_attempts = PI_SUITE_ATTEMPTS
+            self._staged_recovery = True
         self._pi_leased: list[ResourceId] = []
         self._pi_waiting: ResourceId | None = None
         self._pi_stage_stopped = asyncio.Event()
@@ -311,8 +317,10 @@ class ParentLifetime:
         )
         if recovery is not None:
             self.control_bytes += RECOVERY_ATTEMPT_BYTES
-        if staged_recovery:
+        if self._staged_recovery:
             self.control_bytes += STAGED_EARLY_BYTES
+        if pi_suite:
+            self.control_bytes += PI_SUITE_CONTROL_BYTES
         if self.control_bytes > self.limits.max_control_recovery_bytes:
             raise LifetimeError(LifetimeReason.CAPACITY_EXCEEDED)
         self._full_recovery_control = self.control_bytes
@@ -951,6 +959,17 @@ class ParentLifetime:
         if self.clock.monotonic_ns() >= deadline:
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
         scope = self._staged_scope
+        fixture: ProcessIdentity | None = None
+        if self._pi_attempts == PI_SUITE_ATTEMPTS:
+            child = None if scope is None else self.records[scope.fixture]
+            if (
+                child is None
+                or child.fenced
+                or child.entry.state is not ResourceState.ACTIVE
+                or not isinstance(child.entry.registration, ProcessRegistration)
+            ):
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            fixture = child.entry.registration.process
         if scope is not None:
             self._staged_scope = StagedJournalScope(
                 fixture=scope.fixture, runtime=record.entry.resource_id
@@ -961,6 +980,7 @@ class ParentLifetime:
             binding=binding,
             invocation=self.invocation_id,
             cutoff_ns=deadline,
+            fixture=fixture,
         )
 
     def _abandon_pi_progression(self) -> None:
@@ -1037,6 +1057,8 @@ class ParentLifetime:
                 await self._persist_pi_settlement(record, scope, deadline)
                 self._require_pi_progress(deadline)
                 self._credit_pi_settlement(scope)
+                if self._pi_attempts == PI_SUITE_ATTEMPTS and process.returncode != 0:
+                    raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
                 return
             waiters: set[asyncio.Future[None] | asyncio.Task[Result]] = set(
                 self._process_waiters(selected)

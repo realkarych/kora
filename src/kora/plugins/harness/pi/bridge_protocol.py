@@ -56,6 +56,10 @@ class BridgeRefused(ValueError):
         super().__init__("pi_bridge_refused")
 
 
+class BridgeReportedFailure(BridgeRefused):
+    pass
+
+
 class FileHistory:
     def __init__(self, prompt: str) -> None:
         self._entries: list[bytes] = []
@@ -104,6 +108,7 @@ class BridgeChannel:
         if len(profiles) > 1 or (profiles and self._receive is None):
             raise BridgeRefused("protocol")
         self._profile = profiles[0] if profiles else None
+        self._observe_turns = files is not None and files.observer is not None
         self._read_bytes: int = 0
         self._endpoint = cast(_Endpoint, self._writer.get_extra_info("socket"))
         self._nonce = nonce
@@ -131,7 +136,7 @@ class BridgeChannel:
         profile: dict[str, str] = {}
         if self._profile is not None:
             profile = {
-                "profile": self._profile,
+                "profile": "files-observed" if self._observe_turns else self._profile,
                 "cutoff": str(self._native_cutoff()),
             }
         await self._exchange(
@@ -416,7 +421,7 @@ class BridgeChannel:
                 len(frame) == 2 and code in _FAILURES
             ):
                 await self._verify_final_binding()
-                raise BridgeRefused(code)
+                raise BridgeReportedFailure(code)
             case {"kind": "terminal", "text": str(text)} if (
                 len(frame) == 2 and expected == "terminal"
             ):
@@ -484,7 +489,7 @@ class BridgeChannel:
                     "name": "read" | "edit" | "write" as name,
                     "action": str(raw),
                 } if (
-                    len(frame) == 5
+                    len(frame) == (6 if self._observe_turns else 5)
                     and len(ids) < MAX_FILE_CALLS
                     and _CALL_ID.fullmatch(id_) is not None
                     and id_ not in ids
@@ -494,7 +499,14 @@ class BridgeChannel:
                     action = decode_strict_json(raw.encode(), MAX_COMMAND_BYTES, 3)
                     if not isinstance(action, dict):
                         raise BridgeRefused("protocol")
-                    call = FileRequest(id_, name, action)
+                    turn = frame.get("turn")
+                    if self._observe_turns and (
+                        not isinstance(turn, str) or _CALL_ID.fullmatch(turn) is None
+                    ):
+                        raise BridgeRefused("protocol")
+                    call = FileRequest(
+                        id_, name, action, turn if isinstance(turn, str) else None
+                    )
                 case _:
                     raise BridgeRefused("protocol")
             ids.add(id_)

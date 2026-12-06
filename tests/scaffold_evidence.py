@@ -59,7 +59,13 @@ STATIC_CHECK_LANE = "static-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
 INSTALLED_PI_READ_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_read.py"
 INSTALLED_PI_SEQUENCE_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_sequence.py"
-INSTALLED_PI_MODULES = (INSTALLED_PI_READ_MODULE, INSTALLED_PI_SEQUENCE_MODULE)
+PI_SUITE_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_suite.py"
+INSTALLED_PI_SUITE = f"{PI_SUITE_MODULE}::test_installed_pi_harness_suite"
+INSTALLED_PI_MODULES = (
+    INSTALLED_PI_READ_MODULE,
+    INSTALLED_PI_SEQUENCE_MODULE,
+    PI_SUITE_MODULE,
+)
 LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py",
@@ -439,7 +445,14 @@ def local_runtime_partition(
     lanes = local_runtime_launch_lanes(operating_system)
     ordered = sorted(launch_nodes)
     positions = (0, 1)
-    owners: dict[str, int] = {}
+    if INSTALLED_PI_SUITE not in ordered:
+        raise EvidenceFailure("launcher collection lacks the installed Pi suite")
+    owners = {
+        node: int(operating_system == MACOS)
+        for node in ordered
+        if module_of(node) == PI_SUITE_MODULE
+    }
+    ordered = [node for node in ordered if node not in owners]
     if operating_system == MACOS:
         if INSTALLED_PI_READ not in ordered:
             raise EvidenceFailure(

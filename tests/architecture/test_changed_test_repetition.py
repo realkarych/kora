@@ -46,6 +46,7 @@ PI_NATIVE_PATHS = tuple(
         "test_pi_native_tools",
         "test_pi_installed_read",
         "test_pi_installed_sequence",
+        "test_pi_installed_suite",
     )
 )
 
@@ -292,7 +293,7 @@ def test_changed_pi_sdk_stage_uses_exact_module_paths(
                 + ("uv", "run", "--no-sync", "pytest", "-q", path),
             )
             for path, wheel in zip(
-                PI_NATIVE_PATHS, (False, False, True, True), strict=True
+                PI_NATIVE_PATHS, (False, False, True, True, True), strict=True
             )
         ),
         (

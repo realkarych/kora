@@ -22,6 +22,14 @@ PI_READ_STAGE: str = "pi-read"
 PI_READ_ATTEMPT: str = "owned-pi-read"
 PI_READ_FIXTURES: str = "kora_tooling_fixture.fixtures_pi_lifetime"
 PI_TEXT_FIXTURES: str = "kora_tooling_fixture.fixtures_pi_sequence"
+PI_SUITE_FIXTURES: str = "kora_tooling_fixture.fixtures_pi_suite"
+PI_SUITE_ATTEMPTS: tuple[str, ...] = tuple(
+    f"owned-pi-suite-{slot:02}" for slot in range(1, 13)
+)
+PI_SUITE_READS: frozenset[str] = frozenset(
+    PI_SUITE_ATTEMPTS[index] for index in (3, 4, 5, 10)
+)
+PI_SUITE_CONTROL_BYTES: int = 2 * 65_536 + 18_688
 PiTextAttempt: TypeAlias = Literal["owned-pi-failure", "owned-pi-logging"]
 PI_TEXT_ATTEMPTS: tuple[PiTextAttempt, ...] = ("owned-pi-failure", "owned-pi-logging")
 PI_READ_FILE: str = "fixture.txt"
@@ -47,11 +55,15 @@ class PiReadBootstrap(BoundaryModel):
     binding: LocalRuntimeBinding
     invocation: ResourceId
     cutoff_ns: Annotated[int, Field(gt=0)]
+    fixture: ProcessIdentity | None = None
 
     @property
     def roles(self) -> tuple[PiReadRole, ...]:
         return (
-            ("sdk", "read") if self.binding.attempt_id == PI_READ_ATTEMPT else ("sdk",)
+            ("sdk", "read")
+            if self.binding.attempt_id == PI_READ_ATTEMPT
+            or self.binding.attempt_id in PI_SUITE_READS
+            else ("sdk",)
         )
 
 
@@ -73,9 +85,14 @@ def pi_read_workload(
     domain: str,
     dispatcher: ProcessIdentity,
     attempt_id: str = PI_READ_ATTEMPT,
+    input_digest: str | None = None,
 ) -> Workload:
     checkout = str(root / "checkout")
-    request = JsonObjectField({"node": attempt_id})
+    request = JsonObjectField(
+        {"node": attempt_id}
+        if input_digest is None
+        else {"node": attempt_id, "input_digest": input_digest}
+    )
     return Workload(
         attempt_id=attempt_id,
         execution_domain_id=domain,
