@@ -2,18 +2,28 @@ import array
 import asyncio
 import fcntl
 import os
+import re
 import signal
 import socket
 import stat
 import subprocess
 import sys
+from collections.abc import Iterator
 from contextlib import ExitStack
+from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, BinaryIO, Literal, Protocol
 
-from pydantic import Field, StrictInt, TypeAdapter, ValidationError
+from pydantic import Field, StrictBool, StrictInt, TypeAdapter, ValidationError
 
-from kora.conformance.journal import JournalSnapshot
+from kora.conformance.journal import (
+    STAGED_HEADER_BYTES,
+    STAGED_MAGIC,
+    JournalSnapshot,
+    StagedRecoveryHeader,
+    saved_digest,
+    scope_digest,
+)
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity_records import ProcessIdentity
 from kora.protocols.lifetime_records import (
@@ -35,13 +45,14 @@ from kora.runner.child_wait import KernelChildWatch
 from kora.runner.filesystem import (
     DirectoryAnchor,
     DirectoryIdentity,
-    FileCapacityError,
+    FileIdentity,
     FilesystemError,
     create_directory,
     file_identity,
     identity_of,
+    open_directory_component,
+    open_directory_components,
     open_private_file,
-    read_private_file,
     remove_directory,
     verify_private,
 )
@@ -63,6 +74,7 @@ class RecoverMutation(BoundaryModel):
     invocation_id: InvocationId
     owner: ProcessIdentity
     expected_root: DirectoryIdentity | None = None
+    cutoff: Annotated[StrictInt, Field(gt=0)] | None = None
 
 
 class PublishMutation(BoundaryModel):
@@ -124,12 +136,19 @@ class MutationResult(BoundaryModel):
     root: DirectoryIdentity | None = None
     descriptor_count: Annotated[StrictInt, Field(ge=0, le=3)] = 0
     journal: JournalSnapshot | None = None
+    staged_refused: StrictBool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
 
 
 class HelperError(Exception):
     def __init__(self, reason: LifetimeReason) -> None:
         self.reason = reason
         super().__init__(reason.value)
+
+
+class StagedRecoveryRefused(HelperError):
+    pass
 
 
 class ChildReaper(Protocol):
@@ -139,6 +158,14 @@ class ChildReaper(Protocol):
 
 
 DESCRIPTORS_READY = b"descriptors_ready"
+STAGED_CHECKING = b"staged_checking"
+STAGED_VERIFIED = b"staged_verified"
+RECOVERY_PATH_FIRST = b"recovery_path_first"
+RECOVERY_PATH_NEXT = b"recovery_path_next"
+RECOVERY_BODY = b"recovery_body"
+RECOVERY_REQUEST_BYTES = 4096
+RECOVERY_COMPONENT_BYTES = 255 * 4
+MAX_EARLY_REPLY_BYTES = 512
 
 
 class KernelChildReaper:
@@ -157,6 +184,7 @@ class IOHelper:
         endpoint: socket.socket,
         clock: Clock,
         reaper: ChildReaper | None = None,
+        recovery_path: tuple[bytes, bytes] | None = None,
     ) -> None:
         from kora.runner.processes import ExitAnchor
 
@@ -178,12 +206,16 @@ class IOHelper:
         self.descriptors: tuple[int, ...] = ()
         self.result: MutationResult | None = None
         self.final_removal: FinalRemovalObservation | None = None
+        self.recovery_path = recovery_path
 
     async def execute(self, mutation: Mutation, deadline_ns: int) -> MutationResult:
         await self.channel.write_record(MUTATION.dump_json(mutation), deadline_ns)
-        result = MutationResult.model_validate_json(
-            await self.channel.read_record(deadline_ns, 1048576)
+        payload = (
+            await self._recovery_reply(deadline_ns)
+            if isinstance(mutation, RecoverMutation)
+            else await self.channel.read_record(deadline_ns, 1048576)
         )
+        result = MutationResult.model_validate_json(payload)
         if (
             self.final_removal is not None
             and not result.descriptor_count
@@ -197,6 +229,12 @@ class IOHelper:
             await self.receive_descriptors(result.descriptor_count, deadline_ns)
             if isinstance(mutation, CreateListenersMutation):
                 await self.channel.write_frame(b"listeners_received", deadline_ns)
+        if isinstance(mutation, RecoverMutation) and result.staged_refused:
+            try:
+                await self.reap(deadline_ns)
+            except ChannelError as error:
+                raise StagedRecoveryRefused(result.reason) from error
+            raise StagedRecoveryRefused(result.reason)
         await self.reap(deadline_ns)
         if self.process.returncode != 0:
             raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
@@ -204,6 +242,37 @@ class IOHelper:
             raise HelperError(result.reason)
         self.result = result
         return result
+
+    async def _recovery_reply(self, deadline: int) -> bytes:
+        location = self.recovery_path
+        components: Iterator[bytes] = iter(())
+        checking = False
+        capacity = 1048576 if location is None else MAX_EARLY_REPLY_BYTES
+        try:
+            while True:
+                payload = await self.channel.read_record(deadline, capacity)
+                if payload == STAGED_CHECKING:
+                    checking = True
+                    capacity = MAX_EARLY_REPLY_BYTES
+                elif checking and payload == STAGED_VERIFIED:
+                    await self.channel.write_frame(STAGED_VERIFIED, deadline)
+                    checking = False
+                    if location is None:
+                        break
+                elif location is not None and payload == RECOVERY_PATH_FIRST:
+                    components = recovery_components(*location)
+                    await self.channel.write_frame(next(components, b""), deadline)
+                elif location is not None and payload == RECOVERY_PATH_NEXT:
+                    await self.channel.write_frame(next(components, b""), deadline)
+                elif location is not None and payload == RECOVERY_BODY:
+                    break
+                else:
+                    return payload
+        except ChannelError as error:
+            if checking:
+                raise StagedRecoveryRefused(LifetimeReason.EFFECT_UNSETTLED) from error
+            raise
+        return await self.channel.read_record(deadline, 1048576)
 
     async def receive_descriptors(self, count: int, deadline_ns: int) -> None:
         while True:
@@ -320,29 +389,32 @@ class InstalledIOHelperLauncher:
         reaper: ChildReaper | None = None,
     ) -> None:
         self.reaper = reaper if reaper is not None else KernelChildReaper()
-        self.home = str(home) if home is not None else os.environ["HOME"]
+        self.home = os.fsencode(home) if home is not None else os.environb[b"HOME"]
         self.state_home = (
-            str(state_home)
+            os.fsencode(state_home)
             if state_home is not None
-            else os.environ.get("XDG_STATE_HOME", "")
+            else os.environb.get(b"XDG_STATE_HOME", b"")
         )
 
-    def start(self, descriptors: tuple[int, ...], clock: Clock) -> IOHelper:
+    def start(
+        self, descriptors: tuple[int, ...], clock: Clock, *, recovery: bool = False
+    ) -> IOHelper:
         parent, child = socket.socketpair()
+        environment = {
+            b"KORA_IO_CONTROL_FD": str(child.fileno()).encode(),
+            b"KORA_IO_DESCRIPTORS": b",".join(
+                str(value).encode() for value in descriptors
+            ),
+        }
+        if not recovery:
+            environment.update({b"HOME": self.home, b"XDG_STATE_HOME": self.state_home})
         try:
             process = subprocess.Popen(
                 [sys.executable, "-I", "-m", "kora.conformance.io_helper"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={
-                    "HOME": self.home,
-                    "XDG_STATE_HOME": self.state_home,
-                    "KORA_IO_CONTROL_FD": str(child.fileno()),
-                    "KORA_IO_DESCRIPTORS": ",".join(
-                        str(value) for value in descriptors
-                    ),
-                },
+                env=environment,
                 close_fds=True,
                 pass_fds=(child.fileno(), *descriptors),
                 process_group=0,
@@ -352,22 +424,102 @@ class InstalledIOHelperLauncher:
             raise
         finally:
             child.close()
-        return IOHelper(process, parent, clock, self.reaper)
+        location = (self.home, self.state_home) if recovery else None
+        return IOHelper(process, parent, clock, self.reaper, location)
+
+
+def state_location(home: bytes, configured: bytes) -> tuple[bytes, tuple[bytes, ...]]:
+    if not home.startswith(b"/"):
+        raise FilesystemError("absolute_home_required")
+    if sys.platform == "darwin":
+        return home, (b"Library", b"Application Support", b"kora", b"conformance")
+    if sys.platform == "linux":
+        if configured and not configured.startswith(b"/"):
+            raise FilesystemError("absolute_state_root_required")
+        if configured:
+            return configured, (b"kora", b"conformance")
+        return home, (b".local", b"state", b"kora", b"conformance")
+    raise FilesystemError("unsupported_platform")
 
 
 def state_directory() -> Path:
-    home = Path(os.environ["HOME"])
-    if not home.is_absolute():
-        raise FilesystemError("absolute_home_required")
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "kora" / "conformance"
-    if sys.platform == "linux":
-        configured = os.environ.get("XDG_STATE_HOME", "")
-        base = Path(configured) if configured else home / ".local" / "state"
-        if not base.is_absolute():
-            raise FilesystemError("absolute_state_root_required")
-        return base / "kora" / "conformance"
-    raise FilesystemError("unsupported_platform")
+    base, suffix = state_location(
+        os.environb[b"HOME"], os.environb.get(b"XDG_STATE_HOME", b"")
+    )
+    return Path(os.fsdecode(base)).joinpath(*(os.fsdecode(part) for part in suffix))
+
+
+def recovery_components(home: bytes, state_home: bytes) -> Iterator[bytes]:
+    try:
+        base, suffix = state_location(home, state_home)
+    except FilesystemError:
+        yield b".."
+        return
+    for part in re.finditer(rb"[^/]+", base):
+        first, last = part.span()
+        if last - first > RECOVERY_COMPONENT_BYTES or (
+            last - first == 2 and base.startswith(b"..", first, last)
+        ):
+            yield b".."
+            return
+    for part in re.finditer(rb"[^/]+", base):
+        if part[0] != b".":
+            yield part[0]
+    yield from suffix
+
+
+async def receive_recovery_root(
+    channel: BoundedChannel, deadline: int, *, retain: bool
+) -> DirectoryAnchor:
+    async def receive(request: bytes) -> bytes:
+        await channel.write_record(request, deadline)
+        return await channel.read_frame(deadline, RECOVERY_COMPONENT_BYTES)
+
+    component = await receive(RECOVERY_PATH_FIRST)
+    if not component or component == b"..":
+        raise FilesystemError("absolute_directory_required")
+    descriptor = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    ancestors: list[DirectoryIdentity] = []
+    acquired = False
+    try:
+        while component:
+            if component in (b".", b"..") or b"/" in component or b"\x00" in component:
+                raise FilesystemError("invalid_relative_name")
+            name = os.fsdecode(component)
+            following = open_directory_component(descriptor, name)
+            os.close(descriptor)
+            descriptor = following
+            if retain:
+                ancestors.append(identity_of(descriptor, name))
+            component = await receive(RECOVERY_PATH_NEXT)
+        verify_private(descriptor, directory=True)
+        root = DirectoryAnchor(
+            descriptor, identity_of(descriptor, "conformance"), tuple(ancestors)
+        )
+        acquired = True
+        return root
+    finally:
+        if not acquired:
+            os.close(descriptor)
+
+
+async def recovery_root(
+    channel: BoundedChannel, deadline: int, *, retain: bool
+) -> DirectoryAnchor:
+    if b"HOME" not in os.environb:
+        return await receive_recovery_root(channel, deadline, retain=retain)
+    path = state_directory()
+    if not path.is_absolute() or ".." in path.parts:
+        raise FilesystemError("absolute_directory_required")
+    descriptor, ancestors = open_directory_components(path.parts[1:], retain=retain)
+    try:
+        verify_private(descriptor, directory=True)
+        return DirectoryAnchor(
+            descriptor, identity_of(descriptor, path.name), ancestors
+        )
+    except (OSError, FilesystemError):
+        os.close(descriptor)
+        raise
 
 
 def establish_state_root() -> DirectoryAnchor:
@@ -423,8 +575,16 @@ def publish(directory: DirectoryAnchor, journal: JournalSnapshot) -> None:
     journal = JournalSnapshot.model_validate(
         {**journal.model_dump(), **{"helpers": (observed.process.identity,)}}
     )
+    header = journal.header_bytes()
+    if len(header) > STAGED_HEADER_BYTES:
+        raise HelperError(LifetimeReason.CAPACITY_EXCEEDED)
+    prefix = (
+        STAGED_MAGIC + len(header).to_bytes(2, "big") + sha256(header).digest()
+        if header
+        else b""
+    )
     encoded = journal.model_dump_json().encode("utf-8")
-    if len(encoded) > 1048576:
+    if len(prefix) + len(header) + len(encoded) > 1048576:
         raise HelperError(LifetimeReason.CAPACITY_EXCEEDED)
     descriptor = os.open(
         "next",
@@ -433,12 +593,13 @@ def publish(directory: DirectoryAnchor, journal: JournalSnapshot) -> None:
         dir_fd=directory.descriptor,
     )
     try:
-        remaining = memoryview(encoded)
-        while remaining:
-            written = os.write(descriptor, remaining)
-            if written == 0:
-                raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
-            remaining = remaining[written:]
+        for block in (prefix, header, encoded):
+            remaining = memoryview(block)
+            while remaining:
+                written = os.write(descriptor, remaining)
+                if written == 0:
+                    raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
+                remaining = remaining[written:]
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
@@ -522,31 +683,81 @@ def discard_recovery_staging(directory: DirectoryAnchor) -> None:
         os.close(descriptor)
 
 
-def recover(mutation: RecoverMutation) -> tuple[MutationResult, tuple[int, ...]]:
-    root = DirectoryAnchor.open_path(state_directory())
-    if mutation.expected_root is not None and root.identity != mutation.expected_root:
-        root.close()
-        raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
-    invocation_fd = os.open(
-        mutation.invocation_id,
-        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-        dir_fd=root.descriptor,
-    )
-    invocation = DirectoryAnchor(
-        invocation_fd, identity_of(invocation_fd, mutation.invocation_id)
-    )
-    claim = os.open(
-        "claim", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=invocation_fd
-    )
-    verify_private(claim, directory=False)
-    fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    snapshot = read_journal(invocation)
+async def recover(
+    mutation: RecoverMutation, channel: BoundedChannel, deadline: int
+) -> tuple[MutationResult, tuple[int, ...]]:
+    cutoff = min(deadline, mutation.cutoff or deadline)
+    with ExitStack() as resources:
+        probe = await recovery_root(channel, cutoff, retain=False)
+        resources.callback(probe.close)
+        if (
+            mutation.expected_root is not None
+            and probe.identity != mutation.expected_root
+        ):
+            raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
+        invocation_fd = os.open(
+            mutation.invocation_id,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=probe.descriptor,
+        )
+        resources.callback(os.close, invocation_fd)
+        invocation = DirectoryAnchor(
+            invocation_fd, identity_of(invocation_fd, mutation.invocation_id)
+        )
+        claim = os.open(
+            "claim", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=invocation_fd
+        )
+        try:
+            verify_private(claim, directory=False)
+            fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (OSError, FilesystemError):
+            os.close(claim)
+            raise
+        identity = file_identity(claim, "claim")
+        with journal_stream(invocation) as stream:
+            try:
+                header = read_staged_header(stream)
+                if header is not None:
+                    await channel.write_record(STAGED_CHECKING, cutoff)
+                    staged_preflight(header, invocation, identity, mutation)
+                    await channel.write_record(STAGED_VERIFIED, cutoff)
+                    if (
+                        await channel.read_frame(cutoff, len(STAGED_VERIFIED))
+                        != STAGED_VERIFIED
+                    ):
+                        raise StagedRecoveryRefused(LifetimeReason.EFFECT_UNSETTLED)
+                    staged_cutoff(mutation, SystemClock())
+            except (ChannelError, StagedRecoveryRefused) as refused:
+                reason = (
+                    refused.reason
+                    if isinstance(refused, StagedRecoveryRefused)
+                    else LifetimeReason.EFFECT_UNSETTLED
+                )
+                return MutationResult(reason=reason, staged_refused=True), ()
+            snapshot = journal_body(stream, header)
+        root = await recovery_root(channel, cutoff, retain=True)
+        resources.callback(root.close)
+        if root.identity != probe.identity:
+            raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
+        probe.close()
+        result = takeover(snapshot, root, invocation, identity, mutation)
+        resources.pop_all()
+        return result, (root.descriptor, invocation_fd, claim)
+
+
+def takeover(
+    snapshot: JournalSnapshot,
+    root: DirectoryAnchor,
+    invocation: DirectoryAnchor,
+    claim: FileIdentity,
+    mutation: RecoverMutation,
+) -> MutationResult:
     if (
         snapshot.invocation_id != mutation.invocation_id
         or snapshot.directory != invocation.identity
         or snapshot.root != root.identity
         or snapshot.ancestors != root.ancestors
-        or snapshot.claim != file_identity(claim, "claim")
+        or snapshot.claim != claim
     ):
         raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
     identities = NativeIdentityReader()
@@ -579,6 +790,8 @@ def recover(mutation: RecoverMutation) -> tuple[MutationResult, tuple[int, ...]]
         raise HelperError(LifetimeReason.EFFECT_UNSETTLED)
     if snapshot.generation >= 2**64 - 1 or snapshot.revision >= 2**64 - 1:
         raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
+    if snapshot.staged is not None:
+        staged_cutoff(mutation, SystemClock())
     discard_recovery_staging(invocation)
     snapshot = JournalSnapshot.model_validate(
         {
@@ -591,6 +804,8 @@ def recover(mutation: RecoverMutation) -> tuple[MutationResult, tuple[int, ...]]
             },
         }
     )
+    if snapshot.staged is not None:
+        staged_cutoff(mutation, SystemClock())
     publish(invocation, snapshot)
     snapshot = read_journal(invocation)
     return MutationResult(
@@ -599,7 +814,47 @@ def recover(mutation: RecoverMutation) -> tuple[MutationResult, tuple[int, ...]]
         root=root.identity,
         descriptor_count=3,
         journal=snapshot,
-    ), (root.descriptor, invocation_fd, claim)
+    )
+
+
+def staged_preflight(
+    header: StagedRecoveryHeader,
+    directory: DirectoryAnchor,
+    claim: FileIdentity,
+    mutation: RecoverMutation,
+) -> None:
+    clock = SystemClock()
+    staged_cutoff(mutation, clock)
+    if (
+        header.invocation != bytes.fromhex(mutation.invocation_id)
+        or header.directory != saved_digest(directory.identity)
+        or header.claim != saved_digest(claim)
+    ):
+        raise StagedRecoveryRefused(LifetimeReason.IDENTITY_MISMATCH)
+    if header.pending:
+        raise StagedRecoveryRefused(LifetimeReason.EFFECT_UNSETTLED)
+    reader = NativeIdentityReader(clock=clock)
+    current = reader.read(os.getpid()).process
+    if current is None or not complete_identity(current.identity):
+        raise StagedRecoveryRefused(LifetimeReason.IDENTITY_UNKNOWN)
+    if header.scope != scope_digest(current.identity):
+        raise StagedRecoveryRefused(LifetimeReason.IDENTITY_MISMATCH)
+    for pid, digest in header.owners:
+        staged_cutoff(mutation, clock)
+        observed = reader.read(pid)
+        if observed.state is IdentityState.ABSENT:
+            continue
+        process = observed.process
+        if process is None or saved_digest(process.identity) != digest:
+            raise StagedRecoveryRefused(LifetimeReason.IDENTITY_UNKNOWN)
+        if not process.dead:
+            raise StagedRecoveryRefused(LifetimeReason.OWNER_BUSY)
+    staged_cutoff(mutation, clock)
+
+
+def staged_cutoff(mutation: RecoverMutation, clock: Clock) -> None:
+    if mutation.cutoff is None or clock.monotonic_ns() >= mutation.cutoff:
+        raise StagedRecoveryRefused(LifetimeReason.EFFECT_UNSETTLED)
 
 
 def fence_runtime(directory: DirectoryAnchor, mutation: FenceRuntimeMutation) -> None:
@@ -659,13 +914,16 @@ def fence_runtime(directory: DirectoryAnchor, mutation: FenceRuntimeMutation) ->
         registry.directory.close()
 
 
-def mutate(
-    mutation: Mutation, descriptors: tuple[int, ...]
+async def mutate(
+    mutation: Mutation,
+    descriptors: tuple[int, ...],
+    channel: BoundedChannel,
+    deadline: int,
 ) -> tuple[MutationResult, tuple[int, ...]]:
     if isinstance(mutation, RecoverMutation):
         if descriptors:
             raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
-        return recover(mutation)
+        return await recover(mutation, channel, deadline)
     if isinstance(mutation, BootstrapMutation):
         if descriptors:
             raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
@@ -745,15 +1003,23 @@ async def respond_mutation(
     returned: tuple[int, ...] = ()
     try:
         try:
-            result, returned = mutate(mutation, descriptors)
+            result, returned = await mutate(mutation, descriptors, channel, deadline)
         except BlockingIOError:
             result = MutationResult(reason=LifetimeReason.OWNER_BUSY)
+        except StagedRecoveryRefused as error:
+            result = MutationResult(reason=error.reason, staged_refused=True)
         except HelperError as error:
             result = MutationResult(reason=error.reason)
         except (OSError, FilesystemError, ValidationError):
             result = MutationResult(reason=LifetimeReason.JOURNAL_UNAVAILABLE)
+        if (
+            isinstance(mutation, RecoverMutation)
+            and b"HOME" not in os.environb
+            and result.journal is not None
+        ):
+            await channel.write_record(RECOVERY_BODY, deadline)
         await channel.write_record(result.model_dump_json().encode(), deadline)
-        if returned:
+        if result.descriptor_count:
             if await channel.read_frame(deadline, 32) != DESCRIPTORS_READY:
                 raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
             endpoint.setblocking(True)
@@ -780,19 +1046,70 @@ async def serve_mutation(endpoint: socket.socket, descriptors: tuple[int, ...]) 
     deadline = clock.monotonic_ns() + 30_000_000_000
     channel = BoundedChannel(endpoint, clock)
     try:
-        mutation = MUTATION.validate_json(await channel.read_record(deadline, 1048576))
+        recovery = b"HOME" not in os.environb
+        capacity = RECOVERY_REQUEST_BYTES if recovery else 1048576
+        mutation = MUTATION.validate_json(await channel.read_record(deadline, capacity))
+        if recovery and not isinstance(mutation, RecoverMutation):
+            raise FilesystemError("recovery_request_required")
         await respond_mutation(endpoint, channel, mutation, descriptors, deadline)
     finally:
         channel.close()
 
 
-def read_journal(directory: DirectoryAnchor) -> JournalSnapshot:
+def journal_stream(directory: DirectoryAnchor) -> BinaryIO:
     directory.verify()
+    return os.fdopen(open_private_file(directory, "journal", os.O_RDONLY), "rb", 0)
+
+
+def read_staged_header(stream: BinaryIO) -> StagedRecoveryHeader | None:
+    magic = stream.read(len(STAGED_MAGIC))
+    if magic != STAGED_MAGIC:
+        if magic + stream.read(4) == b'{"format":1,':
+            stream.seek(0)
+            return None
+        if magic.startswith(STAGED_MAGIC[:-1]) or (
+            magic and STAGED_MAGIC.startswith(magic)
+        ):
+            raise StagedRecoveryRefused(LifetimeReason.JOURNAL_UNAVAILABLE)
+        raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
+    size = int.from_bytes(stream.read(2), "big")
+    if not 0 < size <= STAGED_HEADER_BYTES:
+        raise StagedRecoveryRefused(LifetimeReason.CAPACITY_EXCEEDED)
+    digest = stream.read(32)
+    header = stream.read(size)
+    if len(header) != size or sha256(header).digest() != digest:
+        raise StagedRecoveryRefused(LifetimeReason.JOURNAL_UNAVAILABLE)
     try:
-        encoded = read_private_file(directory, "journal", 1048576)
-    except FileCapacityError:
-        raise HelperError(LifetimeReason.CAPACITY_EXCEEDED) from None
-    return JournalSnapshot.model_validate_json(encoded)
+        return StagedRecoveryHeader.decode(header)
+    except ValueError:
+        raise StagedRecoveryRefused(LifetimeReason.JOURNAL_UNAVAILABLE) from None
+
+
+def journal_body(
+    stream: BinaryIO, header: StagedRecoveryHeader | None
+) -> JournalSnapshot:
+    maximum = 1048576 - stream.tell()
+    encoded = bytearray()
+    while len(encoded) <= maximum:
+        block = stream.read(min(65536, maximum + 1 - len(encoded)))
+        if not block:
+            break
+        encoded.extend(block)
+    else:
+        raise HelperError(LifetimeReason.CAPACITY_EXCEEDED)
+    snapshot = JournalSnapshot.model_validate_json(encoded)
+    if snapshot.staged_header() != header:
+        raise HelperError(LifetimeReason.IDENTITY_MISMATCH)
+    return snapshot
+
+
+def read_journal(directory: DirectoryAnchor) -> JournalSnapshot:
+    with journal_stream(directory) as stream:
+        try:
+            header = read_staged_header(stream)
+        except StagedRecoveryRefused as refused:
+            raise HelperError(refused.reason) from refused
+        return journal_body(stream, header)
 
 
 def main() -> int:

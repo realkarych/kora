@@ -5,7 +5,7 @@ import os
 import platform
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -87,25 +87,38 @@ def verify_private(descriptor: int, *, directory: bool) -> None:
 def open_ancestry(path: Path) -> tuple[int, tuple[DirectoryIdentity, ...]]:
     if not path.is_absolute() or ".." in path.parts:
         raise FilesystemError("absolute_directory_required")
+    return open_directory_components(path.parts[1:], retain=True)
+
+
+def open_directory_components(
+    components: Iterable[str], *, retain: bool
+) -> tuple[int, tuple[DirectoryIdentity, ...]]:
     descriptor = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     ancestors: list[DirectoryIdentity] = []
     try:
-        for component in path.parts[1:]:
-            following = os.open(
-                component,
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=descriptor,
-            )
+        for component in components:
+            following = open_directory_component(descriptor, component)
             os.close(descriptor)
             descriptor = following
-            metadata = os.fstat(descriptor)
-            if metadata.st_uid not in (0, os.getuid()):
-                raise FilesystemError("foreign_ancestor")
-            ancestors.append(identity_of(descriptor, component))
+            if retain:
+                ancestors.append(identity_of(descriptor, component))
         return descriptor, tuple(ancestors)
     except (OSError, FilesystemError):
         os.close(descriptor)
         raise
+
+
+def open_directory_component(parent: int, name: str) -> int:
+    descriptor = os.open(
+        name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+    )
+    try:
+        if os.fstat(descriptor).st_uid not in (0, os.getuid()):
+            raise FilesystemError("foreign_ancestor")
+    except (OSError, FilesystemError):
+        os.close(descriptor)
+        raise
+    return descriptor
 
 
 def open_created_directory(path: Path) -> "DirectoryAnchor":

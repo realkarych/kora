@@ -28,8 +28,15 @@ from kora.conformance.io_helper import (
     IOHelperLauncher,
     OpenTreeMutation,
     RemoveTreeMutation,
+    StagedRecoveryRefused,
 )
-from kora.conformance.journal import JournalEntry, JournalSnapshot
+from kora.conformance.journal import (
+    STAGED_EARLY_BYTES,
+    STAGED_OWNER,
+    JournalEntry,
+    JournalSnapshot,
+    StagedJournalScope,
+)
 from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_ATTEMPT,
     PI_READ_STAGE_ENV,
@@ -254,6 +261,7 @@ class ParentLifetime:
         await_command_outcome: bool = False,
         pi_stage: PiReadInputs | None = None,
         pi_text_sequence: bool = False,
+        staged_recovery: bool = False,
     ) -> None:
         self.limits = limits if limits is not None else LifetimeLimits()
         self.clock = clock if clock is not None else SystemClock()
@@ -281,6 +289,8 @@ class ParentLifetime:
         self.original_outcome = OriginalOutcome.COMPLETE
         self._await_command_outcome = await_command_outcome
         self.pi_stage = pi_stage
+        self._staged_recovery = staged_recovery
+        self._staged_scope: StagedJournalScope | None = None
         self._pi_attempts = PI_TEXT_ATTEMPTS if pi_text_sequence else (PI_READ_ATTEMPT,)
         self._pi_leased: list[ResourceId] = []
         self._pi_waiting: ResourceId | None = None
@@ -301,8 +311,13 @@ class ParentLifetime:
         )
         if recovery is not None:
             self.control_bytes += RECOVERY_ATTEMPT_BYTES
+        if staged_recovery:
+            self.control_bytes += STAGED_EARLY_BYTES
         if self.control_bytes > self.limits.max_control_recovery_bytes:
             raise LifetimeError(LifetimeReason.CAPACITY_EXCEEDED)
+        self._full_recovery_control = self.control_bytes
+        if recovery is not None:
+            self.control_bytes = RECOVERY_ATTEMPT_BYTES
         self.invocation_cleanup = CleanupControl()
         self.cleanup_changed = asyncio.Event()
         self.cleanup_effect: CleanupEffect | None = None
@@ -360,6 +375,8 @@ class ParentLifetime:
         self.admission_open = False
         deadline = self.deadline()
         snapshot = await self.mutations.recover(reference, self.owner, deadline)
+        self.control_bytes = self._full_recovery_control
+        self._staged_scope = snapshot.staged
         self.generation = snapshot.generation
         self.revision = snapshot.revision
         self.original_outcome = snapshot.original_outcome
@@ -436,6 +453,13 @@ class ParentLifetime:
     async def ready(self) -> None:
         try:
             await owned_result(self._bootstrap)
+        except StagedRecoveryRefused as refused:
+            if any(not helper.closed for helper in self.mutations.helpers):
+                await self.close(None)
+            else:
+                await cancel_task(self._cleanup_driver)
+            self.diagnostics.emit("refused", refused.reason, len(self.records))
+            raise
         except (
             HelperError,
             ChannelError,
@@ -542,6 +566,7 @@ class ParentLifetime:
         previous = self.mutations.snapshot
         replacements = {} if settling is None else settling
         return JournalSnapshot(
+            format=1 if self._staged_scope is None else 2,
             invocation_id=self.invocation_id,
             owner=self.owner,
             generation=self.generation,
@@ -559,6 +584,7 @@ class ParentLifetime:
                 for key, record in self.records.items()
             ),
             pending_effects=self._pending_effects(),
+            staged=self._staged_scope,
         )
 
     @staticmethod
@@ -606,9 +632,7 @@ class ParentLifetime:
     async def _publish_journal(
         self, snapshot: JournalSnapshot, deadline: int, *, publisher_bytes: int = 0
     ) -> None:
-        self._require_journal_capacity(
-            len(snapshot.model_dump_json().encode()) + publisher_bytes
-        )
+        self._require_journal_capacity(self._journal_charge(snapshot, publisher_bytes))
         try:
             await self.mutations.publish(snapshot, deadline)
         except (
@@ -620,6 +644,12 @@ class ParentLifetime:
         ) as error:
             self.admission_open = False
             raise LifetimeError(LifetimeReason.JOURNAL_UNAVAILABLE) from error
+
+    @staticmethod
+    def _journal_charge(snapshot: JournalSnapshot, publisher_bytes: int) -> int:
+        if snapshot.staged is not None:
+            publisher_bytes = JOURNAL_PUBLISHER_IDENTITY_BYTES + STAGED_OWNER.size
+        return snapshot.encoded_size() + publisher_bytes
 
     def _require_journal_capacity(self, journal_bytes: int) -> None:
         if (
@@ -859,6 +889,12 @@ class ParentLifetime:
             self.records[resource].pi_sdk is not None for resource in self._pi_leased
         )
 
+    def enroll_staged_fixture(self, resource: ResourceId) -> None:
+        if self._staged_recovery:
+            if self.pi_stage is None or self._staged_scope is not None:
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._staged_scope = StagedJournalScope(fixture=resource, runtime=None)
+
     def _require_pi_launch_route(self, attempt_id: str, *, staged: bool) -> None:
         if self.pi_stage is not None and attempt_id in self._pi_attempts and not staged:
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
@@ -914,6 +950,11 @@ class ParentLifetime:
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         if self.clock.monotonic_ns() >= deadline:
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        scope = self._staged_scope
+        if scope is not None:
+            self._staged_scope = StagedJournalScope(
+                fixture=scope.fixture, runtime=record.entry.resource_id
+            )
         self._pi_leased.append(record.entry.resource_id)
         return PiReadBootstrap(
             inputs=inputs,
@@ -1081,9 +1122,7 @@ class ParentLifetime:
             for record in scope
         }
         snapshot = self.snapshot(settled)
-        journal_bytes = (
-            len(snapshot.model_dump_json().encode()) + JOURNAL_PUBLISHER_IDENTITY_BYTES
-        )
+        journal_bytes = self._journal_charge(snapshot, JOURNAL_PUBLISHER_IDENTITY_BYTES)
         self._require_journal_capacity(journal_bytes)
         publication = PiSettlementPublication(
             runtime.entry.resource_id,
@@ -2518,8 +2557,8 @@ def wire_admission(
 
 @dataclass(frozen=True)
 class RecoveryBinding:
-    home: str
-    state_home: str
+    home: bytes
+    state_home: bytes
     platform: str
     uid: int
     process: ProcessIdentity
@@ -2648,8 +2687,8 @@ class RecoveryAttempts:
         limits: LifetimeLimits,
         *,
         launcher: IOHelperLauncher,
-        home: str,
-        state_home: str,
+        home: str | bytes,
+        state_home: str | bytes,
         clock: Clock | None = None,
     ) -> ClosureReport:
         observed = NativeIdentityReader().read(os.getpid())
@@ -2660,8 +2699,8 @@ class RecoveryAttempts:
         ):
             raise LifetimeError(LifetimeReason.IDENTITY_UNKNOWN)
         binding = RecoveryBinding(
-            home,
-            state_home,
+            os.fsencode(home),
+            os.fsencode(state_home),
             sys.platform,
             os.geteuid(),
             observed.process.identity,
@@ -2736,6 +2775,8 @@ async def _resume_owned(owner: ParentLifetime) -> ClosureReport:
     try:
         try:
             await owner.ready()
+        except StagedRecoveryRefused as refused:
+            raise LifetimeError(refused.reason) from refused
         except LifetimeError:
             owner.admission_open = False
         return await owner.close(None)

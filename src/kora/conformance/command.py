@@ -57,6 +57,7 @@ from kora.runner.processes import GatedProcess, ProcessError
 
 class ConformanceCommand:
     _lifetime_type: ClassVar[type[ParentLifetime]] = ParentLifetime
+    _staged_recovery: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -80,6 +81,7 @@ class ConformanceCommand:
             await_command_outcome=True,
             pi_stage=pi_stage,
             pi_text_sequence=pi_text_sequence,
+            staged_recovery=self._staged_recovery,
         )
         self._pi_fixtures = PI_TEXT_FIXTURES if pi_text_sequence else PI_READ_FIXTURES
         self.startup: DirectoryAnchor | None = None
@@ -221,6 +223,7 @@ class ConformanceCommand:
                 domain=ProcessDomain.INVOCATION,
             ),
         )
+        self.owner.enroll_staged_fixture(child.token.resource_id)
         await self.owner.acknowledge(
             child.token, acquired.operation_id, acquired.revision
         )
