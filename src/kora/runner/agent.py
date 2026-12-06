@@ -791,6 +791,13 @@ class AgentHost:
     async def finished(self) -> None:
         await asyncio.shield(self._started().supervised)
 
+    def when_adapter_ends(self, release: Callable[[], None]) -> None:
+        session = self._session
+        if session is None or session.run.done():
+            release()
+        else:
+            session.run.add_done_callback(lambda _: release())
+
     def first_closure_settled(self) -> bool:
         return self._first_closure_settled
 
