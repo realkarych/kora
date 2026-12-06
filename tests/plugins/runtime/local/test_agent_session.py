@@ -1209,6 +1209,7 @@ class UnconfirmedHarness(FakeHarness):
         self.cancelled = asyncio.Event()
         self.release = asyncio.Event()
         self.ended = asyncio.Event()
+        self.task: asyncio.Task[object] | None = None
 
     def kill(self) -> None:
         return None
@@ -1220,6 +1221,7 @@ class UnconfirmedHarness(FakeHarness):
         sink: EventSink,
         launches: LaunchContext,
     ) -> SessionResult:
+        self.task = asyncio.current_task()
         sink.emit("turn", {"message_id": "held", "truncated": False})
         self.entered.set()
         try:
@@ -1289,6 +1291,59 @@ async def test_agent_first_closure_refuses_unconfirmed_kill(
     assert not (attempt / "control" / "launch").exists()
     assert journal_threads_exited()
     assert writer_threads_exited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("process_exit", [False, True], ids=["live", "process-exit"])
+async def test_agent_session_retains_registrations_through_adapter_cleanup(
+    tmp_path: Path, kora_capture: Capture, process_exit: bool
+) -> None:
+    resolver = FakeResolver(
+        script([]), context_for(kora_capture), adapter_type=UnconfirmedHarness
+    )
+    sources = AgentSources(resolver, AllowDenyPolicies())
+    clock = SteppedClock()
+    registry = kora_capture.diagnostics.registry
+    baseline = registry.count(), registry.retained_bytes()
+
+    async with agent_session(tmp_path, kora_capture, sources, clock) as (session, _):
+        await start_detached_agent(session, detached_workload({}))
+        adapter = resolver.adapters[0]
+        assert isinstance(adapter, UnconfirmedHarness)
+        stopping: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(adapter.entered.wait(), CONDITION_SECONDS)
+            active = registry.count(), registry.retained_bytes()
+
+            stopping = asyncio.create_task(session.stop())
+            for deadline in (KILL_SETTLE_NS, KILL_SETTLE_NS + CANCEL_SETTLE_NS):
+                await asyncio.wait_for(clock.requested(deadline), CONDITION_SECONDS)
+                await clock.advance_to(deadline)
+            await asyncio.wait_for(asyncio.shield(stopping), CONDITION_SECONDS)
+            after_stop = registry.count(), registry.retained_bytes()
+            await asyncio.wait_for(session.stop(), CONDITION_SECONDS)
+            after_repeat = registry.count(), registry.retained_bytes()
+            adapter_still_running = not adapter.ended.is_set()
+            if process_exit:
+                session.retain_scope_for_process_exit()
+        finally:
+            adapter.release.set()
+            if adapter.task is not None:
+                await asyncio.wait_for(
+                    asyncio.gather(adapter.task, return_exceptions=True),
+                    CONDITION_SECONDS,
+                )
+            if stopping is not None:
+                await asyncio.wait_for(asyncio.shield(stopping), CONDITION_SECONDS)
+        after_adapter = registry.count(), registry.retained_bytes()
+
+    assert active[0] > baseline[0]
+    assert active[1] > baseline[1]
+    assert adapter.cancelled.is_set()
+    assert adapter_still_running
+    assert after_stop == after_repeat == active
+    assert adapter.ended.is_set()
+    assert after_adapter == (active if process_exit else baseline)
 
 
 class AdapterReportedUnconfirmed(FakeHarness):

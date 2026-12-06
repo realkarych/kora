@@ -437,6 +437,7 @@ async def supervise(
     identity = own_identity(reader)
     attempt = attempt_directory(arguments)
     server: ControlServer | None = None
+    agent: AgentSession | None = None
     reaper = AdoptedReaper()
     control = (
         None
@@ -495,6 +496,8 @@ async def supervise(
                     unlink_bound(prepared.bound, prepared.name)
                 prepared.close()
     finally:
+        if agent is not None:
+            agent.retain_scope_for_process_exit()
         try:
             if control is not None:
                 await control.close()

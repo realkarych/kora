@@ -236,6 +236,7 @@ class AgentSession:
         self._identities = identities
         self._reaper = reaper
         self._scope = SecretScope(diagnostics)
+        self._retain_scope_for_process_exit = False
         self._attempt = attempt
         self._candidate = candidate
         self._diagnostics = diagnostics
@@ -515,9 +516,18 @@ class AgentSession:
                     self._placements.close()
             finally:
                 host = self._host
-                if host is not None:
+                if host is None:
+                    self._release_scope()
+                else:
                     await host.drain_result_work()
-                self._scope.release()
+                    host.when_adapter_ends(self._release_scope)
+
+    def retain_scope_for_process_exit(self) -> None:
+        self._retain_scope_for_process_exit = True
+
+    def _release_scope(self) -> None:
+        if not self._retain_scope_for_process_exit:
+            self._scope.release()
 
     def bind_launch_socket(self, path: Path) -> None:
         self._launch_socket = path
