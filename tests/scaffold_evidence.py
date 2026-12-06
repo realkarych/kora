@@ -447,11 +447,7 @@ def local_runtime_partition(
     positions = (0, 1)
     if INSTALLED_PI_SUITE not in ordered:
         raise EvidenceFailure("launcher collection lacks the installed Pi suite")
-    owners = {
-        node: int(operating_system == MACOS)
-        for node in ordered
-        if module_of(node) == PI_SUITE_MODULE
-    }
+    owners = {node: 1 for node in ordered if module_of(node) == PI_SUITE_MODULE}
     ordered = [node for node in ordered if node not in owners]
     if operating_system == MACOS:
         if INSTALLED_PI_READ not in ordered:
