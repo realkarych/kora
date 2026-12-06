@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from kora.conformance.diagnostics import FinalRemovalObservation, RemovalPhase
 from kora.conformance.io_helper import IOHelper
 from kora.conformance.lifetime import ParentLifetime
 from kora.protocols.lifetime import (
     CleanupOutcome,
+    LifetimeReason,
     ProcessDomain,
     ProcessLaunch,
     ProcessOutput,
@@ -33,6 +35,18 @@ from tests.conformance.lifetime_support import (
 from tests.support.event_loop import turn
 
 __all__ = ["close_recovered_test_owner", "dispose_test_owner"]
+
+
+def test_final_removal_phase_at_cutoff_is_late() -> None:
+    clock = ControlledLifetimeClock()
+    observation = FinalRemovalObservation(clock, clock.monotonic_ns() + 1)
+    observation.record_reply(LifetimeReason.COMPLETE)
+    clock.advance(1)
+    observation.record_reap(0)
+    observation.record_release()
+    assert observation.reply is RemovalPhase.BEFORE
+    assert observation.reap is RemovalPhase.LATE
+    assert observation.release is RemovalPhase.LATE
 
 
 @pytest.mark.asyncio

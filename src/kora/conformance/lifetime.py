@@ -19,7 +19,7 @@ from kora.conformance.controllers import (
     MutationOwner,
     duration_ns,
 )
-from kora.conformance.diagnostics import LifetimeDiagnostics
+from kora.conformance.diagnostics import FinalRemovalObservation, LifetimeDiagnostics
 from kora.conformance.io_helper import (
     CreateTreeMutation,
     FenceRuntimeMutation,
@@ -141,6 +141,7 @@ class CleanupControl:
     published: bool = False
     failed: bool = False
     removing_root: bool = False
+    final_removal: FinalRemovalObservation | None = None
     terminal_join: bool = False
 
 
@@ -1962,9 +1963,12 @@ class ParentLifetime:
             RemoveTreeMutation(directory=root.identity, target=directory.identity),
             root,
             control.final,
+            final_removal=control.final_removal,
         )
         self.mutations.prune()
         self.mutations.release()
+        if control.final_removal is not None:
+            control.final_removal.record_release()
 
     def _cleanup_processes(
         self,
@@ -2104,6 +2108,10 @@ class ParentLifetime:
             LifetimeReason.COMPLETE if safe else LifetimeReason.EFFECT_UNSETTLED,
             len(records),
         )
+        if resource_id is None and not safe and self._await_command_outcome:
+            self.diagnostics.final_removal_unknown(
+                report.revision, control.removing_root, control.final_removal
+            )
         control.result.set_result(report)
         self.cleanup_changed.set()
 
@@ -2259,6 +2267,10 @@ class ParentLifetime:
                 return
             if not directory.closed:
                 control.removing_root = True
+                if self._await_command_outcome:
+                    control.final_removal = self.diagnostics.observe_final_removal(
+                        self.clock, control.final
+                    )
                 self._start_cleanup_effect(
                     control, None, self._remove_cleanup_root(control)
                 )

@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from collections.abc import Generator
@@ -8,12 +9,19 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 import pytest
-from pydantic import ValidationError
+from pydantic import StrictBool, StrictInt, StrictStr, TypeAdapter, ValidationError
 
 from kora.cli.conformance import CommandResult
+from kora.conformance.diagnostics import RemovalPhase
 from kora.conformance.io_helper import HelperError, read_journal
-from kora.ir.json import JsonObject
-from kora.protocols.lifetime import CleanupOutcome, ResourceState
+from kora.ir.json import JsonObject, JsonObjectField
+from kora.protocols.common import BoundaryModel
+from kora.protocols.lifetime import (
+    CleanupOutcome,
+    InvocationId,
+    ResourceState,
+    Revision,
+)
 from kora.runner.filesystem import (
     DirectoryAnchor,
     DirectoryIdentity,
@@ -27,6 +35,101 @@ from tests.support.provider_tooling import (
     install_tooling,
     prepare_wheelhouse,
 )
+
+
+class FinalRemovalLog(BoundaryModel):
+    schema_version: StrictInt
+    timestamp: StrictStr
+    level: Literal["DEBUG"]
+    component: Literal["conformance.lifetime"]
+    event: Literal["conformance.lifetime.final_removal_unknown"]
+    message: StrictStr
+    logger: StrictStr
+    instance_id: StrictStr
+    invocation_id: InvocationId
+    revision: Revision
+    requested: StrictBool
+    reply: RemovalPhase
+    reap: RemovalPhase
+    release: RemovalPhase
+
+    def project(self) -> str:
+        return (
+            f"requested={self.requested}, reply={self.reply.value}, "
+            f"reap={self.reap.value}, release={self.release.value}"
+        )
+
+    def credible_order(self) -> bool:
+        if not self.requested:
+            return (self.reply, self.reap, self.release) == (
+                RemovalPhase.UNCONFIRMED,
+            ) * 3
+        if self.reply in LATE_REPLY_PHASES and self.reap in BEFORE_REAP_PHASES:
+            return False
+        if self.release is RemovalPhase.BEFORE:
+            return (
+                self.reply is RemovalPhase.BEFORE and self.reap is RemovalPhase.BEFORE
+            )
+        if self.release is RemovalPhase.LATE:
+            return self.reply in POSITIVE_PHASES and self.reap in POSITIVE_PHASES
+        return True
+
+
+LOG_RECORD: TypeAdapter[JsonObjectField] = TypeAdapter(JsonObjectField)
+POSITIVE_PHASES = frozenset((RemovalPhase.BEFORE, RemovalPhase.LATE))
+LATE_REPLY_PHASES = frozenset((RemovalPhase.LATE, RemovalPhase.REFUSED_LATE))
+BEFORE_REAP_PHASES = frozenset((RemovalPhase.BEFORE, RemovalPhase.NONZERO_BEFORE))
+
+
+def unique_log_fields(items: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(items)
+    if len(fields) != len(items):
+        raise ValueError("duplicate JSON fields")
+    return fields
+
+
+def observe_final_removal(stderr: bytes, report: CommandResult) -> str:
+    closure = report.cleanup
+    if (
+        not 0 < len(stderr) <= 65536
+        or not stderr.endswith(b"\n")
+        or closure is None
+        or closure.resource_id is not None
+        or closure.state is not CleanupOutcome.UNKNOWN
+        or closure.invocation_id != report.invocation_id
+        or closure.cleanup_reference is None
+        or closure.cleanup_reference.invocation_id != report.invocation_id
+    ):
+        return "unavailable"
+    result: FinalRemovalLog | None = None
+    lines = stderr.splitlines()
+    if len(lines) > 256:
+        return "unavailable"
+    for line in lines:
+        if len(line) > 4096:
+            return "unavailable"
+        try:
+            payload: object = json.loads(line, object_pairs_hook=unique_log_fields)
+            record = LOG_RECORD.validate_python(payload)
+            if record.get("event") != "conformance.lifetime.final_removal_unknown":
+                continue
+            observed = FinalRemovalLog.model_validate(record)
+        except (ValueError, RecursionError):
+            return "unavailable"
+        if (
+            result is not None
+            or observed.schema_version != 1
+            or observed.invocation_id != closure.invocation_id
+            or observed.revision != closure.revision
+            or observed.reply
+            in (RemovalPhase.NONZERO_BEFORE, RemovalPhase.NONZERO_LATE)
+            or observed.reap in (RemovalPhase.REFUSED_BEFORE, RemovalPhase.REFUSED_LATE)
+            or observed.release not in (*POSITIVE_PHASES, RemovalPhase.UNCONFIRMED)
+            or not observed.credible_order()
+        ):
+            return "ambiguous"
+        result = observed
+    return "unavailable" if result is None else result.project()
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from kora.conformance.diagnostics import FinalRemovalObservation
 from kora.conformance.io_helper import (
     BootstrapMutation,
     HelperError,
@@ -229,7 +230,12 @@ class MutationOwner:
         return directory
 
     async def perform(
-        self, mutation: Mutation, directory: DirectoryAnchor | None, deadline: int
+        self,
+        mutation: Mutation,
+        directory: DirectoryAnchor | None,
+        deadline: int,
+        *,
+        final_removal: FinalRemovalObservation | None = None,
     ) -> MutationResult:
         if self.failed:
             raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
@@ -255,6 +261,7 @@ class MutationOwner:
                         raise HelperError(LifetimeReason.JOURNAL_UNAVAILABLE)
                     descriptors = (directory.descriptor, self.claim)
                 helper = self.launcher.start(descriptors, self.clock)
+                helper.final_removal = final_removal
                 self.helpers.append(helper)
                 self.origins[helper] = HelperOrigin(
                     task if permit is None else None, self.clock.monotonic_ns(), permit
