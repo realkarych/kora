@@ -223,14 +223,18 @@ async def test_staged_pi_refuses_unsupported_installation_placement(
     parent = tmp_path.resolve() / "unsupported"
     parent.mkdir(mode=0o700)
     root = parent / "stage"
-    root.mkdir(mode=0o700)
-    dist = root / "installed" / "bridge" / "dist"
-    dist.mkdir(parents=True)
-    node = root / "installed" / "node"
+    installed = root / "installed"
+    bridge = installed / "bridge"
+    dist = bridge / "dist"
+    for directory in (root, installed, bridge, dist):
+        directory.mkdir(mode=0o700)
+    node = installed / "node"
     for path in (node, dist / "bridge.js", dist / "standard_entry.js"):
         path.write_bytes(b"fixture data")
+        path.chmod(0o600)
     node.chmod(0o700)
     digest = write_manifest(root)
+    (root / "manifest.json").chmod(0o600)
     anchor = DirectoryAnchor.open_path(root)
     try:
         identity = anchor.identity
