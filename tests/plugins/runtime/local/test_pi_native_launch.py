@@ -8,10 +8,12 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
+from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -143,8 +145,73 @@ def copied_stage(stage_path: Path, tmp_path: Path) -> Generator[Path]:
         yield shutil.copytree(stage_path, Path(directory) / "stage")
 
 
+@pytest.fixture
+def materialized_stage(stage_path: Path, tmp_path: Path) -> Generator[PiInstallation]:
+    manifest_digest = (
+        (stage_path.parent / "ordinary-manifest.sha256").read_text().strip()
+    )
+    platform = "linux-x64" if sys.platform == "linux" else "darwin-arm64"
+    with TemporaryDirectory(
+        prefix="pi-transfer-", dir=tmp_path.parent.resolve()
+    ) as directory:
+        parent = Path(directory)
+        archive = parent / "ordinary.zip"
+        with zipfile.ZipFile(
+            archive, "x", compression=zipfile.ZIP_STORED, allowZip64=False
+        ) as package:
+            for path in sorted(stage_path.rglob("*")):
+                package.write(path, path.relative_to(stage_path).as_posix())
+        with archive.open("rb") as stream:
+            archive_digest = file_digest(stream, "sha256").hexdigest()
+        candidate = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "scripts.release.materialize_pi_installation",
+                "--archive",
+                str(archive),
+                "--platform",
+                platform,
+                "--archive-sha256",
+                archive_digest,
+                "--manifest-sha256",
+                manifest_digest,
+                "--destination-parent",
+                str(parent),
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert candidate.returncode == 0, candidate.stderr
+        output = Path(os.fsdecode(candidate.stdout.removesuffix(b"\n")))
+        assert output.parent == parent
+        assert output.stat().st_ino != stage_path.stat().st_ino
+        clock = SystemClock()
+        yield verify_pi_installation(
+            output,
+            clock.monotonic_ns() + 15 * SECOND,
+            clock,
+            expected_digest=manifest_digest,
+        )
+
+
 @pytest.mark.asyncio
 async def test_pi_sdk_uses_closed_session_and_reaps(
+    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    await assert_closed_pi_session(installation, tmp_path, kora_capture)
+
+
+@pytest.mark.asyncio
+async def test_pi_sdk_uses_closed_session_and_reaps_after_materialization(
+    materialized_stage: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    await assert_closed_pi_session(materialized_stage, tmp_path, kora_capture)
+
+
+async def assert_closed_pi_session(
     installation: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
     reaper = ReceiptReaper()
