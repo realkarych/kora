@@ -1789,6 +1789,7 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
                 "|| matrix.lane == 'local-runtime-launch-2'"
                 + (
                     " || matrix.lane == 'local-runtime-launch-3'"
+                    " || matrix.lane == 'local-runtime-launch-4'"
                     if location == "ci.yml:scaffold-tests-macos"
                     else ""
                 )
@@ -1998,7 +1999,8 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
             "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
             "|| matrix.lane == 'local-runtime-launch-1' "
             "|| matrix.lane == 'local-runtime-launch-2' "
-            "|| matrix.lane == 'local-runtime-launch-3' }}"
+            "|| matrix.lane == 'local-runtime-launch-3' "
+            "|| matrix.lane == 'local-runtime-launch-4' }}"
         )
         assert str(xcode["run"]).splitlines() == [
             "sudo xcode-select --switch /Applications/Xcode_26.3.app",
