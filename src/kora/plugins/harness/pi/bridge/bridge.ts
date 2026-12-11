@@ -330,6 +330,7 @@ class MessageWitness {
   private readonly profile: Profile;
   private readonly names: readonly ToolName[];
   private readonly usage: UsageWitness | undefined;
+  messageId: string | undefined;
 
   async push(chunk: Uint8Array): Promise<void> {
     this.decoder.decode(chunk, { stream: true });
@@ -356,6 +357,7 @@ class MessageWitness {
       const message = object(data.message);
       if (message.model !== this.model || message.role !== "assistant" || message.type !== "message"
         || list(message.content).length || message.stop_reason !== null) throw new Error();
+      if (typeof message.id === "string") this.messageId = message.id;
       this.state = "blocks";
       await this.usage?.record("start", message.usage);
     } else if (this.state === "blocks" && data.type === "content_block_start") {
@@ -481,6 +483,7 @@ class ModelExchange {
   private readonly seen = new Set<string>();
   private assistant: unknown[] = [];
   call: ToolCall | undefined;
+  turnId: string | undefined;
   result: ToolResult | undefined;
   terminal = false;
   terminalHasExplicitEmptyText = false;
@@ -568,6 +571,7 @@ class ModelExchange {
           if (this.seen.has(call.id)) throw new Error();
           this.seen.add(call.id);
           this.call = call;
+          this.turnId = witness.messageId;
           this.assistant = witness.blocks;
         } else {
           this.terminal = true;
@@ -640,6 +644,7 @@ class Bridge {
   private key: string | undefined;
   private exchange: ModelExchange | undefined;
   private pendingCall: PendingCall | undefined;
+  private observeTurns = false;
   private readonly witness: WitnessTool | undefined;
 
   constructor(witness: WitnessTool | undefined) {
@@ -713,14 +718,15 @@ class Bridge {
     if (this.staged) throw new Error();
     if (this.phase === "init" && kind === "init"
       && (count === 4 && profile === undefined && cutoff === undefined
-        || count === 6 && (profile === "bash" || profile === "files" || profile === "mcp-witness")
+        || count === 6 && (profile === "bash" || profile === "files" || profile === "files-observed" || profile === "mcp-witness")
           && cutoff !== undefined && cutoffText.test(cutoff))
       && origin && model && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)
       && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model)) {
       this.nonce = nonce;
+      this.observeTurns = profile === "files-observed";
       const deadline = cutoff === undefined ? undefined : BigInt(cutoff);
       if (deadline !== undefined && deadline > (1n << 63n) - 1n) throw new Error();
-      this.stage("starting", () => this.start(origin, model, profile ?? "text", deadline), "startup");
+      this.stage("starting", () => this.start(origin, model, profile === "files-observed" ? "files" : profile ?? "text", deadline), "startup");
     } else if (this.phase === "credential" && kind === "credential" && count === 3 && key !== undefined) {
       this.stage("installing", () => this.installCredential(key), "credential");
     } else if (this.phase === "prompt" && kind === "prompt" && text !== undefined
@@ -845,6 +851,8 @@ class Bridge {
     if (this.phase !== "running" || this.pendingCall || !exchange || exchange.result
       || !isDeepStrictEqual(exchange.call, { id, name, input }) || !this.key) throw new Error();
     requireCredentialFree(input, this.key);
+    const turn = exchange.turnId;
+    if (this.observeTurns && (!turn || !callId.test(turn) || turn.includes(this.key) || id.includes(this.key))) throw new Error();
     const challenge = randomBytes(16).toString("hex");
     if (this.challenges.includes(challenge) || challenge === this.nonce) throw new Error();
     const bash = name === "bash";
@@ -859,7 +867,10 @@ class Bridge {
     signal?.addEventListener("abort", stopped, { once: true });
     this.send(bash
       ? { kind: "bash_call", id, call: challenge, command: commandOf(input) }
-      : { kind: mcp ? "mcp_call" : "file_call", id, call: challenge, name, action: JSON.stringify(input) });
+      : {
+        kind: mcp ? "mcp_call" : "file_call", id, call: challenge, name, action: JSON.stringify(input),
+        ...(this.observeTurns ? { turn } : {}),
+      });
     try {
       const value = await reply;
       signal?.throwIfAborted();

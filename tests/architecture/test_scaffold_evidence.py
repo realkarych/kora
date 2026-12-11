@@ -35,6 +35,8 @@ from tests.scaffold_evidence import (
     ENVIRONMENTS,
     INSTALLED_CONFORMANCE,
     INSTALLED_PI_READ,
+    INSTALLED_PI_SUITE,
+    PI_SUITE_MODULE,
     SCHEDULED_LANES,
     STORAGE_ARGUMENTS,
     STORAGE_SOURCE_ARGUMENTS,
@@ -103,6 +105,7 @@ LAUNCH_MODULES = (
     "tests/plugins/runtime/local/test_pi_native_launch.py",
     "tests/plugins/runtime/local/test_pi_installed_read.py",
     "tests/plugins/runtime/local/test_pi_installed_sequence.py",
+    PI_SUITE_MODULE,
     "tests/plugins/runtime/local/test_pi_native_tools.py",
 )
 LAUNCH_NODES = (
@@ -114,19 +117,20 @@ LAUNCH_NODES = (
     f"{LAUNCH_MODULES[0]}::Case::test_param[zeta]",
     INSTALLED_PI_READ,
     f"{LAUNCH_MODULES[5]}::test_installed_pi_sequence_admits_after_original_settlement[success]",
-    f"{LAUNCH_MODULES[6]}::test_pi_bash_executes_exact_approved_call_once",
+    f"{LAUNCH_MODULES[-1]}::test_pi_bash_executes_exact_approved_call_once",
+    INSTALLED_PI_SUITE,
 )
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
-    FIRST_LAUNCH: (*LAUNCH_NODES[:3], *LAUNCH_NODES[7:]),
-    SECOND_LAUNCH: LAUNCH_NODES[3:7],
+    FIRST_LAUNCH: (*LAUNCH_NODES[:3], *LAUNCH_NODES[7:9]),
+    SECOND_LAUNCH: (*LAUNCH_NODES[3:7], INSTALLED_PI_SUITE),
 }
-MACOS_LAUNCH_NODES = (*LAUNCH_NODES, f"{LAUNCH_MODULES[6]}::test_file[approved]")
+MACOS_LAUNCH_NODES = (*LAUNCH_NODES, f"{LAUNCH_MODULES[-1]}::test_file[approved]")
 MACOS_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (LAUNCH_NODES[2], LAUNCH_NODES[3], LAUNCH_NODES[4], LAUNCH_NODES[7]),
-    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5]),
+    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5], INSTALLED_PI_SUITE),
     MACOS_EXTRA_LAUNCH_LANE: (LAUNCH_NODES[1], INSTALLED_PI_READ),
-    MACOS_PI_TOOLS_LANE: MACOS_LAUNCH_NODES[8:],
+    MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], MACOS_LAUNCH_NODES[-1]),
 }
 LANES = 2
 COUNTS = {environment_key(system, python): LANES for system, python, _ in ENVIRONMENTS}
@@ -780,6 +784,22 @@ def test_native_launch_producer_refuses_a_macos_only_lane_outside_macos_floor(
         EvidenceFailure, match="unknown native launcher environment or lane"
     ):
         write_launch_selection(collected, system, python, lane, tmp_path)
+
+
+@pytest.mark.parametrize("platform", ["ubuntu-24.04", "macos-15"])
+def test_native_launch_requires_the_pi_suite_success_case(
+    tmp_path: Path, platform: str
+) -> None:
+    collected = tmp_path / "complete.txt"
+    renamed = tuple(
+        f"{node}_stops_in_read" if node == INSTALLED_PI_SUITE else node
+        for node in launch_nodes(platform)
+    )
+    collected.write_text(collection_text((*local_nodes(platform), *renamed)))
+
+    with pytest.raises(EvidenceFailure, match="lacks the installed Pi suite"):
+        write_launch_selection(collected, platform, "3.11.17", SECOND_LAUNCH, tmp_path)
+    assert not (tmp_path / "selection.txt").exists()
 
 
 def test_native_launch_producer_preserves_existing_evidence_file(

@@ -79,6 +79,24 @@ def sourced(script: Path, commands: str) -> list[str]:
             False,
         ),
         (
+            "ubuntu-24.04",
+            "test_pi_installed_suite.py",
+            "test_installed_pi_harness_suite",
+            True,
+        ),
+        (
+            "ubuntu-24.04",
+            "test_pi_installed_suite.py",
+            "test_installed_pi_harness_suite_extra",
+            False,
+        ),
+        (
+            "macos-15",
+            "test_pi_installed_suite.py",
+            "test_installed_pi_harness_suite",
+            False,
+        ),
+        (
             "macos-15",
             "test_pi_installed_sequence.py",
             "test_installed_pi_sequence_admits_after_original_settlement[success]",

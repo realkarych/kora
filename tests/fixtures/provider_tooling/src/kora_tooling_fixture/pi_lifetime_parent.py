@@ -21,6 +21,7 @@ from kora.observability import LoggingSettings, configure_process
 from kora.plugins.harness.pi.installation import verify_pi_installation
 from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_FIXTURES,
+    PI_SUITE_FIXTURES,
     PI_TEXT_FIXTURES,
     PiReadInputs,
 )
@@ -173,6 +174,7 @@ async def exercise(
     command_type: type[ConformanceCommand],
     *,
     pi_text_sequence: bool,
+    pi_suite: bool,
 ) -> CommandResult:
     clock = SystemClock()
     verify_listener(receipt)
@@ -194,10 +196,16 @@ async def exercise(
         directory.close()
     request = ChildInput(
         protocol=ProtocolName.HARNESS,
-        name="launching",
-        fixtures=PI_TEXT_FIXTURES if pi_text_sequence else PI_READ_FIXTURES,
+        name="pi" if pi_suite else "launching",
+        fixtures=PI_SUITE_FIXTURES
+        if pi_suite
+        else PI_TEXT_FIXTURES
+        if pi_text_sequence
+        else PI_READ_FIXTURES,
         files=InputFiles(configuration=config, fixture_data=data),
-        harness_output_profile="terminal-text" if pi_text_sequence else None,
+        harness_output_profile="terminal-text"
+        if pi_text_sequence or pi_suite
+        else None,
     )
     diagnostics = configure_process(
         CLI_COMPONENT, LoggingSettings(), os.urandom(16).hex(), clock.now
@@ -208,6 +216,7 @@ async def exercise(
             pi_stage=receipt.inputs,
             clock=clock,
             pi_text_sequence=pi_text_sequence,
+            pi_suite=pi_suite,
         ).run(request)
         diagnostics.logger(CLI_COMPONENT).emit(
             CONFORMANCE_FINISHED,
@@ -222,6 +231,7 @@ def main(
     command_type: type[ConformanceCommand] = ReadSettlementCommand,
     *,
     pi_text_sequence: bool = False,
+    pi_suite: bool = False,
 ) -> int:
     try:
         receipt, config, data = sys.argv[1:]
@@ -234,6 +244,7 @@ def main(
                     data,
                     command_type,
                     pi_text_sequence=pi_text_sequence,
+                    pi_suite=pi_suite,
                 )
             )
         )

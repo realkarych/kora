@@ -21,12 +21,17 @@ class JsonRefusal(Enum):
 
 
 def lexical_depth_valid(
-    payload: bytes | bytearray, max_depth: int = MAX_JSON_DEPTH
+    payload: bytes | bytearray, max_depth: int = MAX_JSON_DEPTH, max_tokens: int = -1
 ) -> bool:
     depth = 0
     quoted = False
     escaped = False
+    count_tokens = max_tokens >= 0
     for character in payload:
+        if count_tokens and not quoted and character in (44, 58, 91, 123):
+            max_tokens -= 1
+            if max_tokens < 0:
+                return False
         if quoted:
             if escaped:
                 escaped = False

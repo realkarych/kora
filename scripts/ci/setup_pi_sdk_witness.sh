@@ -9,7 +9,8 @@ if [[ ${1:-} == changed-test && $# == 1 ]]; then
     tests/plugins/runtime/local/test_pi_native_launch.py \
     tests/plugins/runtime/local/test_pi_native_tools.py \
     tests/plugins/runtime/local/test_pi_installed_read.py \
-    tests/plugins/runtime/local/test_pi_installed_sequence.py || status=$?
+    tests/plugins/runtime/local/test_pi_installed_sequence.py \
+    tests/plugins/runtime/local/test_pi_installed_suite.py || status=$?
   case $status in
     0) exit 0 ;;
     1) ;;

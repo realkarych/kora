@@ -1,6 +1,6 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Protocol
 
 from kora.ir.json import JsonObject
 from kora.protocols.common import FileStopBinding, PolicyFileEvidence, ProtocolContext
@@ -36,6 +36,13 @@ class FileRequest:
     id: str
     name: PolicyFileTool
     action: JsonObject
+    turn: str | None = None
+
+
+class PiFileObserver(Protocol):
+    async def decide(self, call: FileRequest, path: str) -> bool: ...
+
+    async def result(self, *, denied: bool) -> None: ...
 
 
 class PiFileCalls:
@@ -48,6 +55,7 @@ class PiFileCalls:
         workspace: WorkspaceRef,
         node_path: str,
         stage: FileStage,
+        observer: PiFileObserver | None = None,
     ) -> None:
         self._policy = BoundPolicy(policy, context)
         self._layers = layers
@@ -55,6 +63,7 @@ class PiFileCalls:
         self._workspace = workspace
         self._node = node_path
         self._stage = stage
+        self.observer = observer
 
     async def run(
         self,
@@ -67,7 +76,6 @@ class PiFileCalls:
         if not current() or not isinstance(path, str):
             raise PolicyFileRefused()
         lexical = path.translate(_SDK_SPACES).removeprefix("@")
-        dispatch = self._stage(call.name, lexical, call.action)
         request = ToolCallRequest(
             harness="pi",
             tool=call.name.capitalize(),
@@ -77,6 +85,15 @@ class PiFileCalls:
             workspace=self._workspace,
             node_path=self._node,
         )
+        observer = self.observer
+        if observer is not None and (
+            not await observer.decide(call, lexical) or call.name != "read"
+        ):
+            if not current():
+                raise PolicyFileRefused()
+            await observer.result(denied=True)
+            return {"text": "File tool denied by policy.", "isError": True}
+        dispatch = self._stage(call.name, lexical, call.action)
         if not current():
             raise PolicyFileRefused()
         try:
@@ -88,8 +105,12 @@ class PiFileCalls:
         if not current() or decision.reason in ("argument_invalid", "request_invalid"):
             raise PolicyFileRefused()
         if evidence is None:
+            if observer is not None:
+                await observer.result(denied=True)
             return {"text": "File tool denied by policy.", "isError": True}
         text = await dispatch(evidence, cutoff_ns, current, bind_stop)
         if not current() or len(text.encode()) > _RESULT_BYTES:
             raise PolicyFileRefused()
+        if observer is not None:
+            await observer.result(denied=False)
         return {"text": text, "isError": False}
