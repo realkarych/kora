@@ -208,6 +208,7 @@ class PiInstallation:
     stamps: dict[str, Stamp]
     witness_digest: str | None
     manifest_digest: str | None
+    placement: tuple[DirectoryIdentity, ...] | None = None
 
     @property
     def node(self) -> Path:
@@ -276,6 +277,7 @@ def verify_pi_installation(
     *,
     expected_digest: str | None = None,
     expected_directory: DirectoryIdentity | None = None,
+    stable_placement: bool = False,
 ) -> PiInstallation:
     if (
         expected_digest is not None
@@ -290,6 +292,7 @@ def verify_pi_installation(
         expected_digest,
         None,
         expected_directory=expected_directory,
+        stable_placement=stable_placement,
     )
 
 
@@ -310,15 +313,21 @@ def _verify(
     previous: PiInstallation | None,
     *,
     expected_directory: DirectoryIdentity | None = None,
+    stable_placement: bool = False,
 ) -> PiInstallation:
     anchor: DirectoryAnchor | None = None
     try:
         _before(cutoff_ns, clock)
-        anchor = DirectoryAnchor.open_path(root)
+        if previous is not None:
+            stable_placement = previous.placement is not None
+        anchor = DirectoryAnchor.open_path(root, stable_placement=stable_placement)
+        placement = anchor.ancestors if stable_placement else None
         if expected_directory is not None and anchor.identity != expected_directory:
             raise InstallationRefused()
         stamp = _stamp(os.fstat(anchor.descriptor))
-        if previous is not None and stamp != previous.stamp:
+        if previous is not None and (
+            stamp != previous.stamp or placement != previous.placement
+        ):
             raise InstallationRefused()
         for parent in (root / "installed", root, *root.parents):
             if os.path.lexists(parent / "node_modules"):
@@ -366,9 +375,23 @@ def _verify(
             or not stamps["node"][2] & stat.S_IXUSR
         ):
             raise InstallationRefused()
+        if placement is not None:
+            confirmed = DirectoryAnchor.open_path(root, stable_placement=True)
+            try:
+                if confirmed.ancestors != placement:
+                    raise InstallationRefused()
+            finally:
+                confirmed.close()
         _before(cutoff_ns, clock)
         return PiInstallation(
-            root, stamp, installed, captured, stamps, witness_digest, manifest_digest
+            root,
+            stamp,
+            installed,
+            captured,
+            stamps,
+            witness_digest,
+            manifest_digest,
+            placement,
         )
     except (OSError, FilesystemError, ValueError):
         raise InstallationRefused() from None

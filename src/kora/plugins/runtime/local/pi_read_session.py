@@ -109,6 +109,7 @@ async def verify_staged_pi(stage: PiReadBootstrap, clock: Clock) -> PiInstallati
         clock,
         expected_digest=stage.inputs.manifest,
         expected_directory=stage.inputs.identity,
+        stable_placement=True,
     )
 
 

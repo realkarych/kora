@@ -84,22 +84,96 @@ def verify_private(descriptor: int, *, directory: bool) -> None:
         raise FilesystemError("exclusive_file_required")
 
 
-def open_ancestry(path: Path) -> tuple[int, tuple[DirectoryIdentity, ...]]:
+def require_private_acl(descriptor: int) -> None:
+    if sys.platform != "darwin":
+        return
+    get_acl = LIBC.acl_get_fd_np
+    get_acl.argtypes = [ctypes.c_int, ctypes.c_int]
+    get_acl.restype = ctypes.c_void_p
+    get_entry = LIBC.acl_get_entry
+    get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    get_entry.restype = ctypes.c_int
+    get_tag = LIBC.acl_get_tag_type
+    get_tag.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    get_tag.restype = ctypes.c_int
+    free = LIBC.acl_free
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    acl = get_acl(descriptor, 0x100)
+    if acl is None:
+        if ctypes.get_errno() == errno.ENOENT:
+            return
+        raise FilesystemError("spool_acl_unavailable")
+    try:
+        entry = ctypes.c_void_p()
+        tag = ctypes.c_int()
+        for index in range(170):
+            ctypes.set_errno(0)
+            if get_entry(acl, 0 if index == 0 else -1, ctypes.byref(entry)) != 0:
+                if ctypes.get_errno() == errno.EINVAL:
+                    return
+                break
+            if get_tag(entry, ctypes.byref(tag)) != 0 or tag.value != 2:
+                break
+        raise FilesystemError("spool_acl_unavailable")
+    finally:
+        if free(acl) != 0:
+            raise FilesystemError("spool_acl_unavailable")
+
+
+_SYSTEM_TEMPORARY_ROOT: Final[Path] = (
+    Path("/", "private", "tmp") if sys.platform == "darwin" else Path("/", "tmp")
+)
+_IGNORE_OWNERSHIP: Final[int] = 0x00200000
+
+
+def require_volume_ownership(descriptor: int) -> None:
+    if sys.platform == "darwin":
+        status = DarwinStatfs()
+        file_status(descriptor, status)
+        if status.flags & _IGNORE_OWNERSHIP:
+            raise FilesystemError("spool_ownership_disabled")
+
+
+def _require_stable_component(descriptor: int, path: Path) -> None:
+    metadata = os.fstat(descriptor)
+    if metadata.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not (
+        path == _SYSTEM_TEMPORARY_ROOT
+        and metadata.st_uid == 0
+        and metadata.st_mode & stat.S_ISVTX
+    ):
+        raise FilesystemError("unsupported_installation_placement")
+    require_volume_ownership(descriptor)
+    require_private_acl(descriptor)
+
+
+def open_ancestry(
+    path: Path, *, stable_placement: bool = False
+) -> tuple[int, tuple[DirectoryIdentity, ...]]:
     if not path.is_absolute() or ".." in path.parts:
         raise FilesystemError("absolute_directory_required")
-    return open_directory_components(path.parts[1:], retain=True)
+    return open_directory_components(
+        path.parts[1:], retain=True, stable_placement=stable_placement
+    )
 
 
 def open_directory_components(
-    components: Iterable[str], *, retain: bool
+    components: Iterable[str], *, retain: bool, stable_placement: bool = False
 ) -> tuple[int, tuple[DirectoryIdentity, ...]]:
     descriptor = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     ancestors: list[DirectoryIdentity] = []
     try:
+        path = Path("/")
+        if stable_placement:
+            _require_stable_component(descriptor, path)
         for component in components:
             following = open_directory_component(descriptor, component)
             os.close(descriptor)
             descriptor = following
+            if stable_placement:
+                path /= component
+                _require_stable_component(descriptor, path)
             if retain:
                 ancestors.append(identity_of(descriptor, component))
         return descriptor, tuple(ancestors)
@@ -147,8 +221,10 @@ class DirectoryAnchor:
         self.ancestors = ancestors
 
     @classmethod
-    def open_path(cls, path: Path) -> "DirectoryAnchor":
-        descriptor, ancestors = open_ancestry(path)
+    def open_path(
+        cls, path: Path, *, stable_placement: bool = False
+    ) -> "DirectoryAnchor":
+        descriptor, ancestors = open_ancestry(path, stable_placement=stable_placement)
         try:
             verify_private(descriptor, directory=True)
             return cls(descriptor, identity_of(descriptor, path.name), ancestors)
