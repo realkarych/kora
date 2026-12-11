@@ -17,6 +17,8 @@ UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.17"
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
 MACOS_EXTRA_LAUNCH_LANE = "local-runtime-launch-3"
+MACOS_PI_TOOLS_LANE = "local-runtime-launch-4"
+MACOS_ONLY_LAUNCH_LANES = (MACOS_EXTRA_LAUNCH_LANE, MACOS_PI_TOOLS_LANE)
 SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
 STORAGE_SOURCE_LANE = "storage-source"
 STORAGE_EXTRA_INSTALLED_LANE = "storage-installed-2"
@@ -71,7 +73,7 @@ class Item:
 
 def local_runtime_launch_lanes(operating_system: str) -> tuple[str, ...]:
     if operating_system == "macos-15":
-        return (*LOCAL_RUNTIME_LAUNCH_LANES, MACOS_EXTRA_LAUNCH_LANE)
+        return (*LOCAL_RUNTIME_LAUNCH_LANES, *MACOS_ONLY_LAUNCH_LANES)
     return LOCAL_RUNTIME_LAUNCH_LANES
 
 
@@ -310,7 +312,7 @@ def recorded_table(
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
-        if lane == MACOS_EXTRA_LAUNCH_LANE and environment != "macos-15-3.11.17":
+        if lane in MACOS_ONLY_LAUNCH_LANES and environment != "macos-15-3.11.17":
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
@@ -326,7 +328,7 @@ def recorded_table(
         if lane not in (
             *SPECIAL_LANES,
             *LEGACY_LAUNCH_LANES,
-            MACOS_EXTRA_LAUNCH_LANE,
+            *MACOS_ONLY_LAUNCH_LANES,
             STORAGE_SOURCE_LANE,
             STORAGE_EXTRA_INSTALLED_LANE,
         ):

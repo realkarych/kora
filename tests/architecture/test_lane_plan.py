@@ -463,6 +463,14 @@ def test_refresh_records_milliseconds_and_tests_per_module(
         ("local-runtime-launch-1", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-launch-2", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-launch-3", "macos-15", "0", "2", None),
+        ("local-runtime-launch-4", "macos-15", "0", "2", None),
+        (
+            "local-runtime-launch-4",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
         (
             "local-runtime-launch-3",
             "ubuntu-24.04",

@@ -11,6 +11,7 @@ import pytest
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
     MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_PI_TOOLS_LANE,
     MAXIMUM_LANES,
     local_runtime_launch_lanes,
 )
@@ -154,6 +155,7 @@ LANE_NAMES = [
     ("macos-15", "local-runtime-pi", False),
     ("macos-15", "local-runtime-launch", False),
     ("ubuntu-24.04", MACOS_EXTRA_LAUNCH_LANE, False),
+    ("ubuntu-24.04", MACOS_PI_TOOLS_LANE, False),
     ("ubuntu-24.04", "general-0", False),
     ("macos-15", "general-10", True),
     ("macos-15", "general-13", True),
@@ -219,6 +221,9 @@ def test_lane_shell_admits_only_planned_lane_names(
         ("macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE, True),
         ("macos-15", "3.15.0", MACOS_EXTRA_LAUNCH_LANE, False),
         ("ubuntu-24.04", "3.11.17", MACOS_EXTRA_LAUNCH_LANE, False),
+        ("macos-15", "3.11.17", MACOS_PI_TOOLS_LANE, True),
+        ("macos-15", "3.15.0", MACOS_PI_TOOLS_LANE, False),
+        ("ubuntu-24.04", "3.11.17", MACOS_PI_TOOLS_LANE, False),
     ],
 )
 def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(

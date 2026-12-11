@@ -6,7 +6,7 @@ import pytest
 
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
-    MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_ONLY_LAUNCH_LANES,
     MAXIMUM_LANES,
     local_runtime_launch_lanes,
 )
@@ -54,7 +54,7 @@ PLATFORM_LANES = tuple(
     (platform, lane)
     for platform in (LINUX, MACOS)
     for lane in LANE_OUTCOMES
-    if lane != MACOS_EXTRA_LAUNCH_LANE or platform == MACOS
+    if lane not in MACOS_ONLY_LAUNCH_LANES or platform == MACOS
 )
 UNPLANNED_LANES = (
     "general-0",
@@ -297,7 +297,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": "3.11.17" if lane == MACOS_EXTRA_LAUNCH_LANE else None,
+        "KORA_SCAFFOLD_PYTHON": "3.11.17" if lane in MACOS_ONLY_LAUNCH_LANES else None,
         "KORA_SCAFFOLD_LANE": lane,
     }
 
@@ -354,16 +354,17 @@ def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
     ("system", "python"),
     [(LINUX, "3.11.17"), (MACOS, "3.15.0"), (MACOS, "")],
 )
-def test_third_launcher_guard_refuses_every_other_environment(
-    tmp_path: Path, system: str, python: str
+@pytest.mark.parametrize("lane", MACOS_ONLY_LAUNCH_LANES)
+def test_macos_launcher_guard_refuses_every_other_environment(
+    tmp_path: Path, system: str, python: str, lane: str
 ) -> None:
     result = run_gate(
         ["scaffold-lane"],
         {
-            **expected_lane_outcomes(MACOS, MACOS_EXTRA_LAUNCH_LANE),
+            **expected_lane_outcomes(MACOS, lane),
             "KORA_SCAFFOLD_OS": system,
             "KORA_SCAFFOLD_PYTHON": python,
-            "KORA_SCAFFOLD_LANE": MACOS_EXTRA_LAUNCH_LANE,
+            "KORA_SCAFFOLD_LANE": lane,
         },
         tmp_path / "output",
     )
