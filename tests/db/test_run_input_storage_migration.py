@@ -15,7 +15,7 @@ from kora.db.migrations import current_revision, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.tables import run, run_inputs
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.seed import Seeder
 from tests.db.test_db_upgrade_process import events, records, upgrade
 from tests.db.test_migrations import differences_ignoring_expression_indexes
@@ -174,6 +174,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
         async with database.read_transaction() as reader:
             columns_before = await reader.run_sync(parent_columns)
 
+        await close_idle_sqlite_connections(database)
         report = await upgrade_database(empty_database_settings, observation.open)
         repeated = await upgrade_database(empty_database_settings)
         after = await legacy_rows(database)
@@ -333,6 +334,7 @@ async def test_sqlite_run_input_storage_refuses_text_in_each_binary_column(
     database = Database(settings)
     try:
         _, run_id = await seed_predecessor(database)
+        await close_idle_sqlite_connections(database)
         await upgrade_database(settings)
 
         for projection, params in (("{}", b"{}"), (b"{}", "{}")):
@@ -387,6 +389,7 @@ async def test_run_input_migration_conflict_is_atomic_and_content_free(
             )
         }
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises(DBAPIError, match="already exists"):
             await upgrade_database(empty_database_settings, observation.open)
         failed = await asyncio.to_thread(upgrade, environment)
@@ -399,6 +402,7 @@ async def test_run_input_migration_conflict_is_atomic_and_content_free(
                 text("SELECT conflict_marker FROM run_inputs")
             )
             await independent_writer.exec_driver_sql("DROP TABLE run_inputs")
+        await close_idle_sqlite_connections(database)
         recovered = await asyncio.to_thread(upgrade, environment)
         async with database.read_transaction() as reader:
             await reader.run_sync(assert_native_shape)
@@ -461,6 +465,7 @@ async def test_run_input_migration_interruption_releases_native_resources(
         async with database.read_transaction() as reader:
             schema_before = await reader.run_sync(input_schema)
 
+        await close_idle_sqlite_connections(database)
         task = asyncio.create_task(
             upgrade_database(empty_database_settings, observation.open)
         )
@@ -488,6 +493,7 @@ async def test_run_input_migration_interruption_releases_native_resources(
             revision = await independent_writer.run_sync(current_revision)
             schema_after = await independent_writer.run_sync(input_schema)
             await Seeder(independent_writer).namespace("migration-writer-probe")
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_database(empty_database_settings)
 
         assert revision == PREDECESSOR

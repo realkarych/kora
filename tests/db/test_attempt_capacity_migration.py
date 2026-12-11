@@ -15,7 +15,7 @@ from kora.db.migrations import current_revision, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.tables import attempt
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.seed import predecessor_snapshot
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.engine.expiry_support import execution_case
@@ -50,6 +50,7 @@ async def test_capacity_migration_preserves_attempts_and_recovers_indexes(
             await writer.exec_driver_sql(
                 "CREATE INDEX ix_attempt_physical_capacity ON attempt (id)"
             )
+        await close_idle_sqlite_connections(database)
         with pytest.raises(
             (RuntimeError, DBAPIError), match="conflicts|already exists"
         ):

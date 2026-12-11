@@ -23,7 +23,7 @@ from kora.db.tables import (
     namespace,
 )
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.seed import DIGEST, START, Seeder
 from tests.support.databases import encoded_sqlite_settings
 from tests.support.warning_filters import expression_index_warnings_ignored
@@ -200,6 +200,7 @@ async def test_preparation_migrates_native_sqlite_utf16_and_refuses_bad_text(
         )
         invalid = ("valid\0suffix", "valid\ud800")
 
+        await close_idle_sqlite_connections(database)
         report = await upgrade_database(settings)
         for bad_name in invalid:
             encoded = bad_name.encode(encoding, errors="surrogatepass")
@@ -314,6 +315,7 @@ async def test_preparation_migration_rolls_back_stamp_and_releases_writer(
         namespace_id = await populated_predecessor(database)
         before = await history(database)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises(StampFailure, match="refused preparation migration"):
             await upgrade_database(empty_database_settings, interruption.open)
         async with database.read_transaction() as connection:
@@ -332,6 +334,7 @@ async def test_preparation_migration_rolls_back_stamp_and_releases_writer(
                 )
         finally:
             await fresh.close()
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_database(empty_database_settings)
         repeated = await upgrade_database(empty_database_settings)
         async with database.read_transaction() as connection:

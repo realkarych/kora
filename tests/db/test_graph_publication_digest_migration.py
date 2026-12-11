@@ -27,7 +27,7 @@ from kora.db.migrations.environment import (
 from kora.db.tables import graph_version
 from kora.engine.locks import SQLITE_DIGEST_MATCH
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.seed import DIGEST, Seeder
 from tests.db.test_graph_read_admission import executed_queries, sqlite_instructions
 from tests.engine.lock_support import DEADLINE
@@ -195,6 +195,7 @@ async def test_migrated_sqlite_digest_lookup_never_loads_base_values(
         async with database.transaction() as writer:
             await insert_legacy_anomalies(writer, selected, width_fitting_nul)
 
+        await close_idle_sqlite_connections(database)
         await upgrade_database(settings)
         async with database.read_transaction() as connection:
             parameters = {"graph_id": selected, "deployment_digest": DIGEST}

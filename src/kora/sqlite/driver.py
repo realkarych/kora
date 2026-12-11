@@ -93,6 +93,11 @@ class Connection:
         )
         self._opened = True
 
+    def begin_ordinary_upgrade(
+        self, full: bool, fullfsync: bool, preview: bool
+    ) -> bool:
+        return self.native.begin_ordinary_upgrade(self.handle, full, fullfsync, preview)
+
     def commit_isolated_marker(self) -> None:
         self.native.commit_marker(self.handle)
 

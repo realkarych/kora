@@ -13,7 +13,11 @@ from kora.db.migrations.environment import alembic_config
 from kora.db.reads import run_by_id, target_holders
 from kora.db.tables import run
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger
+from tests.db.closing import (
+    CONDITION_DEADLINE_SECONDS,
+    ConnectionLedger,
+    close_idle_sqlite_connections,
+)
 from tests.db.seed import START, Seeder
 
 PREDECESSOR = "0017"
@@ -155,6 +159,7 @@ async def test_target_width_migration_preserves_order_and_existing_keys(
                 ),
             ):
                 await migration.run_sync(downgrade)
+        await close_idle_sqlite_connections(database)
         report = await upgrade_database(empty_database_settings)
         upgraded = await state(database, scope, original_id)
         lower_id = await add_run(database, scope, LOWER)
@@ -169,6 +174,7 @@ async def test_target_width_migration_preserves_order_and_existing_keys(
         else:
             overflow_state = None
         after = await state(database, scope, original_id)
+        await close_idle_sqlite_connections(database)
         repeated = await upgrade_database(empty_database_settings)
     finally:
         await database.close()
@@ -254,6 +260,7 @@ async def test_target_width_migration_cancellation_rolls_back_and_releases(
         scope, original_id = await seed(database)
         before = await state(database, scope, original_id)
 
+        await close_idle_sqlite_connections(database)
         pending = asyncio.create_task(
             upgrade_database(empty_database_settings, pause.open)
         )
@@ -269,6 +276,7 @@ async def test_target_width_migration_cancellation_rolls_back_and_releases(
                 await asyncio.gather(pending, return_exceptions=True)
         after = await state(database, scope, original_id)
         locks = await migration_lock_count(database)
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_database(empty_database_settings)
         await add_run(database, scope, UPPER)
         ready = await state(database, scope, original_id)

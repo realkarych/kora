@@ -5,6 +5,7 @@ from alembic import context
 from alembic.autogenerate.api import AutogenContext
 from sqlalchemy import Connection
 
+from kora.db.connection import SQLITE_ORDINARY_UPGRADE_LEASE
 from kora.db.migrations.environment import (
     CONNECTION_ATTRIBUTE,
     ISOLATED_ANCESTRY,
@@ -62,6 +63,11 @@ def render_item(
 def run_migrations() -> None:
     connection: Connection = context.config.attributes[CONNECTION_ATTRIBUTE]
     proof: object = context.config.attributes.get(ISOLATED_ANCESTRY)
+    if (
+        connection.info.get(SQLITE_ORDINARY_UPGRADE_LEASE) is True
+        and not connection.in_transaction()
+    ):
+        connection.begin()
     context.configure(
         connection=connection,
         target_metadata=metadata,

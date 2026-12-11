@@ -16,6 +16,7 @@ from kora.db.run_event_page_v1 import (
     sqlite_run_event_page_available,
 )
 from kora.db.tables import attempt_dispatcher
+from tests.db.closing import close_idle_sqlite_connections
 from tests.db.test_db_upgrade_process import events, records, upgrade
 from tests.engine.test_grant_history import legacy, seed
 from tests.support.observability import run_python
@@ -56,6 +57,7 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
                 assert_postgres_migration_is_independent, empty_database_settings
             )
         else:
+            await close_idle_sqlite_connections(database)
             migrated = await upgrade_database(empty_database_settings)
             repeated = await upgrade_database(empty_database_settings)
             assert (migrated.from_revision, migrated.to_revision, migrated.steps) == (
@@ -134,6 +136,7 @@ async def test_run_event_upgrade_refuses_exact_private_0034_and_preserves_databa
             before = await native_catalog(reader)
             original = (await reader.execute(select(attempt_dispatcher))).one()
 
+        await close_idle_sqlite_connections(database)
         result = await asyncio.to_thread(
             upgrade,
             {
@@ -157,7 +160,12 @@ async def test_run_event_upgrade_refuses_exact_private_0034_and_preserves_databa
             if record["event"] == "db.migration.failed"
         )
         chain = cast(list[dict[str, object]], migration_failure["exception"])
-        assert any(item["type"] == "ResolutionError" for item in chain)
+        refusal = (
+            "SqliteOrdinaryUpgradeRefused"
+            if database.dialect is Dialect.SQLITE
+            else "ResolutionError"
+        )
+        assert any(item["type"] == refusal for item in chain)
         assert "db.migration.finished" not in events(result)
         assert result.code == 70
         assert result.stdout == b""

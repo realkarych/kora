@@ -22,6 +22,7 @@ from kora.db.migrations.environment import alembic_config
 from kora.db.tables import usage_record
 from kora.db.types import TIMESTAMP_TEXT_FORMAT, JsonValue
 from kora.db.usage_source import source_text
+from tests.db.closing import close_idle_sqlite_connections
 from tests.db.seed import START, Seeder
 from tests.ir.test_cost_models import TOKENS
 
@@ -208,6 +209,7 @@ async def test_usage_migration_preserves_source_and_available_floor(
                 usage_id: await read_usage_source(connection, namespace_id, usage_id)
                 for usage_id in originals
             }
+        await close_idle_sqlite_connections(database)
         repeat = await upgrade_database(empty_database_settings)
 
         assert report.from_revision == "0023"

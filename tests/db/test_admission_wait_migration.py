@@ -11,7 +11,7 @@ from kora.db.migrations import current_revision, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.tables import wait
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.seed import START, Seeder
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.engine.admission_wait_support import admission_case
@@ -56,6 +56,7 @@ async def test_admission_wait_migration_preserves_history_and_recovers_indexes(
                 before = result.all()
         async with database.transaction() as writer:
             await writer.exec_driver_sql(f"CREATE INDEX {owned_index} ON wait (id)")
+        await close_idle_sqlite_connections(database)
         with pytest.raises(
             (RuntimeError, DBAPIError), match="conflicts|already exists"
         ):

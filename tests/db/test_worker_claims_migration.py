@@ -7,7 +7,7 @@ from kora.db.connection import Database, DatabaseSettings
 from kora.db.migrations import current_revision, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.tables import attempt, attempt_dispatcher
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.test_migrations import differences_ignoring_expression_indexes
 from tests.engine.test_grant_history import legacy, seed
 
@@ -44,6 +44,7 @@ async def test_worker_claim_migration_preserves_legacy_grants_and_recovers(
             await writer.exec_driver_sql(
                 "CREATE INDEX ix_attempt_worker_open ON attempt (id)"
             )
+        await close_idle_sqlite_connections(database)
         with pytest.raises(
             (RuntimeError, DBAPIError), match="conflicts|already exists"
         ):
@@ -52,6 +53,7 @@ async def test_worker_claim_migration_preserves_legacy_grants_and_recovers(
             assert await writer.run_sync(current_revision) == "0030"
             await writer.exec_driver_sql("DROP INDEX ix_attempt_worker_open")
 
+        await close_idle_sqlite_connections(database)
         report = await upgrade_database(empty_database_settings)
         repeated = await upgrade_database(empty_database_settings)
         async with database.read_transaction() as reader:
