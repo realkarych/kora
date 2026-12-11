@@ -164,7 +164,7 @@ static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int prev
       if (cold && hasWal && result == SQLITE_OK) {
         Wal *view = pager->pWal;
         if (view->exclusiveMode != WAL_HEAPMEMORY_MODE || !(view->readOnly & WAL_RDONLY) ||
-            view->readLock < 0) result = SQLITE_AUTH;
+            view->readLock < 0 || !view->hdr.mxFrame || !view->hdr.nPage) result = SQLITE_AUTH;
         expected = view->hdr;
       }
     }

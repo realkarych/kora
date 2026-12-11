@@ -352,15 +352,17 @@ async def test_ordinary_upgrade_cli_current_files_are_physically_unchanged(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_empty_wal", [False, True])
+@pytest.mark.parametrize(
+    "wal", [None, b"", bytes(32)], ids=["absent", "empty", "invalid-header"]
+)
 async def test_ordinary_upgrade_cli_refuses_shm_without_committed_wal(
-    tmp_path: Path, with_empty_wal: bool
+    tmp_path: Path, wal: bytes | None
 ) -> None:
     settings = sqlite_settings(tmp_path / "ambiguous.db")
     await prepare_revision(settings, "0033")
     main = settings.sqlite_path
-    if with_empty_wal:
-        main.with_name(f"{main.name}-wal").touch()
+    if wal is not None:
+        main.with_name(f"{main.name}-wal").write_bytes(wal)
     main.with_name(f"{main.name}-shm").write_bytes(b"orphaned index")
     frozen = sqlite_files(main)
     refusal = await run_upgrade_cli(settings)
