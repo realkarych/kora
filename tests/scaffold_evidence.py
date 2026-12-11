@@ -15,6 +15,8 @@ from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
     CHILDREN,
     MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_ONLY_LAUNCH_LANES,
+    MACOS_PI_TOOLS_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
     STORAGE_EXTRA_INSTALLED_LANE,
@@ -57,6 +59,7 @@ STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
+PI_NATIVE_TOOLS_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_native_tools.py"
 INSTALLED_PI_READ_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_read.py"
 INSTALLED_PI_SEQUENCE_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_sequence.py"
 PI_SUITE_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_suite.py"
@@ -72,7 +75,7 @@ LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py",
     *INSTALLED_PI_MODULES,
-    f"{LOCAL_RUNTIME_PATH}/test_pi_native_tools.py",
+    PI_NATIVE_TOOLS_MODULE,
 )
 MACOS = "macos-15"
 INSTALLED_PI_READ = (
@@ -109,7 +112,7 @@ SPECIAL_MATRIX_ARGUMENTS = {
 }
 SINGLE_REPORT_LANES = (
     *SPECIAL_LANES,
-    MACOS_EXTRA_LAUNCH_LANE,
+    *MACOS_ONLY_LAUNCH_LANES,
     STORAGE_SOURCE_LANE,
     STORAGE_EXTRA_INSTALLED_LANE,
 )
@@ -191,7 +194,7 @@ def general_lanes(count: int) -> tuple[str, ...]:
 
 def special_lanes(operating_system: str, python: str) -> tuple[str, ...]:
     if operating_system == MACOS:
-        return (*SPECIAL_LANES, MACOS_EXTRA_LAUNCH_LANE)
+        return (*SPECIAL_LANES, *MACOS_ONLY_LAUNCH_LANES)
     if environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR:
         return (*SPECIAL_LANES, STORAGE_EXTRA_INSTALLED_LANE)
     return SPECIAL_LANES
@@ -319,7 +322,7 @@ Lane = Annotated[
     Field(
         pattern=(
             r"^(?:general-[1-9][0-9]*|storage(?:-source|-installed-2)?"
-            r"|local-runtime(?:-launch-[123])?)$"
+            r"|local-runtime(?:-launch-[1234])?)$"
         )
     ),
 ]
@@ -454,8 +457,12 @@ def local_runtime_partition(
             raise EvidenceFailure(
                 "macOS launcher collection lacks the installed Pi Read test"
             )
-        ordered.remove(INSTALLED_PI_READ)
         owners[INSTALLED_PI_READ] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
+        tools_lane = lanes.index(MACOS_PI_TOOLS_LANE)
+        for node in ordered:
+            if module_of(node) == PI_NATIVE_TOOLS_MODULE:
+                owners[node] = tools_lane
+        ordered = [node for node in ordered if node not in owners]
         positions = MACOS_LAUNCH_POSITIONS
     owners.update(
         (node, positions[index % len(positions)]) for index, node in enumerate(ordered)

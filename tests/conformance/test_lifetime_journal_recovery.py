@@ -25,6 +25,8 @@ from kora.protocols.lifetime import (
     CleanupOutcome,
     CleanupReference,
     LifetimeReason,
+    LocalRuntimeBinding,
+    LocalRuntimeRegistration,
     ProcessRegistration,
     ResourceKind,
     ResourceState,
@@ -53,6 +55,7 @@ from tests.conformance.lifetime_support import (
     join_live_probe,
     journal_file,
     limits,
+    retained_journal,
     retained_live_invocation,
 )
 from tests.conformance.progress_guard import Progress
@@ -136,6 +139,85 @@ async def test_recovery_keeps_full_reservations_before_durable_process_closure(
             assert not workspace.exists()
     finally:
         await dispose_test_owner(owner, clock)
+
+
+@pytest.mark.asyncio
+async def test_unfenceable_runtime_recovery_waits_only_for_remaining_work(
+    tmp_path: Path,
+) -> None:
+    async with retained_live_invocation(tmp_path, "pair", phase="runtime") as acquired:
+        reference = acquired.reference
+        path, journal = retained_journal(tmp_path, reference.invocation_id)
+        tree, runner, child = journal.entries
+        assert isinstance(runner.registration, ProcessRegistration)
+        registration = LocalRuntimeRegistration(
+            binding=LocalRuntimeBinding(
+                execution_domain_id="domain",
+                state_root_resource_id=tree.resource_id,
+                attempt_id="attempt",
+                launch_nonce=runner.resource_id,
+                request_digest="sha256:" + "1" * 64,
+            ),
+            runner=runner.registration,
+        )
+        runtime = runner.model_copy(
+            update={
+                "kind": ResourceKind.LOCAL_RUNTIME_DOMAIN,
+                "registration": registration,
+            }
+        )
+        member = child.model_copy(update={"parent_resource_id": runtime.resource_id})
+        snapshot = journal.model_copy(update={"entries": (tree, runtime, member)})
+        path.write_bytes(snapshot.model_dump_json().encode())
+        original, remaining = acquired.processes
+        assert original.registration == registration.runner
+        assert remaining.registration == member.registration
+        deadline = SystemClock().monotonic_ns() + 5_000_000_000
+        assert original.signal(signal.SIGTERM, deadline) is SignalResult.SENT
+        await original.settle(deadline)
+        original.release(deadline)
+        clock = ControlledLifetimeClock()
+        owner = ParentLifetime(
+            clock=clock,
+            limits=limits(),
+            recovery=reference,
+            launcher=installed_launcher(tmp_path),
+        )
+        try:
+            await asyncio.wait_for(owner.ready(), 5)
+            retained = path.read_bytes()
+            recovered = owner.records[runtime.resource_id].recovered
+            outstanding = owner.records[member.resource_id].recovered
+            assert recovered is not None
+            assert outstanding is not None
+            closing = owner.request_close(None)
+            control = owner.invocation_cleanup
+            async with asyncio.timeout(5):
+                while not control.failed:
+                    await turn()
+                assert recovered.closed
+                assert not closing.done()
+                assert remaining.observe(acquired.cleanup()).live_members
+                clock.advance(control.cooperative - clock.monotonic_ns())
+                await remaining.settle(acquired.cleanup())
+                remaining.release(acquired.cleanup())
+                clock.advance(control.term - clock.monotonic_ns())
+                while not outstanding.closed:
+                    await turn()
+            assert clock.monotonic_ns() < control.final
+            assert closing.done()
+            report = closing.result()
+            assert report.cleanup_outcome is CleanupOutcome.UNKNOWN
+            assert report.cleanup_reference == reference
+            assert report.original_outcome == journal.original_outcome
+            assert path.read_bytes() == retained
+            assert (
+                JournalSnapshot.model_validate_json(retained).entries
+                == snapshot.entries
+            )
+            assert (path.parent / tree.resource_id).is_dir()
+        finally:
+            await dispose_test_owner(owner, clock, acquired.cleanup)
 
 
 async def reap_recovered(

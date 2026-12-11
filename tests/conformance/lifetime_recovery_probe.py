@@ -199,7 +199,9 @@ async def prepare_process(
             stdin=None,
             stdout=None,
             stderr=None,
-            domain=ProcessDomain.INVOCATION,
+            domain=ProcessDomain.DETACHED
+            if mode == "runtime"
+            else ProcessDomain.INVOCATION,
         ),
     )
     assert isinstance(acquisition.registration, ProcessRegistration)
@@ -259,7 +261,11 @@ async def retain(home: Path, mode: str, phase: str = "complete") -> None:
             )
         )
         report_stage("tree_acquire")
-        await owner.acquire(tree.token, new_operation_id(), TemporaryTreeRequest())
+        root = await owner.acquire(
+            tree.token, new_operation_id(), TemporaryTreeRequest()
+        )
+        if phase == "runtime":
+            await owner.acknowledge(tree.token, root.operation_id, root.revision)
         report_stage("tree_acquired")
         if mode == "pair":
             preparation_refused = False
@@ -277,6 +283,9 @@ async def retain(home: Path, mode: str, phase: str = "complete") -> None:
                                 owner, tree, registrations, acquired
                             )
                         )
+                    elif phase == "runtime":
+                        await prepare_process(owner, tree, "runtime", registrations)
+                        await prepare_process(owner, tree, "runtime", registrations)
                     else:
                         for _ in range(2):
                             tasks.create_task(

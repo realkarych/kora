@@ -2246,6 +2246,24 @@ class ParentLifetime:
                             record, registration, control.final
                         ),
                     )
+                elif (
+                    resource_id is None
+                    and control.failed
+                    and record.entry.state is ResourceState.ACTIVE
+                    and record.recovered is not None
+                    and record.registry_identity is None
+                    and self.bootstrap_succeeded
+                    and self.cleanup_effect is None
+                    and not self.mutations.failed
+                    and not pending
+                    and helpers_settled
+                    and all(
+                        item.process is None
+                        and (item.recovered is None or item.recovered.closed)
+                        for item in records
+                    )
+                ):
+                    self._finish_cleanup(resource_id, control, safe=False)
                 return
         if control.terminal_join or pending or not helpers_settled or not settled:
             return
