@@ -92,7 +92,12 @@ from kora.db.types import POSTGRESQL, SQLITE, SQLITE_SYNCHRONOUS_FULL
 from kora.observability import ComponentLogger, current_diagnostics
 from kora.observability.errors import clear_exception_details
 from kora.sqlite.driver import Connection as NativeConnection
-from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
+from kora.sqlite.driver import (
+    IsolatedMarker,
+    NativeRetirement,
+    OrdinaryUpgradeAdmission,
+    driver_version,
+)
 
 if TYPE_CHECKING:
     from kora.db.bootstrap import BootstrapMarker, IssuedBootstrap
@@ -200,6 +205,10 @@ class _WriterAdmission:
 @dataclass
 class _SnapshotOutcome:
     failure: DatabaseSnapshotFailure | None = None
+
+
+class SqliteOrdinaryUpgradeCurrent(RuntimeError):
+    pass
 
 
 class SqliteOrdinaryUpgradeRefused(RuntimeError):
@@ -472,7 +481,7 @@ class _GuardedSqliteDriverConnection(SqliteDriverConnection):
 
     async def begin_ordinary_upgrade(
         self, full: bool, *, preview: bool = False
-    ) -> bool:
+    ) -> OrdinaryUpgradeAdmission:
         try:
             return await complete(
                 self._execute(
@@ -936,10 +945,12 @@ def sqlite_connector(
             driver = _GuardedSqliteDriverConnection(opened)
             try:
                 await driver
-                if upgrade and not await driver.begin_ordinary_upgrade(
-                    False, preview=True
-                ):
-                    raise SqliteOrdinaryUpgradeRefused
+                if upgrade:
+                    admission = await driver.begin_ordinary_upgrade(False, preview=True)
+                    if admission is OrdinaryUpgradeAdmission.CURRENT:
+                        raise SqliteOrdinaryUpgradeCurrent
+                    if admission is OrdinaryUpgradeAdmission.REFUSED:
+                        raise SqliteOrdinaryUpgradeRefused
                 if guarded_reader is not None:
                     guarded_reader.require_live()
             except BaseException:
@@ -1019,12 +1030,14 @@ def sqlite_engine(
                 raise SqliteOrdinaryUpgradeRefused
             started = False
             try:
-                admitted = await_(worker.begin_ordinary_upgrade(require_full_sync))
-                started = True
+                admission = await_(worker.begin_ordinary_upgrade(require_full_sync))
+                started = admission is not OrdinaryUpgradeAdmission.CURRENT
             finally:
                 if not started:
                     connection.invalidate()
-            if not admitted:
+            if admission is OrdinaryUpgradeAdmission.CURRENT:
+                raise SqliteOrdinaryUpgradeCurrent
+            if admission is OrdinaryUpgradeAdmission.REFUSED:
                 raise SqliteOrdinaryUpgradeRefused
 
         event.listen(engine.sync_engine, "begin", begin_writer)

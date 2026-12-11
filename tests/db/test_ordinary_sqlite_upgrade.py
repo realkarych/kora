@@ -331,6 +331,44 @@ async def test_ordinary_upgrade_cli_refuses_orphaned_companion(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["delete", "retained"])
+async def test_ordinary_upgrade_cli_current_files_are_physically_unchanged(
+    tmp_path: Path, mode: str
+) -> None:
+    settings = sqlite_settings(tmp_path / "current.db")
+    main = settings.sqlite_path
+    if mode == "retained":
+        await prepare_revision(settings, "0033")
+        await retain_upgrade_wal(settings, "0033", RUN_EVENT_REVISION)
+    else:
+        await prepare_revision(settings, RUN_EVENT_REVISION)
+        with closing(sqlite3.connect(main)) as previous:
+            assert previous.execute("PRAGMA journal_mode=delete").fetchone() == (
+                "delete",
+            )
+    frozen = sqlite_files(main)
+    await expect_upgrade(settings, RUN_EVENT_REVISION, 0)
+    assert sqlite_files(main) == frozen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_empty_wal", [False, True])
+async def test_ordinary_upgrade_cli_refuses_shm_without_committed_wal(
+    tmp_path: Path, with_empty_wal: bool
+) -> None:
+    settings = sqlite_settings(tmp_path / "ambiguous.db")
+    await prepare_revision(settings, "0033")
+    main = settings.sqlite_path
+    if with_empty_wal:
+        main.with_name(f"{main.name}-wal").touch()
+    main.with_name(f"{main.name}-shm").write_bytes(b"orphaned index")
+    frozen = sqlite_files(main)
+    refusal = await run_upgrade_cli(settings)
+    assert (refusal.code, refusal.stdout) == (70, b"")
+    assert sqlite_files(main) == frozen
+
+
+@pytest.mark.asyncio
 async def test_ordinary_upgrade_cli_refuses_hot_rollback_until_recovered(
     tmp_path: Path,
 ) -> None:

@@ -102,7 +102,7 @@ static int upgradeDurable(sqlite3 *db, int full, int fullfsync) {
 }
 
 static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int preview,
-                              int *reusable) {
+                              int *reusable, int *currentHead) {
   sqlite3 *db = owner->connection;
   Btree *tree = db->aDb[0].pBt;
   Pager *pager = sqlite3BtreePager(tree);
@@ -134,6 +134,7 @@ static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int prev
       unsigned char mode[2] = {0};
       if (!upgradeMain(pager, &main) || !upgradeHeader(owner->main->descriptor, &main) ||
           shmExists < 0 || walExists < 0 || journalExists < 0 ||
+          (!hasWal && check.shm) ||
           (!main.st_size && (check.wal || check.shm || check.journal)) ||
           !upgradeCleanJournal(owner, pager, check.journal) ||
           (main.st_size && (sqlite3OsRead(file, mode, sizeof(mode), 18) != SQLITE_OK ||
@@ -182,7 +183,8 @@ static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int prev
         !upgradeIdentity(&main, &current) || (hasWal &&
         (upgradeFile(pager->zWal, &current) != 1 || !upgradeIdentity(&log, &current)))))
       result = SQLITE_AUTH;
-    if (result == SQLITE_OK && !preview) {
+    *currentHead = result == SQLITE_OK && stamp == 34;
+    if (result == SQLITE_OK && !preview && !*currentHead) {
       check.reading = 0;
       result = sqlite3_exec(db, fullfsync ? "PRAGMA fullfsync=ON" : "PRAGMA fullfsync=OFF",
                             NULL, NULL, NULL);
@@ -210,13 +212,13 @@ static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int prev
     int settled = sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
     if (settled != SQLITE_OK) result = settled;
   }
-  if (check.pinned) {
+  if (check.pinned && !pager->exclusiveMode) {
     int unlocked = pagerUnlockDb(pager, pager->pWal ? SHARED_LOCK : NO_LOCK);
     if (result == SQLITE_OK) result = unlocked;
   }
   *reusable = !cold && result == SQLITE_AUTH && check.reading &&
     sqlite3_txn_state(db, "main") == SQLITE_TXN_NONE;
-  if (result == SQLITE_OK || *reusable) db->flags = (db->flags & ~SQLITE_NoCkptOnClose) |
-    (originalFlags & SQLITE_NoCkptOnClose);
+  if ((result == SQLITE_OK && !*currentHead) || *reusable)
+    db->flags = (db->flags & ~SQLITE_NoCkptOnClose) | (originalFlags & SQLITE_NoCkptOnClose);
   return result;
 }

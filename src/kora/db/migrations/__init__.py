@@ -15,6 +15,7 @@ from kora.db.connection import (
     Database,
     DatabaseSettings,
     Dialect,
+    SqliteOrdinaryUpgradeCurrent,
     SqliteOrdinaryUpgradeRefused,
 )
 from kora.db.migrations.environment import (
@@ -83,6 +84,7 @@ async def upgrade_database(
 ) -> MigrationReport:
     database: Database | None = None
     started = perf_counter()
+    ordinary_upgrade = False
     try:
         database = open_database(settings)
         ordinary_upgrade = (
@@ -99,6 +101,20 @@ async def upgrade_database(
                 raise SqliteOrdinaryUpgradeRefused
             report = await connection.run_sync(upgrade_with_diagnostics)
         return record_finished(report, started)
+    except SqliteOrdinaryUpgradeCurrent:
+        if not ordinary_upgrade:
+            raise
+        revision = RUN_EVENT_REVISION
+        dialect = str(Dialect.SQLITE)
+        log = migration_logger()
+        if log is not None:
+            log.emit(
+                MIGRATION_STARTED,
+                dialect=dialect,
+                from_revision=revision,
+                to_revision=revision,
+            )
+        return record_finished(MigrationReport(dialect, revision, revision, 0), started)
     except Exception as error:
         log = migration_logger()
         if log is not None:

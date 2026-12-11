@@ -835,14 +835,14 @@ static PyObject *beginOrdinaryUpgrade(PyObject *module, PyObject *args) {
   if (owner->open.custody || owner->open.marker || owner->open.migration ||
       owner->open.snapshotOnly || sqlite3_db_readonly(owner->connection, "main"))
     return dbError(SQLITE_AUTH, "SQLite ordinary upgrade admission refused.");
-  int result, reusable = 0;
+  int result, reusable = 0, currentHead = 0;
   Py_BEGIN_ALLOW_THREADS
   sqlite3_mutex_enter(sqlite3_db_mutex(owner->connection));
-  result = upgradeBeginNative(owner, full, fullfsync, preview, &reusable);
+  result = upgradeBeginNative(owner, full, fullfsync, preview, &reusable, &currentHead);
   sqlite3_mutex_leave(sqlite3_db_mutex(owner->connection));
   Py_END_ALLOW_THREADS
-  if (result == SQLITE_OK) Py_RETURN_TRUE;
-  if (reusable) Py_RETURN_FALSE;
+  if (result == SQLITE_OK) return PyLong_FromLong(currentHead ? 2 : 1);
+  if (reusable) return PyLong_FromLong(0);
   return dbError(result, "SQLite ordinary upgrade admission refused.");
 }
 
