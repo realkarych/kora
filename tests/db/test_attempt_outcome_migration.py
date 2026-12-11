@@ -25,6 +25,7 @@ from tests.db.cancel_cause_support import (
     seed_attempts,
     seed_cause_predecessor,
 )
+from tests.db.closing import close_idle_sqlite_connections
 from tests.db.seed import predecessor_snapshot
 from tests.db.test_claim_source_migration import assert_attempt_schema_extension
 from tests.db.test_db_upgrade_process import events, upgrade
@@ -92,6 +93,7 @@ async def test_outcome_migration_preserves_unrecorded_history(
                     ).where(attempt.c.id == before.old_insert["id"])
                 )
             ).one()
+        await close_idle_sqlite_connections(database)
         noop = await upgrade_database(empty_database_settings)
 
         assert (report.from_revision, report.to_revision, report.steps) == (
@@ -197,6 +199,7 @@ async def test_outcome_migration_recovers_partial_schema(
     )
     try:
         before = await seed_outcome_predecessor(database)
+        await close_idle_sqlite_connections(database)
         await interrupt_upgrade(database, empty_database_settings, stage, ending)
         async with database.read_transaction() as connection:
             revision = await connection.run_sync(current_revision)
@@ -204,6 +207,7 @@ async def test_outcome_migration_recovers_partial_schema(
                 lambda sync: predecessor_snapshot(sync, before.history.columns)
             )
         locks = await migration_lock_count(database)
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_database(empty_database_settings)
         async with database.read_transaction() as connection:
             differences = await connection.run_sync(
@@ -325,6 +329,7 @@ async def test_outcome_migration_refuses_incompatible_schema(
                 )
             before = await connection.run_sync(capture_cause_predecessor)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises((StatementError, RuntimeError)):
             await upgrade_database(empty_database_settings)
         async with database.read_transaction() as connection:

@@ -78,6 +78,7 @@ from kora.ir.json import parse_json_object
 from tests.cel_eval.children import full_path
 from tests.db.closing import (
     ConnectionLedger,
+    close_idle_sqlite_connections,
     legacy_preparation,
     narrow_settings,
     until,
@@ -145,6 +146,7 @@ class PricingDatabaseFactory(DatabaseFactory):
 
 PRICING_RUNS: int = 3
 PRICING_MIGRATION_STEPS: int = 33
+SQLITE_FILE_OBSERVATION_INTERVAL_SECONDS: float = 0.001
 PRICING_WARMUPS: int = 3
 PRICING_READ_SAMPLES: int = 30
 PRICING_HISTORY_SIZES: tuple[int, ...] = (100, 1_000, 10_000)
@@ -216,6 +218,7 @@ class PricingMigrationWatch:
         self.directory_baseline = pricing_directory_baseline(settings)
         self.finished = asyncio.Event()
         self.observer: asyncio.Task[None] | None = None
+        self.sqlite_begin_observed = False
         self.writers: dict[str, Database] = {}
         self.writer_ledgers: list[ConnectionLedger] = []
         self.intervals: list[tuple[str, float, float]] = []
@@ -230,6 +233,7 @@ class PricingMigrationWatch:
             self.writer_ledgers.append(ConnectionLedger(database))
             async with database.transaction() as connection:
                 await connection.exec_driver_sql("SELECT 1")
+            await close_idle_sqlite_connections(database)
         self.started = time.perf_counter()
 
     def checkout(self, *arguments: object) -> None:
@@ -239,6 +243,7 @@ class PricingMigrationWatch:
     def begin(self, connection: Connection) -> None:
         self.completed_transaction()
         if self.kind is DatabaseKind.SQLITE:
+            self.sqlite_begin_observed = True
             self.lock_acquired = time.perf_counter()
             record(
                 self.report,
@@ -318,41 +323,52 @@ class PricingMigrationWatch:
         database = Database(self.settings)
         locks: dict[tuple[int, str, str, bool], tuple[float, float, float]] = {}
         previous = time.perf_counter()
-        observations = 0
+        sql_observations = 0
+        file_observations_before_begin = 0
         maximum_gap = 0.0
         regular_peak = 0
         unlinked_peak = 0
+
+        def observe_sqlite_files() -> None:
+            nonlocal regular_peak, unlinked_peak
+            regular_peak = max(regular_peak, regular_descriptor_bytes())
+            unlinked_peak = max(unlinked_peak, regular_descriptor_bytes(True))
+            self.storage()
+            self.temporary_storage()
+
         try:
             while True:
                 found: set[tuple[int, str, str, bool]] = set()
-                async with database.read_transaction() as connection:
-                    if self.kind is DatabaseKind.POSTGRESQL:
-                        rows = await connection.execute(
-                            text(
-                                "SELECT l.pid, coalesce(c.relname, l.locktype), "
-                                "l.mode, l.granted FROM pg_locks l LEFT JOIN "
-                                "pg_class c ON c.oid = l.relation WHERE l.database "
-                                "= (SELECT oid FROM pg_database WHERE datname = "
-                                "current_database()) AND l.pid <> pg_backend_pid() "
-                                "AND (c.relname IN ('price_table', 'usage_record', "
-                                "'attempt', 'approval_request') OR "
-                                "l.locktype = 'advisory')"
+                sqlite_before_begin = (
+                    self.kind is DatabaseKind.SQLITE and not self.sqlite_begin_observed
+                )
+                if sqlite_before_begin:
+                    observe_sqlite_files()
+                    file_observations_before_begin += 1
+                else:
+                    async with database.read_transaction() as connection:
+                        if self.kind is DatabaseKind.POSTGRESQL:
+                            rows = await connection.execute(
+                                text(
+                                    "SELECT l.pid, coalesce(c.relname, l.locktype), "
+                                    "l.mode, l.granted FROM pg_locks l LEFT JOIN "
+                                    "pg_class c ON c.oid = l.relation WHERE l.database "
+                                    "= (SELECT oid FROM pg_database WHERE datname = "
+                                    "current_database()) AND l.pid <> pg_backend_pid() "
+                                    "AND (c.relname IN ('price_table', 'usage_record', "
+                                    "'attempt', 'approval_request') OR "
+                                    "l.locktype = 'advisory')"
+                                )
                             )
-                        )
-                        found = {
-                            (int(pid), str(relation), str(mode), bool(granted))
-                            for pid, relation, mode, granted in rows
-                        }
-                    else:
-                        await connection.exec_driver_sql("SELECT 1")
-                        regular_peak = max(regular_peak, regular_descriptor_bytes())
-                        unlinked_peak = max(
-                            unlinked_peak, regular_descriptor_bytes(True)
-                        )
-                        self.storage()
-                        self.temporary_storage()
+                            found = {
+                                (int(pid), str(relation), str(mode), bool(granted))
+                                for pid, relation, mode, granted in rows
+                            }
+                        else:
+                            await connection.exec_driver_sql("SELECT 1")
+                            observe_sqlite_files()
+                    sql_observations += 1
                 now = time.perf_counter()
-                observations += 1
                 maximum_gap = max(maximum_gap, now - previous)
                 for key in found:
                     prior = locks.get(key)
@@ -381,19 +397,29 @@ class PricingMigrationWatch:
                 previous = now
                 if self.finished.is_set() and not locks:
                     break
+                if sqlite_before_begin:
+                    await asyncio.sleep(SQLITE_FILE_OBSERVATION_INTERVAL_SECONDS)
             assert not locks
+            sampling = "sql_completion_poll_observed_maximum_not_exhaustive_peak"
+            file_only: dict[str, ExtraValue] = {}
+            if self.kind is DatabaseKind.SQLITE:
+                sampling = "file_poll_before_native_begin_then_sql_completion_poll"
+                file_only["file_observations_before_native_begin"] = (
+                    file_observations_before_begin
+                )
             record(
                 self.report,
                 f"pricing_{self.label}_observer",
-                observations,
+                sql_observations,
                 time.perf_counter() - self.started,
                 self.kind,
                 maximum_poll_gap_seconds=maximum_gap,
                 peak_open_regular_file_bytes=regular_peak,
                 peak_open_unlinked_regular_file_bytes=unlinked_peak,
                 file_counter_scope="process_regular_fstat_unique_inode_excluding_stdio",
-                sampling="sql_completion_poll_observed_maximum_not_exhaustive_peak",
+                sampling=sampling,
                 storage_peak_observed_bytes=self.storage_peak,
+                **file_only,
             )
         finally:
             await database.close()
@@ -1266,11 +1292,15 @@ async def pricing_failure_recovery(settings: DatabaseSettings, report: Report) -
                     "ALTER TABLE price_table ADD CONSTRAINT "
                     "ck_price_table_revision CHECK (" + price_check() + ") NOT VALID"
                 )
+        await close_idle_sqlite_connections(database)
         watch = PricingMigrationWatch(report, kind, settings, "refused")
         await watch.prepare()
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as refused:
             await upgrade_database(settings, watch.open)
         await watch.finish()
+        if kind is DatabaseKind.SQLITE:
+            assert refused.value.statement is not None
+            assert migration_phase(refused.value.statement) == "ddl"
         await pricing_storage(database, report, "failed")
         async with database.transaction() as connection:
             assert await connection.run_sync(current_revision) == "0001"
@@ -1298,6 +1328,7 @@ async def pricing_failure_recovery(settings: DatabaseSettings, report: Report) -
                 await connection.exec_driver_sql(
                     "UPDATE price_table SET version = NULL WHERE id = 'old-price'"
                 )
+        await close_idle_sqlite_connections(database)
         repaired = PricingMigrationWatch(report, kind, settings, "recovered")
         await repaired.prepare()
         assert (
@@ -1305,6 +1336,7 @@ async def pricing_failure_recovery(settings: DatabaseSettings, report: Report) -
         ).steps == PRICING_MIGRATION_STEPS
         await repaired.finish()
         await pricing_storage(database, report, "recovered")
+        await close_idle_sqlite_connections(database)
         assert (await upgrade_database(settings)).steps == 0
     finally:
         await database.close()
@@ -1403,6 +1435,7 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
                     is False
                 )
         await pricing_storage(database, report, "interrupted")
+        await close_idle_sqlite_connections(database)
         watch = PricingMigrationWatch(report, kind, settings, "interruption_repair")
         await watch.prepare()
         assert (
@@ -1411,6 +1444,7 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
         await watch.finish()
         await pricing_storage(database, report, "interruption_repaired")
         await pricing_session_restored(database)
+        await close_idle_sqlite_connections(database)
         assert (await upgrade_database(settings)).steps == 0
     finally:
         await database.close()
@@ -1438,6 +1472,7 @@ async def pricing_close_recovery(settings: DatabaseSettings, report: Report) -> 
         try:
             async with observer.read_transaction() as connection:
                 assert await connection.run_sync(current_revision) == "0001"
+            await close_idle_sqlite_connections(observer)
             assert (await upgrade_database(settings)).steps == PRICING_MIGRATION_STEPS
             await pricing_session_restored(observer)
         finally:

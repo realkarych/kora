@@ -16,6 +16,7 @@ from tests.db.cancel_cause_support import (
     seed_attempts,
     seed_cause_predecessor,
 )
+from tests.db.closing import close_idle_sqlite_connections
 from tests.db.seed import predecessor_snapshot
 from tests.db.test_claim_source_migration import assert_attempt_schema_extension
 from tests.db.test_db_upgrade_process import events, upgrade
@@ -70,6 +71,7 @@ async def test_attempt_cancel_cause_upgrade_preserves_history(
                     )
                 )
             ).scalar_one()
+        await close_idle_sqlite_connections(database)
         rerun = await upgrade_database(empty_database_settings)
 
         assert (report.from_revision, report.to_revision, report.steps) == (
@@ -140,6 +142,7 @@ async def test_attempt_cancel_cause_upgrade_recovers_compatible_partial_schema(
     stage = UpgradeStage(sqlite_after=ending != "prepared-cancel")
     try:
         before = await seed_cause_predecessor(database)
+        await close_idle_sqlite_connections(database)
         await interrupt_upgrade(database, empty_database_settings, stage, ending)
         async with database.read_transaction() as connection:
             revision = await connection.run_sync(current_revision)
@@ -224,6 +227,7 @@ async def test_attempt_cancel_cause_upgrade_refuses_incompatible_schema(
             )
             before = await connection.run_sync(capture_cause_predecessor)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises((DBAPIError, RuntimeError)):
             await upgrade_database(empty_database_settings)
         async with database.read_transaction() as connection:

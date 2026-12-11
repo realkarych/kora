@@ -13,6 +13,12 @@ typedef enum {
   KORA_MAIN_JOURNAL_TEST
 } KoraMainKind;
 
+static KoraMainKind koraMainApplication(const unsigned char *application) {
+  if (!memcmp(application, "KMT1", 4)) return KORA_MAIN_METADATA_TEST;
+  if (!memcmp(application, "KJT1", 4)) return KORA_MAIN_JOURNAL_TEST;
+  return KORA_MAIN_ORDINARY;
+}
+
 static KoraMainKind koraMainHeader(int descriptor, const struct stat *identity) {
   unsigned char header[100];
   if (!S_ISREG(identity->st_mode)) return KORA_MAIN_UNCERTAIN;
@@ -30,9 +36,7 @@ static KoraMainKind koraMainHeader(int descriptor, const struct stat *identity) 
       header[21] != 64 || header[22] != 32 || header[23] != 32) {
     return KORA_MAIN_UNCERTAIN;
   }
-  if (!memcmp(header + 68, "KMT1", 4)) return KORA_MAIN_METADATA_TEST;
-  if (!memcmp(header + 68, "KJT1", 4)) return KORA_MAIN_JOURNAL_TEST;
-  return KORA_MAIN_ORDINARY;
+  return koraMainApplication(header + 68);
 }
 
 #endif

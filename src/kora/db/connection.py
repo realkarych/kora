@@ -79,6 +79,7 @@ from kora.db.maintenance import (
     handle_native_read_error,
     postgresql_transaction_active,
     sqlite_checkout_worker,
+    sqlite_record_worker,
 )
 from kora.db.maintenance import PostgreSQLDurabilityError as PostgreSQLDurabilityError
 from kora.db.transactions import (
@@ -91,7 +92,12 @@ from kora.db.types import POSTGRESQL, SQLITE, SQLITE_SYNCHRONOUS_FULL
 from kora.observability import ComponentLogger, current_diagnostics
 from kora.observability.errors import clear_exception_details
 from kora.sqlite.driver import Connection as NativeConnection
-from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
+from kora.sqlite.driver import (
+    IsolatedMarker,
+    NativeRetirement,
+    OrdinaryUpgradeAdmission,
+    driver_version,
+)
 
 if TYPE_CHECKING:
     from kora.db.bootstrap import BootstrapMarker, IssuedBootstrap
@@ -120,6 +126,10 @@ SQLITE_BUSY_TIMEOUT_SECONDS: float = 5.0
 SQLITE_PREPARATION: ContextVar[Path | None] = ContextVar(
     "sqlite_preparation", default=None
 )
+_SQLITE_ORDINARY_UPGRADE: ContextVar[AsyncEngine | None] = ContextVar(
+    "sqlite_ordinary_upgrade", default=None
+)
+SQLITE_ORDINARY_UPGRADE_LEASE: str = "kora_sqlite_ordinary_upgrade_lease"
 SQLITE_READERS: int = 4
 AIOSQLITE_ITER_CHUNK_SIZE: int = 64
 DEFAULT_POOL_SIZE: int = 5
@@ -195,6 +205,14 @@ class _WriterAdmission:
 @dataclass
 class _SnapshotOutcome:
     failure: DatabaseSnapshotFailure | None = None
+
+
+class SqliteOrdinaryUpgradeCurrent(RuntimeError):
+    pass
+
+
+class SqliteOrdinaryUpgradeRefused(RuntimeError):
+    pass
 
 
 class DatabaseConfigurationError(ValueError):
@@ -457,6 +475,31 @@ class SqliteDriverConnection(_SQLiteWorker):
 
 
 class _GuardedSqliteDriverConnection(SqliteDriverConnection):
+    def __init__(self, opened: NativeConnection) -> None:
+        super().__init__(opened)
+        self.original = opened
+
+    async def begin_ordinary_upgrade(
+        self, full: bool, *, preview: bool = False
+    ) -> OrdinaryUpgradeAdmission:
+        try:
+            return await complete(
+                self._execute(
+                    self.original.begin_ordinary_upgrade,
+                    full,
+                    full and sys.platform == "darwin",
+                    preview,
+                )
+            )
+        except sqlite3.Error as error:
+            code: object = getattr(error, "sqlite_errorcode", None)
+            if isinstance(code, int) and code & 0xFF in (
+                sqlite3.SQLITE_BUSY,
+                sqlite3.SQLITE_LOCKED,
+            ):
+                raise
+            raise SqliteOrdinaryUpgradeRefused from None
+
     async def close(self) -> None:
         await complete(self._close_and_join())
 
@@ -767,6 +810,10 @@ def sqlite_empty_admitted(path: Path, descriptor: int) -> bool:
         0,
     ):
         return False
+    return sqlite_companions_absent(path)
+
+
+def sqlite_companions_absent(path: Path) -> bool:
     for ending in ("-wal", "-shm", "-journal"):
         try:
             path.with_name(path.name + ending).lstat()
@@ -795,6 +842,7 @@ def open_sqlite_file(
     slots: BoundedSemaphore,
     lifetime: _SqliteServingLifetime | None = None,
     *,
+    ordinary_upgrade: bool = False,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
 ) -> NativeConnection:
@@ -844,6 +892,12 @@ def open_sqlite_file(
     try:
         prepare = custody is None and reserved and SQLITE_PREPARATION.get() == path
         if prepare:
+            if ordinary_upgrade:
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    if not sqlite_companions_absent(path):
+                        raise SqliteOrdinaryUpgradeRefused from None
             path.parent.mkdir(parents=True, exist_ok=True)
         connection.open(
             path,
@@ -869,6 +923,7 @@ def sqlite_connector(
     capacity: int,
     lifetime: _SqliteServingLifetime | None = None,
     *,
+    ordinary_upgrade: Callable[[], bool],
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
 ) -> Callable[[], Awaitable[aiosqlite.Connection]]:
@@ -878,12 +933,24 @@ def sqlite_connector(
 
     async def connect() -> aiosqlite.Connection:
         async def acquire() -> _GuardedSqliteDriverConnection:
+            upgrade = ordinary_upgrade()
             opened = await asyncio.to_thread(
-                open_sqlite_file, path, slots, lifetime, guarded_reader=guarded_reader
+                open_sqlite_file,
+                path,
+                slots,
+                lifetime,
+                ordinary_upgrade=upgrade,
+                guarded_reader=guarded_reader,
             )
             driver = _GuardedSqliteDriverConnection(opened)
             try:
                 await driver
+                if upgrade:
+                    admission = await driver.begin_ordinary_upgrade(False, preview=True)
+                    if admission is OrdinaryUpgradeAdmission.CURRENT:
+                        raise SqliteOrdinaryUpgradeCurrent
+                    if admission is OrdinaryUpgradeAdmission.REFUSED:
+                        raise SqliteOrdinaryUpgradeRefused
                 if guarded_reader is not None:
                     guarded_reader.require_live()
             except BaseException:
@@ -919,6 +986,7 @@ def sqlite_engine(
         settings.sqlite_path.absolute(),
         capacity,
         serving_lifetime,
+        ordinary_upgrade=lambda: _SQLITE_ORDINARY_UPGRADE.get() is engine,
         guarded_reader=guarded_reader,
         custody=custody,
     )
@@ -941,13 +1009,38 @@ def sqlite_engine(
         event.listen(engine.pool, "checkin", custody.checkin)
     if require_full_sync:
         configure = configure_full_sync_writer if writer else configure_full_sync_reader
-        event.listen(engine.sync_engine, "connect", configure)
     else:
-        pragmas = WRITER_PRAGMAS if writer else READER_PRAGMAS
-        event.listen(engine.sync_engine, "connect", apply_pragmas(pragmas))
+        configure = apply_pragmas(WRITER_PRAGMAS if writer else READER_PRAGMAS)
+
+    def configure_connection(raw: DBAPIConnection, record: ConnectionPoolEntry) -> None:
+        if _SQLITE_ORDINARY_UPGRADE.get() is not engine:
+            configure(raw, record)
+
+    event.listen(engine.sync_engine, "connect", configure_connection)
     if writer:
         begin = begin_verified_sqlite_write if require_full_sync else begin_immediately
-        event.listen(engine.sync_engine, "begin", begin)
+
+        def begin_writer(connection: Connection) -> None:
+            if _SQLITE_ORDINARY_UPGRADE.get() is not engine:
+                begin(connection)
+                return
+            require_sqlite_writer_dispatch(connection)
+            worker = sqlite_record_worker(connection.connection)
+            if type(worker) is not _GuardedSqliteDriverConnection:
+                raise SqliteOrdinaryUpgradeRefused
+            started = False
+            try:
+                admission = await_(worker.begin_ordinary_upgrade(require_full_sync))
+                started = admission is not OrdinaryUpgradeAdmission.CURRENT
+            finally:
+                if not started:
+                    connection.invalidate()
+            if admission is OrdinaryUpgradeAdmission.CURRENT:
+                raise SqliteOrdinaryUpgradeCurrent
+            if admission is OrdinaryUpgradeAdmission.REFUSED:
+                raise SqliteOrdinaryUpgradeRefused
+
+        event.listen(engine.sync_engine, "begin", begin_writer)
         if require_full_sync and sys.platform == "darwin":
             event.listen(engine.sync_engine, "commit", verify_macos_sqlite_commit)
         event.listen(
@@ -1795,13 +1888,27 @@ class Database:
         raise_private_metadata_error(DatabaseWriterRejected(reason))
 
     @asynccontextmanager
-    async def migration_connection(self) -> AsyncGenerator[AsyncConnection, None]:
+    async def migration_connection(
+        self, *, ordinary_upgrade: bool = False
+    ) -> AsyncGenerator[AsyncConnection, None]:
         if self.dialect is Dialect.SQLITE:
+            self._require_ordinary_database()
+            writer = self.writer_engine if ordinary_upgrade else None
             preparation = SQLITE_PREPARATION.set(self.settings.sqlite_path.absolute())
+            scope = _SQLITE_ORDINARY_UPGRADE.set(writer)
             try:
                 async with self.transaction() as connection:
-                    yield connection
+                    if not ordinary_upgrade:
+                        yield connection
+                        return
+                    connection.info[SQLITE_ORDINARY_UPGRADE_LEASE] = True
+                    try:
+                        yield connection
+                    finally:
+                        if not connection.invalidated:
+                            connection.info.pop(SQLITE_ORDINARY_UPGRADE_LEASE, None)
             finally:
+                _SQLITE_ORDINARY_UPGRADE.reset(scope)
                 SQLITE_PREPARATION.reset(preparation)
             return
         async with self._lease(transactional=False) as connection:

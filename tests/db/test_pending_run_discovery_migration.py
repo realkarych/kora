@@ -10,7 +10,7 @@ from kora.db.migrations import current_revision, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.tables import run, run_promotion_admission
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.engine.test_run_queue import queue_case
 
@@ -35,6 +35,7 @@ async def test_pending_discovery_migration_recovers_without_backfill(
             await writer.exec_driver_sql(
                 "CREATE INDEX ix_run_status_id ON run (status)"
             )
+        await close_idle_sqlite_connections(database)
         with pytest.raises(
             (RuntimeError, DBAPIError), match="conflicts|already exists"
         ):
@@ -61,6 +62,7 @@ async def test_pending_discovery_migration_recovers_without_backfill(
                         "CREATE INDEX ix_run_status_id ON run (status, id)"
                     )
 
+        await close_idle_sqlite_connections(database)
         report = await upgrade_database(empty_database_settings)
         repeated = await upgrade_database(empty_database_settings)
         async with database.read_transaction() as reader:

@@ -53,11 +53,12 @@ class MigrationReport:
     steps: int
 
 
-def alembic_config(connection: Connection) -> Config:
+def alembic_config(connection: Connection | None = None) -> Config:
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIRECTORY))
     config.set_main_option("prepend_sys_path", "")
-    config.attributes[CONNECTION_ATTRIBUTE] = connection
+    if connection is not None:
+        config.attributes[CONNECTION_ATTRIBUTE] = connection
     return config
 
 

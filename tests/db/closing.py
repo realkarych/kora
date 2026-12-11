@@ -61,6 +61,13 @@ def legacy_preparation(
     return database.transaction()
 
 
+async def close_idle_sqlite_connections(database: Database) -> None:
+    if database.dialect is Dialect.SQLITE:
+        assert database.units_in_flight() == 0
+        await database.writer_engine.dispose()
+        await database.reader_engine.dispose()
+
+
 class ConnectionLedger:
     def __init__(self, database: Database) -> None:
         self.opened = 0

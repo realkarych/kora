@@ -12,7 +12,7 @@ from kora.db.migrations.environment import alembic_config
 from kora.db.reads import retention_snapshot_by_run_id, run_by_id
 from kora.db.retention import UnversionedRetention
 from kora.db.types import JsonValue
-from tests.db.closing import legacy_preparation
+from tests.db.closing import close_idle_sqlite_connections, legacy_preparation
 from tests.db.seed import PredecessorHistory, predecessor_snapshot, seed_predecessor
 from tests.db.test_migrations import differences_ignoring_expression_indexes
 
@@ -135,6 +135,7 @@ async def test_retention_snapshot_migration_preserves_legacy_rows(
             old_writer_row = await run_by_id(
                 connection, "old-namespace", str(before.old_insert["id"])
             )
+        await close_idle_sqlite_connections(database)
         retry = await upgrade_database(empty_database_settings)
 
         assert (report.from_revision, report.to_revision, report.steps) == (

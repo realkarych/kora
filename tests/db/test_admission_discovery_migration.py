@@ -11,7 +11,7 @@ from kora.db.migrations.environment import alembic_config
 from kora.db.tables import node_instance
 from kora.engine.admission_discovery import AdmissionSweep
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.engine.promotion_support import promotion_case
 
@@ -70,6 +70,7 @@ async def test_admission_discovery_migration_preserves_history_and_resumes(
             with pytest.raises(InterruptedIndexBuild):
                 await rolled_back()
 
+        await close_idle_sqlite_connections(database)
         upgraded = await upgrade_database(empty_database_settings)
         repeated = await upgrade_database(empty_database_settings)
         async with database.read_transaction() as reader:

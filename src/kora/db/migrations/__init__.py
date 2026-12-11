@@ -10,7 +10,14 @@ from kora.db import (
     MIGRATION_FINISHED,
     MIGRATION_STARTED,
 )
-from kora.db.connection import Database, DatabaseSettings
+from kora.db.connection import (
+    SQLITE_ORDINARY_UPGRADE_LEASE,
+    Database,
+    DatabaseSettings,
+    Dialect,
+    SqliteOrdinaryUpgradeCurrent,
+    SqliteOrdinaryUpgradeRefused,
+)
 from kora.db.migrations.environment import (
     MigrationReport,
     alembic_config,
@@ -20,6 +27,7 @@ from kora.db.migrations.environment import (
     schema_differences,
     upgrade_to_head,
 )
+from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.observability import ComponentLogger, current_diagnostics
 
 BASE_REVISION: str = "base"
@@ -76,11 +84,37 @@ async def upgrade_database(
 ) -> MigrationReport:
     database: Database | None = None
     started = perf_counter()
+    ordinary_upgrade = False
     try:
         database = open_database(settings)
-        async with database.migration_connection() as connection:
+        ordinary_upgrade = (
+            settings.dialect is Dialect.SQLITE
+            and head_revision(alembic_config()) == RUN_EVENT_REVISION
+        )
+        async with database.migration_connection(
+            ordinary_upgrade=ordinary_upgrade
+        ) as connection:
+            if ordinary_upgrade and (
+                connection.info.get(SQLITE_ORDINARY_UPGRADE_LEASE) is not True
+                or not connection.in_transaction()
+            ):
+                raise SqliteOrdinaryUpgradeRefused
             report = await connection.run_sync(upgrade_with_diagnostics)
         return record_finished(report, started)
+    except SqliteOrdinaryUpgradeCurrent:
+        if not ordinary_upgrade:
+            raise
+        revision = RUN_EVENT_REVISION
+        dialect = str(Dialect.SQLITE)
+        log = migration_logger()
+        if log is not None:
+            log.emit(
+                MIGRATION_STARTED,
+                dialect=dialect,
+                from_revision=revision,
+                to_revision=revision,
+            )
+        return record_finished(MigrationReport(dialect, revision, revision, 0), started)
     except Exception as error:
         log = migration_logger()
         if log is not None:

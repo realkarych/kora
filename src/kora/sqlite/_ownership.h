@@ -67,7 +67,20 @@ typedef struct {
   KoraFd *shm;
   KoraFd *rollback;
   PyObject *observeMigration;
+  int snapshotOnly;
 } KoraOpen;
+
+typedef struct {
+  sqlite3_file *file;
+  KoraFd *main;
+  const struct stat *wal;
+  const struct stat *shm;
+  const struct stat *journal;
+  int pinned;
+  int reading;
+} KoraUpgradeCheck;
+
+static _Thread_local KoraUpgradeCheck *koraUpgradeCheck;
 
 static _Thread_local KoraOpen *koraOpen;
 static _Thread_local KoraOpen *koraMigrationIo;

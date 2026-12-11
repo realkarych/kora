@@ -12,7 +12,11 @@ from kora.db.sqlite_graph_version_layout import (
     SQLiteGraphVersionLayout,
     read_sqlite_graph_version_layout,
 )
-from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger
+from tests.db.closing import (
+    CONDITION_DEADLINE_SECONDS,
+    ConnectionLedger,
+    close_idle_sqlite_connections,
+)
 from tests.db.test_graph_read_admission import executed_queries
 from tests.db.test_graph_value_migration import encoding_predecessor
 from tests.db.test_sqlite_writer_entry import writer_driver
@@ -83,6 +87,7 @@ async def test_sqlite_graph_layout_observes_native_page_geometry_after_migration
     try:
         if populated:
             await encoding_predecessor(database)
+        await close_idle_sqlite_connections(database)
         migrated = await upgrade_database(settings)
         async with database.transaction() as writer:
             layout = await read_sqlite_graph_version_layout(writer)
