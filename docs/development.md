@@ -388,6 +388,26 @@ The first sync installs the locked dependencies without the project; the editabl
 
 `KORA_BUILD_OFFLINE=1` makes the hook's pnpm install offline, while `uv build --offline` makes Python build dependency resolution offline. Complete the dependency setup, including registry metadata priming, first. The hook accepts only an unset value, `0` or `1`; a missing tool, install failure, build failure or missing frontend asset aborts a normal wheel build. Build output is generated and ignored, and should never be committed.
 
+### Materialize a prepared Pi qualification kit
+
+From a trusted checkout and its prepared Python environment, supply the target and both SHA-256 digests from the independently authenticated release record. Choose a private local destination parent owned by the operator, with mode `0700` and an absolute path without symbolic links. The existing macOS private ACL and volume ownership checks also apply. The command creates a new child in that parent and prints its path only on success.
+
+```bash
+uv run --offline --no-sync python -m scripts.release.materialize_pi_installation \
+  --archive "$PI_ARCHIVE" --platform "$PI_TARGET" \
+  --archive-sha256 "$PI_ARCHIVE_SHA256" --manifest-sha256 "$PI_MANIFEST_SHA256" \
+  --destination-parent "$PI_DESTINATION_PARENT"
+```
+
+The supported native targets are `linux-x64` and `darwin-arm64`. The [Pi installation contract](../knowledge/specs/pi-execution-profile.md#offline-materialization-of-a-qualified-kit) describes the bounded stored-ZIP input and how the supplied digests authorize it. The materializer does not sign, publish or start the kit. To test its relocated SDK on the same platform, set `PI_VERIFIED_STAGE` to the returned path and run the existing closed-session test.
+
+```bash
+KORA_PI_SDK_STAGE="$PI_VERIFIED_STAGE" uv run --offline --no-sync pytest -q -p no:logging \
+  tests/plugins/runtime/local/test_pi_native_launch.py::test_pi_sdk_uses_closed_session_and_reaps
+```
+
+The existing native launcher runs the ordinary-stage SDK test and a second case, `test_pi_sdk_uses_closed_session_and_reaps_after_materialization`, against a private transfer of the same prepared kit. The second case uses the ordinary builder's retained manifest digest, verifies the materializer's returned directory, and exercises the same native process assertions. The test archive and its locally calculated archive digest are qualification inputs.
+
 ### Local Pi SDK launch qualification
 
 Every native launcher lane stages the Pi SDK witness before collecting or running tests. `Changed test repetition` uses the same setup when any of the five native Pi modules changes. The setup uses the committed Pi lockfile and verified Node and pnpm archives. The frozen installs ignore enclosing pnpm workspaces. The setup builds the bridge once and writes two sibling installations in a private temporary directory outside the checkout. Each installation has its own inventory. The setup passes the ordinary stage path and the SHA-256 of the MCP witness inventory to the test job through `GITHUB_ENV`. The Linux test wrapper forwards both values. The MCP witness verifies the inventory against that supplied digest before launching Pi. The tests use a scripted loopback model, and the MCP case also starts its fixed local stdio peer. [Staging script](../scripts/ci/setup_pi_sdk_witness.sh) · [Pi lockfile](../src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml)
