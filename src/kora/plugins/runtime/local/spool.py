@@ -1,10 +1,7 @@
 import asyncio
-import ctypes
-import errno
 import os
 import re
 import secrets
-import sys
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from enum import StrEnum
@@ -16,17 +13,16 @@ from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity_records import Identifier, ProcessIdentity
 from kora.protocols.time import Clock
 from kora.runner.filesystem import (
-    LIBC,
-    DarwinStatfs,
     DirectoryAnchor,
     DirectoryIdentity,
     FileIdentity,
     FilesystemError,
     create_directory,
     file_identity,
-    file_status,
     open_private_directory,
     open_private_file,
+    require_private_acl,
+    require_volume_ownership,
     verify_private,
 )
 from kora.runner.identity import (
@@ -47,7 +43,6 @@ from kora.runner.registry import (
 
 NONCE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 RECORD_LIMIT: Final[int] = 4096
-IGNORE_OWNERSHIP: Final[int] = 0x00200000
 SWEEP: Final[EventSpec] = CATALOG.register(
     EventSpec(
         "runtime.local.spool_sweep",
@@ -83,50 +78,8 @@ class OwnerState(StrEnum):
 
 
 def require_spool_volume(root: DirectoryAnchor) -> None:
-    if sys.platform == "darwin":
-        status = DarwinStatfs()
-        file_status(root.descriptor, status)
-        if status.flags & IGNORE_OWNERSHIP:
-            raise FilesystemError("spool_ownership_disabled")
+    require_volume_ownership(root.descriptor)
     require_private_acl(root.descriptor)
-
-
-def require_private_acl(descriptor: int) -> None:
-    if sys.platform != "darwin":
-        return
-    get_acl = LIBC.acl_get_fd_np
-    get_acl.argtypes = [ctypes.c_int, ctypes.c_int]
-    get_acl.restype = ctypes.c_void_p
-    get_entry = LIBC.acl_get_entry
-    get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-    get_entry.restype = ctypes.c_int
-    get_tag = LIBC.acl_get_tag_type
-    get_tag.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    get_tag.restype = ctypes.c_int
-    free = LIBC.acl_free
-    free.argtypes = [ctypes.c_void_p]
-    free.restype = ctypes.c_int
-    ctypes.set_errno(0)
-    acl = get_acl(descriptor, 0x100)
-    if acl is None:
-        if ctypes.get_errno() == errno.ENOENT:
-            return
-        raise FilesystemError("spool_acl_unavailable")
-    try:
-        entry = ctypes.c_void_p()
-        tag = ctypes.c_int()
-        for index in range(170):
-            ctypes.set_errno(0)
-            if get_entry(acl, 0 if index == 0 else -1, ctypes.byref(entry)) != 0:
-                if ctypes.get_errno() == errno.EINVAL:
-                    return
-                break
-            if get_tag(entry, ctypes.byref(tag)) != 0 or tag.value != 2:
-                break
-        raise FilesystemError("spool_acl_unavailable")
-    finally:
-        if free(acl) != 0:
-            raise FilesystemError("spool_acl_unavailable")
 
 
 def verify_directory(directory: DirectoryAnchor, device: int) -> None:

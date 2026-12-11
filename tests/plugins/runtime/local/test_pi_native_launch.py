@@ -45,7 +45,10 @@ from kora.plugins.runtime.local.bound_checkout import (
     BoundCheckoutError,
     CheckoutFailure,
 )
+from kora.plugins.runtime.local.pi_read_session import verify_staged_pi
 from kora.plugins.runtime.local.pi_read_stage import (
+    PiReadBootstrap,
+    PiReadInputs,
     PiReadIntent,
     pi_read_workload,
 )
@@ -54,6 +57,7 @@ from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfigu
 from kora.protocols.lifetime import (
     CleanupOutcome,
     LifetimeReason,
+    LocalRuntimeBinding,
     LocalRuntimeRegistration,
     ProcessDomain,
     ProcessLaunch,
@@ -80,9 +84,11 @@ from kora.runner.child_wait import (
     Readiness,
     native_direct_child_wait,
 )
+from kora.runner.filesystem import DirectoryAnchor, FileIdentity
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.process_stdio import GatedStdio, StdioReader
 from kora.runner.processes import start_gated
+from scripts.ci.pi_sdk_manifest import write_manifest
 from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
     dispose_test_owner,
@@ -146,15 +152,13 @@ def copied_stage(stage_path: Path, tmp_path: Path) -> Generator[Path]:
 
 
 @pytest.fixture
-def materialized_stage(stage_path: Path, tmp_path: Path) -> Generator[PiInstallation]:
+def materialized_stage(stage_path: Path) -> Generator[PiInstallation]:
     manifest_digest = (
         (stage_path.parent / "ordinary-manifest.sha256").read_text().strip()
     )
     platform = "linux-x64" if sys.platform == "linux" else "darwin-arm64"
-    with TemporaryDirectory(
-        prefix="pi-transfer-", dir=tmp_path.parent.resolve()
-    ) as directory:
-        parent = Path(directory)
+    with TemporaryDirectory(prefix="pi-transfer-", dir="/tmp") as directory:
+        parent = Path(directory).resolve()
         archive = parent / "ordinary.zip"
         with zipfile.ZipFile(
             archive, "x", compression=zipfile.ZIP_STORED, allowZip64=False
@@ -194,6 +198,7 @@ def materialized_stage(stage_path: Path, tmp_path: Path) -> Generator[PiInstalla
             clock.monotonic_ns() + 15 * SECOND,
             clock,
             expected_digest=manifest_digest,
+            stable_placement=True,
         )
 
 
@@ -209,6 +214,65 @@ async def test_pi_sdk_uses_closed_session_and_reaps_after_materialization(
     materialized_stage: PiInstallation, tmp_path: Path, kora_capture: Capture
 ) -> None:
     await assert_closed_pi_session(materialized_stage, tmp_path, kora_capture)
+
+
+@pytest.mark.asyncio
+async def test_staged_pi_refuses_unsupported_installation_placement(
+    tmp_path: Path,
+) -> None:
+    parent = tmp_path.resolve() / "unsupported"
+    parent.mkdir(mode=0o700)
+    root = parent / "stage"
+    root.mkdir(mode=0o700)
+    dist = root / "installed" / "bridge" / "dist"
+    dist.mkdir(parents=True)
+    node = root / "installed" / "node"
+    for path in (node, dist / "bridge.js", dist / "standard_entry.js"):
+        path.write_bytes(b"fixture data")
+    node.chmod(0o700)
+    digest = write_manifest(root)
+    anchor = DirectoryAnchor.open_path(root)
+    try:
+        identity = anchor.identity
+    finally:
+        anchor.close()
+    owner = NativeIdentityReader().read(os.getpid()).process
+    assert owner is not None
+    unused_feedback = node.stat()
+    clock = SystemClock()
+    cutoff = clock.monotonic_ns() + 15 * SECOND
+    stage = PiReadBootstrap(
+        inputs=PiReadInputs(
+            installation=str(root),
+            identity=identity,
+            manifest=digest,
+            port=1,
+            feedback=node.name,
+            feedback_identity=FileIdentity(
+                name=node.name,
+                device=unused_feedback.st_dev,
+                inode=unused_feedback.st_ino,
+                owner_uid=unused_feedback.st_uid,
+            ),
+            feedback_owner=owner.identity,
+        ),
+        binding=LocalRuntimeBinding(
+            execution_domain_id="fixture",
+            state_root_resource_id=new_operation_id(),
+            attempt_id="fixture",
+            launch_nonce=new_operation_id(),
+            request_digest=f"sha256:{digest}",
+        ),
+        invocation=new_operation_id(),
+        cutoff_ns=cutoff,
+    )
+    selected = await verify_staged_pi(stage, clock)
+    parent.chmod(0o770)
+    verify_pi_installation(root, cutoff, clock, expected_digest=digest)
+    with pytest.raises(InstallationRefused, match="pi_installation_refused"):
+        await verify_staged_pi(stage, clock)
+    with pytest.raises(InstallationRefused, match="pi_installation_refused"):
+        selected.recheck(cutoff, clock)
 
 
 async def assert_closed_pi_session(
