@@ -44,6 +44,14 @@ Timed waits/admission rechecks, pending promotion, observations/delivery, deadli
 
 **Waits hold no worker** (NFR-1.3). A waiting node is one `wait` row (plus an `approval_request` row for approvals): no coroutine, no container, no lease. Resolution by time, event or poll happens in scheduler passes; a sensor poll is a short call.
 
+### Original embedded Worker on macOS
+
+On 2026-12-12 the [project owner approved](https://github.com/realkarych/kora/issues/2026#issuecomment-7651411700) the following binding for `kora standalone` on macOS. One process runs the API, Scheduler and one local Worker. The Worker uses its own scoped service token and the shared HTTP client over the in-process ASGI transport. Only the API may write the Worker's execution request to SQLite. The Worker receives no database access.
+
+The trusted standalone launch owner identifies the original live Worker task and its installed components to the API. At the original Claim and before saving the request, the API verifies that the exact exchange belongs to that task and launch under the [installed selection rules](../../knowledge/specs/installed-execution-selection.md#embedded-worker-on-macos). This binding supplies local caller evidence within that process without a Unix socket. The separate Worker retains its [private peer requirements](0029-installed-api-serving-stack.md#private-unix-http-for-installed-selection-evidence).
+
+The API must establish the [original commit outcome](../../knowledge/specs/execution-custody-native.md#3-original-metadata-commit-protocol) and retain responsibility for [recovery and cleanup](../../knowledge/specs/execution-request.md#4-original-handoff-and-recovery) even if the Worker loses the response. Implementation, physical qualification and activation remain separate.
+
 ## Alternatives considered
 
 - **Workers with direct database access.** Rejected: an adopter's worker in a closed network would need database credentials and an inbound route, and two write paths double the fencing surface.
