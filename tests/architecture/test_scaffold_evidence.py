@@ -92,6 +92,40 @@ INSTALLED_NODES = (
     *INSTALLED_ASSIGNMENTS["storage"],
     *INSTALLED_ASSIGNMENTS[STORAGE_EXTRA_INSTALLED_LANE],
 )
+SECOND_LOCAL_MODULES = (
+    "tests/plugins/runtime/local/test_accepted_socket.py",
+    "tests/plugins/runtime/local/test_agent_credentials.py",
+    "tests/plugins/runtime/local/test_agent_logging.py",
+    "tests/plugins/runtime/local/test_agent_output_sources.py",
+    "tests/plugins/runtime/local/test_agent_session.py",
+    "tests/plugins/runtime/local/test_bound_checkout.py",
+    "tests/plugins/runtime/local/test_bound_environment.py",
+    "tests/plugins/runtime/local/test_bound_role_configuration.py",
+    "tests/plugins/runtime/local/test_bound_slots.py",
+    "tests/plugins/runtime/local/test_child_owner.py",
+    "tests/plugins/runtime/local/test_command.py",
+    "tests/plugins/runtime/local/test_command_observation.py",
+    "tests/plugins/runtime/local/test_command_workspace.py",
+    "tests/plugins/runtime/local/test_completion.py",
+    "tests/plugins/runtime/local/test_configuration.py",
+    "tests/plugins/runtime/local/test_conformance_lifetime.py",
+    "tests/plugins/runtime/local/test_control_channel.py",
+    "tests/plugins/runtime/local/test_control_frames.py",
+    "tests/plugins/runtime/local/test_control_logging.py",
+    "tests/plugins/runtime/local/test_delivery.py",
+    "tests/plugins/runtime/local/test_environment.py",
+    "tests/plugins/runtime/local/test_exact_seed_checkout.py",
+    "tests/plugins/runtime/local/test_fake_harness_reads_only_its_script.py",
+    "tests/plugins/runtime/local/test_first_agent.py",
+    "tests/plugins/runtime/local/test_first_grant.py",
+    "tests/plugins/runtime/local/test_gated_framed_stdio.py",
+    "tests/plugins/runtime/local/test_heartbeat_runtime_evidence.py",
+    "tests/plugins/runtime/local/test_installation.py",
+)
+SECOND_LOCAL_NODES = (
+    *(f"{path}::test_value" for path in SECOND_LOCAL_MODULES),
+    f"{SECOND_LOCAL_MODULES[0]}::test_other",
+)
 LOCAL_CONTRACT_NODES = (
     "tests/plugins/runtime/local/test_lock.py::test_registry_lock_is_bounded",
     "tests/plugins/runtime/local/test_lock.py::"
@@ -177,9 +211,16 @@ def node_of(named: str) -> str:
     return f"{module.replace('.', '/')}.py::{function}{suffix}"
 
 
-def local_nodes(operating_system: str) -> tuple[str, ...]:
+def primary_local_nodes(operating_system: str) -> tuple[str, ...]:
     required = sorted(required_host_fixtures(operating_system))
     return (*(node_of(named) for named in required), *LOCAL_CONTRACT_NODES)
+
+
+def local_nodes(operating_system: str) -> tuple[str, ...]:
+    primary = primary_local_nodes(operating_system)
+    if operating_system == "ubuntu-24.04":
+        return (*primary, *SECOND_LOCAL_NODES)
+    return primary
 
 
 def identities(nodes: tuple[str, ...] | frozenset[str]) -> frozenset[str]:
@@ -264,7 +305,11 @@ def lane_files(directory: Path, lane: str, operating_system: str, python: str) -
         collection_files(directory, (*STORAGE_NODES, *INSTALLED_NODES))
         write_junit(directory / "junit.xml", identities(STORAGE_NODES))
     elif lane == "local-runtime":
-        write_junit(directory / "junit.xml", identities(local_nodes(operating_system)))
+        write_junit(
+            directory / "junit.xml", identities(primary_local_nodes(operating_system))
+        )
+    elif lane == "local-runtime-2":
+        write_junit(directory / "junit.xml", identities(SECOND_LOCAL_NODES))
     elif lane in local_runtime_launch_lanes(operating_system):
         collection_files(
             directory, (*local_nodes(operating_system), *launch_nodes(operating_system))
@@ -377,7 +422,7 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 
     assert current in selected
     assert previous not in selected
-    assert result.lanes == 23
+    assert result.lanes == 25
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
@@ -390,7 +435,7 @@ def test_scaffold_receipts_prove_complete_planned_execution(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        23,
+        25,
         39 + local_total(),
     )
 
@@ -406,7 +451,7 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        21,
+        23,
         39 - len(GENERAL_NODES) + local_total(),
     )
 
@@ -761,7 +806,7 @@ def test_launch_selection_preserves_each_native_collection_order(
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 23, 39 + local_total())
+    assert result == Verification(3, 25, 39 + local_total())
 
 
 @pytest.mark.parametrize(
@@ -967,7 +1012,7 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     )
     write_junit(
         ordinary / "junit.xml",
-        identities((*local_nodes("ubuntu-24.04"), pi_node)),
+        identities((*primary_local_nodes("ubuntu-24.04"), pi_node)),
     )
     rehash(launch, ["junit.xml"])
     rehash(ordinary, ["junit.xml"])
@@ -975,6 +1020,73 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     with pytest.raises(
         EvidenceFailure, match="do not match their collection partition"
     ):
+        verify(tmp_path)
+
+
+@pytest.mark.parametrize("python", ["3.11.17", "3.15.0"])
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("previous", "exactly the planned lanes"),
+        ("stale", "mismatched provenance"),
+        ("duplicate", "duplicate tests"),
+        ("missing", "do not match their collection partition"),
+        ("swap", "do not match their collection partition"),
+    ],
+)
+def test_ubuntu_local_runtime_requires_both_exact_assignments(
+    tmp_path: Path, python: str, change: str, error: str
+) -> None:
+    complete_evidence(tmp_path)
+    first = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime")
+    second = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime-2")
+    primary = primary_local_nodes("ubuntu-24.04")
+    secondary = SECOND_LOCAL_NODES
+
+    if change == "previous":
+        shutil.rmtree(second)
+        write_junit(first / "junit.xml", identities(local_nodes("ubuntu-24.04")))
+        rehash(first, ["junit.xml"])
+    elif change == "stale":
+        receipt = second / "receipt.json"
+        data = parse_json_object(json.loads(receipt.read_text()))
+        data["run_attempt"] = "1"
+        receipt.write_text(json.dumps(data))
+    else:
+        if change == "duplicate":
+            primary = (*primary, secondary[-1])
+        elif change == "missing":
+            secondary = secondary[:-1]
+        else:
+            primary, secondary = (
+                (*primary[:-1], secondary[-1]),
+                (*secondary[:-1], primary[-1]),
+            )
+        for directory, nodes in ((first, primary), (second, secondary)):
+            write_junit(directory / "junit.xml", identities(nodes))
+            rehash(directory, ["junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match=error):
+        verify(tmp_path)
+
+
+def test_ubuntu_local_runtime_requires_every_assigned_module(
+    tmp_path: Path,
+) -> None:
+    complete_evidence(tmp_path)
+    absent = SECOND_LOCAL_NODES[1]
+    second = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", "local-runtime-2")
+    remaining = tuple(node for node in SECOND_LOCAL_NODES if node != absent)
+    collected = (*primary_local_nodes("ubuntu-24.04"), *remaining, *LAUNCH_NODES)
+
+    write_junit(second / "junit.xml", identities(remaining))
+    rehash(second, ["junit.xml"])
+    for lane in LOCAL_RUNTIME_LAUNCH_LANES:
+        launcher = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", lane)
+        collection_files(launcher, collected)
+        rehash(launcher, ["complete.txt"])
+
+    with pytest.raises(EvidenceFailure, match="lacks an assigned Ubuntu module"):
         verify(tmp_path)
 
 
@@ -1350,6 +1462,7 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
     ("system", "python", "databases", "lane"),
     [
         ("ubuntu-24.04", "3.15.0", "sqlite,postgresql", "general-24"),
+        ("macos-15", "3.11.17", "sqlite", "local-runtime-2"),
         ("ubuntu-24.04", "3.11.17", "sqlite,postgresql", "general-25"),
     ],
 )
@@ -1406,7 +1519,7 @@ def test_local_runtime_lane_requires_its_host_fixture_tests(
 ) -> None:
     complete_evidence(tmp_path)
     directory = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", "local-runtime")
-    nodes = local_nodes("ubuntu-24.04")
+    nodes = primary_local_nodes("ubuntu-24.04")
     changed: list[str] = []
     if corruption == "missing host fixture":
         kept = tuple(node for node in nodes if "network_filesystem" not in node)
@@ -1807,7 +1920,16 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         ("3.15.0", "static-checks"): "",
         ("3.15.0", "storage"): " ".join(STORAGE_ARGUMENTS),
     }
+    assert [
+        (row["python"], row["databases"], row["pytest-arguments"])
+        for row in rows["linux"]
+        if row["lane"] == "local-runtime-2"
+    ] == [
+        (python, "sqlite,postgresql", " ".join(SECOND_LOCAL_MODULES))
+        for python in ("3.11.17", "3.15.0")
+    ]
     for matrix, environments in (("linux", 2), ("macos", 1)):
+        excluded = SECOND_LOCAL_MODULES if matrix == "linux" else ()
         assert [
             row["pytest-arguments"]
             for row in rows[matrix]
@@ -1816,6 +1938,7 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
             " ".join(
                 (
                     *(f"--ignore={path}" for path in LAUNCH_MODULES),
+                    *(f"--ignore={path}" for path in excluded),
                     "tests/plugins/runtime/local",
                 )
             )
@@ -1953,7 +2076,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 6 + 1 + 4 + 7
+    assert verify_scaffold(*arguments).lanes == 24 + 7 + 1 + 5 + 7
 
 
 @pytest.mark.parametrize(

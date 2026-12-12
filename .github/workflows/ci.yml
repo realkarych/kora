@@ -180,7 +180,7 @@ jobs:
           pnpm --dir web run build
       - name: Verify Linux unit collision ownership
         id: unit_collisions
-        if: ${{ matrix.lane == 'local-runtime' && runner.os == 'Linux' }}
+        if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') && runner.os == 'Linux' }}
         run: |
           printf 'KORA_RUNNER_UBUNTU_APT_NONCE=%s\n' "$(/usr/bin/python3 -I -B -c 'import secrets; print(secrets.token_hex(16))')" >> "$GITHUB_ENV"
           sudo bash scripts/ci/check-local-runtime-unit-collisions.sh root
@@ -191,7 +191,7 @@ jobs:
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
-        if: ${{ matrix.lane == 'local-runtime' }}
+        if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: |
           SECONDS=0
           sudo --preserve-env=RUNNER_TEMP,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,KORA_RUNNER_UBUNTU_APT_NONCE scripts/ci/prepare-local-runtime-fixtures.sh prepare --runner-ubuntu-apt
@@ -215,7 +215,7 @@ jobs:
           if-no-files-found: error
       - name: Remove local runtime host fixtures
         id: teardown
-        if: ${{ always() && matrix.lane == 'local-runtime' }}
+        if: ${{ always() && (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: |
           status=0
           if [[ -n "${KORA_RUNNER_UBUNTU_APT_NONCE:-}" ]]; then

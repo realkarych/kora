@@ -38,6 +38,12 @@ require_scaffold_lane() {
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[34] ]]; then
     test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.17
   fi
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then
+    case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
+      ubuntu-24.04:3.11.17|ubuntu-24.04:3.15.0) ;;
+      *) exit 1 ;;
+    esac
+  fi
   case "$KORA_SCAFFOLD_LANE" in
     local-runtime-launch-[1234]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
     *) test "$PI_SDK_STAGE_OUTCOME" = skipped ;;
@@ -55,7 +61,7 @@ require_scaffold_lane() {
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
       ;;
-    local-runtime)
+    local-runtime|local-runtime-2)
       require_test_lane
       test "$PREPARATION_OUTCOME" = success
       test "$TEARDOWN_OUTCOME" = success
