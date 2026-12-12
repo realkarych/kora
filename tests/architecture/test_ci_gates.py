@@ -47,6 +47,7 @@ LANE_OUTCOMES = {
     f"general-{MAXIMUM_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
+    "local-runtime-2": WITHOUT_STATIC_CHECKS,
     **dict.fromkeys(local_runtime_launch_lanes(MACOS), TESTS_ONLY),
     "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
 }
@@ -55,6 +56,7 @@ PLATFORM_LANES = tuple(
     for platform in (LINUX, MACOS)
     for lane in LANE_OUTCOMES
     if lane not in MACOS_ONLY_LAUNCH_LANES or platform == MACOS
+    if lane != "local-runtime-2" or platform == LINUX
 )
 UNPLANNED_LANES = (
     "general-0",
@@ -301,9 +303,43 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         "KORA_SCAFFOLD_LANE": lane,
     }
 
+    versions = (
+        ("3.11.17", "3.15.0")
+        if platform == LINUX and lane in ("local-runtime", "local-runtime-2")
+        else (values["KORA_SCAFFOLD_PYTHON"],)
+    )
+    for python in versions:
+        result = run_gate(
+            ["scaffold-lane"],
+            {**values, "KORA_SCAFFOLD_PYTHON": python},
+            tmp_path / "output",
+        )
+        assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("system", "python", "admitted"),
+    [
+        (LINUX, "3.11.17", True),
+        (LINUX, "3.15.0", True),
+        (LINUX, "3.14.0", False),
+        (LINUX, None, False),
+        (MACOS, "3.11.17", False),
+    ],
+)
+def test_second_local_runtime_requires_an_ubuntu_environment(
+    tmp_path: Path, system: str, python: str | None, admitted: bool
+) -> None:
+    values = {
+        **expected_lane_outcomes(LINUX, "local-runtime-2"),
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": "local-runtime-2",
+    }
+
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
 
-    assert result.returncode != 0
+    assert (result.returncode == 0) is admitted
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])

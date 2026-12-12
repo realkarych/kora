@@ -21,6 +21,11 @@ from kora.protocols.deadlines import (
     thresholds,
 )
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.first_agent import (
+    FirstAgentMismatch,
+    FirstAgentSource,
+    project_first_agent_workload,
+)
 from kora.protocols.harness import (
     AgentExecution,
     HarnessAdapter,
@@ -163,9 +168,28 @@ class SessionLimits(BoundaryModel):
     max_events: Annotated[StrictInt, Field(ge=1, le=TRACKING_CEILING)] | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class AgentRequest:
+    execution: AgentExecution
+    limits: SessionLimits
+    request_digest: str
+
+
+def agent_request(
+    workload: Workload, original: FirstAgentSource | None
+) -> AgentRequest:
+    limits = SessionLimits.model_validate(workload.limits)
+    if original is None:
+        execution = AgentExecution.model_validate(workload.execution_request)
+        return AgentRequest(execution, limits, workload.execution_request_digest)
+    verified = project_first_agent_workload(workload, original)
+    return AgentRequest(verified.execution, limits, verified.request_digest)
+
+
 @dataclass(frozen=True)
 class AdmittedSession:
     execution: AgentExecution
+    request_digest: str
     spec: SessionSpec
     max_events: int | None
     stall_after_ns: int
@@ -448,13 +472,18 @@ class AgentHost:
         self._session = Session(sink, hosted, run, supervised, timer, deadline)
         services.log.emit(SESSION_STARTED)
 
-    def admitted(self, workload: Workload, workspace: WorkspaceRef) -> AdmittedSession:
+    def admitted(
+        self,
+        workload: Workload,
+        workspace: WorkspaceRef,
+        *,
+        original: FirstAgentSource | None = None,
+    ) -> AdmittedSession:
         if workload.kind != "agent":
             raise refused("workload_kind_unavailable")
         try:
-            execution = AgentExecution.model_validate(workload.execution_request)
-            limits = SessionLimits.model_validate(workload.limits)
-        except ValidationError:
+            request = agent_request(workload, original)
+        except (ValidationError, FirstAgentMismatch):
             raise refused("agent_execution_invalid") from None
         spec = workload.session_spec
         if spec is None:
@@ -464,11 +493,22 @@ class AgentHost:
             or workspace.attempt_id != workload.attempt_id
         ):
             raise refused("workspace_untrusted")
+        if original is not None:
+            checkout = workload.checkout_request
+            if (
+                checkout is None
+                or workspace.repo != checkout.repo
+                or workspace.commit != checkout.rev
+                or workspace.base_commit != checkout.rev
+                or workspace.branch is not None
+            ):
+                raise refused("workspace_untrusted")
         return AdmittedSession(
-            execution,
+            request.execution,
+            request.request_digest,
             spec,
-            limits.max_events,
-            int(limits.stall_after_us) * 1000,
+            request.limits.max_events,
+            int(request.limits.stall_after_us) * 1000,
             workload.deadline,
         )
 

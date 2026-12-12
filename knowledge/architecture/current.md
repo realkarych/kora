@@ -92,9 +92,11 @@ On Linux and macOS, the foreground API checks the SQLite schema before binding a
 
 ### Absent packages
 
-The [package layer table](detailed.md#package-layers) lists packages that do not exist yet: `worker`, `plugins.approval`, `plugins.sensor` and `plugins.exporter`, and the composition root `kora.standalone`. There is therefore no `kora standalone`, `kora test`, `kora approve` or HTTP-mounted MCP server. `kora doctor` checks the kora version, the CEL binding, the metadata database and the state root ([#1420](https://github.com/realkarych/kora/issues/1420)); it also reads the runner installation and checks configured harness binaries and versions, with an optional `--state-root` override ([#1419](https://github.com/realkarych/kora/issues/1419)).
+[Planned packages](detailed.md#package-layers) include `worker`, `plugins.approval`, `plugins.sensor` and `plugins.exporter`. There is no `kora standalone`, `kora test`, `kora approve` or HTTP-mounted MCP server. `kora doctor` checks the kora version, CEL binding, metadata database and state root ([#1420](https://github.com/realkarych/kora/issues/1420)). It reads the runner installation and checks configured harness binaries and versions, with optional `--state-root` ([#1419](https://github.com/realkarych/kora/issues/1419)).
 
 ### Testing composition
+
+The [installed test](../../tests/api/test_standalone_startup.py) uses private `kora.standalone` startup to initialize SQLite and restart the API and Scheduler. Personal access and one queued attempt survive. No Worker runs.
 
 `kora.testing.runner` composes the production local supervisor with the fake harness, an admitted private script and `allow_deny`. `kora.testing.local` constructs agent and command workloads against a temporary bare Git repository using the runner's system Git. These modules are built for tests; no production setting selects them. Script receipt and pre-start integrity checks belong to the local agent session. Virtual time, the fake runtime, scenarios and command overrides remain deferred under #265.
 
