@@ -16,6 +16,7 @@ from scripts.ci.lane_plan import (
     CHILDREN,
     MACOS_EXTRA_LAUNCH_LANE,
     MACOS_ONLY_LAUNCH_LANES,
+    MACOS_PI_SEQUENCE_LANE,
     MACOS_PI_TOOLS_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
@@ -366,7 +367,7 @@ Lane = Annotated[
     Field(
         pattern=(
             r"^(?:general-[1-9][0-9]*|storage(?:-source|-installed-2)?"
-            r"|local-runtime(?:-2|-launch-[1234])?)$"
+            r"|local-runtime(?:-2|-launch-[12345])?)$"
         )
     ),
 ]
@@ -528,6 +529,10 @@ def local_runtime_partition(
         for position, node in enumerate(second_native, start=1):
             if position % 2:
                 owners[node] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
+        sequence_lane = lanes.index(MACOS_PI_SEQUENCE_LANE)
+        for node in ordered:
+            if module_of(node) == INSTALLED_PI_SEQUENCE_MODULE:
+                owners[node] = sequence_lane
     for index, lane in enumerate(lanes):
         partition[lane] = tuple(node for node in launch_nodes if owners[node] == index)
     return partition

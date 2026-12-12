@@ -67,6 +67,7 @@ UNPLANNED_LANES = (
     "static",
     "static-checks-1",
     "local-runtime-launch",
+    "local-runtime-launch-6",
     "local-runtime-pi",
 )
 SCAFFOLD_JOIN_FIELDS = (
