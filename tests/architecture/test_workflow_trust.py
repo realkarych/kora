@@ -1990,9 +1990,10 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         "distributions": STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP],
     }
     if job == "scaffold-tests":
-        expected["unit_collisions"] = (
-            "${{ matrix.lane == 'local-runtime' && runner.os == 'Linux' }}"
-        )
+        local = "(matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2')"
+        expected["preparation"] = "${{ " + local + " }}"
+        expected["teardown"] = "${{ always() && " + local + " }}"
+        expected["unit_collisions"] = "${{ " + local + " && runner.os == 'Linux' }}"
     else:
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (

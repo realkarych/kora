@@ -22,6 +22,7 @@ from scripts.ci.lane_plan import (
     STORAGE_EXTRA_INSTALLED_LANE,
     STORAGE_SOURCE_LANE,
     TABLE,
+    UBUNTU_EXTRA_RUNTIME_LANE,
     UBUNTU_PYTHON_FLOOR,
     UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES,
     Child,
@@ -79,6 +80,36 @@ LOCAL_RUNTIME_LAUNCH_MODULES = (
     PI_NATIVE_TOOLS_MODULE,
 )
 MACOS = "macos-15"
+UBUNTU_EXTRA_RUNTIME_MODULES = (
+    f"{LOCAL_RUNTIME_PATH}/test_accepted_socket.py",
+    f"{LOCAL_RUNTIME_PATH}/test_agent_credentials.py",
+    f"{LOCAL_RUNTIME_PATH}/test_agent_logging.py",
+    f"{LOCAL_RUNTIME_PATH}/test_agent_output_sources.py",
+    f"{LOCAL_RUNTIME_PATH}/test_agent_session.py",
+    f"{LOCAL_RUNTIME_PATH}/test_bound_checkout.py",
+    f"{LOCAL_RUNTIME_PATH}/test_bound_environment.py",
+    f"{LOCAL_RUNTIME_PATH}/test_bound_role_configuration.py",
+    f"{LOCAL_RUNTIME_PATH}/test_bound_slots.py",
+    f"{LOCAL_RUNTIME_PATH}/test_child_owner.py",
+    f"{LOCAL_RUNTIME_PATH}/test_command.py",
+    f"{LOCAL_RUNTIME_PATH}/test_command_observation.py",
+    f"{LOCAL_RUNTIME_PATH}/test_command_workspace.py",
+    f"{LOCAL_RUNTIME_PATH}/test_completion.py",
+    f"{LOCAL_RUNTIME_PATH}/test_configuration.py",
+    f"{LOCAL_RUNTIME_PATH}/test_conformance_lifetime.py",
+    f"{LOCAL_RUNTIME_PATH}/test_control_channel.py",
+    f"{LOCAL_RUNTIME_PATH}/test_control_frames.py",
+    f"{LOCAL_RUNTIME_PATH}/test_control_logging.py",
+    f"{LOCAL_RUNTIME_PATH}/test_delivery.py",
+    f"{LOCAL_RUNTIME_PATH}/test_environment.py",
+    f"{LOCAL_RUNTIME_PATH}/test_exact_seed_checkout.py",
+    f"{LOCAL_RUNTIME_PATH}/test_fake_harness_reads_only_its_script.py",
+    f"{LOCAL_RUNTIME_PATH}/test_first_agent.py",
+    f"{LOCAL_RUNTIME_PATH}/test_first_grant.py",
+    f"{LOCAL_RUNTIME_PATH}/test_gated_framed_stdio.py",
+    f"{LOCAL_RUNTIME_PATH}/test_heartbeat_runtime_evidence.py",
+    f"{LOCAL_RUNTIME_PATH}/test_installation.py",
+)
 INSTALLED_PI_READ = (
     f"{INSTALLED_PI_READ_MODULE}"
     "::test_installed_pi_read_closes_the_original_sdk_and_file_helper"
@@ -113,6 +144,7 @@ SPECIAL_MATRIX_ARGUMENTS = {
 }
 SINGLE_REPORT_LANES = (
     *SPECIAL_LANES,
+    UBUNTU_EXTRA_RUNTIME_LANE,
     *MACOS_ONLY_LAUNCH_LANES,
     STORAGE_SOURCE_LANE,
     STORAGE_EXTRA_INSTALLED_LANE,
@@ -196,9 +228,10 @@ def general_lanes(count: int) -> tuple[str, ...]:
 def special_lanes(operating_system: str, python: str) -> tuple[str, ...]:
     if operating_system == MACOS:
         return (*SPECIAL_LANES, *MACOS_ONLY_LAUNCH_LANES)
+    ubuntu = (*SPECIAL_LANES, UBUNTU_EXTRA_RUNTIME_LANE)
     if environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR:
-        return (*SPECIAL_LANES, STORAGE_EXTRA_INSTALLED_LANE)
-    return SPECIAL_LANES
+        return (*ubuntu, STORAGE_EXTRA_INSTALLED_LANE)
+    return ubuntu
 
 
 def evidenced_general_lanes(
@@ -225,6 +258,12 @@ def evidenced_lanes(
 
 
 def matrix_arguments(operating_system: str, python: str, lane: str) -> tuple[str, ...]:
+    if operating_system == "ubuntu-24.04":
+        if lane == UBUNTU_EXTRA_RUNTIME_LANE:
+            return UBUNTU_EXTRA_RUNTIME_MODULES
+        if lane == "local-runtime":
+            excluded = (*LOCAL_RUNTIME_LAUNCH_MODULES, *UBUNTU_EXTRA_RUNTIME_MODULES)
+            return (*(f"--ignore={path}" for path in excluded), LOCAL_RUNTIME_PATH)
     if operating_system == MACOS:
         if lane == "storage":
             return (INSTALLED_CONFORMANCE,)
@@ -247,7 +286,11 @@ def lane_arguments(operating_system: str, python: str, lane: str) -> tuple[str, 
         )
         return (*ignored, *STORAGE_SOURCE_ARGUMENTS)
     arguments = matrix_arguments(operating_system, python, lane)
-    if lane in ("local-runtime", *local_runtime_launch_lanes(operating_system)):
+    if lane in (
+        "local-runtime",
+        UBUNTU_EXTRA_RUNTIME_LANE,
+        *local_runtime_launch_lanes(operating_system),
+    ):
         return (*LOCAL_RUNTIME_SELECTION, *arguments)
     return arguments
 
@@ -323,7 +366,7 @@ Lane = Annotated[
     Field(
         pattern=(
             r"^(?:general-[1-9][0-9]*|storage(?:-source|-installed-2)?"
-            r"|local-runtime(?:-launch-[1234])?)$"
+            r"|local-runtime(?:-2|-launch-[1234])?)$"
         )
     ),
 ]
@@ -446,6 +489,14 @@ def local_runtime_partition(
     if {module_of(node) for node in launch_nodes} != set(LOCAL_RUNTIME_LAUNCH_MODULES):
         raise EvidenceFailure("local-runtime collection lacks a launcher module")
     partition = {"local-runtime": tuple(broad_nodes)}
+    if operating_system == "ubuntu-24.04":
+        extra = frozenset(UBUNTU_EXTRA_RUNTIME_MODULES)
+        partition["local-runtime"] = tuple(
+            node for node in broad_nodes if module_of(node) not in extra
+        )
+        partition[UBUNTU_EXTRA_RUNTIME_LANE] = tuple(
+            node for node in broad_nodes if module_of(node) in extra
+        )
     lanes = local_runtime_launch_lanes(operating_system)
     ordered = sorted(launch_nodes)
     positions = (0, 1)
@@ -940,7 +991,15 @@ def verify_local_runtime_lanes(
             raise EvidenceFailure(
                 "launcher selection differs from its ordered assignment"
             )
-        for owner in (lane, "local-runtime"):
+        owners = (lane, "local-runtime")
+        if operating_system == "ubuntu-24.04":
+            extra = partition[UBUNTU_EXTRA_RUNTIME_LANE]
+            if {module_of(node) for node in extra} != set(UBUNTU_EXTRA_RUNTIME_MODULES):
+                raise EvidenceFailure(
+                    "local-runtime collection lacks an assigned Ubuntu module"
+                )
+            owners = (*owners, UBUNTU_EXTRA_RUNTIME_LANE)
+        for owner in owners:
             if reports[owner]["junit"] != identities(partition[owner]):
                 raise EvidenceFailure(
                     "local-runtime lanes do not match their collection partition"
