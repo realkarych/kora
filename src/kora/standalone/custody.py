@@ -822,7 +822,7 @@ class IsolatedStartupOperations:
             row = await self._read(
                 lambda connection: token_by_digest(connection, digest)
             )
-        except (CustodyUnavailable, DBAPIError, OSError):
+        except (CustodyUnavailable, OSError):
             raise DatabaseClosedError("private SQLite lookup unavailable") from None
         self.active.observe(ParticipantCut.AUTH_LOOKUP_RETIRED)
         return row
