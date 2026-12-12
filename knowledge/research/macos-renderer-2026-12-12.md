@@ -4,7 +4,7 @@ The [Mac budget decision](../specs/macos-renderer.md) keeps the growth allowance
 
 ## Inputs and method
 
-The host ran macOS 27.2.1 (26B131) on arm64 with 16,384-byte pages. The reference checkout was `cb9bb4ad76da1f5df6580658ce7c6841b549fd22`. The trials used unmodified development sources from `f712c5a13a96d616d04e5707e339de7ac3b12a01` for [#2020](https://github.com/realkarych/kora/issues/2020). They exercised the guarded compiler and evaluator through `render_case` in disposable processes. They did not run the Linux launcher, the installed adapter, Worker, API or any graph.
+The host ran macOS 27.2.1 (26B131) with the Darwin 27.2.0 kernel on arm64 and 16,384-byte pages. The reference checkout was `cb9bb4ad76da1f5df6580658ce7c6841b549fd22`. The trials used unmodified development sources from `f712c5a13a96d616d04e5707e339de7ac3b12a01` for [#2020](https://github.com/realkarych/kora/issues/2020). They exercised the guarded compiler and evaluator through `render_case` in disposable processes. They did not run the Linux launcher, the installed adapter, Worker, API or any graph.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -18,7 +18,9 @@ The host ran macOS 27.2.1 (26B131) on arm64 with 16,384-byte pages. The referenc
 | `tests/fixtures/renderer_calibration/operations.json` | `4c97cb0e9a4ee6ce154151b106727110ec5a4fc41ec06a7a784e5b03c8e8dd57` |
 | `tests/fixtures/renderer_calibration/workloads.json` | `523470a2238dfee51d1a6d01b86da8732366667f22bb4e37b424f3a81566ac39` |
 
-uv 0.11.7 checked the two wheel hashes in an isolated target. Each fresh child ran with `-I -S -B` and an empty environment. The parent sampled its own child at synchronized boundaries with `/bin/ps -o vsz= -p PID`, converting KiB to bytes. Before importing the renderer or reading the request, the child set equal soft and hard `RLIMIT_AS` to the initial sample plus either 134,217,728 bytes for controls or 7,405,568 bytes for the constrained cases. It checked the limit again after rendering. The diagnostic used a 7-second alarm, 8-second supervision and soft/hard CPU limits of 2/3 seconds. These settings carry no installed approval.
+uv 0.11.7 checked the two wheel hashes in an isolated target. Each fresh child ran with `-I -S -B` and an empty environment. The parent sampled its own child at synchronized boundaries with `/bin/ps -o vsz= -p PID`, converting KiB to bytes. Before importing the renderer or reading the request, the child set equal soft and hard `RLIMIT_AS` to the initial sample plus either 134,217,728 bytes for controls or 7,405,568 bytes for the constrained cases. It checked the limit again after rendering.
+
+The rendering child had a 7-second alarm and soft/hard CPU limits of 2/3 seconds. Each `ps` sample had a 1-second timeout. The parent gave the final wait the remainder of an 8-second target with a minimum of 1 millisecond. Its blocking pipe reads had no parent deadline. These diagnostic settings carry no installed approval.
 
 The child checked the operation projection and native escape implementation. The parent compared fixture hashes and used the development revision's `scripts/release/renderer_qualification_io.py` request encoding. The observer recorded virtual size at installation, around code compilation and first list materialization where reached, and at completion. Samples cannot establish a peak or credit for permanently unavailable memory.
 
