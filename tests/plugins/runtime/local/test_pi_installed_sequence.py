@@ -1,12 +1,16 @@
 import asyncio
 import json
+import math
 import os
 import signal
 import socket
-from contextlib import ExitStack
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
+from types import TracebackType
+from typing import Self, cast
 
 import pytest
 
@@ -42,6 +46,100 @@ from tests.support.configured_conformance import (
 from tests.support.provider_tooling import InstalledTooling
 
 
+def remaining_ms(timer: asyncio.Timeout) -> int | None:
+    deadline = timer.when()
+    if deadline is None:
+        return None
+    try:
+        remaining = (deadline - asyncio.get_running_loop().time()) * 1000
+    except (OSError, RuntimeError):
+        return None
+    if not math.isfinite(remaining):
+        return None
+    return max(-999999, min(999999, math.floor(remaining)))
+
+
+def exit_state(code: int | None) -> str:
+    if code is None:
+        return "unseen"
+    if code < 0:
+        return "signal"
+    return "nonzero" if code else "zero"
+
+
+def eof_state(reader: asyncio.StreamReader | None) -> str:
+    return "?" if reader is None else str(int(reader.at_eof()))
+
+
+@dataclass(slots=True)
+class HandoffDeadline:
+    mode: str
+    wait_ms: int | None = None
+    done_ms: int | None = None
+    saw_wait: bool = False
+    pending: tuple[asyncio.CancelledError, str] | None = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        error_type: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        pending, self.pending = self.pending, None
+        if (
+            pending is not None
+            and isinstance(error, TimeoutError)
+            and error.__cause__ is pending[0]
+        ):
+            try:
+                error.add_note(pending[1])
+            except TypeError:
+                return
+
+    def waiting(self, timer: asyncio.Timeout) -> None:
+        if self.mode == "success" and not self.saw_wait:
+            self.saw_wait = True
+            self.wait_ms = remaining_ms(timer)
+
+    def complete(self, timer: asyncio.Timeout) -> None:
+        if self.mode == "success" and self.done_ms is None:
+            self.done_ms = remaining_ms(timer)
+
+    @contextmanager
+    def join(
+        self,
+        timer: asyncio.Timeout,
+        process: asyncio.subprocess.Process,
+        finished: asyncio.Task[tuple[bytes, bytes]],
+    ) -> Generator[None]:
+        if self.mode != "success" or self.wait_ms is None or self.done_ms is None:
+            yield
+            return
+        join_ms = remaining_ms(timer)
+        try:
+            yield
+        except asyncio.CancelledError as cancelled:
+            if timer.expired() and join_ms is not None:
+                try:
+                    state = "pending"
+                    if finished.done():
+                        state = "cancelled" if finished.cancelled() else "done"
+                    note = (
+                        f"pi55ms wait={self.wait_ms} done={self.done_ms} "
+                        f"join={join_ms} exit={exit_state(process.returncode)} "
+                        f"task={state} out={eof_state(process.stdout)} "
+                        f"err={eof_state(process.stderr)}"
+                    )
+                    if note.isascii() and len(note) <= 96:
+                        self.pending = (cancelled, note)
+                except (OSError, RuntimeError, ValueError):
+                    self.pending = None
+            raise
+
+
 async def pi_sequence_report(
     listener: socket.socket, finished: asyncio.Task[tuple[bytes, bytes]]
 ) -> tuple[socket.socket, JsonObject]:
@@ -60,6 +158,8 @@ async def observe_pi_sequence(
     response: asyncio.Event,
     received: asyncio.Event,
     mode: str,
+    timer: asyncio.Timeout,
+    deadline: HandoffDeadline,
 ) -> tuple[Path, Path | None, tuple[ProcessRegistration, ...]]:
     loop = asyncio.get_running_loop()
     reader = NativeIdentityReader()
@@ -94,6 +194,7 @@ async def observe_pi_sequence(
                 endpoint, report = await pi_sequence_report(reports, finished)
                 resources.enter_context(endpoint)
                 if "waiting" in report:
+                    deadline.waiting(timer)
                     if report["fenced"] is True:
                         waiting = report
                 else:
@@ -160,6 +261,8 @@ async def observe_pi_sequence(
                         originals.append(sdk)
                     else:
                         assert report == {"complete": True}
+                        if not completed:
+                            deadline.complete(timer)
                         await loop.sock_sendall(endpoint, b"a")
                         completed = True
     return root, next_root, tuple(originals)
@@ -199,6 +302,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
         with (
             socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reports,
+            HandoffDeadline(mode) as deadline,
         ):
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -284,7 +388,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                     str(data),
                 )
                 pass_fds = (listener.fileno(),)
-            async with server, asyncio.timeout(55):
+            async with server, asyncio.timeout(55) as timer:
                 process = await asyncio.create_subprocess_exec(
                     *argv,
                     env=environment,
@@ -297,9 +401,17 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                     observation = None
                     if mode != "ordinary":
                         observation = await observe_pi_sequence(
-                            reports, process, finished, response, model.received, mode
+                            reports,
+                            process,
+                            finished,
+                            response,
+                            model.received,
+                            mode,
+                            timer,
+                            deadline,
                         )
-                    stdout, stderr = await asyncio.shield(finished)
+                    with deadline.join(timer, process, finished):
+                        stdout, stderr = await asyncio.shield(finished)
                     result = CommandResult.model_validate_json(stdout)
                     assert result.cleanup is not None
                     assert PI_READ_KEY.encode() not in stdout + stderr
