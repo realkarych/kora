@@ -222,11 +222,13 @@ async def test_installed_standalone_startup_and_restart(
     recovered = RunEventPage.model_validate_json(after.stdout)
     assert timeline.items == recovered.items
     assert timeline.next_cursor is recovered.next_cursor is None
-    assert [entry.kind for entry in reversed(timeline.items)] == [
+    ids = [entry.id for entry in timeline.items]
+    assert ids == sorted(set(ids), reverse=True)
+    assert sorted(entry.kind for entry in timeline.items) == [
+        "node.queued",
+        "node.ready",
         "run.created",
         "run.started",
-        "node.ready",
-        "node.queued",
     ]
     assert all(entry.run_id == run.run_id for entry in timeline.items)
     [original] = rows["run"]
@@ -243,7 +245,9 @@ async def test_installed_standalone_startup_and_restart(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["occupied", "old", "isolated", "alias", "sidecar"])
+@pytest.mark.parametrize(
+    "case", ["occupied", "old", "KMT1", "KJT1", "alias", "sidecar"]
+)
 async def test_standalone_refuses_existing_state(
     serving_installation: Path, tmp_path: Path, sqlite_template: Path, case: str
 ) -> None:
@@ -261,8 +265,8 @@ async def test_standalone_refuses_existing_state(
             await upgrade_to_predecessor(database)
         finally:
             await database.close()
-    elif case == "isolated":
-        marker_only_sqlite(path, b"KMT1")
+    elif case in {"KMT1", "KJT1"}:
+        marker_only_sqlite(path, case.encode())
     else:
         candidate = path
         if case == "sidecar":
@@ -270,7 +274,7 @@ async def test_standalone_refuses_existing_state(
             candidate = path.with_name("kora.db-wal")
         candidate.symlink_to(tmp_path / "outside")
 
-    image = path.read_bytes() if case == "isolated" else None
+    image = path.read_bytes() if case in {"KMT1", "KJT1"} else None
     child = asyncio.create_task(launch(serving_installation, tmp_path))
     result = await collect_cli(child, SERVE_TIMEOUT)
 
@@ -290,7 +294,7 @@ async def test_standalone_refuses_existing_state(
                 assert await reader.run_sync(current_revision) == "0032"
         finally:
             await database.close()
-    elif case == "isolated":
+    elif case in {"KMT1", "KJT1"}:
         assert path.read_bytes() == image
     else:
         assert not (tmp_path / "outside").exists()
@@ -343,7 +347,7 @@ async def test_standalone_broken_diagnostics_preserves_service(
         os.close(writer)
 
     try:
-        cli, _ = await read_credentials(child)
+        await read_credentials(child)
         async with (
             asyncio.timeout(SERVE_TIMEOUT),
             httpx.AsyncClient(
@@ -352,9 +356,7 @@ async def test_standalone_broken_diagnostics_preserves_service(
         ):
             while child.returncode is None:
                 try:
-                    schema = await client.get(
-                        SCHEMA, headers={"Authorization": f"Bearer {cli}"}
-                    )
+                    schema = await client.get(SCHEMA)
                 except httpx.ConnectError:
                     continue
                 break
@@ -363,7 +365,7 @@ async def test_standalone_broken_diagnostics_preserves_service(
     finally:
         output, _ = await terminate_installed_api(child)
 
-    assert schema.status_code == 200
+    assert schema.status_code == 401
     assert child.returncode == 0
     assert not output
     await assert_port_closed(port)

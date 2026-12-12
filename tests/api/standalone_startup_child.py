@@ -11,6 +11,14 @@ from kora.protocols.time import SystemClock
 from kora.standalone._startup import StartupRefused, prepare_local_state
 
 application = typer.Typer()
+opened_database_files: set[str] = set()
+
+
+def observe_open(name: str, arguments: tuple[object, ...]) -> None:
+    if name == "open" and isinstance(arguments[0], str):
+        basename = Path(arguments[0]).name
+        if basename in {"kora.db", "kora.db-wal", "kora.db-shm", "kora.db-journal"}:
+            opened_database_files.add(basename)
 
 
 @application.callback(invoke_without_command=True)
@@ -23,6 +31,7 @@ def launch() -> None:
             Path.cwd(), SystemClock(), diagnostics, sys.stdout
         )
     except StartupRefused:
+        assert not opened_database_files
         raise typer.Exit(
             refuse(log, ServingRefusal.SQLITE_UNPREPARED, EXIT_CONFIGURATION)
         ) from None
@@ -41,4 +50,5 @@ def launch() -> None:
 
 
 if __name__ == "__main__":
+    sys.addaudithook(observe_open)
     sys.exit(main(argv=[], application=application))

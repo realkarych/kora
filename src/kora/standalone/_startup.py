@@ -1,5 +1,6 @@
 import asyncio
 import os
+import stat
 from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import TextIO
@@ -16,50 +17,68 @@ from kora.db.connection import (
     DatabaseConfigurationError,
     DatabaseSettings,
     Dialect,
+    SqliteOrdinaryUpgradeCurrent,
     SqliteOrdinaryUpgradeRefused,
+    sqlite_connector,
 )
 from kora.db.migrations import upgrade_database
 from kora.observability import ProcessDiagnostics
 from kora.protocols.time import Clock
-from kora.runner.filesystem import (
-    DirectoryAnchor,
-    FilesystemError,
-    open_created_directory,
-    open_private_file,
-)
+from kora.runner.filesystem import FilesystemError, open_created_directory
+from kora.sqlite.driver import Error as SQLiteError
+from kora.sqlite.driver import NativeRetirement
 
 
 class StartupRefused(Exception):
     pass
 
 
-def existing_file(directory: DirectoryAnchor, name: str) -> bool:
+def existing_database(path: Path) -> bool:
     try:
-        descriptor = open_private_file(directory, name, os.O_RDONLY)
+        main = path.lstat()
     except FileNotFoundError:
         return False
-    os.close(descriptor)
+    if (
+        not stat.S_ISREG(main.st_mode)
+        or stat.S_IMODE(main.st_mode) != 0o600
+        or main.st_uid != os.getuid()
+        or main.st_nlink != 1
+    ):
+        raise StartupRefused
     return True
 
 
 def prepare_directory(parent: Path) -> tuple[DatabaseSettings, bool]:
     root = parent / ".kora-data"
     path = root / "kora.db"
-    with closing(open_created_directory(root)) as directory:
-        exists = existing_file(directory, path.name)
-        for suffix in ("-wal", "-shm", "-journal"):
-            if existing_file(directory, path.name + suffix) and not exists:
-                raise StartupRefused
+    with closing(open_created_directory(root)):
+        exists = existing_database(path)
         for name in ("artifacts", "workspaces"):
             open_created_directory(root / name).close()
     url = URL.create(SQLITE_DRIVER, database=str(path))
     return DatabaseSettings(url, Dialect.SQLITE), exists
 
 
+async def require_current_installation(path: Path) -> None:
+    preview = sqlite_connector(path, 1, ordinary_upgrade=lambda: True)
+    with NativeRetirement.observe(path) as settled:
+        try:
+            connection = await preview()
+        except SqliteOrdinaryUpgradeCurrent:
+            return
+        else:
+            await complete(connection.close())
+            raise StartupRefused
+        finally:
+            await complete(settled())
+
+
 async def prepare_database(
     settings: DatabaseSettings, exists: bool, clock: Clock
 ) -> BootstrapResult:
-    if not exists:
+    if exists:
+        await require_current_installation(settings.sqlite_path)
+    else:
         migration = Database(settings, observe_sqlite_serving=True)
         try:
             await upgrade_database(settings, lambda _: migration)
@@ -99,6 +118,7 @@ def prepare_local_state(
         FilesystemError,
         DatabaseConfigurationError,
         DBAPIError,
+        SQLiteError,
         SqliteOrdinaryUpgradeRefused,
     ) as error:
         raise StartupRefused from error
