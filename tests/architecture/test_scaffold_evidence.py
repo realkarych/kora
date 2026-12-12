@@ -129,17 +129,36 @@ MACOS_TOOL_CASES = tuple(
     f"{LAUNCH_MODULES[-1]}::test_file[{case:02d}]"
     for case in (10, 5, 1, 2, 3, 4, 6, 7, 8, 9)
 )
-MACOS_LAUNCH_NODES = (*LAUNCH_NODES, *MACOS_TOOL_CASES)
+MACOS_NATIVE_CASES = tuple(
+    f"{LAUNCH_MODULES[3]}::test_pi_start[{case}]" for case in (6, 1, 2, 3, 5, 4)
+)
+MACOS_LAUNCH_NODES = (
+    *LAUNCH_NODES[:6],
+    *MACOS_NATIVE_CASES,
+    *LAUNCH_NODES[6:],
+    *MACOS_TOOL_CASES,
+)
 MACOS_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
         LAUNCH_NODES[2],
         LAUNCH_NODES[3],
         LAUNCH_NODES[4],
+        *MACOS_NATIVE_CASES[4:],
         LAUNCH_NODES[7],
         *MACOS_TOOL_CASES[:2],
     ),
-    SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5], INSTALLED_PI_SUITE),
-    MACOS_EXTRA_LAUNCH_LANE: (LAUNCH_NODES[1], INSTALLED_PI_READ),
+    SECOND_LAUNCH: (
+        LAUNCH_NODES[0],
+        LAUNCH_NODES[5],
+        MACOS_NATIVE_CASES[2],
+        INSTALLED_PI_SUITE,
+    ),
+    MACOS_EXTRA_LAUNCH_LANE: (
+        LAUNCH_NODES[1],
+        *MACOS_NATIVE_CASES[:2],
+        MACOS_NATIVE_CASES[3],
+        INSTALLED_PI_READ,
+    ),
     MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES[2:]),
 }
 LANES = 2
@@ -683,12 +702,38 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
         verify(tmp_path, event="pull_request")
 
 
-def test_scaffold_refuses_all_pi_tools_in_the_fourth_macos_lane(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "previous",
+    [
+        pytest.param(
+            {
+                FIRST_LAUNCH: MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][:-2],
+                MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES),
+            },
+            id="all-pi-tools-in-fourth",
+        ),
+        pytest.param(
+            {
+                SECOND_LAUNCH: (
+                    LAUNCH_NODES[0],
+                    LAUNCH_NODES[5],
+                    *MACOS_NATIVE_CASES[:3],
+                    INSTALLED_PI_SUITE,
+                ),
+                MACOS_EXTRA_LAUNCH_LANE: (
+                    LAUNCH_NODES[1],
+                    MACOS_NATIVE_CASES[3],
+                    INSTALLED_PI_READ,
+                ),
+            },
+            id="unshared-native-launches-in-second",
+        ),
+    ],
+)
+def test_scaffold_refuses_stale_macos_launcher_assignments(
+    tmp_path: Path, previous: dict[str, tuple[str, ...]]
+) -> None:
     pull_request_evidence(tmp_path)
-    previous = {
-        FIRST_LAUNCH: MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][:-2],
-        MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES),
-    }
 
     for lane, nodes in previous.items():
         directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
