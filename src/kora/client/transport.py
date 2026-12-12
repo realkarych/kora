@@ -24,6 +24,7 @@ from kora.client.asgi import (
     ASGIApp,
     AsgiResponseIncomplete,
     AsgiResponseLimit,
+    EmbeddedClaimApplication,
     InProcessTransport,
 )
 from kora.client.documents import NAMESPACE
@@ -360,7 +361,10 @@ class KoraClient:
                 if asgi_app is None
                 else InProcessTransport(asgi_app, max_connections)
             )
-        self._private = _unix is not None
+        self._embedded = (
+            asgi_app if isinstance(asgi_app, EmbeddedClaimApplication) else None
+        )
+        self._private = _unix is not None or self._embedded is not None
         self._active: dict[asyncio.Task[object], CancelScope] = {}
         self._history_admission = HistoryAdmission(max_connections)
         self._closing: asyncio.Task[None] | None = None
@@ -505,6 +509,7 @@ class KoraClient:
             f"/api/v1/workers/{segment}/claims",
             decoded_claim,
             response_limit=MAX_CLAIM_BYTES,
+            claim=(worker_id, request),
             body=parse_json_object(request.model_dump(mode="json")),
         )
 
@@ -570,6 +575,7 @@ class KoraClient:
         headers: tuple[tuple[str, str], ...] = (),
         query: tuple[tuple[str, str], ...] = (),
         history: bool = False,
+        claim: tuple[str, WorkerClaimRequest] | None = None,
     ) -> T:
         if self._closing is not None:
             raise RuntimeError("The API client is closed.")
@@ -586,6 +592,14 @@ class KoraClient:
         exchange = Exchange(tls=self._origin.scheme == "https")
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
+        embedded = self._embedded
+        call = None
+        if embedded is not None:
+            call = embedded.prepare(claim, deadline)
+            if call is None:
+                refused = exchange.failure(Failure.DESTINATION_POLICY)
+                self._report("client_error", refused.correlation, refused.code)
+                raise refused
         task = asyncio.create_task(
             self._exchange(
                 method,
@@ -599,6 +613,8 @@ class KoraClient:
             )
         )
         self._active[task] = exchange.scope
+        if embedded is not None and call is not None:
+            embedded.start(call, task)
         try:
             try:
                 async with asyncio.timeout_at(deadline):
@@ -630,6 +646,8 @@ class KoraClient:
             self._report("ok", Correlation(exchange.request_id), status=exchange.status)
             return result
         finally:
+            if embedded is not None:
+                embedded.finish()
             del self._active[task]
 
     async def _exchange(

@@ -14,6 +14,7 @@ from kora.api.live_response import (
     LiveResponseRefusal,
     original_live_response,
 )
+from kora.models.worker_claims import WorkerClaimRequest
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -66,6 +67,12 @@ HTTP_SCOPE_FIELDS: tuple[str, ...] = (
 )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class EmbeddedClaim:
+    authorize: Callable[[Principal, str, WorkerClaimRequest], bool]
+    live: Callable[[], bool]
+
+
 @dataclass
 class Exchange:
     request_id: str
@@ -75,6 +82,7 @@ class Exchange:
     code: str = "none"
     failed: bool = False
     principal: Principal | None = None
+    embedded_claim: EmbeddedClaim | None = None
     admit_claim: Callable[[], None] | None = None
     authorize_run_events: Callable[[], Awaitable[Response | None]] | None = None
     response_policy: tuple[tuple[bytes, bytes], ...] = ()
@@ -152,6 +160,11 @@ class ApiExchange:
         if scope["type"] != "http":
             await self.application(scope, receive, send)
             return
+        await self.http_exchange(scope, receive, send, None)
+
+    async def http_exchange(
+        self, scope: Scope, receive: Receive, send: Send, embedded: EmbeddedClaim | None
+    ) -> None:
         saved_context: dict[str, object] = structlog.contextvars.get_contextvars()
         telemetry = attach(Context())
         previous = CURRENT.set(None)
@@ -162,6 +175,7 @@ class ApiExchange:
                 exchange = Exchange(
                     identity,
                     self.diagnostics.logger(COMPONENT).bind(request_id=identity),
+                    embedded_claim=embedded,
                 )
                 CURRENT.set(exchange)
                 head = method_of(scope) == "HEAD"
