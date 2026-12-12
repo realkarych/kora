@@ -29,7 +29,8 @@ from kora.models.runs import AcceptedRun
 from kora.models.worker_claims import WorkerClaim, decoded_claim
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.protocols.first_agent import FirstAgentInputs, FirstAgentMismatch
-from kora.protocols.harness import SessionSpec, prompt_digest
+from kora.protocols.harness import prompt_digest
+from kora.protocols.runtime import Workload
 from tests.api.claim_support import BEARER, poller
 from tests.api.deployment_cases import GRAPH, LOCAL_CAPABILITIES, preparer
 from tests.api.scheduler_claim_support import (
@@ -168,6 +169,18 @@ def verify_refusals(
                 digest=request_digest(other),
             )
 
+    non_integer: JsonObject = {**claim.limits, "max_events": 1.0}
+    altered = claim.model_copy(update={"limits": non_integer})
+    fractional = encoded(original_request(altered, selected))
+    with pytest.raises(FirstAgentMismatch):
+        check_first_agent_request(
+            altered,
+            selected,
+            PROMPT,
+            fractional,
+            size=len(fractional),
+            digest=request_digest(fractional),
+        )
     for raw, size, digest in (
         (payload, len(payload) + 1, checked.request_digest),
         (payload, len(payload), request_digest(compact)),
@@ -239,7 +252,7 @@ async def exercise_worker(
     return claim, checked, record + data
 
 
-async def build_spec(data: bytes, root: Path) -> SessionSpec:
+async def host_input(data: bytes, root: Path) -> Workload:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
@@ -258,7 +271,9 @@ async def build_spec(data: bytes, root: Path) -> SessionSpec:
             await process.wait()
     assert process.returncode == 0, diagnostic.decode()
     assert PROMPT.encode() not in diagnostic
-    return SessionSpec.model_validate_json(output)
+    assert b"private substitution" not in diagnostic
+    assert b"runner.agent.session_started" not in diagnostic
+    return Workload.model_validate_json(output)
 
 
 @pytest.mark.asyncio
@@ -327,7 +342,9 @@ async def test_first_agent_matches_original_local_grant_and_installed_builder(
                 base / "sockets",
                 setup.registration.model_dump_json().encode(),
             )
-    spec = await build_spec(data, tmp_path)
+    work = await host_input(data, tmp_path)
+    projection = checked.check_workload(work)
+    spec = work.session_spec
 
     assert checked.run_id == run.run_id.removeprefix("run_")
     assert checked.history.attempt_id == claim.attempt_id
@@ -350,6 +367,11 @@ async def test_first_agent_matches_original_local_grant_and_installed_builder(
     assert checked.session.price_table == claim.price_table
     assert checked.stall_after_us == claim.limits["stall_after_us"]
     assert checked.request_digest == request_digest(checked.request)
+    assert projection.request_digest == checked.request_digest
+    assert projection.request == checked.request
+    assert projection.execution == checked.execution
+    assert projection.session.price_table == checked.session.price_table
+    assert spec is not None
     assert spec.harness == "fake"
     assert spec.adapter_version == "fake-1"
     assert spec.prompt == PROMPT
