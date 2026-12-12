@@ -125,12 +125,22 @@ LINUX_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (*LAUNCH_NODES[:3], *LAUNCH_NODES[7:9]),
     SECOND_LAUNCH: (*LAUNCH_NODES[3:7], INSTALLED_PI_SUITE),
 }
-MACOS_LAUNCH_NODES = (*LAUNCH_NODES, f"{LAUNCH_MODULES[-1]}::test_file[approved]")
+MACOS_TOOL_CASES = tuple(
+    f"{LAUNCH_MODULES[-1]}::test_file[{case:02d}]"
+    for case in (10, 5, 1, 2, 3, 4, 6, 7, 8, 9)
+)
+MACOS_LAUNCH_NODES = (*LAUNCH_NODES, *MACOS_TOOL_CASES)
 MACOS_LAUNCH_ASSIGNMENTS = {
-    FIRST_LAUNCH: (LAUNCH_NODES[2], LAUNCH_NODES[3], LAUNCH_NODES[4], LAUNCH_NODES[7]),
+    FIRST_LAUNCH: (
+        LAUNCH_NODES[2],
+        LAUNCH_NODES[3],
+        LAUNCH_NODES[4],
+        LAUNCH_NODES[7],
+        *MACOS_TOOL_CASES[:2],
+    ),
     SECOND_LAUNCH: (LAUNCH_NODES[0], LAUNCH_NODES[5], INSTALLED_PI_SUITE),
     MACOS_EXTRA_LAUNCH_LANE: (LAUNCH_NODES[1], INSTALLED_PI_READ),
-    MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], MACOS_LAUNCH_NODES[-1]),
+    MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES[2:]),
 }
 LANES = 2
 COUNTS = {environment_key(system, python): LANES for system, python, _ in ENVIRONMENTS}
@@ -673,7 +683,24 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
         verify(tmp_path, event="pull_request")
 
 
-@pytest.mark.parametrize("lane", MACOS_ONLY_LAUNCH_LANES)
+def test_scaffold_refuses_all_pi_tools_in_the_fourth_macos_lane(tmp_path: Path) -> None:
+    pull_request_evidence(tmp_path)
+    previous = {
+        FIRST_LAUNCH: MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][:-2],
+        MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES),
+    }
+
+    for lane, nodes in previous.items():
+        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        (directory / "selection.txt").write_text(selection_text(nodes))
+        write_junit(directory / "junit.xml", identities(nodes))
+        rehash(directory, ["selection.txt", "junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="differs from its ordered assignment"):
+        verify(tmp_path, event="pull_request")
+
+
+@pytest.mark.parametrize("lane", local_runtime_launch_lanes("macos-15"))
 def test_launch_selection_preserves_each_native_collection_order(
     tmp_path: Path,
     lane: str,

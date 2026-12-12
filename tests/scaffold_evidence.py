@@ -459,9 +459,9 @@ def local_runtime_partition(
             )
         owners[INSTALLED_PI_READ] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
         tools_lane = lanes.index(MACOS_PI_TOOLS_LANE)
-        for node in ordered:
-            if module_of(node) == PI_NATIVE_TOOLS_MODULE:
-                owners[node] = tools_lane
+        tools = (node for node in ordered if module_of(node) == PI_NATIVE_TOOLS_MODULE)
+        for position, node in enumerate(tools, start=1):
+            owners[node] = 0 if position % 5 == 0 else tools_lane
         ordered = [node for node in ordered if node not in owners]
         positions = MACOS_LAUNCH_POSITIONS
     owners.update(
