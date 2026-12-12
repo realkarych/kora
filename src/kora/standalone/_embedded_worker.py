@@ -50,18 +50,12 @@ class EmbeddedWorkerBinding:
         async def dispatch(
             call: EmbeddedClaimCall, scope: Scope, receive: Receive, send: Send
         ) -> None:
-            authorized = False
-
             def live() -> bool:
                 return self._live() and call.current()
 
-            def authorize(
+            def matches(
                 principal: Principal, worker_id: str, request: WorkerClaimRequest
             ) -> bool:
-                nonlocal authorized
-                if authorized or not live():
-                    return False
-                authorized = True
                 return (
                     principal == self._principal
                     and principal.owner == worker_id == call.worker_id
@@ -72,7 +66,7 @@ class EmbeddedWorkerBinding:
                 )
 
             await application.http_exchange(
-                scope, receive, send, EmbeddedClaim(authorize, live)
+                scope, receive, send, EmbeddedClaim(matches, live)
             )
 
         self._client = KoraClient(

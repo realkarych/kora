@@ -45,6 +45,7 @@ async def test_embedded_claim_recovers_after_response_loss(
     )
     exchanges: list[EmbeddedClaim | None] = []
     statuses: list[int] = []
+    reused: list[bool] = []
 
     async def inherited() -> bool:
         proof = current_exchange().embedded_claim
@@ -70,7 +71,9 @@ async def test_embedded_claim_recovers_after_response_loss(
 
         await app.application(scope, receive, deliver)
         if proof is not None:
-            assert not proof.authorize(case.principal, query.worker_id, request(case))
+            reused.append(
+                proof.authorize(case.principal, query.worker_id, request(case))
+            )
 
     with captured(
         "api", LoggingSettings(level=Level.DEBUG), "embedded-claim", clock.now
@@ -119,6 +122,7 @@ async def test_embedded_claim_recovers_after_response_loss(
         finally:
             await binding.aclose()
     assert statuses == [200, 200, 200]
+    assert reused == [False, False]
     original, recovered, unbound = exchanges
     assert original is not None
     assert recovered is not None
@@ -128,9 +132,18 @@ async def test_embedded_claim_recovers_after_response_loss(
     assert not recovered.live()
     assert not original.authorize(case.principal, query.worker_id, request(case))
     assert ledger.outstanding == database.units_in_flight() == 0
-    logs = json.dumps(capture.finish())
-    assert "client.request.completed" in logs
-    assert "api.request.completed" in logs
+    records = capture.finish()
+    assert [
+        (r["level"], r["outcome"])
+        for r in records
+        if r["event"] == "client.request.completed"
+    ] == [("WARNING", "client_error"), ("DEBUG", "ok")]
+    assert [r["level"] for r in records if r["event"] == "api.request.completed"] == [
+        "DEBUG",
+        "DEBUG",
+        "DEBUG",
+    ]
+    logs = json.dumps(records)
     for private in (
         BEARER,
         query.incarnation_id,
@@ -191,5 +204,58 @@ async def test_embedded_claim_rejects_mismatched_call_before_poll(
         assert refused.value.code == ApiErrorCode.FORBIDDEN
         assert refused.value.status == 403
         assert before == await state(database)
+    finally:
+        await binding.aclose()
+
+
+@pytest.mark.asyncio
+async def test_nested_exchange_cannot_take_the_original_claim(
+    database: Database, claim_api: tuple[ClaimCase, AuthorityClock, ApiExchange]
+) -> None:
+    case, _, app = claim_api
+    task = asyncio.current_task()
+    assert task is not None
+    query = case.query
+    binding = EmbeddedWorkerBinding(
+        task, case.principal, query.incarnation_id, query.execution_domain_id
+    )
+    before = await state(database)
+    nested_status: list[int] = []
+    unchanged: list[bool] = []
+
+    async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
+        proof = current_exchange().embedded_claim
+        assert proof is not None
+        received: list[Message] = []
+
+        async def record() -> Message:
+            message = await receive()
+            received.append(dict(message))
+            return message
+
+        async def replay() -> Message:
+            if received:
+                return received.pop(0)
+            return await receive()
+
+        async def observe(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                nested_status.append(message["status"])
+
+        await app.http_exchange(dict(scope), record, observe, proof)
+        unchanged.append(before == await state(database))
+        await app.application(scope, replay, send)
+
+    client = binding.client(
+        ApiExchange(dispatch, app.diagnostics, app.request_id), BEARER
+    )
+    try:
+        try:
+            result = await client.claim_worker(query.worker_id, request(case))
+        finally:
+            assert nested_status == [403]
+            assert unchanged == [True]
+        assert result.claim is not None
+        assert result.claim.attempt_id == case.binding.attempt_id
     finally:
         await binding.aclose()

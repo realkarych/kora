@@ -1,7 +1,8 @@
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
+from weakref import ReferenceType, ref
 
 import structlog.contextvars
 from opentelemetry.context import Context, attach, detach
@@ -67,10 +68,33 @@ HTTP_SCOPE_FIELDS: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(slots=True, repr=False)
 class EmbeddedClaim:
-    authorize: Callable[[Principal, str, WorkerClaimRequest], bool]
-    live: Callable[[], bool]
+    matches: Callable[[Principal, str, WorkerClaimRequest], bool]
+    active: Callable[[], bool]
+    _origin: ReferenceType["Exchange"] | None = field(init=False, default=None)
+    _used: bool = field(init=False, default=False)
+
+    def bind(self, exchange: "Exchange") -> None:
+        if self._origin is None:
+            self._origin = ref(exchange)
+
+    def live(self) -> bool:
+        exchange = CURRENT.get()
+        return (
+            exchange is not None
+            and self._origin is not None
+            and self._origin() is exchange
+            and self.active()
+        )
+
+    def authorize(
+        self, principal: Principal, worker_id: str, body: WorkerClaimRequest
+    ) -> bool:
+        if self._used or not self.live():
+            return False
+        self._used = True
+        return self.matches(principal, worker_id, body)
 
 
 @dataclass
@@ -177,6 +201,8 @@ class ApiExchange:
                     self.diagnostics.logger(COMPONENT).bind(request_id=identity),
                     embedded_claim=embedded,
                 )
+                if embedded is not None:
+                    embedded.bind(exchange)
                 CURRENT.set(exchange)
                 head = method_of(scope) == "HEAD"
                 owner = None if head else original_live_response(scope, send)
