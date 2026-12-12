@@ -7,6 +7,7 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from traceback import walk_tb
 
 import pytest
 
@@ -24,6 +25,18 @@ PIN = b"p" * 32
 
 class Unavailable(ValueError):
     pass
+
+
+def assert_discarded(error: BaseException) -> None:
+    frames = [
+        frame.f_locals
+        for frame, _ in walk_tb(error.__traceback__)
+        if frame.f_globals.get("__name__") == FirstRequestRenderer.__module__
+    ]
+    assert frames
+    for values in frames:
+        assert not {"template", "context", "operation"}.intersection(values)
+        assert values.get("result") is None
 
 
 def saved(*, worker: bool = False) -> JsonObject:
@@ -47,14 +60,25 @@ class NativeExchange:
         self.observed: list[int] = []
         self.retired = asyncio.Event()
         self.stalled = asyncio.Event()
+        self.observing = asyncio.Event()
+        self.finish_observation = asyncio.Event()
+        self.exited = asyncio.Event()
         self.release = asyncio.Event()
         self.closed = asyncio.Event()
+        self.cancel_on_exit: asyncio.Task[str] | None = None
         if not hold:
             self.release.set()
 
     async def observe(self, pid: int) -> bytes:
         assert pid == self.children[-1].pid
         self.observed.append(pid)
+        if self.mode == f"observing-{len(self.observed)}":
+            self.stalled.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.observing.set()
+                await self.finish_observation.wait()
         if self.mode == f"drift-{len(self.observed)}":
             return b"d" * 32
         return PIN
@@ -79,6 +103,8 @@ class NativeExchange:
             loop.remove_reader(read)
             if os.read(read, 1) == b"!":
                 self.stalled.set()
+            else:
+                self.exited.set()
 
         try:
             loop.add_reader(read, stalled)
@@ -99,6 +125,8 @@ class NativeExchange:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             ) as child:
+                os.close(write)
+                write = -1
                 self.children.append(child)
                 try:
                     yield RendererChild(child, self.observe)
@@ -118,9 +146,12 @@ class NativeExchange:
                         child.kill()
         finally:
             loop.remove_reader(read)
-            os.close(write)
+            if write != -1:
+                os.close(write)
             os.close(read)
         self.closed.set()
+        if self.cancel_on_exit is not None:
+            loop.call_soon(self.cancel_on_exit.cancel)
 
 
 @pytest.mark.asyncio
@@ -197,8 +228,9 @@ async def test_renderer_refuses_invalid_input_before_admission() -> None:
             await owner.renderer.render(template, context, deadline=cutoff())
         assert failure.value.__context__ is None
     for deadline in (math.inf, math.nan, asyncio.get_running_loop().time()):
-        with pytest.raises(Unavailable):
+        with pytest.raises(Unavailable) as refusal:
             await owner.renderer.render(TEMPLATE, saved(), deadline=deadline)
+        assert_discarded(refusal.value)
     with pytest.raises(Unavailable):
         FirstRequestRenderer(b"x", admit=owner.admit, refused=Unavailable)
 
@@ -278,8 +310,9 @@ async def test_stop_keeps_slot_until_reap_and_release(stage: str) -> None:
             owner.renderer.render(template, context, deadline=deadline)
         )
         await owner.stalled.wait()
-        with pytest.raises(Unavailable):
+        with pytest.raises(Unavailable) as busy:
             await owner.renderer.render(TEMPLATE, saved(), deadline=deadline)
+        assert_discarded(busy.value)
         task.cancel()
         await owner.retired.wait()
         task.cancel()
@@ -343,3 +376,55 @@ async def test_live_deadline_stops_the_original_child_before_releasing_capacity(
     assert owner.retired.is_set()
     assert owner.closed.is_set()
     assert owner.jobs[0].settlement_deadline == deadline + 2
+
+
+@pytest.mark.asyncio
+async def test_cancellation_at_owner_exit_discards_completed_result() -> None:
+    owner = NativeExchange()
+    task = asyncio.create_task(
+        owner.renderer.render(TEMPLATE, saved(), deadline=cutoff())
+    )
+    owner.cancel_on_exit = task
+
+    with pytest.raises(asyncio.CancelledError) as failure:
+        await task
+
+    assert owner.closed.is_set()
+    assert owner.children[0].returncode == 0
+    assert_discarded(failure.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", [1, 2])
+async def test_live_observation_cannot_delay_kill_or_allow_pid_reuse(
+    stage: int,
+) -> None:
+    owner = NativeExchange(f"observing-{stage}")
+    deadline = cutoff()
+    task = asyncio.create_task(
+        owner.renderer.render(TEMPLATE, saved(), deadline=deadline)
+    )
+
+    try:
+        async with asyncio.timeout_at(deadline):
+            await owner.stalled.wait()
+            task.cancel()
+            await owner.observing.wait()
+            limit = owner.jobs[0].settlement_deadline
+            assert limit is not None
+            async with asyncio.timeout_at(limit):
+                await owner.exited.wait()
+            pending = not task.done()
+            retained = owner.children[0].returncode is None
+            with pytest.raises(Unavailable):
+                await owner.renderer.render(TEMPLATE, saved(), deadline=deadline)
+    finally:
+        owner.finish_observation.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert pending
+    assert retained
+    assert owner.children[0].returncode == -signal.SIGKILL
+    assert owner.retired.is_set()
+    assert owner.closed.is_set()

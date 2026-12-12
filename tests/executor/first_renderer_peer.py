@@ -47,6 +47,8 @@ def check_request(mode: str) -> None:
 
 
 def main(mode: str, nonce: bytes) -> int:
+    if mode.startswith("observing-"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if mode == "no-start":
         return 0
     if mode == "early":

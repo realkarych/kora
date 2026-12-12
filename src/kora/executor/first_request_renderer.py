@@ -119,6 +119,7 @@ class RenderInvocation:
     _stop: float | None = field(default=None, init=False)
     closing: bool = field(default=False, init=False)
     held: bool = field(default=False, init=False)
+    observation: asyncio.Future[bytes] | None = field(default=None, init=False)
 
     @property
     def settlement_deadline(self) -> float | None:
@@ -248,8 +249,10 @@ async def _resume(
     if not os.WIFSTOPPED(status) or os.WSTOPSIG(status) != signal.SIGSTOP:
         raise _Refused
     _quiet(output)
-    if await child.observe(process.pid) != pin:
+    job.observation = asyncio.ensure_future(child.observe(process.pid))
+    if await asyncio.shield(job.observation) != pin:
         raise _Refused
+    job.observation = None
     job.require_live()
     _quiet(output)
     os.kill(process.pid, signal.SIGCONT)
@@ -291,13 +294,12 @@ def _close_pipes(process: Popen[bytes]) -> None:
         raise _Refused
 
 
-async def _retire(process: Popen[bytes], job: RenderInvocation) -> None:
-    if process.returncode is not None:
-        return
+async def _stop_child(process: Popen[bytes], job: RenderInvocation) -> None:
     grace = job.stop() + _TERM_GRACE
     sent: signal.Signals | None = None
     while process.returncode is None:
-        _status(process)
+        if job.observation is None or job.observation.done():
+            _status(process)
         if process.returncode is not None:
             break
         required = (
@@ -306,9 +308,32 @@ async def _retire(process: Popen[bytes], job: RenderInvocation) -> None:
             else signal.SIGTERM
         )
         if sent != required:
-            os.kill(process.pid, required)
+            try:
+                os.kill(process.pid, required)
+            except ProcessLookupError:
+                if job.observation is not None:
+                    await asyncio.wait((job.observation,))
+                _status(process)
+                if process.returncode is None:
+                    raise
+                return
             sent = required
+            if sent == signal.SIGKILL and job.observation is not None:
+                await asyncio.wait((job.observation,))
         await asyncio.sleep(_POLL)
+
+
+async def _retire(process: Popen[bytes], job: RenderInvocation) -> None:
+    observation = job.observation
+    if observation is not None:
+        observation.cancel()
+    try:
+        if process.returncode is None:
+            await _stop_child(process, job)
+    finally:
+        if observation is not None:
+            await asyncio.gather(observation, return_exceptions=True)
+            job.observation = None
 
 
 async def _operation(
@@ -340,28 +365,40 @@ async def _operation(
     return result
 
 
+async def _interrupt(
+    job: RenderInvocation, operation: asyncio.Task[str | None]
+) -> None:
+    job.stop()
+    if not job.closing:
+        operation.cancel()
+    interrupted = False
+    try:
+        while not operation.done():
+            try:
+                await asyncio.wait((operation,))
+            except asyncio.CancelledError:
+                interrupted = True
+        if not operation.cancelled():
+            operation.result()
+        if interrupted:
+            raise asyncio.CancelledError
+    finally:
+        del operation
+
+
 async def _run(
     job: RenderInvocation, frame: memoryview, pin: bytes, admit: RendererAdmission
 ) -> str | None:
     operation = asyncio.create_task(_operation(job, frame, pin, admit))
     try:
-        async with asyncio.timeout_at(job.deadline):
-            return await asyncio.shield(operation)
+        try:
+            async with asyncio.timeout_at(job.deadline):
+                return await asyncio.shield(operation)
+        finally:
+            if not operation.done():
+                await _interrupt(job, operation)
     finally:
-        if not operation.done():
-            job.stop()
-            if not job.closing:
-                operation.cancel()
-            interrupted = False
-            while not operation.done():
-                try:
-                    await asyncio.wait((operation,))
-                except asyncio.CancelledError:
-                    interrupted = True
-            if not operation.cancelled():
-                operation.result()
-            if interrupted:
-                raise asyncio.CancelledError
+        del operation
 
 
 class FirstRequestRenderer:
@@ -386,11 +423,12 @@ class FirstRequestRenderer:
     async def render(
         self, template: str, context: JsonObject, *, deadline: float
     ) -> str:
-        if self._busy or not math.isfinite(deadline):
-            raise self._refused()
-        job = RenderInvocation(deadline)
-        self._busy = True
+        job = None
         try:
+            if self._busy or not math.isfinite(deadline):
+                raise _Refused
+            job = RenderInvocation(deadline)
+            self._busy = True
             job.require_live()
             with _Request().encode(template, context) as frame:
                 job.require_live()
@@ -402,8 +440,11 @@ class FirstRequestRenderer:
             result = None
         finally:
             del template, context
-            end = job.settlement_deadline
-            self._busy = (
-                job.held or end is not None and asyncio.get_running_loop().time() >= end
-            )
+            if job is not None:
+                end = job.settlement_deadline
+                self._busy = (
+                    job.held
+                    or end is not None
+                    and asyncio.get_running_loop().time() >= end
+                )
         raise self._refused()
