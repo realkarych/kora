@@ -8,7 +8,7 @@ Result = TypeVar("Result")
 async def wait_through_cancellations(task: asyncio.Future[Result]) -> None:
     while not task.done():
         try:
-            await asyncio.shield(asyncio.wait({task}))
+            await asyncio.wait({task})
         except asyncio.CancelledError:
             continue
     if not task.cancelled():
