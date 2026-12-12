@@ -59,6 +59,7 @@ STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
+PI_NATIVE_LAUNCH_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py"
 PI_NATIVE_TOOLS_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_native_tools.py"
 INSTALLED_PI_READ_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_read.py"
 INSTALLED_PI_SEQUENCE_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_sequence.py"
@@ -73,7 +74,7 @@ LOCAL_RUNTIME_LAUNCH_MODULES = (
     f"{LOCAL_RUNTIME_PATH}/test_launcher.py",
     f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py",
     f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py",
-    f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py",
+    PI_NATIVE_LAUNCH_MODULE,
     *INSTALLED_PI_MODULES,
     PI_NATIVE_TOOLS_MODULE,
 )
@@ -467,6 +468,15 @@ def local_runtime_partition(
     owners.update(
         (node, positions[index % len(positions)]) for index, node in enumerate(ordered)
     )
+    if operating_system == MACOS:
+        second_native = (
+            node
+            for node in ordered
+            if owners[node] == 1 and module_of(node) == PI_NATIVE_LAUNCH_MODULE
+        )
+        for position, node in enumerate(second_native, start=1):
+            if position % 2:
+                owners[node] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
     for index, lane in enumerate(lanes):
         partition[lane] = tuple(node for node in launch_nodes if owners[node] == index)
     return partition
