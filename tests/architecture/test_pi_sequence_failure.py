@@ -8,7 +8,11 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from tests.plugins.runtime.local.pi_sequence_failure import SequenceFailureRecord
+from tests.plugins.runtime.local.pi_sequence_failure import (
+    SEQUENCE_MODES,
+    SequenceFailureAttempt,
+    SequenceFailureRecord,
+)
 
 LANE = "local-runtime-launch-5"
 DIRECTORY = Path("scaffold-evidence") / f"scaffold-tests-macos-15-3.11.17-{LANE}"
@@ -21,26 +25,40 @@ def fail_sequence(error: AssertionError) -> None:
 
 
 def interrupted_sequence() -> None:
+    attempt = SequenceFailureAttempt()
     original = AssertionError(PRIVATE)
     original.add_note(PRIVATE)
-    with SequenceFailureRecord("success"):
-        assert not RECORD.exists()
-    assert not RECORD.exists()
+    with SequenceFailureRecord("success", attempt):
+        assert RECORD.exists() == (sys.argv[1] == "existing")
+    assert not attempt.started
+    assert RECORD.exists() == (sys.argv[1] == "existing")
     temporary = TemporaryDirectory()
 
     with pytest.raises(AssertionError) as failure:
-        with SequenceFailureRecord("success"), temporary:
+        with SequenceFailureRecord("success", attempt), temporary:
             fail_sequence(original)
 
     assert failure.value is original
+    assert attempt.started == (sys.argv[1] != "disabled")
     assert not Path(temporary.name).exists()
-    if sys.argv[1] == "unavailable":
+    if sys.argv[1] in ("unavailable", "restored"):
         assert original.__notes__ == [
             PRIVATE,
             "Could not save the installed Pi sequence failure record",
         ]
-    with pytest.raises(TimeoutError), SequenceFailureRecord("unknown"):
-        raise TimeoutError(PRIVATE)
+    else:
+        assert original.__notes__ == [PRIVATE]
+    if sys.argv[1] == "restored":
+        DIRECTORY.mkdir()
+    for mode in SEQUENCE_MODES[1:]:
+        later = TimeoutError(PRIVATE)
+        with (
+            pytest.raises(TimeoutError) as escaped,
+            SequenceFailureRecord(mode, attempt),
+        ):
+            raise later
+        assert escaped.value is later
+        assert not hasattr(later, "__notes__")
     signal.raise_signal(signal.SIGTERM)
 
 
@@ -76,6 +94,24 @@ def test_sequence_keeps_only_the_first_failure_after_interruption(
         "category": "assertion",
         "line": fail_sequence.__code__.co_firstlineno + 1,
     }
+
+
+def test_sequence_only_retries_recording_in_a_new_run(tmp_path: Path) -> None:
+    (tmp_path / DIRECTORY).parent.mkdir()
+
+    assert run_sequence(tmp_path, LANE, "restored") == -signal.SIGTERM
+    assert not (tmp_path / RECORD).exists()
+
+    assert run_sequence(tmp_path, LANE, "record") == -signal.SIGTERM
+    assert json.loads((tmp_path / RECORD).read_bytes())["mode"] == "success"
+
+
+def test_sequence_keeps_an_existing_record_in_a_new_run(tmp_path: Path) -> None:
+    (tmp_path / DIRECTORY).mkdir(parents=True)
+    (tmp_path / RECORD).write_bytes(b"first")
+
+    assert run_sequence(tmp_path, LANE, "existing") == -signal.SIGTERM
+    assert (tmp_path / RECORD).read_bytes() == b"first"
 
 
 @pytest.mark.parametrize("destination", ["missing", "symlink", "other_lane"])

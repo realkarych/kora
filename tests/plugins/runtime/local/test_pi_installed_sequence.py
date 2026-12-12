@@ -39,6 +39,7 @@ from tests.plugins.runtime.local.pi_native_support import (
 )
 from tests.plugins.runtime.local.pi_sequence_failure import (
     SEQUENCE_MODES,
+    SequenceFailureAttempt,
     SequenceFailureRecord,
 )
 from tests.plugins.runtime.local.test_scoped_shell import (
@@ -272,13 +273,21 @@ async def observe_pi_sequence(
     return root, next_root, tuple(originals)
 
 
+@pytest.fixture(scope="module")
+def sequence_failure_attempt() -> SequenceFailureAttempt:
+    return SequenceFailureAttempt()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", SEQUENCE_MODES)
 async def test_installed_pi_sequence_admits_after_original_settlement(
-    installed_conformance: InstalledTooling, stage_path: Path, mode: str
+    installed_conformance: InstalledTooling,
+    stage_path: Path,
+    mode: str,
+    sequence_failure_attempt: SequenceFailureAttempt,
 ) -> None:
     with (
-        SequenceFailureRecord(mode),
+        SequenceFailureRecord(mode, sequence_failure_attempt),
         TemporaryDirectory(prefix="kora-pi-seq-", dir="/tmp") as temporary,
     ):
         workspace = Path(temporary).resolve()

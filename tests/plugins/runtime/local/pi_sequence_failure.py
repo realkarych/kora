@@ -56,9 +56,15 @@ def record_first_failure(data: bytes) -> None:
             raise OSError("incomplete sequence failure record")
 
 
+@dataclass(slots=True)
+class SequenceFailureAttempt:
+    started: bool = False
+
+
 @dataclass(frozen=True)
 class SequenceFailureRecord:
     mode: str
+    attempt: SequenceFailureAttempt
 
     def __enter__(self) -> None:
         pass
@@ -72,10 +78,12 @@ class SequenceFailureRecord:
         if (
             error is None
             or trace is None
+            or self.attempt.started
             or self.mode not in SEQUENCE_MODES
             or os.environ.get("KORA_SCAFFOLD_LANE") != MACOS_PI_SEQUENCE_LANE
         ):
             return
+        self.attempt.started = True
         source = trace.tb_frame.f_code.co_filename
         line = trace.tb_lineno
         while trace.tb_next is not None:
