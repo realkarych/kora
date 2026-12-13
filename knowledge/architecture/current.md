@@ -98,6 +98,8 @@ On Linux and macOS, the foreground API checks the SQLite schema before binding a
 
 The [installed test](../../tests/api/test_standalone_startup.py) uses private `kora.standalone` startup to initialize SQLite and restart the API and Scheduler. Personal access and one queued attempt survive. No Worker runs.
 
+Separately, #2258 tests Worker credential rotation on restart.
+
 `kora.testing.runner` composes the production local supervisor with the fake harness, an admitted private script and `allow_deny`. `kora.testing.local` constructs agent and command workloads against a temporary bare Git repository using the runner's system Git. These modules are built for tests; no production setting selects them. Script receipt and pre-start integrity checks belong to the local agent session. Virtual time, the fake runtime, scenarios and command overrides remain deferred under #265.
 
 The isolated Linux SQLite startup qualification lets the original active participant bootstrap the `example` namespace and scoped personal tokens, commit the baseline price, and verify the saved state through the same managed Database. The test observes actual checkout retirement and participant closure. Its authority comes from the original live isolated launch. [Isolated walking-skeleton qualification](../specs/first-slice.md#isolated-walking-skeleton-qualification)

@@ -9,6 +9,7 @@
 - Token separation amendment dated 2026-10-23 under [issue #141](https://github.com/realkarych/kora/issues/141).
 - API error and authorization amendment dated 2026-10-23 under [issue #135](https://github.com/realkarych/kora/issues/135).
 - Retained dispatcher-history amendment dated 2026-10-23 under [issue #226](https://github.com/realkarych/kora/issues/226).
+- Embedded Worker credential amendment dated 2026-12-12 under [issue #2258](https://github.com/realkarych/kora/issues/2258#issuecomment-7652257999).
 
 The project owner reviewed and accepted the installed browser amendment line by line on 2026-11-26. [Owner approval](https://github.com/realkarych/kora/issues/1896#issuecomment-7198632426).
 
@@ -32,6 +33,10 @@ Reading transcripts and session segments is a per-namespace `transcripts` capabi
 The API alone enforces the configured token's rights. The default MCP token therefore receives `API005` for approval and platform operations; a deliberately configured stronger token has its actual rights. An approval audit identifies the token owner, not proof that a human performed the action. Separate defaults do not isolate processes running as the same operating-system user.
 
 Standalone first initialization commits both personal-token digests and their owner/namespace bindings atomically, then prints the two credentials once as explicit command results, never diagnostics. Existing directories or migrations do not imply completed initialization. A failure before commit permits initialization again; committed initialization with failed or partial output requires explicit token recovery and does not automatically issue replacements on restart. Plaintext credentials are not persisted or redisplayed. The internal worker service credential has a separate restart and retirement lifecycle and is never printed or borrowed from either personal token.
+
+On macOS, one exclusive standalone owner creates the embedded Worker's service identity without a calendar expiry. It keeps the same Worker ID, token ID and rights across launches. The owner stores only a digest and never prints the secret. Before admitting requests on each launch it commits a fresh random secret's digest. On clean exit it disables that secret by replacing the digest with one for an undistributed random secret.
+
+A crash does not expire the previous secret automatically. The next launch must replace it before admission. Expiry, permanent revocation or ambiguous ownership prevents startup. Renewal does not transfer the previous task's authority or change either personal credential.
 
 Slice-1 standalone binds only to literal `127.0.0.1` over HTTP and refuses non-loopback binding. The shared client permits HTTP only to literal `127.0.0.1` through a direct connection, bypasses ambient proxies for that exception and refuses explicit proxy routing that cannot preserve it. Every other destination requires HTTPS with certificate-chain and requested-hostname verification; verification cannot be disabled and failures cannot trigger a cleartext or unverified retry. The client never forwards a bearer across origins on redirect. Loopback does not replace authentication or provide same-user containment. Browser session authentication remains governed by the separate frontend contract below.
 
