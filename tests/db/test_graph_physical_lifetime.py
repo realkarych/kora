@@ -1,0 +1,203 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from threading import Event
+from typing import cast
+
+import aiosqlite
+import pytest
+from sqlalchemy import Result, event, select, text
+
+from kora.db.connection import (
+    Database,
+    DatabaseSnapshotFailure,
+    DatabaseSnapshotRejected,
+    Dialect,
+    Lifecycle,
+)
+from kora.db.graph_physical_work import (
+    PhysicalWorkLimit,
+    PhysicalWorkRejected,
+    read_graph_physical_work,
+)
+from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger, until
+from tests.db.native_read_support import SqliteTraceControl, owned_reader
+from tests.db.seed import Seeder
+from tests.db.test_graph_physical_work import Allowance, select_runs, snapshot
+
+
+@asynccontextmanager
+async def block_postgres_read(database: Database) -> AsyncGenerator[None]:
+    if database.dialect is Dialect.SQLITE:
+        yield
+    else:
+        async with database.transaction() as writer:
+            (
+                await writer.execute(
+                    text("LOCK TABLE attempt IN ACCESS EXCLUSIVE MODE")
+                )
+            ).close()
+            yield
+
+
+async def wait_for_postgres_lock(database: Database, pid: int) -> None:
+    async with database.read_transaction() as observer:
+        async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):
+            while not await observer.scalar(
+                text("""
+                    SELECT state = 'active' AND wait_event_type = 'Lock'
+                    FROM pg_stat_activity WHERE pid = :pid
+                    """),
+                {"pid": pid},
+            ):
+                (
+                    await observer.execute(text("SELECT pg_stat_clear_snapshot()"))
+                ).close()
+                await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancel", "deadline", "shutdown"])
+async def test_graph_physical_work_releases_snapshot(
+    database: Database,
+    ending: str,
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        runs = await select_runs(seed, namespace, 1)
+        await seed.attempt(await seed.node(runs[0].run_id, "queued"))
+    native_started = asyncio.Event()
+    release_sqlite = Event()
+    read_gate = asyncio.Event()
+    admitted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    pid = 0
+
+    def hold_sqlite(statement: str) -> None:
+        if "FROM main.attempt INDEXED BY" in statement:
+            loop.call_soon_threadsafe(native_started.set)
+            release_sqlite.wait(CONDITION_DEADLINE_SECONDS)
+
+    async with owned_reader(database.settings) as owner:
+        ledger = ConnectionLedger(owner)
+        rollbacks: list[object] = []
+        event.listen(owner.reader_engine.sync_engine, "rollback", rollbacks.append)
+
+        async def read() -> None:
+            nonlocal pid
+            allowance = 2.0 if ending == "deadline" else 5.0
+            deadline = loop.time() + allowance
+            async with owner.read_snapshot(deadline=deadline) as connection:
+                native = (await connection.get_raw_connection()).driver_connection
+                if isinstance(native, aiosqlite.Connection):
+                    await cast(SqliteTraceControl, native).set_trace_callback(
+                        hold_sqlite
+                    )
+                else:
+                    stored_pid: object = await connection.scalar(
+                        text("SELECT pg_backend_pid()")
+                    )
+                    assert isinstance(stored_pid, int)
+                    pid = stored_pid
+                admitted.set()
+                await read_gate.wait()
+                await read_graph_physical_work(
+                    connection, namespace, runs, Allowance(100_000, deadline)
+                )
+
+        reading = asyncio.create_task(read())
+        close_task: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(admitted.wait(), CONDITION_DEADLINE_SECONDS)
+            async with block_postgres_read(database):
+                read_gate.set()
+                if database.dialect is Dialect.SQLITE:
+                    await asyncio.wait_for(
+                        native_started.wait(), CONDITION_DEADLINE_SECONDS
+                    )
+                else:
+                    await wait_for_postgres_lock(database, pid)
+                assert ledger.outstanding == owner.units_in_flight() == 1
+                if ending == "shutdown":
+                    close_task = asyncio.create_task(owner.close())
+                    await until(lambda: owner.lifecycle is Lifecycle.CLOSING)
+                if ending == "deadline":
+                    if database.dialect is Dialect.SQLITE:
+                        await until(lambda: reading.cancelling() > 0)
+                        assert ledger.outstanding == 1
+                        release_sqlite.set()
+                    with pytest.raises(DatabaseSnapshotRejected) as refusal:
+                        await asyncio.wait_for(reading, CONDITION_DEADLINE_SECONDS)
+                    assert refusal.value.reason in (
+                        DatabaseSnapshotFailure.DEADLINE,
+                        DatabaseSnapshotFailure.UNAVAILABLE,
+                    )
+                    assert refusal.value.__cause__ is None
+                else:
+                    reading.cancel("reader cancelled in native query")
+                    release_sqlite.set()
+                    with pytest.raises(
+                        asyncio.CancelledError, match="reader cancelled"
+                    ):
+                        await asyncio.wait_for(reading, CONDITION_DEADLINE_SECONDS)
+        finally:
+            release_sqlite.set()
+            if not reading.done():
+                reading.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await reading
+
+        assert rollbacks
+        assert ledger.outstanding == owner.units_in_flight() == 0
+        if close_task is None:
+            async with owner.read_transaction() as reused:
+                assert await reused.scalar(select(1)) == 1
+            assert ledger.outstanding == 0
+        else:
+            await close_task
+            assert owner.lifecycle is Lifecycle.CLOSED
+            assert ledger.closed == ledger.opened
+
+
+@pytest.mark.asyncio
+async def test_graph_physical_work_leaves_snapshot_with_the_caller(
+    database: Database,
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        runs = await select_runs(seed, namespace, 1)
+        await seed.attempt(await seed.node(runs[0].run_id, "ready"))
+        missing = seed.new_id()
+    async with owned_reader(database.settings) as owner:
+        ledger = ConnectionLedger(owner)
+        results: list[Result[object]] = []
+
+        def observed(
+            conn: object,
+            clauseelement: object,
+            multiparams: object,
+            params: object,
+            execution_options: object,
+            result: Result[object],
+        ) -> None:
+            results.append(result)
+
+        async with snapshot(owner) as (connection, budget):
+            event.listen(connection.sync_connection, "after_execute", observed)
+            first = await read_graph_physical_work(connection, namespace, runs, budget)
+            with pytest.raises(PhysicalWorkRejected):
+                await read_graph_physical_work(connection, missing, runs, budget)
+            budget.remaining = 3
+            with pytest.raises(PhysicalWorkLimit):
+                await read_graph_physical_work(connection, namespace, runs, budget)
+            event.remove(connection.sync_connection, "after_execute", observed)
+            assert len(results) == 5
+            assert all(result.closed for result in results)
+            assert ledger.outstanding == owner.units_in_flight() == 1
+            assert await connection.scalar(select(1)) == 1
+
+        assert first == {runs[0].run_id: True}
+        assert ledger.outstanding == owner.units_in_flight() == 0
+        assert ledger.checkouts == 1
