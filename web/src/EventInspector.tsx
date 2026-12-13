@@ -65,9 +65,11 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
       else dialog.show()
       heading.current?.focus({ preventScroll: true })
     }
+    let escaped = false
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        escaped = true
         close()
       }
     }
@@ -77,7 +79,7 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
     return () => {
       compact.removeEventListener('change', display)
       window.removeEventListener('keydown', escape)
-      const restore = dialog.contains(document.activeElement)
+      const restore = escaped || dialog.contains(document.activeElement)
       dialog.close()
       if (restore) queueMicrotask(() => {
         if (document.querySelector('#event-inspector')) return
@@ -105,7 +107,7 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
       </div>
       <code className="inspected-id">{attempt ?? node}</code>
       {attempt !== null && node !== null && <button type="button" className="relation"
-        disabled={busy} onClick={() => { choose(null) }}>← Node instance<code>{node}</code></button>}
+        aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
       {attempt !== null && source.attempt_id !== attempt && <>
         <h3>Selected event</h3>
         <strong><EventKind event={source} /></strong>
@@ -125,7 +127,7 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
       {attempt === null && attempts.size > 0 && <>
         <h3>Attempts on this page</h3>
         {Array.from(attempts, id => <button key={id} type="button" className="relation"
-          disabled={busy} onClick={() => { choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
+          aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
       </>}
     </div>
   </dialog>

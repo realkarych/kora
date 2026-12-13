@@ -691,10 +691,15 @@ async def schedule_example(
         assert started.code == 0
         run_id = AcceptedRun.model_validate_json(started.stdout).run_id
         assert child.stderr is not None
+        observed: list[dict[object, object]] = []
         async with asyncio.timeout(SERVE_TIMEOUT):
             await serving_event(
-                child.stderr, "scheduler.transition", outcome="admitted"
+                child.stderr,
+                "scheduler.transition",
+                outcome="admitted",
+                observed=observed,
             )
+        channels.captured.append(json.dumps(observed).encode())
         result = await installed_cli(
             python, root, environment, ["events", run_id, "--json"]
         )

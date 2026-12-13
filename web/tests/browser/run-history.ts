@@ -660,6 +660,14 @@ async function signIn(
   })
 }
 
+async function captureHistory(page: Page, theme: Theme, width: number, fullPage = false): Promise<void> {
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  await page.screenshot({
+    path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000, fullPage,
+    mask: [page.locator('.event-actor:has(code)')], maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
+  })
+}
+
 async function appearance(page: Page): Promise<void> {
   assert.equal(await page.title(), `Run history · ${namespace} · kora`)
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
@@ -688,7 +696,7 @@ async function appearance(page: Page): Promise<void> {
       assert(visual.fits)
       assert.equal(visual.foreground, theme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
       assert.equal(visual.background, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(15, 17, 21)')
-      await page.screenshot({ path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000 })
+      await captureHistory(page, theme, width)
     }
   }
 }
@@ -809,13 +817,23 @@ async function withHeldRead(
   }
 }
 
+async function revalidate(page: Page): Promise<void> {
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+}
+
 async function cancelHeldRead(
   page: Page, context: BrowserContext, transition: () => Promise<void>, check: string,
 ): Promise<void> {
   const started = page.waitForRequest(request => request.method() === 'GET'
     && new URL(request.url()).pathname === eventPath)
   void started.catch(() => undefined)
-  await withHeldRead(page, context, () => refresh(page).click(), check, async () => {
+  const relation = page.getByRole('dialog').getByRole('button', { name: /Inspect attempt/u }).first()
+  await relation.focus()
+  await withHeldRead(page, context, () => revalidate(page), check, async () => {
+    await relation.and(page.locator('[aria-disabled=true]')).waitFor()
+    assert(await relation.evaluate(element => element === document.activeElement))
+    await page.keyboard.press('Enter')
+    assert(await page.getByRole('dialog', { name: 'Node instance' }).isVisible())
     const request = await started
     expectedRequests.set(request, `${evidence.stage}:event`)
     const aborted = page.waitForEvent('requestfailed', {
@@ -828,6 +846,7 @@ async function cancelHeldRead(
     evidence.checks.push(`${check}-request-aborted`)
   })
   assert.equal(await rows(page).count(), 0)
+  assert.equal(await page.locator('#event-inspector').count(), 0)
 }
 
 async function checkObsoleteRead(page: Page, context: BrowserContext): Promise<void> {
@@ -857,6 +876,7 @@ async function checkRefusal(page: Page, ns: string, runId: string, status: numbe
   const refused = await response
   assert.equal(refused.status(), status)
   await page.getByRole('status').filter({ hasText: message }).waitFor()
+  assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(await rows(page).count(), 0)
   validatedReads.add(refused.request())
 }
@@ -880,13 +900,17 @@ function openCurrentRun(page: Page): Promise<void> {
 
 async function loseAuthority(page: Page): Promise<void> {
   const response = waitEventPage(page)
-  await refresh(page).click()
+  const relation = page.getByRole('dialog').getByRole('button', { name: /Inspect attempt/u }).first()
+  await relation.focus()
+  await revalidate(page)
   const refused = await response
   assert.equal(refused.status(), 401)
   await page.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
   assert.equal(await rows(page).count(), 0)
   assert.equal(await page.locator('#event-inspector').count(), 0)
+  assert(await page.getByRole('heading', { level: 1 }).evaluate(element => element === document.activeElement))
   validatedReads.add(refused.request())
+  evidence.checks.push('inspector-cleared-on-authority-loss')
 }
 
 async function historyContext(browser: Browser, timezoneId: HistoryTimeZone): Promise<BrowserContext> {
@@ -934,17 +958,9 @@ async function scheduledJourney(): Promise<void> {
         for (const width of [1280, 768, 375]) {
           stage(`scheduled-${theme}-${String(width)}`)
           await page.setViewportSize({ width, height: 900 })
-          const capture = async () => {
-            assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
-            await page.screenshot({
-              path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000,
-              fullPage: theme === 'dark',
-              mask: [page.locator('.event-actor:has(code)')], maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
-            })
-          }
           assert.equal(await page.locator('.run-id').textContent(), run)
           assert.equal(await page.locator('.run-brand code').textContent(), namespace)
-          if (theme === 'dark') await capture()
+          if (theme === 'dark' && width !== 768) await captureHistory(page, theme, width, true)
           await opener.focus()
           await page.keyboard.press('Enter')
           await panel.getByRole('heading', { name: 'Node instance' }).waitFor()
@@ -962,7 +978,9 @@ async function scheduledJourney(): Promise<void> {
           assert.equal(await selected.locator('.event-actor').textContent(), 'scheduler (system)')
           assert.equal(await rows(page).count(), 4)
           assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
-          if (theme === 'light' && width === 1280) await capture()
+          if ((theme === 'light' && width === 1280) || (theme === 'dark' && width === 768)) {
+            await captureHistory(page, theme, width)
+          }
           await page.keyboard.press('Tab')
           assert(await panel.getByRole('button', { name: 'Close details' })
             .evaluate(element => element === document.activeElement))
@@ -975,13 +993,17 @@ async function scheduledJourney(): Promise<void> {
           assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
           assert.deepEqual(await related.locator('code').allTextContents(), [queued.id])
           assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
-          if (theme === 'light' && width !== 1280) await capture()
+          if (theme === 'light' && width !== 1280) await captureHistory(page, theme, width)
           await panel.getByRole('button', { name: /Node instance/u }).click()
           await panel.getByRole('heading', { name: 'Node instance' }).waitFor()
           if (width < 1280) {
             assert(await panel.evaluate(element => element.matches(':modal')))
             await page.keyboard.press('Tab')
             assert(await panel.evaluate(element => element.contains(document.activeElement)))
+          }
+          if (width === 1280 && theme === 'dark') {
+            await refresh(page).focus()
+            assert(await refresh(page).evaluate(element => element === document.activeElement))
           }
           if (width === 768 && theme === 'dark') await page.mouse.click(12, 24)
           else await page.keyboard.press('Escape')
@@ -993,6 +1015,21 @@ async function scheduledJourney(): Promise<void> {
       }
       assert.equal(requests, 0)
       stage('scheduled-return')
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await opener.click()
+      const relation = panel.getByRole('button', { name: /Inspect attempt/u })
+      await relation.focus()
+      await checkPageRead(page, async (observed, began) => {
+        await revalidate(page)
+        const read = await observed
+        await latest(page, read, began)
+        return read.response
+      })
+      assert(await relation.evaluate(element => element === document.activeElement))
+      assert.equal(await panel.locator('.inspected-id').textContent(), node)
+      await page.keyboard.press('Enter')
+      assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
+      evidence.checks.push('inspector-revalidated')
     } finally {
       await context.close()
     }
@@ -1054,6 +1091,8 @@ async function trustedJourney(): Promise<void> {
       await checkObsoleteRead(page, context)
       assert.equal(await page.locator('#event-inspector').count(), 0)
       stage('denied-and-missing')
+      await openCurrentRun(page)
+      await inspectFirstRow(page)
       await checkRefusal(page, 'installed_browser_denied', string(denied), 403, 'You don’t have access')
       await checkRefusal(page, namespace, 'run_00000000000000000000000000', 404, 'Run not found.')
       stage('sign-out')
