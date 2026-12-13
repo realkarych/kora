@@ -134,6 +134,7 @@ const evidence = {
     contextSettled: false,
     ownerSettled: false,
     latestRead,
+    earlierRead: { ...latestRead },
   },
   sharedSession: { delivery: 'unobserved' as HeldReadDelivery, staleCheckReached: false },
   routes: {} as Partial<Record<RouteClass, number[]>>,
@@ -702,6 +703,12 @@ async function appearance(page: Page): Promise<void> {
 }
 
 async function paginate(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const unsafe = string(bootstrap.inert_event)
+  await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
+  const inspector = page.getByRole('dialog')
+  assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
+  assert.equal(await inspector.locator('img').count(), 0)
   paginationStep('focus-reload')
   await refresh(page).focus()
   const signOutButton = signOut(page)
@@ -715,13 +722,7 @@ async function paginate(page: Page): Promise<void> {
   }
   await page.keyboard.press('Tab')
   assert(await earlier(page).evaluate(element => element === document.activeElement))
-  await page.setViewportSize({ width: 1280, height: 900 })
-  const unsafe = string(bootstrap.inert_event)
-  await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
-  const inspector = page.getByRole('dialog')
-  assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
-  assert.equal(await inspector.locator('img').count(), 0)
-  await earlier(page).focus()
+  assert(await inspector.isVisible())
   await checkPageRead(page, async (observed, began) => {
     paginationStep('earlier-enter')
     await page.keyboard.press('Enter')
@@ -735,7 +736,7 @@ async function paginate(page: Page): Promise<void> {
     paginationStep('restored-focus')
     assert(await refresh(page).evaluate(element => element === document.activeElement))
     return response
-  })
+  }, evidence.pagination.earlierRead)
   paginationStep('append-event')
   send({ type: 'append-event' })
   const updated = pageItems(object((await receive()).page))
