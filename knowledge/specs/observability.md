@@ -311,6 +311,12 @@ Enable the event with `KORA_LOG_COMPONENT_LEVELS=conformance.lifetime=DEBUG`. Th
 
 The staged Pi adapter under [#1956](https://github.com/realkarych/kora/issues/1956) emits `harness.pi.staged_refused` at INFO through the callback's existing context logger after a confirmed refusal of the original SDK. The event carries no fields. It grants no admission or settlement authority. `test_installed_pi_harness_suite` runs the installed failure and logging checks with a real SDK refusal and verifies the bounded error and content-free captured diagnostics through the normal executor.
 
+### Installed agent file comparison before Claim
+
+The standalone startup owner of [#2268](https://github.com/realkarych/kora/issues/2268) emits one WARNING `standalone.agent_installation.refused` for each verification refusal or cancellation. The component is `standalone.agent_installation`. Report a fixed `reason` and the integer totals `checked_files` and `checked_bytes` for fully matched files only. A competing call reports its own zero totals. If the native worker could not be joined, report `unsettled` with zero confirmed totals and leave its counters untouched. A complete file match still reports the missing approved Mac release. The synchronous live guard emits no repeat event. No paths, digests, identities, configuration, file content or exception text appear. The event grants no authority.
+
+In [the comparison tests](../../tests/runner/test_agent_installation.py), `test_installation_diagnostics_exclude_file_content` checks the refusal and safe fields. `test_installation_survives_broken_sink` checks that diagnostic failure preserves the refusal and resource settlement. `test_comparison_holds_slot_and_joins_on_stop` covers stop and cancellation while the native worker is held.
+
 ### All eleven provider protocols
 
 Every provider inherits its injected caller-bound context logger and the common conformance rules. Authentication uses `AuthenticationContext.logger`; other protocols retain `ProtocolContext.logger`. Its first implementation issue assumes the row below; shared conformance covers bound context and failure ownership using installed implementations, with real core integration and protocol fakes where appropriate.
