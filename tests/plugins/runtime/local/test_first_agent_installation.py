@@ -107,9 +107,58 @@ async def installed_comparison(root: Path, data: bytes) -> bytes:
         output, diagnostic = await process.communicate(data)
     finally:
         await process.wait()
-    if process.returncode != 0 or diagnostic:
-        pytest.fail("isolated seed comparison failed or emitted diagnostics")
+    return comparison_result(process.returncode, output, diagnostic)
+
+
+def comparison_result(code: int | None, output: bytes, diagnostic: bytes) -> bytes:
+    if code != 0:
+        location = re.fullmatch(rb"child-line ([1-9][0-9]{0,3})", output)
+        if code == 1 and not diagnostic and location is not None:
+            pytest.fail(
+                f"isolated seed comparison failed at child line {int(location[1])}",
+                pytrace=False,
+            )
+        pytest.fail("isolated seed comparison failed", pytrace=False)
+    if diagnostic:
+        pytest.fail("isolated seed comparison emitted diagnostics", pytrace=False)
+    if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", output):
+        pytest.fail("invalid isolated seed comparison result", pytrace=False)
     return output
+
+
+@pytest.mark.asyncio
+async def test_isolated_failure_reports_only_its_own_line(tmp_path: Path) -> None:
+    with pytest.raises(pytest.fail.Exception) as refusal:
+        await installed_comparison(tmp_path, b"private input\n")
+
+    assert not refusal.value.pytrace
+    message = re.fullmatch(
+        r"isolated seed comparison failed at child line ([1-9][0-9]{0,3})",
+        str(refusal.value),
+    )
+    assert message is not None
+    source = (HERE / "first_agent_installation_child.py").read_text().splitlines()
+    assert "manifest = bytes.fromhex(" in source[int(message[1]) - 1]
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "diagnostic", "reason"),
+    [
+        (0, b"a" * 40, b"private", "isolated seed comparison emitted diagnostics"),
+        (0, b"private", b"", "invalid isolated seed comparison result"),
+        (1, b"child-line 123 private", b"", "isolated seed comparison failed"),
+        (1, b"child-line 123", b"private", "isolated seed comparison failed"),
+        (-9, b"child-line 123", b"", "isolated seed comparison failed"),
+    ],
+)
+def test_comparison_refuses_untrusted_output(
+    code: int, output: bytes, diagnostic: bytes, reason: str
+) -> None:
+    with pytest.raises(pytest.fail.Exception) as refusal:
+        comparison_result(code, output, diagnostic)
+
+    assert not refusal.value.pytrace
+    assert str(refusal.value) == reason
 
 
 @pytest.mark.asyncio
@@ -164,7 +213,6 @@ async def test_installed_profile_retains_original_seed_before_claim(
         asyncio.create_task(installed_comparison(root, inputs + graph + script))
     )
 
-    assert re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", output)
     assert not (root / "valid/first-agent/state").exists()
     assert not (root / "valid/first-agent/candidate").exists()
     record_testsuite_property(

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from types import FrameType
+from types import FrameType, TracebackType
 from typing import cast
 
 import pytest
@@ -324,5 +324,22 @@ async def check(root: Path) -> str:
     return seed.commit
 
 
+def report_failure(
+    _kind: type[BaseException], _error: BaseException, trace: TracebackType | None
+) -> None:
+    line = 0
+    while trace is not None:
+        frame = trace.tb_frame
+        if (
+            frame.f_globals is globals()
+            and frame.f_code.co_filename == check.__code__.co_filename
+        ):
+            line = trace.tb_lineno
+        trace = trace.tb_next
+    if 0 < line < 10_000:
+        sys.stdout.write(f"child-line {line}")
+
+
 if __name__ == "__main__":
+    sys.excepthook = report_failure
     sys.stdout.write(asyncio.run(check(Path(sys.argv[1]))))
