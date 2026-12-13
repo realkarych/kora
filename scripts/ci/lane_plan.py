@@ -14,13 +14,18 @@ CHILDREN = 3
 MAXIMUM_LANES = 23
 UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
 UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.17"
-UBUNTU_EXTRA_RUNTIME_LANE = "local-runtime-2"
+EXTRA_RUNTIME_LANE = "local-runtime-2"
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
 MACOS_EXTRA_LAUNCH_LANE = "local-runtime-launch-3"
 MACOS_PI_TOOLS_LANE = "local-runtime-launch-4"
 MACOS_ONLY_LAUNCH_LANES = (MACOS_EXTRA_LAUNCH_LANE, MACOS_PI_TOOLS_LANE)
-SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
+SPECIAL_LANES = (
+    "storage",
+    "local-runtime",
+    *LOCAL_RUNTIME_LAUNCH_LANES,
+    EXTRA_RUNTIME_LANE,
+)
 STORAGE_SOURCE_LANE = "storage-source"
 STORAGE_EXTRA_INSTALLED_LANE = "storage-installed-2"
 LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
@@ -301,8 +306,9 @@ def recorded_table(
         if (
             (lane == "local-runtime-pi" and not macos)
             or (
-                lane == UBUNTU_EXTRA_RUNTIME_LANE
-                and environment not in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.0")
+                lane == EXTRA_RUNTIME_LANE
+                and environment
+                not in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.0", "macos-15-3.11.17")
             )
             or (
                 lane == STORAGE_SOURCE_LANE
@@ -334,7 +340,6 @@ def recorded_table(
             *SPECIAL_LANES,
             *LEGACY_LAUNCH_LANES,
             *MACOS_ONLY_LAUNCH_LANES,
-            UBUNTU_EXTRA_RUNTIME_LANE,
             STORAGE_SOURCE_LANE,
             STORAGE_EXTRA_INSTALLED_LANE,
         ):
