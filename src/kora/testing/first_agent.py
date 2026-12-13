@@ -1,6 +1,4 @@
 import re
-from hashlib import sha256
-from typing import Final
 
 from kora.observability import ProcessDiagnostics
 from kora.plugins.harness.fake import FakeHarness
@@ -8,12 +6,8 @@ from kora.plugins.runtime.local.installation import InstallationConfiguration
 from kora.protocols.first_agent import FirstAgentInputs, FirstAgentMismatch
 from kora.protocols.harness import SessionSpec
 from kora.protocols.vcs import WorkspaceRef, WorkspaceTarget
+from kora.testing.first_agent_script import check_first_agent_script
 from kora.testing.runner import testing_sources
-
-SCRIPT_SIZE: Final = 1150
-SCRIPT_SHA256: Final = (
-    "1e96d7a7b8bcae47d7a71ad01a67668f5d5e6d66653d68feebfa96529e9ed280"
-)
 
 
 def build_first_agent_spec(
@@ -24,10 +18,9 @@ def build_first_agent_spec(
     seed_commit: str,
     diagnostics: ProcessDiagnostics,
 ) -> SessionSpec:
+    check_first_agent_script(script)
     if (
-        len(script) != SCRIPT_SIZE
-        or sha256(script).hexdigest() != SCRIPT_SHA256
-        or workspace.attempt_id != inputs.history.attempt_id
+        workspace.attempt_id != inputs.history.attempt_id
         or workspace.repo != "local"
         or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", seed_commit)
         or workspace.commit != seed_commit
