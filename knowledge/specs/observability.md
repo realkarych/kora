@@ -317,6 +317,8 @@ The standalone startup owner of [#2268](https://github.com/realkarych/kora/issue
 
 In [the comparison tests](../../tests/runner/test_agent_installation.py), `test_installation_diagnostics_exclude_file_content` checks the refusal and safe fields. `test_installation_survives_broken_sink` checks that diagnostic failure preserves the refusal and resource settlement. `test_comparison_holds_slot_and_joins_on_stop` covers stop and cancellation while the native worker is held.
 
+The [offline wheel comparison](https://github.com/realkarych/kora/issues/2291) runs outside the application and emits no startup event. It returns file references on success or a fixed refusal reason to the caller. In [the preparation tests](../../tests/runner/test_agent_distribution.py), `test_malformed_pinned_archive_is_content_free` checks that the refusal omits archive data and parser messages. `test_single_lifetime_includes_final_release` checks stop and expiry through descriptor release.
+
 ### All eleven provider protocols
 
 Every provider inherits its injected caller-bound context logger and the common conformance rules. Authentication uses `AuthenticationContext.logger`; other protocols retain `ProtocolContext.logger`. Its first implementation issue assumes the row below; shared conformance covers bound context and failure ownership using installed implementations, with real core integration and protocol fakes where appropriate.
