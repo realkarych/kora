@@ -305,6 +305,17 @@ class FileComparison:
                     size=member.size_bytes,
                 )
 
+    def compare_distribution(self, files: AgentFiles) -> None:
+        self.check_reference(files)
+        try:
+            with self.directory(_physical_path(files.site)) as site:
+                self.package(site, files.members)
+        except UnicodeError:
+            raise InstallationRefused(Reason.LOCATION) from None
+        except OSError:
+            raise InstallationRefused(Reason.PACKAGE) from None
+        self.check()
+
     def compare(self, files: AgentFiles) -> None:
         self.check()
         self.check_reference(files)
