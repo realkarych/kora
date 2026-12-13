@@ -112,7 +112,7 @@ def observed_publication(
     finally:
         sys.setprofile(previous)
 
-    expected = ["--find"] if sys.platform == "darwin" else []
+    expected: list[str] = ["--find"] if sys.platform == "darwin" else []
     expected.extend(
         (
             "init",
