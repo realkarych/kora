@@ -128,13 +128,16 @@ def comparison_result(code: int | None, output: bytes, diagnostic: bytes) -> byt
 
 @pytest.mark.asyncio
 async def test_isolated_failure_reports_only_its_own_line(tmp_path: Path) -> None:
-    with pytest.raises(pytest.fail.Exception) as refusal:
-        await installed_comparison(tmp_path, b"private input\n")
+    async def refused_message() -> str:
+        with pytest.raises(pytest.fail.Exception) as refusal:
+            await installed_comparison(tmp_path, b"private input\n")
 
-    assert not refusal.value.pytrace
+        assert not refusal.value.pytrace
+        return str(refusal.value)
+
     message = re.fullmatch(
         r"isolated seed comparison failed at child line ([1-9][0-9]{0,3})",
-        str(refusal.value),
+        await wait_for_comparison(asyncio.create_task(refused_message())),
     )
     assert message is not None
     source = (HERE / "first_agent_installation_child.py").read_text().splitlines()
