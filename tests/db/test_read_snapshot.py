@@ -13,6 +13,7 @@ from typing import Protocol, cast
 
 import pytest
 import pytest_asyncio
+from anyio import CancelScope
 from sqlalchemy import Connection, event, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -49,6 +50,7 @@ from tests.db.closing import (
 from tests.db.seed import Seeder
 from tests.db.test_sqlite_writer_entry import sqlite_driver
 from tests.support.databases import copy_sqlite_template
+from tests.support.event_loop import turn
 
 
 class PostgresNativeConnection(Protocol):
@@ -1232,6 +1234,62 @@ async def test_last_snapshot_keeps_first_cancellation_through_pool_shutdown(
     assert database.lifecycle is Lifecycle.CLOSED
     assert database.units_in_flight() == 0
     assert len(handles) == 1
+    assert_native_closed(handles[0])
+
+
+@pytest.mark.asyncio
+async def test_one_scope_cancellation_waits_for_native_pool_close(
+    single_slot_database: Database,
+) -> None:
+    database = single_slot_database
+    engine = database.reader_engine.sync_engine
+    ledger = ConnectionLedger(database)
+    scope = CancelScope()
+    lent = asyncio.Event()
+    leave = asyncio.Event()
+    closing_pool = asyncio.Event()
+    finish_close = asyncio.Event()
+    handles: list[object] = []
+
+    async def read() -> None:
+        with scope:
+            async with database.read_snapshot() as connection:
+                raw = await connection.get_raw_connection()
+                handles.append(physical_handle(database, raw.driver_connection))
+                lent.set()
+                await leave.wait()
+
+    def pause_close(*arguments: object) -> None:
+        closing_pool.set()
+        await_(finish_close.wait())
+
+    event.listen(engine, "close", pause_close)
+    try:
+        async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):
+            owner = asyncio.create_task(read())
+            try:
+                await lent.wait()
+                await database.close(deadline_seconds=0.0)
+                leave.set()
+                await closing_pool.wait()
+                scope.cancel()
+                counts: list[int] = []
+                for _ in range(5):
+                    await turn()
+                    counts.append(owner.cancelling())
+                    assert not owner.done()
+            finally:
+                leave.set()
+                finish_close.set()
+            await owner
+    finally:
+        event.remove(engine, "close", pause_close)
+
+    assert counts == [1] * 5
+    assert scope.cancelled_caught
+    assert database.lifecycle is Lifecycle.CLOSED
+    assert database.units_in_flight() == ledger.outstanding == 0
+    assert ledger.opened == ledger.closed == len(handles) == 1
     assert_native_closed(handles[0])
 
 

@@ -2,15 +2,18 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
+from anyio import CancelScope
+
 Result = TypeVar("Result")
 
 
 async def wait_through_cancellations(task: asyncio.Future[Result]) -> None:
-    while not task.done():
-        try:
-            await asyncio.wait({task})
-        except asyncio.CancelledError:
-            continue
+    with CancelScope(shield=True):
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                continue
     if not task.cancelled():
         task.exception()
 
