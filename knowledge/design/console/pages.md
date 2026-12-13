@@ -14,7 +14,7 @@ Each result binds namespace, identity, object and navigation generation; cancell
 
 | element | content | route |
 |---|---|---|
-| top bar | the kora mark at the left edge, in the stroke of the node-kind icons, linking to the console root; the namespace switcher (the token's namespace list; the last chosen namespace remembered in the browser; the first namespace on first entry); the sections Graphs · Targets · Approvals · Cost · System; the user and the theme switch; the document title "page · namespace · kora" | `GET /namespaces/{ns}` for each namespace of the token |
+| top bar | the kora mark at the left edge, in the stroke of the node-kind icons, linking to the console root; the namespace switcher (the token's namespace list; the last chosen namespace remembered in the browser; the first namespace on first entry); the sections Graphs · Targets · Approvals · Cost · System; the user and the theme switch; the document title "page · namespace · kora" | [Current session](../../specs/api-and-agent-surface.md#current-session-read-2334) for the user and names in grant order. Remembered choices require current membership. A separate `GET /namespaces/{ns}` reads the selected policy when available. |
 | page | full width below the bar; no side rail | |
 
 ## Addresses

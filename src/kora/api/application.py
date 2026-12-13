@@ -12,6 +12,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
+from kora.api.console_session_page import take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_deployment_route import deployment_handler
@@ -189,6 +190,8 @@ class ApiDispatch:
             )
             await response(scope, receive, send)
             return
+        if matched is not None and matched.name is RouteName.CURRENT_SESSION:
+            exchange.session_query = take_session_query(scope)
         if matched is not None and matched.name is RouteName.WORKER_HISTORY:
             if self.worker_history is None:
                 raise RuntimeError("the worker history route is not configured")
