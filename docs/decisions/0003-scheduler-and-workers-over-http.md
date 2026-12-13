@@ -52,6 +52,10 @@ The trusted standalone launch owner identifies the original live Worker task and
 
 The API must establish the [original commit outcome](../../knowledge/specs/execution-custody-native.md#3-original-metadata-commit-protocol) and retain responsibility for [recovery and cleanup](../../knowledge/specs/execution-request.md#4-original-handoff-and-recovery) even if the Worker loses the response. Implementation, physical qualification and activation remain separate.
 
+For the [private MacBook demonstration of 2026-12-13](0001-own-control-plane.md#private-macbook-demonstration), an independent checker must first verify the local installation.
+The API checks the original Worker task and execution domain, commits one selection generation before registration and binds the verified launch to the confirmed registration before Claim.
+Only the Scheduler restarts. The API joins the first Scheduler and its work before starting the second with the same live Worker and database.
+
 ## Alternatives considered
 
 - **Workers with direct database access.** Rejected: an adopter's worker in a closed network would need database credentials and an inbound route, and two write paths double the fencing surface.

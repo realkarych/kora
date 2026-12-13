@@ -63,6 +63,17 @@ The native guard evidence includes ordinary bootstrap, WAL/SHM creation, use and
 
 Revisit the deferred evidence post-MVP through the affected production or runtime qualification plans. Keep existing tests, historical results, ordinary supported-platform evidence and release gates. The first retained read or recovery and the second Claim still require the [actual joined request-owner witness](execution-request.md#shared-address-request-owner-acceptance). The permanent accepted VcsRef test keeps its own activation boundary.
 
+### Private MacBook demonstration
+
+[ADR-0001](../../docs/decisions/0001-own-control-plane.md#private-macbook-demonstration) and [ADR-0003](../../docs/decisions/0003-scheduler-and-workers-over-http.md#original-embedded-worker-on-macos) define one private test on the designated macOS arm64 host. [#2026](https://github.com/realkarych/kora/issues/2026) owns the integrated proof. This contract grants no public activation. The Linux guest, complete walking skeleton, live Claude and Codex runs and release each retain their own acceptance criteria.
+
+1. Start one API with a [fresh test store](execution-custody-native.md#private-macbook-demonstration) and one original embedded Worker. Require the [independently verified installation](installed-execution-selection.md#private-macbook-demonstration) and confirmed launch. Deploy the exact [restart graph](examples/restart-witness.ir.json) as `example/skeleton` and trigger it through the API. Check the original deployment and accepted trigger against the saved graph, execution contract, run and graph version.
+2. The API may retain one private candidate from the first Scheduler's complete admission page ([#2325](https://github.com/realkarych/kora/issues/2325)). Require that candidate's own settled `QUEUED` result, run and version. Refuse missing, ambiguous, interrupted or continued pages. Match a fresh confirmed queue read to that candidate, deployment, node `agent` and the attempt in the run's `node.queued` event. Check the unchanged confirmed frontier across the reads in the live owner. Never pass the observation to the Worker or use it as authority.
+3. Require a real first `execute` Claim by that Worker for that attempt. Check the [complete request](execution-request.md#private-macbook-demonstration), original committed Seal, hold and current grant before execution. Use the actual LocalRuntime and [separate test supervisor](fakes.md#original-grant-and-agent-inputs-for-the-first-mac-graph). Require the original outputs, accepted report and committed result for that run and attempt. Registration, queue progress and a runner response alone cannot establish acceptance.
+4. Stop the first Scheduler normally and join its work through actual release. Start a fresh Scheduler without inherited loop state inside the same API with the original live Worker, installation, writer and database. Read back the accepted result and history through the authenticated API and compare the result and both IDs to the originals. Complete normal shutdown and verify actual release.
+
+No process restart, forced failure or power test belongs to this demonstration. It supplies no evidence for recovery after loss of the API, Worker, host or storage.
+
 ### Narrowed first-slice depth
 
 These changes apply to the first slice itself, not only to the skeleton:
