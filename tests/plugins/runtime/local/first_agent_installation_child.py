@@ -1,14 +1,16 @@
 import asyncio
 import errno
+import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import zlib
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from types import FrameType, TracebackType
@@ -16,14 +18,25 @@ from typing import cast
 
 import pytest
 
+from kora.conformance.capture import captured
+from kora.db.identifiers import IdentifierGenerator
 from kora.executor.launcher import run_sync
 from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
+from kora.observability import LoggingSettings
+from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
+from kora.plugins.runtime.local.spool import SWEEP
+from kora.protocols.activity import NoActivity
+from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityState, NativeIdentityReader
+from kora.runner.registry import COMPONENT
 from kora.testing.first_agent_installation import (
+    FirstAgentObservation,
     FirstAgentProfile,
+    FirstAgentSeed,
+    FirstAgentSeedOwner,
     TestTool,
     first_agent_seed,
 )
@@ -46,7 +59,7 @@ def selection() -> FirstAgentInstallation:
     )
 
 
-def inputs() -> tuple[FirstAgentProfile, bytes, bytes]:
+def inputs() -> tuple[FirstAgentProfile, tuple[str, ...], bytes, bytes]:
     stream = sys.stdin.buffer
     manifest = bytes.fromhex(stream.readline().decode("ascii").strip())
     tools: list[TestTool] = []
@@ -55,6 +68,7 @@ def inputs() -> tuple[FirstAgentProfile, bytes, bytes]:
         tools.append(TestTool(Path(path), int(size), bytes.fromhex(digest)))
     return (
         FirstAgentProfile(selection(), manifest, tuple(tools)),
+        tuple(stream.readline().decode("ascii").strip() for _ in range(4)),
         stream.read(1588),
         stream.read(),
     )
@@ -169,9 +183,11 @@ async def cancelled_exit(
 ) -> None:
     root.mkdir(mode=0o700)
     original: list[int] = []
+    owners: list[FirstAgentSeedOwner] = []
 
     async def leave() -> None:
-        async with first_agent_seed(root, profile, graph, script, clock):
+        async with first_agent_seed(root, profile, graph, script, clock) as owner:
+            owners.append(owner)
             directory = root / "first-agent"
             watched = {
                 directory.stat().st_ino,
@@ -196,9 +212,161 @@ async def cancelled_exit(
             await asyncio.create_task(leave())
 
     assert len(original) == 2
+    with pytest.raises(FirstAgentMismatch):
+        await owners[0].verify(
+            profile,
+            graph,
+            script,
+            deadline_ns=clock.monotonic_ns() + FIXTURE_TIMEOUT_NS,
+        )
     for descriptor in original:
         with pytest.raises(OSError, match=rf"^\[Errno {errno.EBADF}\]"):
             os.fstat(descriptor)
+
+
+@asynccontextmanager
+async def local_runtime(
+    root: Path, clock: SystemClock, *, first_grant: bool
+) -> AsyncGenerator[LocalRuntime]:
+    state = root / "state"
+    with captured(COMPONENT, LoggingSettings(), "held-profile", clock.now) as capture:
+        ctx = ProtocolContext(
+            namespace_id="first-agent",
+            run_id=None,
+            attempt_id=None,
+            logger=capture.diagnostics.logger(COMPONENT),
+            secrets=None,
+            secret_admission=None,
+            request_digest=None,
+            deadline=None,
+            clock=clock,
+            activity=NoActivity(),
+        )
+        runtime = await LocalRuntime.open(
+            LocalRuntimeConfiguration(state_root=str(state)),
+            ctx,
+            socket_directory=Path(sys.argv[2]),
+            new_identifier=IdentifierGenerator(clock.now).new,
+            first_grant=first_grant,
+        )
+        try:
+            yield runtime
+        finally:
+            await runtime.close()
+        assert runtime.executor.joined
+        assert runtime.releases.joined
+        assert runtime.sweeps.joined
+        assert not (state / "workspaces").exists()
+        (sweep,) = capture.finish()
+        timestamp = sweep.pop("timestamp")
+        waited_ms = sweep.pop("waited_ms")
+        assert isinstance(timestamp, str)
+        assert timestamp.endswith("Z")
+        assert isinstance(waited_ms, float)
+        assert waited_ms >= 0
+        assert sweep == {
+            "schema_version": 1,
+            "level": "INFO",
+            "event": "runtime.local.spool_sweep",
+            "message": SWEEP.message,
+            "component": "runtime.local",
+            "logger": "kora.runtime.local",
+            "instance_id": "held-profile",
+            "outcome": "complete",
+        }
+
+
+def expected_descriptor(seed: FirstAgentSeed, remote: Path) -> bytes:
+    roles = (
+        ("git", "python", "xcrun", "selected_git")
+        if sys.platform == "darwin"
+        else ("git", "python", "prlimit")
+    )
+    tools = [
+        {
+            "role": role,
+            "path": str(pin.path),
+            "size_bytes": pin.size,
+            "sha256": pin.digest.hex(),
+        }
+        for role, pin in zip(roles, seed.profile.tools, strict=True)
+    ]
+    status = remote.stat()
+    document = {
+        "test_profile": "kora.testing.restart-witness/1",
+        "role": "vcs",
+        "name": "git",
+        "implementation_version": "1",
+        "fixture_manifest_sha256": seed.profile.role_manifest.hex(),
+        "configuration": {
+            "tool_path": ["/usr/bin", "/bin"],
+            "identity": {"name": "kora", "email": "kora@example.invalid"},
+            "change_requests": None,
+            "remotes": {
+                "local": {
+                    "path": str(remote),
+                    "binding": "testing-local",
+                    "binding_revision": 1,
+                    "credential_mode": "local_credential_free",
+                    "principal": {
+                        "provider_instance": "testing",
+                        "stable_id": "testing",
+                        "display_name": "testing",
+                    },
+                }
+            },
+        },
+        "remote_pin": {"device": status.st_dev, "inode": status.st_ino},
+        "git_version": list(seed.git_version),
+        "tools": tools,
+    }
+    return json.dumps(
+        document, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+
+
+def check_observation(
+    observation: FirstAgentObservation,
+    expected: tuple[str, ...],
+    runtime: LocalRuntime,
+    seed: FirstAgentSeed,
+    remote: Path,
+) -> None:
+    descriptor = expected_descriptor(seed, remote)
+    witness = observation.witness
+    repository = witness.repository
+    assert 0 < len(descriptor) <= 16_384
+    assert observation.vcs_descriptor == descriptor
+    assert (
+        repository.vcs_descriptor_sha256
+        == sha256(b"kora.installed-selection/1\0" + descriptor).digest()
+    )
+    assert seed.commit.encode() not in descriptor
+    assert observation.selection == seed.profile.selection
+    assert observation.selection.execution_domain_id == runtime.execution_domain_id
+    assert witness.profile_version == "kora.testing.restart-witness/1"
+    assert witness.graph_sha256 == seed.graph_sha256 != witness.ir_digest
+    assert witness.script_sha256 == seed.script_sha256
+    assert (
+        witness.ir_digest,
+        witness.execution_contract_digest,
+        witness.supervisor_sha256.hex(),
+        observation.testing_entry_sha256.hex(),
+    ) == expected
+    assert witness.configured_harness == "claude"
+    assert observation.selection.harness.implementation_version == "fake-1"
+    assert witness.capabilities == runtime.capabilities()
+    assert witness.capabilities.default_stall_after == timedelta(minutes=15)
+    assert repository.repo == "local"
+    assert repository.binding == "testing-local"
+    assert repository.binding_revision == 1
+    assert repository.credential_mode == "local_credential_free"
+    assert repository.principal == ("testing", "testing", "testing")
+    assert (repository.device, repository.inode) == (
+        remote.stat().st_dev,
+        remote.stat().st_ino,
+    )
+    assert repository.commit == seed.commit
 
 
 def check_tool_bounds(profile: FirstAgentProfile) -> None:
@@ -228,16 +396,9 @@ def check_tool_bounds(profile: FirstAgentProfile) -> None:
             pin.read_limit(role, 3 * limit)
 
 
-async def check(root: Path) -> str:
-    profile, graph, script = inputs()
-    clock = SystemClock()
-    baseline = set(os.listdir("/dev/fd"))
-    assert_isolated()
-    check_tool_bounds(profile)
-    wrong_member = replace(profile, role_manifest=bytes(32))
-    wrong_tool = replace(profile.tools[0], digest=bytes(32))
+def changed_tools(profile: FirstAgentProfile) -> tuple[FirstAgentProfile, ...]:
     git, python, *helpers = profile.tools
-    changed_tools = (
+    return (
         replace(profile, tools=(python, git, *helpers)),
         *(
             replace(profile, tools=(git, changed, *helpers))
@@ -248,40 +409,73 @@ async def check(root: Path) -> str:
             )
         ),
     )
-    wrong_adapter = profile.selection.harness.model_copy(
-        update={"implementation_version": "fake-2"}
-    )
-    substitution = profile.selection.model_copy(update={"harness": wrong_adapter})
-    for index, (candidate, actual_graph, actual_script) in enumerate(
-        (
-            (wrong_member, graph, script),
-            (replace(profile, tools=(wrong_tool, *profile.tools[1:])), graph, script),
-            *((changed, graph, script) for changed in changed_tools),
-            (replace(profile, selection=substitution), graph, script),
-            (profile, graph.replace(b"claude", b"unused"), script),
-            (profile, graph, script.replace(b'"score":7', b'"score":9')),
-            (profile, graph, DECOY_SCRIPT),
-        )
-    ):
-        parent = root / str(index)
-        parent.mkdir(mode=0o700)
 
-        with pytest.raises(FirstAgentMismatch):
-            async with first_agent_seed(
-                parent, candidate, actual_graph, actual_script, clock
-            ):
-                pytest.fail("changed inputs reached the seed owner")
 
-        assert not list((parent / "first-agent").iterdir())
-        assert set(os.listdir("/dev/fd")) == baseline
-
+async def compare_profile(
+    root: Path,
+    runtime: LocalRuntime,
+    profile: FirstAgentProfile,
+    graph: bytes,
+    script: bytes,
+    clock: SystemClock,
+    expected: tuple[str, ...],
+) -> str:
     parent = root / "valid"
     parent.mkdir(mode=0o700)
     directory = parent / "first-agent"
     remote = directory / "repository.git"
     deadline = clock.monotonic_ns() + FIXTURE_TIMEOUT_NS
-    async with first_agent_seed(parent, profile, graph, script, clock) as owner:
+    with pytest.raises(FirstAgentMismatch):
+        async with first_agent_seed(
+            parent, profile, graph, script, clock, runtime=runtime
+        ):
+            pytest.fail("unrelated runtime domain reached the owner")
+    selected_domain = profile.selection.model_copy(
+        update={"execution_domain_id": runtime.execution_domain_id}
+    )
+    profile = replace(profile, selection=selected_domain)
+    capabilities = runtime.capabilities()
+    wrong_version = selected_domain.vcs.model_copy(
+        update={"implementation_version": "2"}
+    )
+    changed = selected_domain.model_copy(update={"vcs": wrong_version})
+    with pytest.raises(FirstAgentMismatch):
+        async with first_agent_seed(
+            parent,
+            replace(profile, selection=changed),
+            graph,
+            script,
+            clock,
+            runtime=runtime,
+        ):
+            pytest.fail("unrelated provider version reached the owner")
+    assert not directory.exists()
+    async with first_agent_seed(
+        parent, profile, graph, script, clock, runtime=runtime
+    ) as owner:
+        observation = await owner.verify_profile(
+            profile, graph, script, capabilities=capabilities, deadline_ns=deadline
+        )
         seed = await owner.verify(profile, graph, script, deadline_ns=deadline)
+        check_observation(observation, expected, runtime, seed, remote)
+        with pytest.raises(FirstAgentMismatch):
+            await owner.verify_profile(
+                profile,
+                graph,
+                script,
+                capabilities=replace(
+                    capabilities, default_stall_after=timedelta(seconds=1)
+                ),
+                deadline_ns=deadline,
+            )
+        cancelled = asyncio.create_task(
+            owner.verify_profile(
+                profile, graph, script, capabilities=capabilities, deadline_ns=deadline
+            )
+        )
+        asyncio.get_running_loop().call_soon(cancelled.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
 
         assert seed.profile == profile
         assert seed.graph_sha256 == sha256(graph).hexdigest()
@@ -307,26 +501,51 @@ async def check(root: Path) -> str:
         (remote / "refs/heads/kora").unlink()
         (remote / "HEAD").write_text("ref: refs/heads/not-present\n")
         assert await owner.verify(profile, graph, script, deadline_ns=deadline) is seed
-        for changed in changed_tools:
+        for substituted in changed_tools(profile):
             with pytest.raises(FirstAgentMismatch):
-                await owner.verify(changed, graph, script, deadline_ns=deadline)
+                await owner.verify(substituted, graph, script, deadline_ns=deadline)
+            with pytest.raises(FirstAgentMismatch):
+                await owner.verify_profile(
+                    substituted,
+                    graph,
+                    script,
+                    capabilities=capabilities,
+                    deadline_ns=deadline,
+                )
+        assert (
+            await owner.verify_profile(
+                profile,
+                graph,
+                script,
+                capabilities=capabilities,
+                deadline_ns=deadline,
+            )
+            is observation
+        )
 
         for key, role in (
             ("runtime", profile.selection.runtime),
             ("vcs", profile.selection.vcs),
             ("harness", profile.selection.harness),
         ):
-            changed = role.model_copy(update={"selection_revision": 90})
-            selected = profile.selection.model_copy(update={key: changed})
+            revision = role.model_copy(update={"selection_revision": 90})
+            selected = profile.selection.model_copy(update={key: revision})
             with pytest.raises(FirstAgentMismatch):
-                await owner.verify(
+                await owner.verify_profile(
                     replace(profile, selection=selected),
                     graph,
                     script,
+                    capabilities=capabilities,
                     deadline_ns=deadline,
                 )
         with pytest.raises(FirstAgentMismatch):
-            await owner.verify(profile, graph, script, deadline_ns=clock.monotonic_ns())
+            await owner.verify_profile(
+                profile,
+                graph,
+                script,
+                capabilities=capabilities,
+                deadline_ns=clock.monotonic_ns(),
+            )
         with pytest.raises(FirstAgentMismatch):
             await owner.verify(profile, graph, DECOY_SCRIPT, deadline_ns=deadline)
 
@@ -355,17 +574,94 @@ async def check(root: Path) -> str:
         remote.rename(saved_remote)
         shutil.copytree(saved_remote, remote)
         with pytest.raises(KoraProtocolError) as replaced:
-            await owner.verify(profile, graph, script, deadline_ns=deadline)
+            await owner.verify_profile(
+                profile, graph, script, capabilities=capabilities, deadline_ns=deadline
+            )
         assert replaced.value.code == "testing_seed_binding_invalid"
         assert not (directory / "candidate").exists()
         assert_isolated()
+        shutil.rmtree(remote)
+        saved_remote.rename(remote)
+        await runtime.close()
+        with pytest.raises(FirstAgentMismatch):
+            await owner.verify_profile(
+                profile,
+                graph,
+                script,
+                capabilities=capabilities,
+                deadline_ns=deadline,
+            )
     with pytest.raises(FirstAgentMismatch):
         await owner.verify(profile, graph, script, deadline_ns=deadline)
+    witness = observation.witness
+    digest = witness.repository.vcs_descriptor_sha256.hex()
+    stall = witness.capabilities.default_stall_after.seconds
+    return f"{seed.commit} {digest} {stall}"
+
+
+async def check(root: Path) -> str:
+    profile, expected, graph, script = inputs()
+    clock = SystemClock()
+    baseline = set(os.listdir("/dev/fd"))
+    assert_isolated()
+    check_tool_bounds(profile)
+    wrong_member = replace(profile, role_manifest=bytes(32))
+    wrong_tool = replace(profile.tools[0], digest=bytes(32))
+    wrong_adapter = profile.selection.harness.model_copy(
+        update={"implementation_version": "fake-2"}
+    )
+    substitution = profile.selection.model_copy(update={"harness": wrong_adapter})
+    for index, (candidate, actual_graph, actual_script) in enumerate(
+        (
+            (wrong_member, graph, script),
+            (replace(profile, tools=(wrong_tool, *profile.tools[1:])), graph, script),
+            *((changed, graph, script) for changed in changed_tools(profile)),
+            (replace(profile, selection=substitution), graph, script),
+            (profile, graph.replace(b"claude", b"unused"), script),
+            (profile, graph, script.replace(b'"score":7', b'"score":9')),
+            (profile, graph, DECOY_SCRIPT),
+        )
+    ):
+        parent = root / str(index)
+        parent.mkdir(mode=0o700)
+
+        with pytest.raises(FirstAgentMismatch):
+            async with first_agent_seed(
+                parent, candidate, actual_graph, actual_script, clock
+            ):
+                pytest.fail("changed inputs reached the seed owner")
+
+        assert not list((parent / "first-agent").iterdir())
+        assert set(os.listdir("/dev/fd")) == baseline
+
+    (root / "state").mkdir(mode=0o700)
+    async with local_runtime(root, clock, first_grant=False) as legacy:
+        domain = legacy.execution_domain_id
+        same_domain = profile.selection.model_copy(
+            update={"execution_domain_id": domain}
+        )
+        with pytest.raises(FirstAgentMismatch):
+            async with first_agent_seed(
+                root,
+                replace(profile, selection=same_domain),
+                graph,
+                script,
+                clock,
+                runtime=legacy,
+            ):
+                pytest.fail("legacy runtime reached the profile")
+        assert not (root / "first-agent").exists()
+    async with local_runtime(root, clock, first_grant=True) as runtime:
+        assert runtime.execution_domain_id == domain
+        result = await compare_profile(
+            root, runtime, profile, graph, script, clock, expected
+        )
     assert set(os.listdir("/dev/fd")) == baseline
     await timed_out_publication(root / "timeout", profile, graph, script)
     await cancelled_exit(root / "cancelled", profile, graph, script, clock)
     assert set(os.listdir("/dev/fd")) == baseline
-    return seed.commit
+    assert_isolated()
+    return result
 
 
 def report_failure(

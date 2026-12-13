@@ -13,24 +13,34 @@ from typing import Final
 
 from kora.executor.launcher import run_sync
 from kora.executor.steps import ToolMissing, resolve_tools
+from kora.ir.json import JsonShapeError, parse_json_object
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import FirstAgentInstallation
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
+from kora.plugins.runtime.local.runtime import LocalRuntime
 from kora.plugins.runtime.local.spawn import SYSTEM_PATH
-from kora.plugins.vcs.git import GitVcs
+from kora.plugins.vcs.git import provider_metadata
 from kora.plugins.vcs.git.environment import git_environment
 from kora.plugins.vcs.git.plans import CommitIdentity
 from kora.plugins.vcs.git.tools import GitTools, git_version
 from kora.plugins.vcs.local import RemoteConfiguration, RemotePin, needs_prlimit
 from kora.protocols.first_agent import FirstAgentMismatch
+from kora.protocols.runtime import RuntimeCapabilities
 from kora.protocols.time import Clock
 from kora.runner.filesystem import DirectoryIdentity
 from kora.runner.installed_executable import DIRECTORY_FLAGS, EXECUTABLE_FLAGS
 from kora.runner.registry import FIRST_GRANT_ARGUMENT
 from kora.testing.first_agent_script import SCRIPT_SHA256, check_first_agent_script
-from kora.testing.seed_checkout import FIXTURE_TIMEOUT_NS, SeedCheckout
-from kora.testing.seed_repository import create_seed_repository
+from kora.testing.seed_checkout import FIXTURE_TIMEOUT_NS
+from kora.testing.seed_repository import ConfiguredSeed, configured_seed_repository
 
 GRAPH_SHA256: Final = "3c75f1f147304a24536f71666970286f19c37eca7b9caa09c07569b77c967807"
+IR_DIGEST: Final = "b81f16e9ff9128b58ba37939fde93813d4d8be8a2362158d0d9370e1153f8196"
+CONTRACT_DIGEST: Final = (
+    "8c4c3380cc794f4ce139c66ca2f895d462ddc3d9f6655824c6494251e3343ce4"
+)
+TEST_PROFILE: Final = "kora.testing.restart-witness/1"
+MAX_DESCRIPTOR_BYTES: Final = 16 * 1024
 ROLE_MEMBERS: Final = (
     "kora/__init__.py",
     "kora/plugins/harness/fake/adapter.py",
@@ -143,11 +153,13 @@ def _read(path: Path, limit: int, clock: Clock, cutoff: int) -> tuple[_Entry, by
 
 def _role_files(
     site: Path, expected: bytes, clock: Clock, cutoff: int
-) -> tuple[_Entry, ...]:
+) -> tuple[tuple[_Entry, ...], bytes, bytes]:
     manifest = sha256(b"kora.installed-artifacts/1\0[")
     entries: list[_Entry] = []
+    digests: dict[str, bytes] = {}
     for name in ROLE_MEMBERS:
         entry, digest = _read(site / name, MAX_MEMBER_BYTES, clock, cutoff)
+        digests[name] = digest
         if entries:
             manifest.update(b",")
         manifest.update(
@@ -161,7 +173,11 @@ def _role_files(
     manifest.update(b"]")
     if manifest.digest() != expected:
         raise FirstAgentMismatch()
-    return tuple(entries)
+    return (
+        tuple(entries),
+        digests["kora/plugins/runtime/local/supervisor.py"],
+        digests["kora/testing/runner.py"],
+    )
 
 
 def _tool_files(
@@ -221,6 +237,8 @@ class _Observed:
     site: Path
     tools: GitTools
     files: tuple[_Entry, ...]
+    supervisor_sha256: bytes
+    testing_entry_sha256: bytes
 
     def current(self) -> bool:
         try:
@@ -251,11 +269,13 @@ def _compare(
     check_first_agent_script(script)
     try:
         site = Path(__file__).parents[2].resolve(strict=True)
-        roles = _role_files(site, profile.role_manifest, clock, cutoff)
+        roles, supervisor, entry = _role_files(
+            site, profile.role_manifest, clock, cutoff
+        )
         tools, binaries = _tool_files(profile.tools, home, clock, cutoff)
     except (OSError, ToolMissing, TimeoutExpired):
         raise FirstAgentMismatch() from None
-    observed = _Observed(site, tools, roles + binaries)
+    observed = _Observed(site, tools, roles + binaries, supervisor, entry)
     if not observed.current() or clock.monotonic_ns() >= cutoff:
         raise FirstAgentMismatch()
     return observed
@@ -280,17 +300,145 @@ class FirstAgentSeed:
         return self.object_ids[0]
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class TestRepository:
+    repo: str
+    binding: str
+    binding_revision: int
+    credential_mode: str
+    principal: tuple[str, str, str]
+    device: int
+    inode: int
+    commit: str
+    vcs_descriptor_sha256: bytes
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TestWitness:
+    profile_version: str
+    graph_sha256: str
+    ir_digest: str
+    execution_contract_digest: str
+    script_sha256: str
+    supervisor_sha256: bytes
+    configured_harness: str
+    capabilities: RuntimeCapabilities
+    repository: TestRepository
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FirstAgentObservation:
+    selection: FirstAgentInstallation
+    vcs_descriptor: bytes
+    testing_entry_sha256: bytes
+    witness: TestWitness
+
+
+def _descriptor(seed: FirstAgentSeed, configured: ConfiguredSeed) -> bytes:
+    metadata = provider_metadata()
+    if (
+        metadata.name != configured.provider.name
+        or metadata.version != seed.profile.selection.vcs.implementation_version
+        or not configured.current()
+    ):
+        raise FirstAgentMismatch()
+    configuration = parse_json_object(configured.configuration.model_dump(mode="json"))
+    if canonical_bytes(configuration) != configured.original:
+        raise FirstAgentMismatch()
+    roles = (
+        ("git", "python", "xcrun", "selected_git")
+        if sys.platform == "darwin"
+        else ("git", "python", "prlimit")
+    )
+    tools = [
+        {
+            "role": role,
+            "path": str(tool.path),
+            "size_bytes": tool.size,
+            "sha256": tool.digest.hex(),
+        }
+        for role, tool in zip(roles, seed.profile.tools, strict=True)
+    ]
+    document = {
+        "test_profile": TEST_PROFILE,
+        "role": "vcs",
+        "name": metadata.name,
+        "implementation_version": metadata.version,
+        "fixture_manifest_sha256": seed.profile.role_manifest.hex(),
+        "configuration": configuration,
+        "remote_pin": {"device": seed.pin.device, "inode": seed.pin.inode},
+        "git_version": list(seed.git_version),
+        "tools": tools,
+    }
+    try:
+        return canonical_bytes(
+            parse_json_object(document, max_bytes=MAX_DESCRIPTOR_BYTES)
+        )
+    except (JsonShapeError, UnicodeError):
+        raise FirstAgentMismatch() from None
+
+
+def _observation(
+    seed: FirstAgentSeed,
+    configured: ConfiguredSeed,
+    observed: _Observed,
+    capabilities: RuntimeCapabilities,
+) -> FirstAgentObservation:
+    descriptor = _descriptor(seed, configured)
+    remote = seed.remote
+    principal = remote.principal
+    repository = TestRepository(
+        "local",
+        remote.binding,
+        remote.binding_revision,
+        remote.credential_mode,
+        (principal.provider_instance, principal.stable_id, principal.display_name),
+        seed.pin.device,
+        seed.pin.inode,
+        seed.commit,
+        sha256(b"kora.installed-selection/1\0" + descriptor).digest(),
+    )
+    witness = TestWitness(
+        TEST_PROFILE,
+        seed.graph_sha256,
+        IR_DIGEST,
+        CONTRACT_DIGEST,
+        seed.script_sha256,
+        observed.supervisor_sha256,
+        "claude",
+        capabilities,
+        repository,
+    )
+    return FirstAgentObservation(
+        seed.profile.selection, descriptor, observed.testing_entry_sha256, witness
+    )
+
+
+def _original_runtime(runtime: LocalRuntime, selection: FirstAgentInstallation) -> bool:
+    return (
+        not runtime.executor.closed
+        and runtime.registry.first_grant
+        and runtime.name == "local"
+        and runtime.execution_domain_id
+        == runtime.registry.execution_domain_id
+        == selection.execution_domain_id
+    )
+
+
 class FirstAgentSeedOwner:
     def __init__(
         self,
         profile: FirstAgentProfile,
         observed: _Observed,
-        provider: GitVcs,
-        checkout: SeedCheckout,
+        configured: ConfiguredSeed,
         clock: Clock,
+        runtime: LocalRuntime | None,
     ) -> None:
         self._clock = clock
         self._observed = observed
+        self._configured = configured
+        self._runtime = runtime
+        provider, checkout = configured.provider, configured.checkout
         self._provider = provider
         self._checkout = checkout
         self._remote = provider.remotes["local"]
@@ -310,14 +458,32 @@ class FirstAgentSeedOwner:
             checkout.object_format,
             checkout.object_ids,
         )
+        self._observation = (
+            None
+            if runtime is None
+            else _observation(self._seed, configured, observed, runtime.capabilities())
+        )
+
+    def _runtime_current(self) -> bool:
+        runtime = self._runtime
+        if runtime is None:
+            return True
+        observation = self._observation
+        return (
+            observation is not None
+            and _original_runtime(runtime, observation.selection)
+            and runtime.capabilities() == observation.witness.capabilities
+        )
 
     def _current(self) -> bool:
         seed = self._seed
         checkout = self._checkout
         return (
             self._close_task is None
+            and self._runtime_current()
+            and self._configured.current()
             and self._provider.remotes.get("local") is self._remote
-            and self._remote.configuration == seed.remote
+            and self._remote.configuration is seed.remote
             and self._remote.path == seed.remote.path == str(checkout.source.path)
             and self._remote.pin == seed.pin
             and (seed.pin.device, seed.pin.inode)
@@ -368,6 +534,21 @@ class FirstAgentSeedOwner:
             raise FirstAgentMismatch()
         return self._seed
 
+    async def verify_profile(
+        self,
+        profile: FirstAgentProfile,
+        graph: bytes,
+        script: bytes,
+        *,
+        capabilities: RuntimeCapabilities,
+        deadline_ns: int,
+    ) -> FirstAgentObservation:
+        observation = self._observation
+        if observation is None or observation.witness.capabilities != capabilities:
+            raise FirstAgentMismatch()
+        await self.verify(profile, graph, script, deadline_ns=deadline_ns)
+        return observation
+
     async def close(self) -> None:
         task = self._close_task
         if task is None or (
@@ -393,8 +574,15 @@ async def first_agent_seed(
     graph: bytes,
     script: bytes,
     clock: Clock,
+    *,
+    runtime: LocalRuntime | None = None,
 ) -> AsyncGenerator[FirstAgentSeedOwner]:
     cutoff = clock.monotonic_ns() + FIXTURE_TIMEOUT_NS
+    if runtime is not None and (
+        not _original_runtime(runtime, profile.selection)
+        or profile.selection.vcs.implementation_version != provider_metadata().version
+    ):
+        raise FirstAgentMismatch()
     with ExitStack() as held:
         base = BoundCheckout.capture(parent)
         held.callback(base.close)
@@ -414,14 +602,15 @@ async def first_agent_seed(
                 raise FirstAgentMismatch()
             return remaining
 
-        provider, checkout = create_seed_repository(
+        configured = configured_seed_repository(
             root, source, clock, before_git=before_git
         )
+        provider, checkout = configured.provider, configured.checkout
         before_git(checkout.git)
         if provider.git_tools != observed.tools:
             raise FirstAgentMismatch()
         try:
-            owner = FirstAgentSeedOwner(profile, observed, provider, checkout, clock)
+            owner = FirstAgentSeedOwner(profile, observed, configured, clock, runtime)
         except (OSError, TimeoutExpired):
             raise FirstAgentMismatch() from None
         before_git(checkout.git)

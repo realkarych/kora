@@ -1,9 +1,12 @@
 from collections.abc import Callable
+from dataclasses import dataclass
 from subprocess import TimeoutExpired
 from typing import NoReturn
 
 from kora.executor.launcher import run_sync
 from kora.executor.steps import ToolMissing, resolve_tools
+from kora.ir.json import JsonShapeError, parse_json_object
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.plugins.runtime.local.spawn import SYSTEM_PATH
 from kora.plugins.vcs.git import GitConfiguration, GitVcs
@@ -18,6 +21,30 @@ from kora.testing.seed_checkout import (
 )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ConfiguredSeed:
+    configuration: GitConfiguration
+    original: bytes
+    provider: GitVcs
+    checkout: SeedCheckout
+
+    def current(self) -> bool:
+        configuration = self.configuration
+        provider = self.provider
+        remote = provider.remotes.get("local")
+        return (
+            remote is not None
+            and len(provider.remotes) == len(configuration.remotes) == 1
+            and configuration.remotes.get("local") is remote.configuration
+            and configuration.tool_path == tuple(SYSTEM_PATH.split(":"))
+            and configuration.identity.name == provider.identity.name
+            and configuration.identity.email == provider.identity.email
+            and configuration.change_requests is None
+            and provider.github is None
+            and provider.name == "git"
+        )
+
+
 def create_seed_repository(
     original_root: BoundCheckout,
     original_remote: BoundCheckout,
@@ -25,9 +52,22 @@ def create_seed_repository(
     *,
     before_git: Callable[[str], int] | None = None,
 ) -> tuple[GitVcs, SeedCheckout]:
+    seed = configured_seed_repository(
+        original_root, original_remote, clock, before_git=before_git
+    )
+    return seed.provider, seed.checkout
+
+
+def configured_seed_repository(
+    original_root: BoundCheckout,
+    original_remote: BoundCheckout,
+    clock: Clock,
+    *,
+    before_git: Callable[[str], int] | None = None,
+) -> ConfiguredSeed:
     try:
         return _build_seed(original_root, original_remote, clock, before_git)
-    except (OSError, TimeoutExpired, ToolMissing, UnicodeDecodeError):
+    except (OSError, TimeoutExpired, ToolMissing, UnicodeError, JsonShapeError):
         _refuse()
 
 
@@ -42,7 +82,7 @@ def _build_seed(
     original_remote: BoundCheckout,
     clock: Clock,
     before_git: Callable[[str], int] | None,
-) -> tuple[GitVcs, SeedCheckout]:
+) -> ConfiguredSeed:
     root = original_root.path
     remote = original_remote.path
     home = root / "home"
@@ -74,27 +114,27 @@ def _build_seed(
     command("init", "--bare", "--template=", str(remote))
     if before_git is not None:
         before_git(git)
-    provider = GitVcs(
-        GitConfiguration.model_validate(
-            {
-                "tool_path": SYSTEM_PATH.split(":"),
-                "identity": {"name": "kora", "email": "kora@example.invalid"},
-                "remotes": {
-                    "local": {
-                        "path": str(remote),
-                        "binding": "testing-local",
-                        "binding_revision": 1,
-                        "credential_mode": "local_credential_free",
-                        "principal": {
-                            "provider_instance": "testing",
-                            "stable_id": "testing",
-                            "display_name": "testing",
-                        },
-                    }
-                },
-            }
-        )
+    configuration = GitConfiguration.model_validate(
+        {
+            "tool_path": SYSTEM_PATH.split(":"),
+            "identity": {"name": "kora", "email": "kora@example.invalid"},
+            "remotes": {
+                "local": {
+                    "path": str(remote),
+                    "binding": "testing-local",
+                    "binding_revision": 1,
+                    "credential_mode": "local_credential_free",
+                    "principal": {
+                        "provider_instance": "testing",
+                        "stable_id": "testing",
+                        "display_name": "testing",
+                    },
+                }
+            },
+        }
     )
+    original = canonical_bytes(parse_json_object(configuration.model_dump(mode="json")))
+    provider = GitVcs(configuration)
     if before_git is None:
         command("init", "--template=", str(seed))
     else:
@@ -150,4 +190,4 @@ def _build_seed(
         objects,
         clock,
     )
-    return provider, seed_checkout
+    return ConfiguredSeed(configuration, original, provider, seed_checkout)
