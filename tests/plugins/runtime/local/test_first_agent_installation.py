@@ -11,15 +11,32 @@ from typing import TypeVar
 
 import pytest
 
+from kora.api.graph_deployment import PreparedDeployment
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_services import deployment_selection
 from kora.executor.launcher import run_sync
+from kora.ir.graph_json import ObjectReader
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.plugins.vcs.git.environment import git_environment
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.time import SystemClock
 from kora.runner.native_io import observed
-from kora.testing.seed_repository import create_seed_repository
+from kora.testing.seed_checkout import FIXTURE_TIMEOUT_NS
+from kora.testing.seed_repository import (
+    configured_seed_repository,
+    create_seed_repository,
+)
+from tests.api.deployment_cases import (
+    DEFAULT_POLICY,
+    LOCAL_CAPABILITIES,
+    SELECTORS,
+    preparer,
+)
 from tests.plugins.runtime.local.first_agent_builder import witness_script
 from tests.support.event_loop import turn
+from tests.support.local_runners import short_directory
+
+__all__ = ["preparer"]
 
 Result = TypeVar("Result")
 HERE = Path(__file__).resolve().parent
@@ -92,12 +109,13 @@ async def wait_for_comparison(task: asyncio.Task[Result]) -> Result:
             raise
 
 
-async def installed_comparison(root: Path, data: bytes) -> bytes:
+async def installed_comparison(root: Path, sockets: Path, data: bytes) -> bytes:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-I",
         str(HERE / "first_agent_installation_child.py"),
         str(root),
+        str(sockets),
         start_new_session=True,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
@@ -121,7 +139,7 @@ def comparison_result(code: int | None, output: bytes, diagnostic: bytes) -> byt
         pytest.fail("isolated seed comparison failed", pytrace=False)
     if diagnostic:
         pytest.fail("isolated seed comparison emitted diagnostics", pytrace=False)
-    if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", output):
+    if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})? [0-9a-f]{64} 900", output):
         pytest.fail("invalid isolated seed comparison result", pytrace=False)
     return output
 
@@ -130,7 +148,9 @@ def comparison_result(code: int | None, output: bytes, diagnostic: bytes) -> byt
 async def test_isolated_failure_reports_only_its_own_line(tmp_path: Path) -> None:
     async def refused_message() -> str:
         with pytest.raises(pytest.fail.Exception) as refusal:
-            await installed_comparison(tmp_path, b"private input\n")
+            await installed_comparison(
+                tmp_path, tmp_path / "sockets", b"private input\n"
+            )
 
         assert not refusal.value.pytrace
         return str(refusal.value)
@@ -147,8 +167,20 @@ async def test_isolated_failure_reports_only_its_own_line(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("code", "output", "diagnostic", "reason"),
     [
-        (0, b"a" * 40, b"private", "isolated seed comparison emitted diagnostics"),
+        (
+            0,
+            b"a" * 40 + b" " + b"b" * 64 + b" 900",
+            b"private",
+            "isolated seed comparison emitted diagnostics",
+        ),
         (0, b"private", b"", "invalid isolated seed comparison result"),
+        (0, b"a" * 40, b"", "invalid isolated seed comparison result"),
+        (
+            0,
+            b"a" * 40 + b" " + b"b" * 64 + b" 901",
+            b"",
+            "invalid isolated seed comparison result",
+        ),
         (1, b"child-line 123 private", b"", "isolated seed comparison failed"),
         (1, b"child-line 123", b"private", "isolated seed comparison failed"),
         (-9, b"child-line 123", b"", "isolated seed comparison failed"),
@@ -202,7 +234,9 @@ async def test_cancelled_wait_retains_the_running_git_process(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_installed_profile_retains_original_seed_before_claim(
-    tmp_path: Path, record_testsuite_property: Callable[[str, object], None]
+    tmp_path: Path,
+    preparer: DeploymentPreparer,
+    record_testsuite_property: Callable[[str, object], None],
 ) -> None:
     root = tmp_path.resolve()
     manifest = reference_manifest()
@@ -220,19 +254,86 @@ async def test_installed_profile_retains_original_seed_before_claim(
         assert (
             digest == "610b28e9e2a4c0dc26e80c0f2b4f9601c379b955cce23755a75212fa984d36ce"
         )
-    inputs = b"\n".join((manifest.encode(), *[pin.encode() for pin in tools], b""))
     graph = GRAPH.read_bytes()
     script = witness_script()
-
-    output = await wait_for_comparison(
-        asyncio.create_task(installed_comparison(root, inputs + graph + script))
+    deployment = await preparer.prepare(
+        ObjectReader(graph.decode(), allow_whitespace=True).object(),
+        SELECTORS,
+        deployment_selection("claude", LOCAL_CAPABILITIES),
+        DEFAULT_POLICY,
     )
+    assert isinstance(deployment, PreparedDeployment)
+    digests = deployment.inputs.logical.digests
+    expected = [
+        digests.ir_digest,
+        digests.execution_contract_digest,
+        hashlib.sha256(
+            (PROJECT / "src/kora/plugins/runtime/local/supervisor.py").read_bytes()
+        ).hexdigest(),
+        hashlib.sha256(
+            (PROJECT / "src/kora/testing/runner.py").read_bytes()
+        ).hexdigest(),
+    ]
+    inputs = "\n".join((manifest, *tools, *expected, "")).encode()
+
+    with short_directory() as base:
+        comparison = installed_comparison(
+            root, base / "sockets", inputs + graph + script
+        )
+        output = await wait_for_comparison(asyncio.create_task(comparison))
 
     assert not (root / "valid/first-agent/state").exists()
     assert not (root / "valid/first-agent/candidate").exists()
     record_testsuite_property(
-        "first_agent_seed", f"{manifest} {output.decode('ascii')}"
+        "first_agent_seed", f"{manifest} {output.decode('ascii').split()[0]}"
     )
+    record_testsuite_property(
+        "held_profile", " ".join((*expected, output.decode("ascii")))
+    )
+
+
+@pytest.mark.asyncio
+async def test_configured_seed_refuses_changes_to_either_remote_map(
+    tmp_path: Path,
+) -> None:
+    with ExitStack() as held:
+        root = BoundCheckout.capture(tmp_path.resolve())
+        held.callback(root.close)
+        remote = root.create_child(root.path / "repository.git")
+        held.callback(remote.close)
+        clock = SystemClock()
+        cutoff = clock.monotonic_ns() + FIXTURE_TIMEOUT_NS
+
+        def before_git(git: str) -> int:
+            assert git == "/usr/bin/git"
+            root.verify(root.path, cutoff, clock)
+            remote.verify(remote.path, cutoff, clock)
+            remaining = cutoff - clock.monotonic_ns()
+            assert remaining > 0
+            return remaining
+
+        configured = configured_seed_repository(
+            root, remote, clock, before_git=before_git
+        )
+        held.pop_all()
+    try:
+        configuration = configured.configuration.remotes
+        provider = configured.provider.remotes
+        assert configured.current()
+
+        provider["extra"] = provider["local"]
+        assert not configured.current()
+        del provider["extra"]
+        configuration["extra"] = configuration["local"]
+        assert not configured.current()
+        del configuration["extra"]
+        configuration["local"] = configuration["local"].model_copy(
+            update={"binding_revision": 2}
+        )
+
+        assert not configured.current()
+    finally:
+        await configured.checkout.close()
 
 
 def test_seed_creation_refuses_private_home_collision_without_path(
