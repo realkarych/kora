@@ -4,6 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import event as sql_event
 from sqlalchemy import insert, select, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -348,3 +349,49 @@ async def test_graph_run_observation_guards_sqlite_scalars(
                 await writer.exec_driver_sql(restore)
     finally:
         await database.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observation", [False, True])
+async def test_graph_run_reader_keeps_checked_selection(
+    database: Database, observation: bool
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        (checked,) = await select_runs(seed, namespace, 1)
+        (foreign,) = await select_runs(seed, await seed.namespace("foreign"), 1)
+        await seed.attempt(await seed.node(foreign.run_id, "body"))
+    selection = [checked]
+    replacement = (
+        checked._replace(version_id=foreign.version_id) if observation else foreign
+    )
+
+    def reuse_selection(
+        connection: object, cursor: object, sql: str, *args: object
+    ) -> None:
+        if "graph_version AS v" in sql:
+            selection[0] = replacement
+
+    async with snapshot(database) as (reader, budget):
+        sql_event.listen(
+            reader.sync_connection, "after_cursor_execute", reuse_selection
+        )
+        try:
+            read = (
+                read_graph_run_observations if observation else read_graph_physical_work
+            )
+            actual = await read(reader, namespace, selection, budget)
+        finally:
+            sql_event.remove(
+                reader.sync_connection, "after_cursor_execute", reuse_selection
+            )
+
+    assert selection == [replacement]
+    assert budget.remaining == 100_000 - 3
+    if observation:
+        assert actual == {
+            checked.run_id: GraphRunObservation(checked, 1, counts(), 0, False)
+        }
+    else:
+        assert actual == {checked.run_id: False}

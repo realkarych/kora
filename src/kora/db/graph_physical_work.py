@@ -148,28 +148,29 @@ async def check_run_owners(
     budget: PhysicalReadBudget,
     *,
     pinned: bool,
-) -> dict[str, int]:
+) -> tuple[tuple[RunningRun, ...], dict[str, int]]:
     check_budget(budget)
     if len(runs) > BATCH:
         raise PhysicalWorkLimit()
-    keys = {run.run_id for run in runs}
+    selected = tuple(runs)
+    keys = {run.run_id for run in selected}
     if (
         not is_identifier(namespace_id)
-        or len(keys) != len(runs)
-        or not all(is_identifier(key) for run in runs for key in run)
+        or len(keys) != len(selected)
+        or not all(is_identifier(key) for run in selected for key in run)
     ):
         raise PhysicalWorkRejected()
-    if not runs:
-        return {}
-    charge = OWNER_ROWS * len(runs)
+    if not selected:
+        return selected, {}
+    charge = OWNER_ROWS * len(selected)
     if charge > budget.remaining:
         raise PhysicalWorkLimit()
     budget.remaining -= charge
-    numbers = await owner_facts(connection, namespace_id, runs, pinned=pinned)
+    numbers = await owner_facts(connection, namespace_id, selected, pinned=pinned)
     if numbers is None:
         raise PhysicalWorkRejected()
     check_budget(budget)
-    return numbers
+    return selected, numbers
 
 
 def node_rows(
@@ -191,10 +192,12 @@ async def read_graph_physical_work(
     runs: Sequence[RunningRun],
     budget: PhysicalReadBudget,
 ) -> dict[str, bool]:
-    await check_run_owners(connection, namespace_id, runs, budget, pinned=False)
-    if not runs:
+    selected, _ = await check_run_owners(
+        connection, namespace_id, runs, budget, pinned=False
+    )
+    if not selected:
         return {}
-    decisions = dict.fromkeys((run.run_id for run in runs), False)
+    decisions = dict.fromkeys((run.run_id for run in selected), False)
     encoding = await read_encoding(connection)
     async for rows in read_batches(
         connection, NODES, list(decisions), budget, encoding

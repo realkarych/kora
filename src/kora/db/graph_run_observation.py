@@ -57,10 +57,10 @@ async def read_graph_run_observations(
     runs: Sequence[RunningRun],
     budget: PhysicalReadBudget,
 ) -> dict[str, GraphRunObservation]:
-    numbers = await check_run_owners(
+    selected, numbers = await check_run_owners(
         connection, namespace_id, runs, budget, pinned=True
     )
-    if not runs:
+    if not selected:
         return {}
     encoding = await read_encoding(connection)
     physical = dict.fromkeys(numbers, False)
@@ -92,7 +92,7 @@ async def read_graph_run_observations(
             admissions[run.run_id],
             physical[run.run_id],
         )
-        for run in runs
+        for run in selected
     }
     check_budget(budget)
     return result
