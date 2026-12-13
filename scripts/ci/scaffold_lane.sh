@@ -32,7 +32,13 @@ admit_lane() {
 
 install_dependencies() {
   uv sync --locked --no-build --group build --extra postgres --extra cel --extra claude --no-install-project
-  KORA_BUILD_CONSTRAINT_DIR="$(mktemp -d)"
+  if [[ ${1:-} == launcher ]]; then
+    KORA_BUILD_CONSTRAINT_DIR="${KORA_LAUNCHER_CONSTRAINTS:?}"
+    [[ -O $KORA_BUILD_CONSTRAINT_DIR && ! -L $KORA_BUILD_CONSTRAINT_DIR ]]
+    [[ $(cd -- "$KORA_BUILD_CONSTRAINT_DIR" && pwd -P) == "$KORA_BUILD_CONSTRAINT_DIR" ]]
+  else
+    KORA_BUILD_CONSTRAINT_DIR="$(mktemp -d)"
+  fi
   uv export --locked --only-group build --no-emit-project \
     --format requirements.txt \
     --output-file "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt"
@@ -221,6 +227,7 @@ run_lane() {
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case "$*" in
     dependencies) install_dependencies ;;
+    'dependencies launcher') install_dependencies launcher ;;
     plan) plan_lanes ;;
     tests)
       require_lane_start

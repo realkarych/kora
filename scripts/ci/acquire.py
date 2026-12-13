@@ -11,7 +11,8 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -63,14 +64,26 @@ Pause = Callable[[float], Awaitable[None]]
 
 
 class AcquisitionError(Exception):
+    def __init__(self, message: str, reason: str = "refused") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class ReleaseUnconfirmed(AcquisitionError):
     pass
 
 
 class AttemptFailed(Exception):
-    pass
+    def __init__(self, message: str, reason: str = "timeout") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class Refused(Exception):
+    pass
+
+
+class IntegrityRefused(Refused):
     pass
 
 
@@ -183,6 +196,7 @@ class Budget:
     ledger: Path
     spent: float
     started: float
+    stop: asyncio.Event | None = None
 
     def remaining(self) -> float:
         return JOB_BUDGET_SECONDS - self.spent - (time.monotonic() - self.started)
@@ -190,10 +204,13 @@ class Budget:
     def exhausted(self, subject: str) -> AcquisitionError:
         return AcquisitionError(
             f"The job acquisition budget of {JOB_BUDGET_SECONDS:g} s is exhausted; "
-            f"{subject} was not acquired."
+            f"{subject} was not acquired.",
+            "budget",
         )
 
     def allowance(self, limit: float, reserve: float, subject: str) -> float:
+        if self.stop is not None and self.stop.is_set():
+            raise AcquisitionError("SDK acquisition interrupted.", "interrupted")
         seconds = min(limit, self.remaining() - reserve)
         if seconds <= 0:
             raise self.exhausted(subject)
@@ -202,7 +219,22 @@ class Budget:
     async def pause(self, pause: Pause, reserve: float, subject: str) -> None:
         if self.remaining() - reserve <= RETRY_SPACING_SECONDS:
             raise self.exhausted(subject)
-        await pause(RETRY_SPACING_SECONDS)
+        if self.stop is None:
+            await pause(RETRY_SPACING_SECONDS)
+            return
+        delay = asyncio.ensure_future(pause(RETRY_SPACING_SECONDS))
+        interrupted = asyncio.create_task(self.stop.wait())
+        try:
+            await asyncio.wait(
+                (delay, interrupted), return_when=asyncio.FIRST_COMPLETED
+            )
+            if self.stop.is_set():
+                raise AcquisitionError("SDK acquisition interrupted.", "interrupted")
+            delay.result()
+        finally:
+            delay.cancel()
+            interrupted.cancel()
+            await asyncio.gather(delay, interrupted, return_exceptions=True)
 
     def record(self) -> None:
         spent = self.spent + time.monotonic() - self.started
@@ -211,7 +243,7 @@ class Budget:
         os.replace(partial, self.ledger)
 
 
-def opened_budget(ledger: Path) -> Budget:
+def opened_budget(ledger: Path, stop: asyncio.Event | None = None) -> Budget:
     text = ledger.read_text() if ledger.exists() else "0"
     try:
         spent = float(text)
@@ -221,7 +253,24 @@ def opened_budget(ledger: Path) -> Budget:
         ) from None
     if not math.isfinite(spent) or spent < 0:
         raise AcquisitionError(f"The acquisition budget ledger {ledger} is invalid.")
-    return Budget(ledger, spent, time.monotonic())
+    return Budget(ledger, spent, time.monotonic(), stop)
+
+
+async def wait_for_command(
+    task: asyncio.Task[object], seconds: float, stop: asyncio.Event | None
+) -> bool:
+    if stop is None:
+        done, _ = await asyncio.wait((task,), timeout=seconds)
+        return task in done
+    interrupted = asyncio.create_task(stop.wait())
+    try:
+        finished, _ = await asyncio.wait(
+            (task, interrupted), timeout=seconds, return_when=asyncio.FIRST_COMPLETED
+        )
+        return task in finished
+    finally:
+        interrupted.cancel()
+        await asyncio.gather(interrupted, return_exceptions=True)
 
 
 @dataclass(frozen=True)
@@ -229,6 +278,7 @@ class Transport:
     curl: str
     home: Path
     authorities: Path | None
+    stop: asyncio.Event | None = None
 
     def environment(self) -> dict[str, str]:
         return {"HOME": str(self.home), "TMPDIR": str(self.home), "LANG": "C.UTF-8"}
@@ -277,16 +327,22 @@ class Transport:
             stderr=asyncio.subprocess.DEVNULL,
         )
         exchange = asyncio.create_task(process.communicate(config.encode("ascii")))
-        done, _ = await asyncio.wait({exchange}, timeout=remaining + STOP_GRACE_SECONDS)
-        if not done:
+        if not await wait_for_command(
+            exchange, remaining + STOP_GRACE_SECONDS, self.stop
+        ):
             stop_process(process)
             await exchange
+            if self.stop is not None and self.stop.is_set():
+                raise AcquisitionError("SDK transfer interrupted.", "interrupted")
             raise AttemptFailed(CURL_FAILURES[28])
+        if self.stop is not None and self.stop.is_set():
+            raise AcquisitionError("SDK transfer interrupted.", "interrupted")
         written, _ = exchange.result()
         if process.returncode == SIZE_LIMIT_EXCEEDED:
-            raise Refused("its size exceeds the pin")
+            raise IntegrityRefused("its size exceeds the pin")
         if process.returncode != 0:
-            raise AttemptFailed(curl_failure(process.returncode))
+            reason = "timeout" if process.returncode == 28 else "transport"
+            raise AttemptFailed(curl_failure(process.returncode), reason)
         status, _, location = written.decode("ascii", "replace").partition("\n")
         return status, location.removesuffix("\n")
 
@@ -340,7 +396,12 @@ async def download(
         if status in REDIRECT_STATUSES:
             raise Refused("the asset host redirected again")
     if status != SUCCESS_STATUS or location:
-        raise AttemptFailed(f"HTTP status {status}")
+        reason = (
+            f"http {status}"
+            if len(status) == 3 and status.isascii() and status.isdigit()
+            else "transport"
+        )
+        raise AttemptFailed(f"HTTP status {status}", reason)
 
 
 def verified(path: Path, artifact: Artifact) -> bool:
@@ -405,29 +466,34 @@ async def fetch(
         if not verified(destination, artifact):
             raise AcquisitionError(
                 f"Restored {name} failed size or SHA-256 verification; "
-                "delete its cache entry."
+                "delete its cache entry.",
+                "integrity",
             )
         return destination
+    reason = "refused"
     for attempt in range(1, ATTEMPTS + 1):
         seconds = budget.allowance(
             artifact.attempt_seconds, FETCH_RESERVE_SECONDS, name
         )
         descriptor, partial = tempfile.mkstemp(
-            prefix=".partial-", dir=destination.parent
+            prefix=".partial-",
+            dir=destination.parent if budget.stop is None else transport.home,
         )
         os.close(descriptor)
         candidate = Path(partial)
         try:
             await download(transport, artifact, candidate, seconds)
             if not verified(candidate, artifact):
-                raise Refused("its size or SHA-256 differs from the pin")
+                raise IntegrityRefused("its size or SHA-256 differs from the pin")
             os.replace(candidate, destination)
             return destination
         except Refused as refusal:
             raise AcquisitionError(
-                f"Acquisition of {name} refused: {refusal}; not retried."
+                f"Acquisition of {name} refused: {refusal}; not retried.",
+                "integrity" if isinstance(refusal, IntegrityRefused) else "redirect",
             ) from None
         except AttemptFailed as failure:
+            reason = failure.reason
             report(
                 errors,
                 f"Acquisition attempt {attempt} of {ATTEMPTS} for {name} failed: "
@@ -437,7 +503,9 @@ async def fetch(
             candidate.unlink(missing_ok=True)
         if attempt < ATTEMPTS:
             await budget.pause(pause, FETCH_RESERVE_SECONDS, name)
-    raise AcquisitionError(f"Acquisition of {name} failed after {ATTEMPTS} attempts.")
+    raise AcquisitionError(
+        f"Acquisition of {name} failed after {ATTEMPTS} attempts.", reason
+    )
 
 
 def signal_group(group: int, number: signal.Signals) -> None:
@@ -445,6 +513,57 @@ def signal_group(group: int, number: signal.Signals) -> None:
         os.killpg(group, number)
     except ProcessLookupError:
         return
+
+
+def group_present(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def stop_launcher_command(group: int, completion: asyncio.Task[int]) -> None:
+    started = time.monotonic()
+    for phase, number in enumerate((signal.SIGTERM, signal.SIGKILL), 1):
+        if not group_present(group):
+            break
+        try:
+            signal_group(group, number)
+        except PermissionError:
+            sys.stderr.write("SDK command signal refused, checking exit\n")
+        while group_present(group):
+            if time.monotonic() >= started + phase * STOP_GRACE_SECONDS:
+                break
+            await asyncio.sleep(0.02)
+    remaining = started + COMMAND_RESERVE_SECONDS - time.monotonic()
+    await asyncio.wait((completion,), timeout=max(remaining, 0))
+    if not completion.done() or group_present(group):
+        raise ReleaseUnconfirmed("SDK command release was not confirmed.", "unsettled")
+
+
+async def launcher_command(
+    command: Sequence[str], seconds: float, stop: asyncio.Event
+) -> str | None:
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    completion = asyncio.create_task(process.wait())
+    timed_out = not await wait_for_command(completion, seconds, stop)
+    residual = completion.done() and group_present(process.pid)
+    if timed_out or residual:
+        await stop_launcher_command(process.pid, completion)
+    if stop.is_set() or residual:
+        reason = "residual" if residual else "interrupted"
+        raise AcquisitionError("SDK command interrupted or left descendants.", reason)
+    if timed_out:
+        return f"time limit of {seconds:g} s reached"
+    code = completion.result()
+    return None if code == 0 else f"exit status {code}"
 
 
 async def bounded(command: Sequence[str], seconds: float) -> str | None:
@@ -480,6 +599,10 @@ async def run_bounded(
         raise AcquisitionError(f"The acquisition command {command[0]} is unavailable.")
 
     async def attempt(limit: float) -> str | None:
+        if budget.stop is not None:
+            return await launcher_command(
+                (executable, *command[1:]), limit, budget.stop
+            )
         return await bounded((executable, *command[1:]), limit)
 
     await run_attempts(shlex.join(command), seconds, pause, errors, budget, attempt)
@@ -502,7 +625,9 @@ async def run_attempts(
         report(errors, f"{message}: {subject}")
         if attempt < ATTEMPTS:
             await budget.pause(pause, COMMAND_RESERVE_SECONDS, subject)
-    raise AcquisitionError(f"Acquisition failed after {ATTEMPTS} attempts: {subject}")
+    raise AcquisitionError(
+        f"Acquisition failed after {ATTEMPTS} attempts: {subject}", "command"
+    )
 
 
 async def fetch_named(
@@ -521,7 +646,7 @@ async def fetch_named(
     if curl is None:
         raise AcquisitionError("curl is required to acquire pinned artifacts.")
     with tempfile.TemporaryDirectory(prefix="kora-acquisition-") as home:
-        transport = Transport(curl, Path(home), authorities)
+        transport = Transport(curl, Path(home), authorities, budget.stop)
         return await fetch(store, name, artifact, transport, pause, errors, budget)
 
 
@@ -598,6 +723,25 @@ def well_formed(arguments: Sequence[str]) -> bool:
     )
 
 
+@contextmanager
+def launcher_scope() -> Generator[asyncio.Event | None, None, None]:
+    if "KORA_LAUNCHER_SDK" not in os.environ:
+        yield None
+        return
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    marker = Path(os.environ["TMPDIR"]).parent / "active"
+    for number in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(number, stop.set)
+    try:
+        marker.mkdir()
+        yield stop
+        marker.rmdir()
+    finally:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(number)
+
+
 async def main(
     arguments: Sequence[str],
     artifacts: Mapping[str, Artifact],
@@ -611,19 +755,30 @@ async def main(
         errors.write(USAGE)
         return 2
     try:
-        if ledger is None:
-            raise AcquisitionError(
-                "RUNNER_TEMP must name the job's temporary directory, "
-                "which holds its acquisition budget."
-            )
-        budget = opened_budget(ledger)
-        try:
-            await perform(
-                arguments, artifacts, authorities, pause, output, errors, budget
-            )
-        finally:
-            budget.record()
-    except AcquisitionError as error:
+        with launcher_scope() as stop:
+            try:
+                if ledger is None:
+                    raise AcquisitionError(
+                        "RUNNER_TEMP must name the job's temporary directory, "
+                        "which holds its acquisition budget."
+                    )
+                budget = opened_budget(ledger, stop)
+                try:
+                    await perform(
+                        arguments, artifacts, authorities, pause, output, errors, budget
+                    )
+                finally:
+                    budget.record()
+            except AcquisitionError as error:
+                if stop is not None:
+                    path = Path(os.environ["TMPDIR"]).parent / "acquisition"
+                    with path.open("x") as status:
+                        status.write(f"{arguments[0]} {error.reason}")
+                if isinstance(error, ReleaseUnconfirmed):
+                    raise
+                report(errors, str(error))
+                return 1
+    except ReleaseUnconfirmed as error:
         report(errors, str(error))
         return 1
     return 0

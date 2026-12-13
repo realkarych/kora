@@ -736,6 +736,10 @@ def passing_values(
     values: dict[str, str] = {}
     for name, expression in table(gate.get("env", {})).items():
         inner = str(expression).removeprefix("${{").removesuffix("}}").strip()
+        if inner.startswith("steps.pi_sdk_stage.outputs."):
+            stage = expected_outcome(steps["pi_sdk_stage"], scenario)
+            values[str(name)] = "success" if stage == "success" else ""
+            continue
         outcome = STEP_OUTCOME.fullmatch(inner)
         values[str(name)] = (
             expected_outcome(steps[outcome[1]], scenario)
@@ -1781,20 +1785,60 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
             if step.get("id") == "tests"
         )
         assert index < test_index
+        if location == MACOS_PLATFORM_JOB:
+            steps = step_list(jobs[location])
+            lanes = [f"local-runtime-launch-{n}" for n in range(1, 6)]
+            enabled = " || ".join(f"matrix.lane == '{lane}'" for lane in lanes)
+            excluded = " && ".join(f"matrix.lane != '{lane}'" for lane in lanes)
+            deps = lane_job_step(workflows, "scaffold-tests-macos", "dependencies")
+            assert deps["if"] == "${{ " + excluded + " }}"
+            assert step["if"] == "${{ " + enabled + " }}"
+            assert step["id"] == "pi_sdk_stage"
+            assert str(step["run"]).splitlines() == [
+                "developer=$(/usr/bin/xcode-select -p)",
+                "compiler=$(/usr/bin/xcrun --sdk macosx --find clang)",
+                "sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)",
+                "sudo xcode-select --switch /Applications/Xcode_26.3.app",
+                "/usr/bin/git --version",
+                'test "$(DEVELOPER_DIR="$developer" /usr/bin/xcrun '
+                '--sdk macosx --find clang)" = "$compiler"',
+                'test "$(DEVELOPER_DIR="$developer" /usr/bin/xcrun '
+                '--sdk macosx --show-sdk-path)" = "$sdk"',
+                'export KORA_LAUNCHER_DEVELOPER="$developer"',
+                'test "$UV_PYTHON_INSTALL_MIRROR" '
+                '= "file://$RUNNER_TEMP/kora-acquisitions"',
+                'uv python install --no-bin "$KORA_SCAFFOLD_PYTHON"',
+                "python=$(uv python find --managed-python --no-project "
+                '--no-python-downloads "$KORA_SCAFFOLD_PYTHON")',
+                "UV_CACHE_DIR=$(uv cache dir)",
+                "UV_PYTHON_INSTALL_DIR=$(uv python dir)",
+                "export UV_CACHE_DIR UV_PYTHON_INSTALL_DIR",
+                'exec "$python" -I scripts/ci/macos_launcher_setup.py',
+            ]
+            guard = steps[index + 1]
+            assert index + 1 < test_index
+            assert guard["if"] == step["if"]
+            assert guard["id"] == "launcher_inputs"
+            assert guard["run"] == "bash scripts/ci/require_outcomes.sh launcher-inputs"
+            outputs = {
+                f"LAUNCHER_{key.upper()}": "${{ steps.pi_sdk_stage.outputs."
+                + key
+                + " }}"
+                for key in ("python", "sdk", "cleanup", "handoff")
+            }
+            outputs["PI_SDK_STAGE_OUTCOME"] = "${{ steps.pi_sdk_stage.outcome }}"
+            assert guard["env"] == outputs
+            assert outputs.items() <= table(steps[-1]["env"]).items()
+            assert table(steps[-1]["env"])["LAUNCHER_INPUTS_OUTCOME"] == (
+                "${{ steps.launcher_inputs.outcome }}"
+            )
+            continue
         assert step == {
             "name": "Stage the locked Pi SDK witness",
             "id": "pi_sdk_stage",
             "if": (
                 "${{ matrix.lane == 'local-runtime-launch-1' "
-                "|| matrix.lane == 'local-runtime-launch-2'"
-                + (
-                    " || matrix.lane == 'local-runtime-launch-3'"
-                    " || matrix.lane == 'local-runtime-launch-4'"
-                    " || matrix.lane == 'local-runtime-launch-5'"
-                    if location == "ci.yml:scaffold-tests-macos"
-                    else ""
-                )
-                + " }}"
+                "|| matrix.lane == 'local-runtime-launch-2' }}"
             ),
             "run": stage_command,
         }
@@ -1996,12 +2040,7 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
             "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
-            "|| matrix.lane == 'local-runtime-2' "
-            "|| matrix.lane == 'local-runtime-launch-1' "
-            "|| matrix.lane == 'local-runtime-launch-2' "
-            "|| matrix.lane == 'local-runtime-launch-3' "
-            "|| matrix.lane == 'local-runtime-launch-4' "
-            "|| matrix.lane == 'local-runtime-launch-5' }}"
+            "|| matrix.lane == 'local-runtime-2' }}"
         )
         assert str(xcode["run"]).splitlines() == [
             "sudo xcode-select --switch /Applications/Xcode_26.3.app",
@@ -2507,6 +2546,13 @@ def test_recovery_tables_match_the_ci_workflow() -> None:
     assert ci_recovery.CEL_PRODUCER_STEPS <= step_names(jobs["cel-measurements"])
     assert ci_recovery.HOSTED_LABELS == runner_labels
     assert all((ROOT / path).is_file() for path in ci_recovery.GATE_INPUTS)
+    assert {
+        "scripts/ci/macos_launcher_setup.py",
+        "scripts/ci/scaffold_lane.sh",
+        "scripts/ci/setup_pi_sdk_witness.sh",
+        "scripts/ci/acquire.py",
+        "scripts/ci/pi_sdk_manifest.py",
+    }.issubset(ci_recovery.GATE_INPUTS)
 
 
 def test_macos_storage_checks_and_consumes_only_its_same_attempt_preparation() -> None:

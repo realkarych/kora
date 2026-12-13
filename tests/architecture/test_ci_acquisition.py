@@ -35,6 +35,7 @@ from scripts.ci.acquire import (
     opened_budget,
     run_attempts,
     run_bounded,
+    wait_for_command,
 )
 from scripts.ci.browser_system_packages import (
     CLEANUP_LIMITS,
@@ -823,6 +824,8 @@ def fetch_worst_case(prefix: str) -> float:
 
 
 def step_worst_cases(run: str) -> list[float]:
+    if "scripts/ci/macos_launcher_setup.py" in run:
+        run += "\n" + PI_SDK_SETUP
     cases = command_worst_cases(run)
     if BROWSER_SYSTEM_PACKAGES in run:
         cases.append(worst_case(MAX_COMMAND_SECONDS, COMMAND_RESERVE_SECONDS))
@@ -834,6 +837,21 @@ def step_worst_cases(run: str) -> list[float]:
         if marker in run:
             cases.extend(command_worst_cases((ROOT / script).read_text()))
     return cases
+
+
+def test_macos_launcher_charges_both_archives_and_all_sdk_commands() -> None:
+    job = job_of(repository_workflows(), "ci.yml", "scaffold-tests-macos")
+    command = next(
+        str(step["run"]) for step in step_list(job) if step.get("id") == "pi_sdk_stage"
+    )
+
+    cases = step_worst_cases(command)
+
+    assert cases == [
+        fetch_worst_case("node-"),
+        fetch_worst_case("pnpm-"),
+        *(worst_case(limit, COMMAND_RESERVE_SECONDS) for limit in (75, 40, 40)),
+    ]
 
 
 def test_every_acquiring_script_is_accounted_for() -> None:
@@ -1515,6 +1533,20 @@ def test_command_exhausted_attempts_fail_with_a_clear_message(tmp_path: Path) ->
     assert failure.startswith(f"Acquisition failed after {ATTEMPTS} attempts: ")
     assert errors.count("(exit status 3)") == ATTEMPTS
     assert pauses.seconds == [RETRY_SPACING_SECONDS] * (ATTEMPTS - 1)
+
+
+@pytest.mark.asyncio
+async def test_launcher_timeout_cannot_become_success_during_release() -> None:
+    release = asyncio.Event()
+    completion = asyncio.create_task(release.wait())
+    loop = asyncio.get_running_loop()
+    loop.call_later(0, loop.call_soon, release.set)
+
+    on_time = await wait_for_command(completion, 0, asyncio.Event())
+
+    assert not on_time
+    assert completion.done()
+    assert completion.result()
 
 
 def test_command_time_limit_applies_to_each_attempt(tmp_path: Path) -> None:

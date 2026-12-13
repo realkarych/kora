@@ -370,6 +370,7 @@ jobs:
           cache-suffix: scaffold-${{ matrix.python }}-${{ startsWith(matrix.lane, 'general-') && 'general' || matrix.lane }}
       - name: Install locked dependencies
         id: dependencies
+        if: ${{ matrix.lane != 'local-runtime-launch-1' && matrix.lane != 'local-runtime-launch-2' && matrix.lane != 'local-runtime-launch-3' && matrix.lane != 'local-runtime-launch-4' && matrix.lane != 'local-runtime-launch-5' }}
         run: bash scripts/ci/scaffold_lane.sh dependencies
       - name: Validate macOS storage artifact ID
         if: ${{ matrix.lane == 'storage' }}
@@ -393,7 +394,7 @@ jobs:
             pnpm --dir web install --frozen-lockfile
           fi
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
+        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
@@ -417,10 +418,35 @@ jobs:
           pnpm --dir web run typecheck
           pnpm --dir web run lint
           pnpm --dir web run build
-      - name: Stage the locked Pi SDK witness
+      - name: Prepare isolated macOS launcher dependencies and Pi SDK
         id: pi_sdk_stage
         if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
-        run: bash scripts/ci/setup_pi_sdk_witness.sh
+        run: |
+          developer=$(/usr/bin/xcode-select -p)
+          compiler=$(/usr/bin/xcrun --sdk macosx --find clang)
+          sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
+          sudo xcode-select --switch /Applications/Xcode_26.3.app
+          /usr/bin/git --version
+          test "$(DEVELOPER_DIR="$developer" /usr/bin/xcrun --sdk macosx --find clang)" = "$compiler"
+          test "$(DEVELOPER_DIR="$developer" /usr/bin/xcrun --sdk macosx --show-sdk-path)" = "$sdk"
+          export KORA_LAUNCHER_DEVELOPER="$developer"
+          test "$UV_PYTHON_INSTALL_MIRROR" = "file://$RUNNER_TEMP/kora-acquisitions"
+          uv python install --no-bin "$KORA_SCAFFOLD_PYTHON"
+          python=$(uv python find --managed-python --no-project --no-python-downloads "$KORA_SCAFFOLD_PYTHON")
+          UV_CACHE_DIR=$(uv cache dir)
+          UV_PYTHON_INSTALL_DIR=$(uv python dir)
+          export UV_CACHE_DIR UV_PYTHON_INSTALL_DIR
+          exec "$python" -I scripts/ci/macos_launcher_setup.py
+      - name: Require complete launcher handoff
+        id: launcher_inputs
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
+        env:
+          PI_SDK_STAGE_OUTCOME: ${{ steps.pi_sdk_stage.outcome }}
+          LAUNCHER_PYTHON: ${{ steps.pi_sdk_stage.outputs.python }}
+          LAUNCHER_SDK: ${{ steps.pi_sdk_stage.outputs.sdk }}
+          LAUNCHER_CLEANUP: ${{ steps.pi_sdk_stage.outputs.cleanup }}
+          LAUNCHER_HANDOFF: ${{ steps.pi_sdk_stage.outputs.handoff }}
+        run: bash scripts/ci/require_outcomes.sh launcher-inputs
       - name: Prepare local runtime host fixtures
         id: preparation
         if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
@@ -465,6 +491,11 @@ jobs:
         env:
           DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
           FRONTEND_PREPARATION_OUTCOME: ${{ steps.frontend_prepared.outcome }}
+          LAUNCHER_INPUTS_OUTCOME: ${{ steps.launcher_inputs.outcome }}
+          LAUNCHER_PYTHON: ${{ steps.pi_sdk_stage.outputs.python }}
+          LAUNCHER_SDK: ${{ steps.pi_sdk_stage.outputs.sdk }}
+          LAUNCHER_CLEANUP: ${{ steps.pi_sdk_stage.outputs.cleanup }}
+          LAUNCHER_HANDOFF: ${{ steps.pi_sdk_stage.outputs.handoff }}
           PREPARATION_OUTCOME: ${{ steps.preparation.outcome }}
           TEARDOWN_OUTCOME: ${{ steps.teardown.outcome }}
           FRONTEND_OUTCOME: ${{ steps.frontend_dependencies.outcome }}

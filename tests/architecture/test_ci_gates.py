@@ -225,6 +225,7 @@ def test_outcome_gate_refuses_malformed_requirements(
 
 
 def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
+    launcher = platform == MACOS and lane in local_runtime_launch_lanes(platform)
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **LANE_OUTCOMES[lane],
@@ -246,6 +247,18 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
         "DISTRIBUTIONS_OUTCOME": "success" if lane == "static-checks" else "skipped",
         "PI_SDK_STAGE_OUTCOME": (
             "success" if lane in local_runtime_launch_lanes(platform) else "skipped"
+        ),
+        **(
+            {
+                "DEPENDENCIES_OUTCOME": "skipped",
+                "LAUNCHER_INPUTS_OUTCOME": "success",
+                "LAUNCHER_PYTHON": "success",
+                "LAUNCHER_SDK": "success",
+                "LAUNCHER_CLEANUP": "success",
+                "LAUNCHER_HANDOFF": "success",
+            }
+            if launcher
+            else {}
         ),
         "WORKFLOW_CANCELLED": "false",
     }
@@ -303,7 +316,8 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         "KORA_SCAFFOLD_OS": platform,
         "KORA_SCAFFOLD_PYTHON": (
             "3.11.17"
-            if lane in (*MACOS_ONLY_LAUNCH_LANES, "local-runtime", "local-runtime-2")
+            if lane
+            in (*local_runtime_launch_lanes(MACOS), "local-runtime", "local-runtime-2")
             else None
         ),
         "KORA_SCAFFOLD_LANE": lane,
@@ -348,6 +362,28 @@ def test_second_local_runtime_requires_a_supported_environment(
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
 
     assert (result.returncode == 0) is admitted
+
+
+@pytest.mark.parametrize("value", ["failure", "cancelled", "skipped", "", None])
+def test_launcher_admission_requires_every_real_result(
+    tmp_path: Path, value: str | None
+) -> None:
+    complete: dict[str, str | None] = {
+        "PI_SDK_STAGE_OUTCOME": "success",
+        "LAUNCHER_PYTHON": "success",
+        "LAUNCHER_SDK": "success",
+        "LAUNCHER_CLEANUP": "success",
+        "LAUNCHER_HANDOFF": "success",
+    }
+
+    admitted = run_gate(["launcher-inputs"], complete, tmp_path / "output")
+    invalid = [
+        run_gate(["launcher-inputs"], {**complete, key: value}, tmp_path / "output")
+        for key in complete
+    ]
+
+    assert admitted.returncode == 0
+    assert all(result.returncode != 0 for result in invalid)
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])

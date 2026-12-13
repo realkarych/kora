@@ -28,6 +28,11 @@ HOSTED_LABELS = frozenset({"ubuntu-24.04", "ubuntu-latest", "macos-15"})
 GATE_INPUTS = (
     ".github/workflows/ci.yml",
     "scripts/ci/require_outcomes.sh",
+    "scripts/ci/macos_launcher_setup.py",
+    "scripts/ci/scaffold_lane.sh",
+    "scripts/ci/setup_pi_sdk_witness.sh",
+    "scripts/ci/acquire.py",
+    "scripts/ci/pi_sdk_manifest.py",
     "tests/scaffold_evidence.py",
     "scripts/ci/lane_plan.py",
     "scripts/ci/macos_storage_frontend.py",

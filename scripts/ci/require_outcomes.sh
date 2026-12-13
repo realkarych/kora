@@ -18,8 +18,25 @@ require_test_lane() {
   test "$UPLOAD_OUTCOME" = success
 }
 
+require_launcher_inputs() {
+  require_each PI_SDK_STAGE_OUTCOME=success LAUNCHER_PYTHON=success \
+    LAUNCHER_SDK=success LAUNCHER_CLEANUP=success LAUNCHER_HANDOFF=success
+}
+
 require_scaffold_lane() {
-  test "$DEPENDENCIES_OUTCOME" = success
+  case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
+    macos-15:local-runtime-launch-[12345])
+      test "$KORA_SCAFFOLD_PYTHON" = 3.11.17
+      test "$DEPENDENCIES_OUTCOME" = skipped
+      test "$LAUNCHER_INPUTS_OUTCOME" = success
+      require_launcher_inputs
+      ;;
+    *)
+      test "$DEPENDENCIES_OUTCOME" = success
+      test "${LAUNCHER_INPUTS_OUTCOME-skipped}" = skipped
+      test -z "${LAUNCHER_PYTHON-}${LAUNCHER_SDK-}${LAUNCHER_CLEANUP-}${LAUNCHER_HANDOFF-}"
+      ;;
+  esac
   test "$FINAL_SYNC_OUTCOME" = success
   test "$WORKFLOW_CANCELLED" = false
   case "$KORA_SCAFFOLD_OS" in
@@ -166,6 +183,7 @@ case "$mode:$#" in
     printf 'verified=true\n' >> "$GITHUB_OUTPUT"
     ;;
   scaffold-lane:0) require_scaffold_lane ;;
+  launcher-inputs:0) require_launcher_inputs ;;
   scaffold-evidence:0) require_scaffold_evidence ;;
   cel-measurements:0) require_cel_measurements ;;
   browser:0) require_browser_checks ;;

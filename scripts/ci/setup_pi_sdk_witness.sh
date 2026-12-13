@@ -16,6 +16,8 @@ if [[ ${1:-} == changed-test && $# == 1 ]]; then
     1) ;;
     *) exit "$status" ;;
   esac
+elif [[ ${1:-} == launcher && $# == 1 ]]; then
+  [[ -n ${KORA_LAUNCHER_SDK:?} ]]
 else
   [[ $# == 0 ]]
 fi
@@ -28,10 +30,16 @@ esac
 
 export RUNNER_TEMP="$(cd -- "${RUNNER_TEMP:?}" && pwd -P)"
 [[ $RUNNER_TEMP != "$repo" && $RUNNER_TEMP != "$repo/"* && -O $RUNNER_TEMP ]]
-stages=$(mktemp -d "$RUNNER_TEMP/kora-pi-sdk.XXXXXXXX")
-trap 'rm -rf -- "$stages"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+if [[ ${1:-} == launcher ]]; then
+  stages="$KORA_LAUNCHER_SDK"
+  [[ $stages == "$RUNNER_TEMP"/kora-pi-sdk.* && -O $stages && ! -L $stages ]]
+  [[ $(cd -- "$stages" && pwd -P) == "$stages" ]]
+else
+  stages=$(mktemp -d "$RUNNER_TEMP/kora-pi-sdk.XXXXXXXX")
+  trap 'rm -rf -- "$stages"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
 
 node_archive=$(python3 "$repo/scripts/ci/acquire.py" fetch \
   "$RUNNER_TEMP/kora-acquisitions" "node-24.22.0-$platform")
