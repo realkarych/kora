@@ -14,7 +14,7 @@ admit_lane() {
     general-24) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17 ;;
     local-runtime-2)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-        ubuntu-24.04:3.11.17|ubuntu-24.04:3.15.0) ;;
+        ubuntu-24.04:3.11.17|ubuntu-24.04:3.15.0|macos-15:3.11.17) ;;
         *) exit 1 ;;
       esac
       ;;
@@ -92,7 +92,7 @@ plan_lanes() {
 lane_selection() {
   KORA_SCAFFOLD_SELECTION=()
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    *:local-runtime|ubuntu-24.04:local-runtime-2|*:local-runtime-launch-[1234]) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
+    *:local-runtime|*:local-runtime-2|*:local-runtime-launch-[1234]) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
     macos-15:storage-source)
       for path in "${KORA_SCHEDULED_MACOS_STORAGE_MODULES[@]}"; do
         KORA_SCAFFOLD_SELECTION+=("--ignore=$path")

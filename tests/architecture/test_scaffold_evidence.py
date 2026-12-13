@@ -217,10 +217,7 @@ def primary_local_nodes(operating_system: str) -> tuple[str, ...]:
 
 
 def local_nodes(operating_system: str) -> tuple[str, ...]:
-    primary = primary_local_nodes(operating_system)
-    if operating_system == "ubuntu-24.04":
-        return (*primary, *SECOND_LOCAL_NODES)
-    return primary
+    return (*primary_local_nodes(operating_system), *SECOND_LOCAL_NODES)
 
 
 def identities(nodes: tuple[str, ...] | frozenset[str]) -> frozenset[str]:
@@ -422,7 +419,7 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 
     assert current in selected
     assert previous not in selected
-    assert result.lanes == 25
+    assert result.lanes == 26
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
@@ -435,7 +432,7 @@ def test_scaffold_receipts_prove_complete_planned_execution(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        25,
+        26,
         39 + local_total(),
     )
 
@@ -451,7 +448,7 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        23,
+        24,
         39 - len(GENERAL_NODES) + local_total(),
     )
 
@@ -472,6 +469,7 @@ def test_platform_event_evidence_refuses_a_general_macos_lane(
         "storage",
         STORAGE_SOURCE_LANE,
         "local-runtime",
+        "local-runtime-2",
         *local_runtime_launch_lanes("macos-15"),
     ],
 )
@@ -540,7 +538,10 @@ def test_macos_local_runtime_requires_the_exact_per_lane_partition(
         write_junit(
             ordinary / "junit.xml",
             identities(
-                (*local_nodes("macos-15"), MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][0])
+                (
+                    *primary_local_nodes("macos-15"),
+                    MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][0],
+                )
             ),
         )
         rehash(ordinary, ["junit.xml"])
@@ -806,7 +807,7 @@ def test_launch_selection_preserves_each_native_collection_order(
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 25, 39 + local_total())
+    assert result == Verification(3, 26, 39 + local_total())
 
 
 @pytest.mark.parametrize(
@@ -1023,7 +1024,9 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
         verify(tmp_path)
 
 
-@pytest.mark.parametrize("python", ["3.11.17", "3.15.0"])
+@pytest.mark.parametrize(
+    ("system", "python"), [(system, python) for system, python, _ in ENVIRONMENTS]
+)
 @pytest.mark.parametrize(
     ("change", "error"),
     [
@@ -1034,18 +1037,18 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
         ("swap", "do not match their collection partition"),
     ],
 )
-def test_ubuntu_local_runtime_requires_both_exact_assignments(
-    tmp_path: Path, python: str, change: str, error: str
+def test_local_runtime_requires_both_exact_assignments(
+    tmp_path: Path, system: str, python: str, change: str, error: str
 ) -> None:
     complete_evidence(tmp_path)
-    first = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime")
-    second = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime-2")
-    primary = primary_local_nodes("ubuntu-24.04")
+    first = lane_directory(tmp_path, system, python, "local-runtime")
+    second = lane_directory(tmp_path, system, python, "local-runtime-2")
+    primary = primary_local_nodes(system)
     secondary = SECOND_LOCAL_NODES
 
     if change == "previous":
         shutil.rmtree(second)
-        write_junit(first / "junit.xml", identities(local_nodes("ubuntu-24.04")))
+        write_junit(first / "junit.xml", identities(local_nodes(system)))
         rehash(first, ["junit.xml"])
     elif change == "stale":
         receipt = second / "receipt.json"
@@ -1070,23 +1073,26 @@ def test_ubuntu_local_runtime_requires_both_exact_assignments(
         verify(tmp_path)
 
 
-def test_ubuntu_local_runtime_requires_every_assigned_module(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("system", "python"), [(system, python) for system, python, _ in ENVIRONMENTS]
+)
+def test_local_runtime_requires_every_assigned_module(
+    tmp_path: Path, system: str, python: str
 ) -> None:
     complete_evidence(tmp_path)
     absent = SECOND_LOCAL_NODES[1]
-    second = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", "local-runtime-2")
+    second = lane_directory(tmp_path, system, python, "local-runtime-2")
     remaining = tuple(node for node in SECOND_LOCAL_NODES if node != absent)
-    collected = (*primary_local_nodes("ubuntu-24.04"), *remaining, *LAUNCH_NODES)
+    collected = (*primary_local_nodes(system), *remaining, *launch_nodes(system))
 
     write_junit(second / "junit.xml", identities(remaining))
     rehash(second, ["junit.xml"])
-    for lane in LOCAL_RUNTIME_LAUNCH_LANES:
-        launcher = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", lane)
+    for lane in local_runtime_launch_lanes(system):
+        launcher = lane_directory(tmp_path, system, python, lane)
         collection_files(launcher, collected)
         rehash(launcher, ["complete.txt"])
 
-    with pytest.raises(EvidenceFailure, match="lacks an assigned Ubuntu module"):
+    with pytest.raises(EvidenceFailure, match="lacks an assigned local-runtime module"):
         verify(tmp_path)
 
 
@@ -1462,11 +1468,12 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
     ("system", "python", "databases", "lane"),
     [
         ("ubuntu-24.04", "3.15.0", "sqlite,postgresql", "general-24"),
-        ("macos-15", "3.11.17", "sqlite", "local-runtime-2"),
+        ("macos-15", "3.15.0", "sqlite", "local-runtime-2"),
+        ("macos-15", "3.11.17", "sqlite,postgresql", "local-runtime-2"),
         ("ubuntu-24.04", "3.11.17", "sqlite,postgresql", "general-25"),
     ],
 )
-def test_record_refuses_extra_lanes_outside_the_ubuntu_floor_limit(
+def test_record_refuses_extra_lanes_outside_the_supported_environment(
     tmp_path: Path, system: str, python: str, databases: str, lane: str
 ) -> None:
     with pytest.raises(EvidenceFailure, match="unknown environment or lane"):
@@ -1901,6 +1908,7 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         "local-runtime",
         FIRST_LAUNCH,
         SECOND_LAUNCH,
+        "local-runtime-2",
         MACOS_EXTRA_LAUNCH_LANE,
         MACOS_PI_TOOLS_LANE,
     ]
@@ -1921,15 +1929,20 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         ("3.15.0", "storage"): " ".join(STORAGE_ARGUMENTS),
     }
     assert [
-        (row["python"], row["databases"], row["pytest-arguments"])
-        for row in rows["linux"]
+        (row["os"], row["python"], row["databases"], row["pytest-arguments"])
+        for row in (*rows["linux"], *rows["macos"])
         if row["lane"] == "local-runtime-2"
     ] == [
-        (python, "sqlite,postgresql", " ".join(SECOND_LOCAL_MODULES))
-        for python in ("3.11.17", "3.15.0")
+        (
+            "ubuntu-24.04",
+            "3.11.17",
+            "sqlite,postgresql",
+            " ".join(SECOND_LOCAL_MODULES),
+        ),
+        ("ubuntu-24.04", "3.15.0", "sqlite,postgresql", " ".join(SECOND_LOCAL_MODULES)),
+        ("macos-15", "3.11.17", "sqlite", " ".join(SECOND_LOCAL_MODULES)),
     ]
     for matrix, environments in (("linux", 2), ("macos", 1)):
-        excluded = SECOND_LOCAL_MODULES if matrix == "linux" else ()
         assert [
             row["pytest-arguments"]
             for row in rows[matrix]
@@ -1938,7 +1951,7 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
             " ".join(
                 (
                     *(f"--ignore={path}" for path in LAUNCH_MODULES),
-                    *(f"--ignore={path}" for path in excluded),
+                    *(f"--ignore={path}" for path in SECOND_LOCAL_MODULES),
                     "tests/plugins/runtime/local",
                 )
             )
@@ -2076,7 +2089,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 7 + 1 + 5 + 7
+    assert verify_scaffold(*arguments).lanes == 24 + 7 + 1 + 5 + 8
 
 
 @pytest.mark.parametrize(
