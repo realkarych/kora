@@ -199,6 +199,7 @@ class ContextOwner:
         self.mode = mode
         self.lifetime: ConformanceLifetime | None = None
         self.feedback: str | None = None
+        self.observe_pi_fixture = False
         self.reported = False
         self.cases: list[CaseLaunches] = []
         self.active: CaseLaunches | None = None
