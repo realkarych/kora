@@ -3,6 +3,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from typing import Protocol
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.graph_physical_queries import (
@@ -44,7 +45,7 @@ def _check(budget: PhysicalReadBudget) -> None:
 async def _encoding(connection: AsyncConnection) -> str:
     if connection.dialect.name != SQLITE:
         return "UTF-8"
-    with await connection.exec_driver_sql("PRAGMA encoding") as result:
+    with await connection.execute(text("PRAGMA encoding")) as result:
         encoding: object = result.scalar_one()
     if not isinstance(encoding, str) or encoding not in (
         "UTF-8",

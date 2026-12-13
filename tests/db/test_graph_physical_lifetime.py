@@ -193,7 +193,8 @@ async def test_graph_physical_work_leaves_snapshot_with_the_caller(
             with pytest.raises(PhysicalWorkLimit):
                 await read_graph_physical_work(connection, namespace, runs, budget)
             event.remove(connection.sync_connection, "after_execute", observed)
-            assert len(results) == 5
+            encoding_reads = 2 if database.dialect is Dialect.SQLITE else 0
+            assert len(results) == 5 + encoding_reads
             assert all(result.closed for result in results)
             assert ledger.outstanding == owner.units_in_flight() == 1
             assert await connection.scalar(select(1)) == 1

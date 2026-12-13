@@ -91,18 +91,22 @@ def _owner_query(sqlite: bool) -> Executable:
         .prefix_with("MATERIALIZED")
     )
 
-    def matches(source: str, key: str, conditions: str) -> ColumnElement[int]:
+    def matches(
+        source: TextClause, key: TextClause, conditions: str
+    ) -> ColumnElement[int]:
         return (
             select(literal_column(conditions, Integer()))
-            .select_from(text(source))
-            .where(text(key))
+            .select_from(source)
+            .where(key)
             .scalar_subquery()
         )
 
     return select(
-        matches("graph AS g", "g.id = s.graph_key", graph_ns),
-        matches("run AS r", "r.id = s.run_key", run_scope),
-        matches("graph_version AS v", "v.id = s.version_key", version_scope),
+        matches(text("graph AS g"), text("g.id = s.graph_key"), graph_ns),
+        matches(text("run AS r"), text("r.id = s.run_key"), run_scope),
+        matches(
+            text("graph_version AS v"), text("v.id = s.version_key"), version_scope
+        ),
     ).select_from(selection)
 
 
@@ -168,6 +172,9 @@ def _attempt_fields(sqlite: bool) -> Sequence[Field]:
     )
 
 
+SQLITE_ID = canonical_locator_key("id")
+
+
 def _node_fields(sqlite: bool) -> Sequence[Field]:
     if not sqlite:
         return (column("node_path", String()), column("id", String()))
@@ -177,15 +184,14 @@ def _node_fields(sqlite: bool) -> Sequence[Field]:
     )
     return (
         case((valid, path.cast(LargeBinary()))).label("path_bytes"),
-        case((text(canonical_locator_key("id")), column("id", String()))).label(
-            "node_id"
-        ),
+        case((literal_column(SQLITE_ID), column("id", String()))).label("node_id"),
     )
 
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    table: str
+    sqlite_table: TextClause
+    postgres_table: TextClause
     parent: str
     key: str
     sqlite_fields: Sequence[Field]
@@ -193,19 +199,21 @@ class Source:
 
 
 NODES = Source(
-    "node_instance", "run_id", "node_path", _node_fields(True), _node_fields(False)
+    text("main.node_instance INDEXED BY sqlite_autoindex_node_instance_2"),
+    text("node_instance"),
+    "run_id",
+    "node_path",
+    _node_fields(True),
+    _node_fields(False),
 )
 ATTEMPTS = Source(
-    "attempt",
+    text("main.attempt INDEXED BY sqlite_autoindex_attempt_2"),
+    text("attempt"),
     "node_instance_id",
     "number",
     _attempt_fields(True),
     _attempt_fields(False),
 )
-
-
-def _sqlite_source(source: Source) -> TextClause:
-    return text(f"main.{source.table} INDEXED BY sqlite_autoindex_{source.table}_2")
 
 
 def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
@@ -219,7 +227,7 @@ def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
     for seek in seeks:
         statement = (
             select(parent, *source.sqlite_fields)
-            .select_from(_sqlite_source(source))
+            .select_from(source.sqlite_table)
             .where(parent == seek.owner)
             .order_by(key)
             .limit(seek.limit)
@@ -261,7 +269,7 @@ def _postgres_batch(source: Source, continued: bool) -> Executable:
     )
     statement = (
         select(*source.postgres_fields)
-        .select_from(text(source.table))
+        .select_from(source.postgres_table)
         .where(column(source.parent, String()) == selection.c.owner)
         .correlate(selection)
         .order_by(key)
