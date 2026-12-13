@@ -40,6 +40,7 @@ from kora.runner.filesystem import DirectoryAnchor, FileIdentity
 from kora.runner.identity import IdentityState, NativeIdentityReader
 from kora.runner.processes import ExitAnchor
 from tests.plugins.harness.claude.scripted_model import end_stream, tool_stream
+from tests.plugins.runtime.local.pi_fixture_observation import FixtureObservation
 from tests.plugins.runtime.local.pi_native_support import (
     MODEL,
     SECOND,
@@ -83,7 +84,6 @@ async def installed_pi_read(
     config.write_text('{"prefix":"installed-"}')
     feedback = witness / "feedback"
     data = witness / "data.json"
-    data.write_text(json.dumps({"feedback": str(feedback)}))
     scan = DirectoryAnchor.open_path(stage)
     try:
         identity = scan.identity
@@ -104,7 +104,9 @@ async def installed_pi_read(
     with (
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reports,
+        FixtureObservation(feedback, mode) as fixture_observation,
     ):
+        data.write_text(json.dumps(fixture_observation.fixture_data()))
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.setblocking(False)
@@ -208,6 +210,7 @@ async def installed_pi_read(
                     async with timeout:
                         deadline = timeout.when()
                         assert deadline is not None
+                        fixture_observation.cutoff = deadline
                         if mode in ("ordinary", "substituted"):
                             stdout, stderr = await asyncio.shield(finished)
                             report = CommandResult.model_validate_json(stdout)
@@ -358,7 +361,7 @@ async def installed_pi_read(
                         stderr_eof = (
                             None if process.stderr is None else process.stderr.at_eof()
                         )
-                        failure.add_note(
+                        note = (
                             f"complete_remaining_ms={complete_remaining_ms} "
                             f"ack_remaining_ms={ack_remaining_ms} "
                             f"returncode={process.returncode} "
@@ -366,8 +369,10 @@ async def installed_pi_read(
                             f"communicate_cancelled={finished.cancelled()} "
                             f"stdout_eof={stdout_eof} stderr_eof={stderr_eof}"
                         )
+                        failure.add_note(fixture_observation.annotate(note))
                     raise
                 finally:
+                    fixture_observation.stop()
                     if process.returncode is None:
                         process.send_signal(signal.SIGTERM)
                     await asyncio.wait_for(asyncio.shield(finished), 16)
