@@ -5,9 +5,12 @@ import socket
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
+from tests.plugins.runtime.local.pi_fixture_observation import FixtureObservation
 from tests.plugins.runtime.local.test_pi_installed_sequence import (
     HandoffDeadline,
     eof_state,
@@ -62,15 +65,29 @@ async def pending_command() -> AsyncGenerator[
 
 
 @pytest.mark.asyncio
-async def test_handoff_timeout_preserves_first_readings_before_termination() -> None:
+@pytest.mark.parametrize(("mark", "suffix"), [(None, ""), (b"A", " fx=AC"), (b"?", "")])
+async def test_handoff_timeout_preserves_first_readings_before_termination(
+    mark: bytes | None, suffix: str
+) -> None:
     cancellations: list[asyncio.CancelledError] = []
     timeouts: list[TimeoutError] = []
     async with pending_command() as (process, finished):
 
         async def run() -> None:
-            with HandoffDeadline("success") as observation:
+            with (
+                TemporaryDirectory(dir="/tmp") as directory,
+                FixtureObservation(Path(directory) / "feedback", "success") as fixture,
+                HandoffDeadline(
+                    "success", fixture=fixture if mark else None
+                ) as observation,
+            ):
                 try:
                     async with asyncio.timeout(0) as timer:
+                        fixture.cutoff = timer.when()
+                        if mark is not None:
+                            assert fixture.cutoff is not None
+                            fixture.record(mark, fixture.cutoff - 2)
+                            fixture.record(b"C", fixture.cutoff - 1)
                         observation.waiting(timer)
                         observation.waiting(timer)
                         observation.complete(timer)
@@ -81,6 +98,8 @@ async def test_handoff_timeout_preserves_first_readings_before_termination() -> 
                             cancellations.append(cancelled)
                             raise
                         finally:
+                            if mark is not None:
+                                assert fixture.receiver is None
                             process.terminate()
                             await asyncio.wait_for(asyncio.shield(finished), 10)
                 except TimeoutError as error:
@@ -98,7 +117,7 @@ async def test_handoff_timeout_preserves_first_readings_before_termination() -> 
     assert len(note.encode("ascii")) <= 96
     assert re.fullmatch(
         r"pi55ms wait=-?\d{1,6} done=-?\d{1,6} join=-?\d{1,6} "
-        r"exit=unseen task=pending out=0 err=0",
+        r"exit=unseen task=pending out=0 err=0" + re.escape(suffix),
         note,
     )
 
