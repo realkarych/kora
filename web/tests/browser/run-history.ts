@@ -86,12 +86,13 @@ const root = string(bootstrap.root)
 const authority = string(bootstrap.authority)
 const namespace = string(bootstrap.namespace)
 const run = string(bootstrap.run_id)
-const empty = string(bootstrap.empty_run)
-const denied = string(bootstrap.denied_run)
+const scheduled = bootstrap.journey === 'scheduled'
+const empty = scheduled ? undefined : string(bootstrap.empty_run)
+const denied = scheduled ? undefined : string(bootstrap.denied_run)
 const timeline = `/console/runs/${namespace}/${run}`
 const eventPath = `/console/api/v1/namespaces/${namespace}/runs/${run}/events`
-const knownScopes = [
-  [namespace, run], [namespace, empty], ['installed_browser_denied', denied],
+const knownScopes = scheduled ? [[namespace, run] as const] : [
+  [namespace, run], [namespace, string(empty)], ['installed_browser_denied', string(denied)],
   [namespace, 'run_00000000000000000000000000'],
 ] as const
 const knownEventPaths = new Set(knownScopes.map(([ns, run]) =>
@@ -100,9 +101,9 @@ const knownTimelinePaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/runs/${ns}/${run}`))
 
 const canonical = object(bootstrap.page)
-const canonicalCursor = string(canonical.next_cursor)
+const canonicalCursor = scheduled ? null : string(canonical.next_cursor)
 let canonicalRows = pageItems(canonical)
-const canonicalEarlierRows = pageItems(object(bootstrap.earlier_page))
+const canonicalEarlierRows = scheduled ? [] : pageItems(object(bootstrap.earlier_page))
 
 const latestRead: LatestReadEvidence = {
   firstRequest: 'unobserved',
@@ -227,7 +228,7 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
   }
 }
 
-const expectedRefusals = [
+const expectedRefusals = scheduled ? [] : [
   'native-sign-in:signIn:401',
   'native-sign-in:canonical:401',
   'denied-and-missing:event:403',
@@ -235,7 +236,7 @@ const expectedRefusals = [
   'expired-authority:event:401',
   'revoked-authority:event:401',
 ].sort()
-const expectedAborts = ['obsolete-read:event', 'sign-out:event']
+const expectedAborts = scheduled ? [] : ['obsolete-read:event', 'sign-out:event']
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
 const requestAborts = new Set<string>()
@@ -520,7 +521,7 @@ async function checkPageRead(
   }
 }
 
-const rows = (page: Page) => page.locator('.run-timeline ol > li')
+const rows = (page: Page) => page.locator('.history-list ol > li')
 const refresh = (page: Page) => page.getByRole('button', { name: 'Reload latest' })
 const earlier = (page: Page) => page.getByRole('button', { name: 'Earlier events' })
 const signOut = (page: Page) => page.getByRole('button', { name: 'Sign out' })
@@ -553,8 +554,10 @@ async function assertPageRows(page: Page, expected: Document[], timeZone: Histor
   for (const [index, event] of expected.entries()) {
     const row = rows(page).nth(index)
     const actor = object(event.actor)
-    assert.equal(event.at, fixtureTime)
-    await assertTime(row.locator(':scope > time'), fixtureTime, eventLabels[timeZone])
+    const timestamp = string(event.at)
+    if (!scheduled) assert.equal(timestamp, fixtureTime)
+    await assertTime(row.locator(':scope > time'), timestamp,
+      scheduled ? observationLabel(Date.parse(timestamp), timeZone) : eventLabels[timeZone])
     const details = row.locator(':scope > div').first()
     assert.equal(await details.locator(':scope > strong').textContent(), event.kind)
     const identities = [event.id, event.node_instance_id, event.attempt_id]
@@ -585,8 +588,8 @@ async function assertRenderedPage(
   page: Page, body: Document, expected: Document[], began: number, timeZone: HistoryTimeZone = 'UTC',
 ): Promise<void> {
   const events = pageItems(body)
-  assert.deepEqual(events.map(event => event.at), expected.map(event => event.at))
-  await page.locator('.run-timeline ol[aria-busy=false]').waitFor({ state: 'visible' })
+  assert.deepEqual(events, expected)
+  await page.locator('.history-list ol[aria-busy=false]').waitFor({ state: 'visible' })
   await assertPageRows(page, expected, timeZone)
   const datetime = string(body.observed_at)
   const observed = Date.parse(datetime)
@@ -603,7 +606,7 @@ async function latest(
   signInStep('latest-dom')
   paginationStep('latest-dom')
   await assertRenderedPage(page, body, canonicalRows, began, timeZone)
-  assert(await earlier(page).isVisible())
+  assert.equal(await earlier(page).isVisible(), !scheduled)
 }
 
 async function signIn(
@@ -698,8 +701,19 @@ async function paginate(page: Page): Promise<void> {
   await page.keyboard.press('Tab')
   assert(await signOutButton.evaluate(element => element === document.activeElement))
   paginationStep('tab-earlier')
+  for (const control of await rows(page).getByRole('button').all()) {
+    await page.keyboard.press('Tab')
+    assert(await control.evaluate(element => element === document.activeElement))
+  }
   await page.keyboard.press('Tab')
   assert(await earlier(page).evaluate(element => element === document.activeElement))
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const unsafe = string(bootstrap.inert_event)
+  await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
+  const inspector = page.getByRole('dialog')
+  assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
+  assert.equal(await inspector.locator('img').count(), 0)
+  await earlier(page).focus()
   await checkPageRead(page, async (observed, began) => {
     paginationStep('earlier-enter')
     await page.keyboard.press('Enter')
@@ -709,6 +723,7 @@ async function paginate(page: Page): Promise<void> {
     paginationStep('earlier-dom')
     await assertRenderedPage(page, body, canonicalEarlierRows, began)
     assert.equal(await earlier(page).count(), 0)
+    assert.equal(await page.locator('#event-inspector').count(), 0)
     paginationStep('restored-focus')
     assert(await refresh(page).evaluate(element => element === document.activeElement))
     return response
@@ -817,6 +832,7 @@ async function cancelHeldRead(
 
 async function checkObsoleteRead(page: Page, context: BrowserContext): Promise<void> {
   await cancelHeldRead(page, context, async () => {
+    assert(empty)
     const emptyPage = `/console/runs/${namespace}/${empty}`
     const emptyEventPath = `/console/api/v1/namespaces/${namespace}/runs/${empty}/events`
     const newPage = waitEventPage(page, emptyEventPath)
@@ -869,6 +885,7 @@ async function loseAuthority(page: Page): Promise<void> {
   assert.equal(refused.status(), 401)
   await page.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
   assert.equal(await rows(page).count(), 0)
+  assert.equal(await page.locator('#event-inspector').count(), 0)
   validatedReads.add(refused.request())
 }
 
@@ -877,6 +894,113 @@ async function historyContext(browser: Browser, timezoneId: HistoryTimeZone): Pr
   context.setDefaultTimeout(browserTimeoutMs)
   context.setDefaultNavigationTimeout(browserTimeoutMs)
   return context
+}
+
+async function inspectFirstRow(page: Page): Promise<void> {
+  const button = rows(page).first().getByRole('button')
+  await button.click()
+  await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
+  assert.equal(await button.getAttribute('aria-expanded'), 'true')
+}
+
+async function scheduledJourney(): Promise<void> {
+  stage('scheduled-profile')
+  const owner = await profile('scheduled-chromium', true)
+  try {
+    const browser = await owner.startBrowser()
+    const context = await historyContext(browser, 'UTC')
+    try {
+      const page = await context.newPage()
+      watchSafeDiagnostics(page)
+      stage('scheduled-sign-in')
+      await signIn(page, context, string(bootstrap.url), 'UTC')
+      await page.evaluate(async () => { await document.fonts.ready })
+      const queued = canonicalRows.find(item => item.kind === 'node.queued')
+      const ready = canonicalRows.find(item => item.kind === 'node.ready')
+      assert(queued && ready)
+      const node = string(queued.node_instance_id)
+      const attempt = string(queued.attempt_id)
+      assert.equal(ready.node_instance_id, node)
+      assert.equal(ready.attempt_id, null)
+      assert.equal(canonicalRows.length, 4)
+      assert.equal(await rows(page).getByRole('button').count(), 2)
+      const opener = page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` })
+      let requests = 0
+      page.on('request', () => { requests++ })
+      const panel = page.getByRole('dialog')
+      const related = panel.getByRole('list', { name: 'Related events' })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        for (const width of [1280, 768, 375]) {
+          stage(`scheduled-${theme}-${String(width)}`)
+          await page.setViewportSize({ width, height: 900 })
+          const capture = async () => {
+            assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+            await page.screenshot({
+              path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000,
+              fullPage: theme === 'dark',
+              mask: [page.locator('.event-actor:has(code)')], maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
+            })
+          }
+          assert.equal(await page.locator('.run-id').textContent(), run)
+          assert.equal(await page.locator('.run-brand code').textContent(), namespace)
+          if (theme === 'dark') await capture()
+          await opener.focus()
+          await page.keyboard.press('Enter')
+          await panel.getByRole('heading', { name: 'Node instance' }).waitFor()
+          assert(await panel.evaluate(element => element.contains(document.activeElement)))
+          assert.equal(await panel.locator('.inspected-id').textContent(), node)
+          assert(await panel.evaluate(element => {
+            const box = element.getBoundingClientRect()
+            return box.width === Math.min(innerWidth, 400) && box.right <= innerWidth && box.left >= 0
+          }))
+          assert.deepEqual(await related.locator('code').allTextContents(),
+            canonicalRows.filter(item => item.node_instance_id === node).map(item => item.id))
+          assert.equal(await related.getByRole('listitem').count(), 2)
+          const selected = related.getByRole('listitem').filter({ hasText: 'Selected' })
+          assert.equal(await selected.locator('code').textContent(), queued.id)
+          assert.equal(await selected.locator('.event-actor').textContent(), 'scheduler (system)')
+          assert.equal(await rows(page).count(), 4)
+          assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
+          if (theme === 'light' && width === 1280) await capture()
+          await page.keyboard.press('Tab')
+          assert(await panel.getByRole('button', { name: 'Close details' })
+            .evaluate(element => element === document.activeElement))
+          await page.keyboard.press('Tab')
+          const next = panel.getByRole('button', { name: /Inspect attempt/u })
+          assert.equal(await next.locator('code').textContent(), attempt)
+          assert(await next.evaluate(element => element === document.activeElement))
+          await page.keyboard.press('Enter')
+          await panel.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
+          assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
+          assert.deepEqual(await related.locator('code').allTextContents(), [queued.id])
+          assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
+          if (theme === 'light' && width !== 1280) await capture()
+          await panel.getByRole('button', { name: /Node instance/u }).click()
+          await panel.getByRole('heading', { name: 'Node instance' }).waitFor()
+          if (width < 1280) {
+            assert(await panel.evaluate(element => element.matches(':modal')))
+            await page.keyboard.press('Tab')
+            assert(await panel.evaluate(element => element.contains(document.activeElement)))
+          }
+          if (width === 768 && theme === 'dark') await page.mouse.click(12, 24)
+          else await page.keyboard.press('Escape')
+          await panel.waitFor({ state: 'detached' })
+          assert(await opener.evaluate(element => element === document.activeElement))
+          assert.equal(page.url(), origin + timeline)
+          await assertPageRows(page, canonicalRows, 'UTC')
+        }
+      }
+      assert.equal(requests, 0)
+      stage('scheduled-return')
+    } finally {
+      await context.close()
+    }
+    checkDiagnostics()
+    send({ type: 'finish' })
+  } finally {
+    checkCleanup(await owner.close())
+  }
 }
 
 async function trustedJourney(): Promise<void> {
@@ -925,13 +1049,17 @@ async function trustedJourney(): Promise<void> {
       stage('reload')
       await reload(page)
       stage('obsolete-read')
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await inspectFirstRow(page)
       await checkObsoleteRead(page, context)
+      assert.equal(await page.locator('#event-inspector').count(), 0)
       stage('denied-and-missing')
-      await checkRefusal(page, 'installed_browser_denied', denied, 403, 'You don’t have access')
+      await checkRefusal(page, 'installed_browser_denied', string(denied), 403, 'You don’t have access')
       await checkRefusal(page, namespace, 'run_00000000000000000000000000', 404, 'Run not found.')
       stage('sign-out')
       await openCurrentRun(page)
       await reload(page)
+      await inspectFirstRow(page)
       const background = await context.newPage()
       try {
         watchSafeDiagnostics(background)
@@ -944,11 +1072,13 @@ async function trustedJourney(): Promise<void> {
             assert.equal(await rows(background).count(), 0)
             await page.bringToFront()
             await refresh(page).and(page.locator('[aria-disabled=false]')).waitFor()
+            await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
             await cancelHeldRead(page, context, async () => {
               assert.equal(await rows(page).count(), canonicalRows.length)
               const logout = page.waitForResponse(response => routeClass(response.url()) === 'signOut'
                 && response.request().method() === 'DELETE')
               await signOut(page).click()
+              assert.equal(await page.locator('#event-inspector').count(), 0)
               const signedOut = await logout
               assert.equal(signedOut.status(), 204)
               assert.equal(await signedOut.request().headerValue('origin'), origin)
@@ -979,6 +1109,7 @@ async function trustedJourney(): Promise<void> {
         send({ type: 'relogin' })
         await signIn(relogin, localContext, string((await receive()).url), 'Europe/Moscow')
         evidence.checks.push('moscow-timestamps')
+        await inspectFirstRow(relogin)
         send({ type: 'expire' })
         const successor = string((await receive()).url)
         await loseAuthority(relogin)
@@ -987,6 +1118,7 @@ async function trustedJourney(): Promise<void> {
         await relogin.close()
         watchSafeDiagnostics(another)
         await signIn(another, localContext, successor, 'Europe/Moscow')
+        await inspectFirstRow(another)
         send({ type: 'revoke' })
         assert.equal((await receive()).revoked, true)
         await loseAuthority(another)
@@ -1010,9 +1142,13 @@ async function trustedJourney(): Promise<void> {
 }
 
 try {
-  await checkUntrustedCertificate()
-  stage('proxy-destination')
-  await trustedJourney()
+  if (scheduled) {
+    await scheduledJourney()
+  } else {
+    await checkUntrustedCertificate()
+    stage('proxy-destination')
+    await trustedJourney()
+  }
   stage('complete')
   evidence.status = 'passed'
 } catch (error) {
