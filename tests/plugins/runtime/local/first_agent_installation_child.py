@@ -201,13 +201,53 @@ async def cancelled_exit(
             os.fstat(descriptor)
 
 
+def check_tool_bounds(profile: FirstAgentProfile) -> None:
+    limit = 32 * 1024 * 1024
+    git, python = profile.tools[:2]
+    assert replace(git, size=limit).read_limit("git", 3 * limit) == limit
+    assert python.read_limit("python", python.size) == python.size
+    remainder = 3 * limit - limit - 33_871_032
+    last = replace(git, size=remainder)
+    assert last.read_limit("prlimit", remainder) == remainder
+    with pytest.raises(FirstAgentMismatch):
+        replace(last, size=remainder + 1).read_limit("prlimit", remainder)
+    with pytest.raises(FirstAgentMismatch):
+        replace(git, size=limit + 1).read_limit("git", 3 * limit)
+    with pytest.raises(FirstAgentMismatch):
+        python.read_limit("python", python.size - 1)
+    oversized = replace(python, size=33_871_032)
+    for role, pin in (
+        ("git", oversized),
+        ("prlimit", oversized),
+        ("python", replace(oversized, digest=bytes(32))),
+        ("python", replace(oversized, size=oversized.size - 1)),
+        ("python", replace(oversized, size=oversized.size + 1)),
+        ("python", replace(oversized, path=python.path.with_name("other"))),
+    ):
+        with pytest.raises(FirstAgentMismatch):
+            pin.read_limit(role, 3 * limit)
+
+
 async def check(root: Path) -> str:
     profile, graph, script = inputs()
     clock = SystemClock()
     baseline = set(os.listdir("/dev/fd"))
     assert_isolated()
+    check_tool_bounds(profile)
     wrong_member = replace(profile, role_manifest=bytes(32))
     wrong_tool = replace(profile.tools[0], digest=bytes(32))
+    git, python, *helpers = profile.tools
+    changed_tools = (
+        replace(profile, tools=(python, git, *helpers)),
+        *(
+            replace(profile, tools=(git, changed, *helpers))
+            for changed in (
+                replace(python, size=python.size + 1),
+                replace(python, digest=bytes(32)),
+                replace(python, path=python.path.parent / "other" / python.path.name),
+            )
+        ),
+    )
     wrong_adapter = profile.selection.harness.model_copy(
         update={"implementation_version": "fake-2"}
     )
@@ -216,6 +256,7 @@ async def check(root: Path) -> str:
         (
             (wrong_member, graph, script),
             (replace(profile, tools=(wrong_tool, *profile.tools[1:])), graph, script),
+            *((changed, graph, script) for changed in changed_tools),
             (replace(profile, selection=substitution), graph, script),
             (profile, graph.replace(b"claude", b"unused"), script),
             (profile, graph, script.replace(b'"score":7', b'"score":9')),
@@ -266,6 +307,9 @@ async def check(root: Path) -> str:
         (remote / "refs/heads/kora").unlink()
         (remote / "HEAD").write_text("ref: refs/heads/not-present\n")
         assert await owner.verify(profile, graph, script, deadline_ns=deadline) is seed
+        for changed in changed_tools:
+            with pytest.raises(FirstAgentMismatch):
+                await owner.verify(changed, graph, script, deadline_ns=deadline)
 
         for key, role in (
             ("runtime", profile.selection.runtime),

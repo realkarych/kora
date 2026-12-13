@@ -206,9 +206,21 @@ async def test_installed_profile_retains_original_seed_before_claim(
 ) -> None:
     root = tmp_path.resolve()
     manifest = reference_manifest()
-    inputs = b"\n".join(
-        (manifest.encode(), *[pin.encode() for pin in fixture_tools(root)], b"")
-    )
+    tools = fixture_tools(root)
+    digest, size, executable = tools[1].split(" ", 2)
+    record_testsuite_property("first_agent_interpreter", f"{size} {digest}")
+    if (
+        sys.platform == "linux"
+        and os.uname().machine == "x86_64"
+        and sys.implementation.name == "cpython"
+        and sys.version_info == (3, 15, 0, "final", 0)
+    ):
+        assert Path(executable).name == "python3.15"
+        assert int(size) == 33_871_032
+        assert (
+            digest == "610b28e9e2a4c0dc26e80c0f2b4f9601c379b955cce23755a75212fa984d36ce"
+        )
+    inputs = b"\n".join((manifest.encode(), *[pin.encode() for pin in tools], b""))
     graph = GRAPH.read_bytes()
     script = witness_script()
 

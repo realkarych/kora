@@ -51,6 +51,10 @@ ROLE_MEMBERS: Final = (
 )
 MAX_MEMBER_BYTES: Final = 4 * 1024 * 1024
 MAX_TOOL_BYTES: Final = 32 * 1024 * 1024
+LINUX_PYTHON_315_BYTES: Final = 33_871_032
+LINUX_PYTHON_315_SHA256: Final = bytes.fromhex(
+    "610b28e9e2a4c0dc26e80c0f2b4f9601c379b955cce23755a75212fa984d36ce"
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -58,6 +62,24 @@ class TestTool:
     path: Path
     size: int
     digest: bytes
+
+    def read_limit(self, role: str, available: int) -> int:
+        if not 0 < self.size <= available:
+            raise FirstAgentMismatch()
+        if self.size <= MAX_TOOL_BYTES:
+            return self.size
+        if (
+            role == "python"
+            and sys.platform == "linux"
+            and os.uname().machine == "x86_64"
+            and sys.implementation.name == "cpython"
+            and sys.version_info == (3, 15, 0, "final", 0)
+            and self.path.name == "python3.15"
+            and self.size == LINUX_PYTHON_315_BYTES
+            and self.digest == LINUX_PYTHON_315_SHA256
+        ):
+            return self.size
+        raise FirstAgentMismatch()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -154,24 +176,29 @@ def _tool_files(
     tools = GitTools(
         paths["git"], os.path.realpath(sys.executable), paths.get("prlimit")
     )
-    selected = [Path(name) for name in tools.mapping().values()]
+    selected = tools.mapping()
+    count = len(selected) + (2 if sys.platform == "darwin" else 0)
+    available = count * MAX_TOOL_BYTES
     entries: list[_Entry] = []
 
-    def check(path: Path) -> None:
+    def check(role: str, path: Path) -> None:
+        nonlocal available
         if len(entries) >= len(expected):
             raise FirstAgentMismatch()
         pin = expected[len(entries)]
         if path != pin.path or not os.access(path, os.X_OK):
             raise FirstAgentMismatch()
-        entry, digest = _read(path, MAX_TOOL_BYTES, clock, cutoff)
+        limit = pin.read_limit(role, available)
+        entry, digest = _read(path, limit, clock, cutoff)
         if not entry.size or entry.size != pin.size or digest != pin.digest:
             raise FirstAgentMismatch()
+        available -= entry.size
         entries.append(entry)
 
-    for path in selected:
-        check(path)
+    for role, name in selected.items():
+        check(role, Path(name))
     if sys.platform == "darwin":
-        check(Path(paths["xcrun"]))
+        check("xcrun", Path(paths["xcrun"]))
         remaining = cutoff - clock.monotonic_ns()
         if remaining <= 0:
             raise FirstAgentMismatch()
@@ -183,7 +210,7 @@ def _tool_files(
         )
         if result.exit_code != 0:
             raise FirstAgentMismatch()
-        check(Path(os.fsdecode(result.stdout.strip())).resolve(strict=True))
+        check("git", Path(os.fsdecode(result.stdout.strip())).resolve(strict=True))
     if len(entries) != len(expected):
         raise FirstAgentMismatch()
     return tools, tuple(entries)
