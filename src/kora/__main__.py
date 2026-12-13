@@ -1006,6 +1006,7 @@ def serve_sqlite_api(
                 credential_digest,
                 authentication.authenticate_digest,
                 run_events,
+                database,
             )
         )
         return create_application(

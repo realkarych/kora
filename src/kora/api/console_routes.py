@@ -12,6 +12,7 @@ from starlette.types import Scope
 
 from kora.api.authentication import authenticate_personal_or_service, request_info
 from kora.api.console_assets import ConsoleAssets
+from kora.api.console_session_page import SessionAccess, read_session_page
 from kora.api.console_sessions import (
     SESSION_LIFETIME,
     ConsoleSession,
@@ -28,12 +29,15 @@ from kora.api.graph_deployment_route import BodyRejected, read_json_body
 from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_event_route import RunEventRoute
+from kora.db.connection import Database
 from kora.models.console import (
     CODE_PATTERN,
+    CurrentSessionPage,
     LoginLinkReceipt,
     LoginSelection,
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
+from kora.models.run_events import CURSOR_BYTES, CURSOR_PATTERN, DEFAULT_LIMIT
 from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
 
 SESSION = "__Host-kora_session"
@@ -105,8 +109,43 @@ class ConsoleRoutes:
     digest: Callable[[RequestInfo], str | None]
     authenticate_digest: Callable[[str, AuthenticationContext], Awaitable[Principal]]
     events_route: RunEventRoute
+    database: Database
 
     def register(self, framework: FastAPI) -> None:
+        framework.add_api_route(
+            RouteName.CURRENT_SESSION.value,
+            self.current_session,
+            methods=list(CONSOLE_ROUTES[RouteName.CURRENT_SESSION]),
+            operation_id="read_current_session",
+            response_model=CurrentSessionPage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": DEFAULT_LIMIT,
+                            "default": DEFAULT_LIMIT,
+                        },
+                    },
+                    {
+                        "name": "cursor",
+                        "in": "query",
+                        "schema": {
+                            "type": "string",
+                            "maxLength": CURSOR_BYTES,
+                            "pattern": CURSOR_PATTERN,
+                        },
+                    },
+                ]
+            },
+        )
         selection = {"schema": LoginSelection.model_json_schema()}
         request_body = {"required": True, "content": {"application/json": selection}}
         for name, handler, status, schema in (
@@ -246,16 +285,30 @@ class ConsoleRoutes:
         _set_cookies(response, "", "", 0)
         return response
 
-    async def events(self, ns: str, run: str, request: Request) -> Response:
-        if request.headers.getlist("sec-fetch-site") != [
+    def same_origin(self, request: Request) -> bool:
+        return request.headers.getlist("sec-fetch-site") == [
             "same-origin"
-        ] or request.headers.getlist("origin") not in ([], [self.origin]):
+        ] and request.headers.getlist("origin") in ([], [self.origin])
+
+    async def current_session(self, request: Request) -> Response:
+        if not self.same_origin(request):
+            return console_error(request, ApiErrorCode.FORBIDDEN)
+        return await read_session_page(
+            request, self.authorize_session, self.database, self.sessions.clock
+        )
+
+    async def events(self, ns: str, run: str, request: Request) -> Response:
+        if not self.same_origin(request):
             return console_error(request, ApiErrorCode.FORBIDDEN)
         exchange = current_exchange()
         exchange.authorize_run_events = partial(self.authorize_events, request)
         return await self.events_route(ns, run, request)
 
     async def authorize_events(self, request: Request) -> Response | None:
+        access = await self.authorize_session(request)
+        return access if isinstance(access, Response) else None
+
+    async def authorize_session(self, request: Request) -> SessionAccess | Response:
         active = self.session(request)
         if active is None:
             return console_error(request, ApiErrorCode.UNAUTHENTICATED)
@@ -273,4 +326,4 @@ class ConsoleRoutes:
         if authority is None or self.sessions.current(key) is not session:
             return console_error(request, ApiErrorCode.UNAUTHENTICATED)
         current_exchange().principal = authority
-        return None
+        return session, authority

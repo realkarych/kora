@@ -48,6 +48,10 @@ Frontend login (amended 2026-10-16): `kora open` asks the API for a one-time log
 
 The first installed browser profile was approved in [#1896](https://github.com/realkarych/kora/issues/1896#issuecomment-7193596076). It activates one-time link login and CSRF-protected sign-out over the opted-in loopback HTTPS listener. The browser holds an opaque session, and the server validates the current personal credential and its immutable identity on redemption and each protected page request. The single same-origin browser ingress invokes the existing finite run event operation. The canonical personal route takes a Bearer. Pasted-token login remains deferred. A browser profile must trust every HTTPS listener on the selected loopback cookie host. [Owner scope decision](https://github.com/realkarych/kora/issues/1896#issuecomment-7196193359).
 
+The [current-session amendment](https://github.com/realkarych/kora/issues/2334#issuecomment-7671244685) adds one same-origin read to the installed HTTPS console. `GET /api/v1/auth/current-session` returns the signed-in owner, the two personal flags and a page of existing namespace names with their transcript permissions in grant order. Each page rechecks the original personal credential and session. The response gives the browser no authority over a later operation. Only this additional method and path join the frontend sign-in exclusions from CLI and MCP parity.
+
+The project owner [reviewed and accepted the current-session amendment](https://github.com/realkarych/kora/issues/2334#issuecomment-7671471470) line by line on 2026-12-13.
+
 There are no per-token rate limits in the MVP. The built-in authenticator is `static_token`; the authentication protocol returns a `Principal`, so OIDC, RBAC, groups and credential management can replace the token check after the MVP without changing routes.
 
 ## Alternatives considered

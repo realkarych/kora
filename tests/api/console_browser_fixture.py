@@ -24,10 +24,13 @@ from typing import Literal
 import httpx
 from sqlalchemy import update
 
+from kora.api.console_routes import CSRF, SESSION
+from kora.api.console_routes import REDEMPTION as REDEMPTION_HEADERS
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.tables import api_token
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
+from kora.models.console import LOGIN_LINK_PATH, CurrentSessionPage, LoginLinkReceipt
 from kora.models.run_events import RunEventPage
 from kora.models.runs import AcceptedRun
 from tests.api.console_browser_children import (
@@ -455,6 +458,40 @@ async def installed_listener(
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind((LOOPBACK, port))
             probe.listen()
+
+
+async def installed_session_page(
+    client: httpx.AsyncClient, data: BrowserData, channels: PrivateChannels
+) -> str:
+    issued = await client.post(
+        LOGIN_LINK_PATH,
+        headers={"authorization": "Bearer " + data.first_credential},
+        json={"namespace": TLS_EVENTS_NAMESPACE, "run_id": data.run_id},
+    )
+    assert issued.status_code == 201
+    url = LoginLinkReceipt.model_validate_json(issued.content).url
+    channels.add_marker(url)
+    path = httpx.URL(url).path
+    assert REDEMPTION.fullmatch(path)
+    channels.add_marker(path.rsplit("/", 1)[1])
+    redeemed = await client.get(path, headers=REDEMPTION_HEADERS)
+    assert redeemed.status_code == 303
+    session = client.cookies[SESSION]
+    channels.add_marker(session)
+    channels.add_marker(client.cookies[CSRF])
+    response = await client.get(
+        "/api/v1/auth/current-session", headers={"sec-fetch-site": "same-origin"}
+    )
+    assert response.status_code == 200
+    page = CurrentSessionPage.model_validate_json(response.content)
+    assert page.owner == "private-authentication-owner-" + TLS_EVENTS_NAMESPACE
+    assert page.approve
+    assert page.platform
+    assert page.next_cursor is None
+    assert [item.model_dump() for item in page.items] == [
+        {"name": TLS_EVENTS_NAMESPACE, "transcripts": True}
+    ]
+    return session
 
 
 async def canonical_page(
