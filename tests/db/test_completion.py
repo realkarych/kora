@@ -1,9 +1,11 @@
 import asyncio
 
 import pytest
+from anyio import CancelScope
 
 from kora.db.completion import finish_releasing
 from tests.db.closing import CONDITION_DEADLINE_SECONDS
+from tests.support.event_loop import turn
 
 
 async def deliver_cancellation(owner: asyncio.Task[object], message: str) -> None:
@@ -73,6 +75,54 @@ async def test_repeated_cancellation_keeps_only_the_original_work_and_release(
     assert releases == [lock]
     assert not lock.locked()
     assert asyncio.all_tasks() == baseline
+
+
+@pytest.mark.asyncio
+async def test_scope_cancellation_joins_late_acquisition_and_failed_release() -> None:
+    scope = CancelScope()
+    lock = asyncio.Lock()
+    await lock.acquire()
+    pending: asyncio.Future[asyncio.Lock] = asyncio.get_running_loop().create_future()
+    started = asyncio.Event()
+    releasing = asyncio.Event()
+    finish_release = asyncio.Event()
+    releases: list[asyncio.Lock] = []
+
+    async def release(resource: asyncio.Lock) -> None:
+        releases.append(resource)
+        releasing.set()
+        await finish_release.wait()
+        resource.release()
+        raise RuntimeError("release")
+
+    async def acquire() -> None:
+        with scope:
+            started.set()
+            await finish_releasing(pending, release)
+
+    async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):
+        owner = asyncio.create_task(acquire())
+        try:
+            await started.wait()
+            scope.cancel()
+            await turn()
+            acquisition_count = owner.cancelling()
+            pending.set_result(lock)
+            await releasing.wait()
+            await turn()
+            release_count = owner.cancelling()
+            await deliver_cancellation(owner, "direct")
+            direct_count = owner.cancelling()
+            assert lock.locked()
+        finally:
+            finish_release.set()
+        await owner
+
+    assert (acquisition_count, release_count, direct_count) == (1, 1, 2)
+    assert scope.cancelled_caught
+    assert owner.cancelling() == 1
+    assert releases == [lock]
+    assert not lock.locked()
 
 
 @pytest.mark.asyncio

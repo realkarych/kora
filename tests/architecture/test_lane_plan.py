@@ -414,11 +414,19 @@ def recorded_lane(
     return directory
 
 
-@pytest.mark.parametrize("lane", ["storage-source", "storage-installed-2"])
-def test_timing_import_rejects_floor_storage_in_upper_linux(
-    tmp_path: Path, lane: str
+@pytest.mark.parametrize(
+    ("lane", "system", "python"),
+    [
+        ("storage-source", "ubuntu-24.04", "3.15.0"),
+        ("storage-installed-2", "ubuntu-24.04", "3.15.0"),
+        ("local-runtime-2", "macos-15", "3.15.0"),
+        ("local-runtime-2", "ubuntu-24.04", "3.14.0"),
+    ],
+)
+def test_timing_import_rejects_a_special_lane_outside_its_environment(
+    tmp_path: Path, lane: str, system: str, python: str
 ) -> None:
-    artifact = timing_lane_directory(tmp_path, lane, "2", python="3.15.0")
+    artifact = timing_lane_directory(tmp_path, lane, "2", system=system, python=python)
     artifact.mkdir()
 
     with pytest.raises(PlanFailure, match="unexpected lane for its platform"):
@@ -462,7 +470,8 @@ def test_refresh_records_milliseconds_and_tests_per_module(
         ("local-runtime-launch", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-2", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-2", "ubuntu-24.04", "1", "2", "one green complete master run"),
-        ("local-runtime-2", "macos-15", "0", "2", "unexpected lane for its platform"),
+        ("local-runtime-2", "macos-15", "0", "2", None),
+        ("local-runtime-2", "macos-15", "1", "2", "one green complete master run"),
         ("local-runtime-launch-1", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-launch-2", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-launch-3", "macos-15", "0", "2", None),

@@ -1984,21 +1984,19 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         in {"unit_collisions", "preparation", "teardown", "distributions"}
     }
 
-    fixture_only = "${{ matrix.lane == 'local-runtime' }}"
+    local = "(matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2')"
     expected = {
-        "preparation": fixture_only,
-        "teardown": "${{ always() && matrix.lane == 'local-runtime' }}",
+        "preparation": "${{ " + local + " }}",
+        "teardown": "${{ always() && " + local + " }}",
         "distributions": STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP],
     }
     if job == "scaffold-tests":
-        local = "(matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2')"
-        expected["preparation"] = "${{ " + local + " }}"
-        expected["teardown"] = "${{ always() && " + local + " }}"
         expected["unit_collisions"] = "${{ " + local + " && runner.os == 'Linux' }}"
     else:
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
             "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
+            "|| matrix.lane == 'local-runtime-2' "
             "|| matrix.lane == 'local-runtime-launch-1' "
             "|| matrix.lane == 'local-runtime-launch-2' "
             "|| matrix.lane == 'local-runtime-launch-3' "

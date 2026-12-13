@@ -56,7 +56,6 @@ PLATFORM_LANES = tuple(
     for platform in (LINUX, MACOS)
     for lane in LANE_OUTCOMES
     if lane not in MACOS_ONLY_LAUNCH_LANES or platform == MACOS
-    if lane != "local-runtime-2" or platform == LINUX
 )
 UNPLANNED_LANES = (
     "general-0",
@@ -235,7 +234,9 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
             else {}
         ),
         "FRONTEND_OUTCOME": (
-            "skipped" if (platform, lane) == (MACOS, "local-runtime") else "success"
+            "skipped"
+            if platform == MACOS and lane in ("local-runtime", "local-runtime-2")
+            else "success"
         ),
         **(
             {"FRONTEND_PREPARATION_OUTCOME": "success"}
@@ -300,7 +301,11 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": "3.11.17" if lane in MACOS_ONLY_LAUNCH_LANES else None,
+        "KORA_SCAFFOLD_PYTHON": (
+            "3.11.17"
+            if lane in (*MACOS_ONLY_LAUNCH_LANES, "local-runtime", "local-runtime-2")
+            else None
+        ),
         "KORA_SCAFFOLD_LANE": lane,
     }
 
@@ -325,14 +330,16 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         (LINUX, "3.15.0", True),
         (LINUX, "3.14.0", False),
         (LINUX, None, False),
-        (MACOS, "3.11.17", False),
+        (MACOS, "3.11.17", True),
+        (MACOS, "3.15.0", False),
+        (MACOS, None, False),
     ],
 )
-def test_second_local_runtime_requires_an_ubuntu_environment(
+def test_second_local_runtime_requires_a_supported_environment(
     tmp_path: Path, system: str, python: str | None, admitted: bool
 ) -> None:
     values = {
-        **expected_lane_outcomes(LINUX, "local-runtime-2"),
+        **expected_lane_outcomes(system, "local-runtime-2"),
         "KORA_SCAFFOLD_OS": system,
         "KORA_SCAFFOLD_PYTHON": python,
         "KORA_SCAFFOLD_LANE": "local-runtime-2",

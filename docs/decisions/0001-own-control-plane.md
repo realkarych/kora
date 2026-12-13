@@ -120,6 +120,15 @@ The selected protected native Linux Claude publisher installation under [#2049](
 
 The real Git pilot under [#2029](https://github.com/realkarych/kora/issues/2029) and its [pre-release target count and metrics](../positioning.md#evidence-hypotheses-and-open-risks) still apply. A proposed Git example assembled from open-source components under `examples/` waits for a separate owner request. It contributes no current pilot evidence.
 
+## Private MacBook demonstration
+
+On 2026-12-13 the [project owner approved](https://github.com/realkarych/kora/issues/2323#issuecomment-7670453983) one private run of the fixed `example/skeleton` graph on the designated MacBook.
+The API must create a marked, disposable SQLite database and retain exclusive ownership for the entire [demonstration](../../knowledge/specs/first-slice.md#private-macbook-demonstration).
+This test needs no physical qualification report. Never supply a substitute, reopen the store or promote it to a release.
+
+Success requires a real Claim and an accepted result that remains readable under the same run and attempt IDs after an orderly [Scheduler restart](0003-scheduler-and-workers-over-http.md#original-embedded-worker-on-macos).
+This establishes no crash recovery or power-loss durability. The Linux exercise, first-slice gates and installed release qualifications remain separate.
+
 ## Decision
 
 kora keeps its own control plane for the MVP (requirements decision 12): a scheduler that is a stateless loop over the metadata database, an HTTP API, and workers per runtime (ADR-0003).
