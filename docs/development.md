@@ -489,23 +489,33 @@ xargs -0 lychee --config lychee.toml -- < "$KORA_DOC_FILES"
 export PUPPETEER_CACHE_DIR="$(mktemp -d)/browser"
 bash scripts/ci/install_mermaid.sh
 KORA_MERMAID_FILES="$(mktemp)"
-xargs -0 rg --files-with-matches --null '^```mermaid' -- \
-  < "$KORA_DOC_FILES" > "$KORA_MERMAID_FILES"
+python3 -I -B scripts/ci/mermaid_inputs.py --paths < "$KORA_DOC_FILES" |
+  xargs -0 python3 -I -B scripts/ci/mermaid_inputs.py -- > "$KORA_MERMAID_FILES"
 test -s "$KORA_MERMAID_FILES"
+expected="$(python3 -I -B scripts/ci/mermaid_inputs.py --count < "$KORA_MERMAID_FILES")"
+test "$expected" -gt 0
 out="$(mktemp -d)"
+rendered=0
 while IFS= read -r -d '' file; do
-  echo "parsing $file"
   .github/mermaid/node_modules/.bin/mmdc --quiet \
     --puppeteerConfigFile .github/puppeteer-config.json \
-    --input "$file" --output "$out/${file//\//_}" --artefacts "$out"
+    --input "./$file" --output "$out/${file//\//_}" --artefacts "$out" < /dev/null
+  rendered=$((rendered + 1))
 done < "$KORA_MERMAID_FILES"
+test "$rendered" -eq "$expected"
 
 uvx check-jsonschema@0.38.2 --schemafile knowledge/specs/ir.schema.json knowledge/specs/examples/*.ir.yaml
 uvx check-jsonschema@0.38.2 --builtin-schema vendor.github-issue-forms .github/ISSUE_TEMPLATE/change.yml
 uvx check-jsonschema@0.38.2 --builtin-schema vendor.github-issue-config .github/ISSUE_TEMPLATE/config.yml
 ```
 
-The Mermaid installer uses the npm bundled with the pinned Node version. It installs the locked packages with lifecycle scripts disabled, then runs the locked Puppeteer browser installer explicitly from a private temporary directory outside the checkout. It checks that Chrome Headless Shell is executable before publishing that attempt's browser cache for rendering. CI bounds installation and verification in the same acquisition step. `rg` (ripgrep) selects Markdown files containing a Mermaid fence; CI installs it explicitly before discovery. Empty discovery fails. On 2026-11-08, the project owner approved the pinned CI tool acquisition under [issue #1068](https://github.com/realkarych/kora/issues/1068). The offline link job gives Lychee the same discovered filenames as separate arguments, escapes glob metacharacters and requires at least one link. Every CI job that sets up Node prepares the verified official archive first. The pinned Node setup action then uses that exact tool-cache entry, or the hosted entry when the runner image already has this version.
+The Mermaid installer uses the npm bundled with the pinned Node version. It installs the locked packages with lifecycle scripts disabled, then runs the locked Puppeteer browser installer explicitly from a private temporary directory outside the checkout. It checks that Chrome Headless Shell is executable before publishing that attempt's browser cache for rendering. CI bounds installation and verification in the same acquisition step. On 2026-11-08, the project owner approved the pinned CI tool acquisition under [issue #1068](https://github.com/realkarych/kora/issues/1068). The offline link job gives Lychee the same discovered filenames as separate arguments, escapes glob metacharacters and requires at least one link. Every CI job that sets up Node prepares the verified official archive first. The pinned Node setup action then uses that exact tool-cache entry, or the hosted entry when the runner image already has this version.
+
+CI and the local command use Python 3 to select Mermaid inputs from the same NUL-delimited Git list. Each batch must contain a match. The selector reads every listed regular file through the end. It selects a file once per list entry when a line starts with three backticks immediately followed by lowercase `mermaid`. The prefix can have a suffix. A line starts at the beginning of the file or after LF. A single initial UTF-8 byte order mark is allowed.
+
+Use UTF-8 for Markdown files and their paths. Discovery fails on malformed lists, invalid UTF-8, NUL in file contents, symbolic links, nonregular files and read or write errors. Both lists must be nonempty. Every selected entry must reach the pinned renderer and succeed.
+
+On 2026-12-15, the project owner reviewed and accepted the Mermaid discovery instructions and the description of APT use line by line under [issue #2395](https://github.com/realkarych/kora/issues/2395).
 
 ## Local and native review
 
@@ -529,7 +539,7 @@ CI caches dependency stores using lockfile-derived keys, with separate uv cache 
 
 CI acquires the pinned Node, uv, uv-managed CPython, Lychee, Linux Scaffold pnpm and Pi witness pnpm archives through [`scripts/ci/acquire.py`](../scripts/ci/acquire.py), which records each archive's source, exact size and SHA-256. Each job restores its acquisition store from a GitHub Actions cache. The primary cache key ends with the digest of that file and changes with each pin update. Workflows configure no fallback restore keys. A missing archive is downloaded in at most three attempts, five seconds apart, each with its own time limit. A size or digest mismatch, a body larger than the pin, or a redirect outside the one admitted HTTPS asset host fails at once without another attempt. Downloads send no credentials. When the runner already has the exact Node or uv tool-cache entry, the job uses it without fetching that archive; otherwise the setup actions find the entries prepared from the verified archives, and uv installs CPython from the store as a local mirror and checks the same digest again. Acquisitions without a pinned digest (the Ubuntu packages, Playwright's and Puppeteer's browser archives, and the Markdown linter run through npx) use the same bounded attempts with a time limit per attempt. The shared Ubuntu package helper recovers an interrupted dpkg run and runs `apt-get update` and `apt-get install` together. An unavailable index can still fail installation when the requested package cannot be located or downloaded. The Console browser job has its own source and cache controls described below. All acquisitions of one job share a budget of 240 seconds, recorded in the job's temporary directory: each attempt, including the time allowed to stop it, is shortened to what remains, and an exhausted budget ends the acquisition with an error, so acquisitions cannot use more than a fixed share of the ten-minute job deadline. Running these scripts outside CI needs `RUNNER_TEMP` set to a private directory. Ref scoping is the defence against cache poisoning: a pull request's cache entries stay in that pull request's scope and never reach master runs, although any code that runs in a master job can write master-scope entries. The pinned digests are the defence against corrupted bytes: every archive taken from the store is checked against its pin before use, and a mismatch fails the job without a download. The cache action unpacks an entry, which is not confined to the store, before that check runs. The [dated acquisition record](../knowledge/research/ci-tool-acquisition-2026-11-12.md) lists the pins, the limits and the acquisitions that remain with their own tools.
 
-The hosted Ubuntu LocalRuntime lanes use a protected copy of the runner's Ubuntu sources and a byte-verified copy of its configured Ubuntu archive keyring for both NFS commands. The private copy uses `https://azure.archive.ubuntu.com/ubuntu` as APT's initial archive address and points to the staged signer. Setup refuses missing or inconsistent inputs before package-manager changes. The scoped update preserves other source indexes. Existing job teardown verifies that the staged source and signer are gone. A hard update error stops the attempt. A warning can leave previously accepted Ubuntu indexes and cached packages usable under APT's ordinary rules. With no usable candidate or archive, installation fails within the existing budget. Contributor fixture preparation and Mermaid use their normal APT sources.
+The hosted Ubuntu LocalRuntime lanes use a protected copy of the runner's Ubuntu sources and a byte-verified copy of its configured Ubuntu archive keyring for both NFS commands. The private copy uses `https://azure.archive.ubuntu.com/ubuntu` as APT's initial archive address and points to the staged signer. Setup refuses missing or inconsistent inputs before package-manager changes. The scoped update preserves other source indexes. Existing job teardown verifies that the staged source and signer are gone. A hard update error stops the attempt. A warning can leave previously accepted Ubuntu indexes and cached packages usable under APT's ordinary rules. With no usable candidate or archive, installation fails within the existing budget. Contributor fixture preparation uses its normal APT sources. Mermaid discovery requires no APT installation.
 
 On 2026-12-01, a project owner [reviewed and accepted the LocalRuntime Azure mirror wording line by line](https://github.com/realkarych/kora/issues/2075#issuecomment-7315054830).
 
