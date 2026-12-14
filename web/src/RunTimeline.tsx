@@ -1,31 +1,21 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, EventKind, HistoryTime } from './EventInspector'
+import { csrfToken } from './api/currentSession'
 import { readBrowserRunEvents } from './api/runEvents'
 
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 type Scope = { namespace: string; run: string }
-type HistoryIssue = 'signed-out' | 'denied' | 'missing' | 'invalid-response' | 'unavailable'
+type HistoryIssue = 'denied' | 'missing' | 'invalid-response' | 'unavailable'
 type View = { kind: 'loading'; page?: ListRunEventsResponse; label?: string; reload?: boolean }
   | { kind: 'ready'; page: ListRunEventsResponse } | { kind: HistoryIssue }
-type Session = 'active' | 'signing-out' | 'signed-out' | 'signout-failed'
 
 const messages = {
-  'signed-out': 'Sign in to view this run’s events.',
   denied: 'You don’t have access to this run’s events.',
   missing: 'Run not found.',
   'invalid-response': 'The server returned an invalid event page.',
   unavailable: 'Run events are unavailable.',
-  'signing-out': 'Signing out…',
-  'signout-failed': 'Could not confirm sign-out.',
-}
-
-function TimelineStatus({ kind, run, namespace }: Scope & { kind: keyof typeof messages }) {
-  return <div role="status">
-    <p>{messages[kind]}</p>
-    {kind === 'signed-out' && <code>kora open {run} --namespace {namespace}</code>}
-  </div>
 }
 
 type Selection = { event: string; attempt: string | null }
@@ -61,7 +51,15 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
   </li>
 }
 
-function History({ namespace, run, signOut }: Scope & { signOut: () => void }) {
+type TimelineProps = Scope & {
+  marker: string
+  suspended: boolean
+  signOut: () => void
+  expire: () => void
+  refreshed: () => void
+}
+
+export default function RunTimeline({ namespace, run, marker, suspended, signOut, expire, refreshed }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Selection | null>(null)
   const owned = useRef<AbortController | null>(null)
@@ -75,7 +73,7 @@ function History({ namespace, run, signOut }: Scope & { signOut: () => void }) {
     const sameSession = admitted === session.current.marker
     session.current = { marker: admitted, cursor: sameSession ? cursor : null }
     if (!sameSession || !revalidate) select(null)
-    if (admitted === undefined) { setView({ kind: 'signed-out' }); return }
+    if (admitted !== marker) { expire(); return }
     const request = new AbortController()
     owned.current = request
     setView(previous => ({ kind: 'loading', page: sameSession && 'page' in previous ? previous.page : undefined,
@@ -90,7 +88,7 @@ function History({ namespace, run, signOut }: Scope & { signOut: () => void }) {
     owned.current = null
     const authorized = admitted === csrfToken()
     if (result.kind !== 'page' || !authorized) select(null)
-    if (!authorized) { setView({ kind: 'signed-out' }); return }
+    if (!authorized) { expire(); return }
 
     if (result.kind === 'page') {
       if (result.page.next_cursor === null && document.activeElement === earlier.current) latest.current?.focus()
@@ -106,19 +104,20 @@ function History({ namespace, run, signOut }: Scope & { signOut: () => void }) {
     } else {
       const code = result.kind === 'api-error' ? result.error.error.code : null
       if (document.activeElement === earlier.current) latest.current?.focus()
-      if (code === 'API009') setView({ kind: 'signed-out' })
+      if (code === 'API009') { expire(); return }
       else if (code === 'API005') setView({ kind: 'denied' })
       else if (code === 'API001') setView({ kind: 'missing' })
       else if (result.kind === 'client-error' && result.code === 'CLT003') setView({ kind: 'invalid-response' })
       else setView({ kind: 'unavailable' })
     }
-  }, [namespace, run])
+    if (revalidate || (result.kind === 'api-error' && result.error.error.code === 'API005')) refreshed()
+  }, [namespace, run, marker, expire, refreshed])
 
   useLayoutEffect(() => {
     let current = true
     const abort = () => { owned.current?.abort(); owned.current = null }
     const focus = () => {
-      if (session.current.marker !== csrfToken()) abort()
+      abort()
       void load(session.current.cursor, true)
     }
     queueMicrotask(() => { if (current) void load(null) })
@@ -135,7 +134,7 @@ function History({ namespace, run, signOut }: Scope & { signOut: () => void }) {
   const close = useCallback(() => { select(null) }, [])
 
   return <>
-    {view.kind !== 'signed-out' && (page !== undefined || !busy || retry) && <div className="timeline-actions">
+    {(page !== undefined || !busy || retry) && <div className="timeline-actions">
       {(page !== undefined || retry) && <button type="button" ref={latest} aria-disabled={busy}
         onClick={() => { if (!busy) void load(null) }}>Reload latest</button>}
       <button type="button" onClick={signOut}>Sign out</button>
@@ -158,68 +157,12 @@ function History({ namespace, run, signOut }: Scope & { signOut: () => void }) {
             {cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
               onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
           </div>
-          {source && selection && <EventInspector key={source.id} source={source} events={page.items}
+          {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
             attempt={selection.attempt} busy={busy} close={close}
             choose={attempt => { select({ event: source.id, attempt }) }} />}
         </div>}
     </> : view.kind === 'loading' || view.kind === 'ready'
       ? <p className="timeline-loading" role="status">{view.kind === 'loading' && view.label}</p>
-      : <TimelineStatus kind={view.kind} namespace={namespace} run={run} />}
-  </>
-}
-
-function csrfToken(): string | undefined {
-  const tokens = document.cookie.split(';').map(cookie => cookie.trim())
-    .filter(cookie => cookie.startsWith('__Host-kora_csrf='))
-  const token = tokens[0]?.slice('__Host-kora_csrf='.length)
-  return tokens.length === 1 && token?.length === 64 ? token : undefined
-}
-
-async function endSession(controller: AbortController): Promise<boolean> {
-  const token = csrfToken()
-  if (token === undefined) return false
-  const timer = window.setTimeout(() => { controller.abort() }, 15_000)
-  try {
-    const response = await window.fetch('/api/v1/auth/session', {
-      method: 'DELETE',
-      headers: { 'X-CSRF-Token': token },
-      credentials: 'same-origin',
-      mode: 'same-origin',
-      redirect: 'error',
-      cache: 'no-store',
-      signal: controller.signal,
-    })
-    await response.body?.cancel()
-    return response.status === 204 || response.status === 401
-  } catch {
-    return false
-  } finally {
-    window.clearTimeout(timer)
-  }
-}
-
-export default function RunTimeline({ namespace, run, navigation }: Scope & { navigation: number }) {
-  const [session, setSession] = useState<Session>('active')
-  const logout = useRef<AbortController | null>(null)
-  useLayoutEffect(() => {
-    return () => { logout.current?.abort(); logout.current = null }
-  }, [])
-
-  async function signOut() {
-    if (logout.current !== null) return
-    const controller = new AbortController()
-    logout.current = controller
-    setSession('signing-out')
-    const ended = await endSession(controller)
-    if (logout.current !== controller) return
-    logout.current = null
-    setSession(ended ? 'signed-out' : 'signout-failed')
-  }
-
-  return <>
-    {session === 'active'
-      ? <History key={navigation} namespace={namespace} run={run} signOut={() => { void signOut() }} />
-      : <TimelineStatus kind={session} namespace={namespace} run={run} />}
-    {session === 'signout-failed' && <button type="button" onClick={() => { void signOut() }}>Sign out</button>}
+      : <p role="status">{messages[view.kind]}</p>}
   </>
 }

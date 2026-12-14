@@ -86,7 +86,7 @@ TRUST_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 REDEMPTION = re.compile(r"/api/v1/auth/session/[0-9a-f]{64}")
 SECRET_PATH = re.compile(rb"/api/v1/auth/session/[0-9a-f]{64}")
 SAFE_CAPTURE = re.compile(
-    r"(?:report\.json|timeline-(?:light|dark)-(?:1280|768|375)\.png)"
+    r"(?:report\.json|(?:timeline|account)-(?:light|dark)-(?:1280|768|375)\.png)"
 )
 OWNED_HELPERS = (
     "awk",
@@ -188,6 +188,8 @@ class PrivateChannels:
     captured: list[bytes]
     stage: str = "setup"
     checks: list[str] = field(default_factory=list[str])
+    owners: set[bytes] = field(default_factory=set[bytes])
+    event_output: bytes | None = None
 
     def add_marker(self, value: str) -> None:
         assert len(value) > 16
@@ -204,6 +206,16 @@ class PrivateChannels:
             channels.append(path.read_bytes())
         for channel in channels:
             assert_private_channels(channel, b"", tuple(self.markers))
+            for owner in self.owners:
+                expected = 0
+                if channel is self.event_output:
+                    page = RunEventPage.model_validate_json(channel)
+                    expected = sum(
+                        item.actor.owner.encode() == owner
+                        for item in page.items
+                        if item.actor.kind != "system"
+                    )
+                assert channel.count(owner) == expected
             assert not SECRET_PATH.search(channel), (
                 "An output channel exposed a redemption path."
             )
@@ -295,7 +307,7 @@ class NativeOpener:
         python: Path,
         directory: Path,
         environment: dict[str, str],
-        run_id: str,
+        run_id: str | None,
         channels: PrivateChannels,
         *,
         mode: Literal["open", "missing", "held"] = "open",
@@ -309,7 +321,9 @@ class NativeOpener:
                 python,
                 directory,
                 {**environment, **self.conditions},
-                ["open", run_id, "--namespace", environment["KORA_NAMESPACE"]],
+                ["open"]
+                if run_id is None
+                else ["open", run_id, "--namespace", environment["KORA_NAMESPACE"]],
             )
         finally:
             if mode == "missing":
@@ -743,6 +757,7 @@ async def schedule_example(
         channels.captured.extend((result.stderr, result.stdout))
         assert result.code == 0
         page = RunEventPage.model_validate_json(result.stdout)
+        channels.event_output = result.stdout
         assert page.next_cursor is None
         assert sorted(event.kind for event in page.items) == [
             "node.queued",
@@ -752,6 +767,130 @@ async def schedule_example(
         ]
         assert all(event.run_id == run_id for event in page.items)
     return cli, run_id, page
+
+
+def installed_owner(root: Path, channels: PrivateChannels) -> str:
+    with closing(sqlite3.connect(root / MAIN, timeout=0)) as observer:
+        [(owner,)] = observer.execute(
+            "SELECT owner FROM bootstrap_initialization WHERE singleton = 1"
+        )
+    assert isinstance(owner, str)
+    assert len(owner) > 16
+    channels.owners.add(owner.encode())
+    return owner
+
+
+async def inspect_account(
+    python: Path,
+    root: Path,
+    output: Path,
+    material: TlsMaterial,
+    channels: PrivateChannels,
+) -> None:
+    root.mkdir(mode=0o700)
+    output.mkdir(mode=0o700)
+    capture = root / "browser-evidence"
+    capture.mkdir(mode=0o700)
+    node = shutil.which("node")
+    assert node is not None
+    channels.stage = "empty-installation"
+    async with running(python, root, channels.captured) as (_, child):
+        cli, mcp = await read_credentials(child)
+        for credential in (cli, mcp):
+            channels.add_marker(credential)
+            channels.add_marker(sha256(credential.encode()).hexdigest())
+    owner = installed_owner(root, channels)
+    settings = sqlite_settings(root / MAIN)
+    database = Database(settings)
+    try:
+        async with installed_listener(python, root, settings, material, channels) as (
+            origin,
+            server_pid,
+        ):
+            environment = https_client_environment(
+                origin, cli, bundle=material.authority
+            )
+            environment["KORA_NAMESPACE"] = "unused-for-session"
+            opener = NativeOpener.provision(root)
+            url = await opener.open(python, root, environment, None, channels)
+            assert url is not None
+            channels.stage = "session-chromium"
+
+            async def exchange(
+                process: asyncio.subprocess.Process, _descriptor: int | None
+            ) -> None:
+                assert process.stdin is not None
+                assert process.stdout is not None
+                await send_json(
+                    process.stdin,
+                    {
+                        "journey": "access",
+                        "owner": owner,
+                        "origin": origin,
+                        "url": url,
+                        "authority": str(material.authority),
+                        "root": str(root),
+                        "output": str(capture),
+                    },
+                )
+                async with asyncio.timeout(125):
+                    accept_markers(
+                        parse_json_object(json.loads(await process.stdout.readline())),
+                        channels,
+                    )
+                    for action in ("many", "empty"):
+                        line = await process.stdout.readline()
+                        assert json.loads(line) == {"type": action}
+                        async with database.transaction() as writer:
+                            seed = Seeder(writer)
+                            keys = (
+                                [
+                                    await seed.namespace(f"account_{index}")
+                                    for index in reversed(range(102))
+                                ]
+                                if action == "many"
+                                else []
+                            )
+                            changed = await writer.execute(
+                                update(api_token)
+                                .where(
+                                    api_token.c.digest
+                                    == sha256(cli.encode()).hexdigest()
+                                )
+                                .values(
+                                    namespaces=[
+                                        {
+                                            "namespace_id": key,
+                                            "transcripts": index % 2 == 0,
+                                        }
+                                        for index, key in enumerate(keys)
+                                    ],
+                                    approve=False,
+                                    platform=True,
+                                )
+                            )
+                            assert changed.rowcount == 1
+                        await send_json(process.stdin, {"changed": action})
+                    assert json.loads(await process.stdout.readline()) == {
+                        "type": "finish"
+                    }
+                    assert await process.stdout.readline() == b""
+
+            code, stderr = await run_node(
+                node,
+                WEB_ROOT / "tests/browser/run-history.ts",
+                (),
+                root,
+                browser_environment(root),
+                exchange,
+                preserve=frozenset({server_pid}),
+            )
+            channels.captured.append(stderr)
+            assert code == 0
+    finally:
+        await database.close()
+        channels.publish(capture, output)
+    channels.checks.append("no-run-session")
 
 
 async def inspect_scheduled_run(
@@ -770,6 +909,7 @@ async def inspect_scheduled_run(
     channels.stage = "schedule-example"
     try:
         cli, run_id, original = await schedule_example(python, root, channels)
+        owner = installed_owner(root, channels)
         settings = sqlite_settings(root / MAIN)
         channels.stage = "reopen-example"
         async with installed_listener(python, root, settings, material, channels) as (
@@ -796,6 +936,8 @@ async def inspect_scheduled_run(
             opener = NativeOpener.provision(root)
             url = await opener.open(python, root, environment, run_id, channels)
             assert url is not None
+            entry = await opener.open(python, root, environment, None, channels)
+            assert entry is not None
             channels.stage = "scheduled-chromium"
 
             async def exchange(
@@ -807,6 +949,8 @@ async def inspect_scheduled_run(
                     process.stdin,
                     {
                         "journey": "scheduled",
+                        "owner": owner,
+                        "entry": entry,
                         "origin": origin,
                         "url": url,
                         "authority": str(material.authority),
@@ -818,9 +962,48 @@ async def inspect_scheduled_run(
                     },
                 )
                 async with asyncio.timeout(125):
-                    line = await process.stdout.readline()
-                    assert line
-                    accept_markers(parse_json_object(json.loads(line)), channels)
+                    for _ in range(2):
+                        line = await process.stdout.readline()
+                        assert line
+                        accept_markers(parse_json_object(json.loads(line)), channels)
+                    assert json.loads(await process.stdout.readline()) == {
+                        "type": "switch"
+                    }
+                    database = Database(settings)
+                    try:
+                        for action in ("switch", "remove"):
+                            async with database.transaction() as writer:
+                                change = (
+                                    update(api_token)
+                                    .where(
+                                        api_token.c.digest
+                                        == sha256(cli.encode()).hexdigest()
+                                    )
+                                    .values(approve=False)
+                                )
+                                if action == "remove":
+                                    change = change.values(namespaces=[])
+                                result = await writer.execute(change)
+                                assert result.rowcount == 1
+                            if action == "switch":
+                                replacement = await opener.open(
+                                    python, root, environment, None, channels
+                                )
+                                assert replacement is not None
+                                await send_json(process.stdin, {"url": replacement})
+                                accept_markers(
+                                    parse_json_object(
+                                        json.loads(await process.stdout.readline())
+                                    ),
+                                    channels,
+                                )
+                                assert json.loads(await process.stdout.readline()) == {
+                                    "type": "remove"
+                                }
+                            else:
+                                await send_json(process.stdin, {"removed": True})
+                    finally:
+                        await database.close()
                     assert await process.stdout.readline() == b'{"type":"finish"}\n'
                     assert await process.stdout.readline() == b""
 
@@ -880,11 +1063,6 @@ async def exercise_browser(
                 data.first_credential,
                 bundle=material.authority,
             )
-            second_environment = https_client_environment(
-                origin,
-                data.second_credential,
-                bundle=material.authority,
-            )
             context = ssl.create_default_context(cafile=str(material.authority))
             async with httpx.AsyncClient(
                 base_url=origin,
@@ -915,6 +1093,20 @@ async def exercise_browser(
             )
             await opener.check_unconfirmed(
                 python, root, environment, data.run_id, channels, preserve
+            )
+        channels.stage = "browser-listener"
+        async with installed_listener(python, root, settings, material, channels) as (
+            origin,
+            server_pid,
+        ):
+            preserve = frozenset({server_pid})
+            environment = https_client_environment(
+                origin, data.first_credential, bundle=material.authority
+            )
+            second_environment = https_client_environment(
+                origin,
+                data.second_credential,
+                bundle=material.authority,
             )
             url = await opener.open(python, root, environment, data.run_id, channels)
             assert url is not None
@@ -990,6 +1182,9 @@ async def run(
         loop.add_signal_handler(number, task.cancel)
     adopt_fixture_children()
     try:
+        await inspect_account(
+            python, root / "access", output / "access", material, channels
+        )
         await inspect_scheduled_run(
             python, root / "scheduled", output / "scheduled", material, channels
         )

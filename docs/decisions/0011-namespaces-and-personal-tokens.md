@@ -52,6 +52,10 @@ The [current-session amendment](https://github.com/realkarych/kora/issues/2334#i
 
 The project owner [reviewed and accepted the current-session amendment](https://github.com/realkarych/kora/issues/2334#issuecomment-7671471470) line by line on 2026-12-13.
 
+[Session entry](https://github.com/realkarych/kora/issues/2337#issuecomment-7671360939) lets `kora open` sign in without a run. The server accepts either the existing namespace and run pair or the single field `{"destination":"session"}`. It chooses the redirect itself. The session destination grants no additional access.
+
+The project owner [reviewed and accepted the session entry amendment](https://github.com/realkarych/kora/issues/2337#issuecomment-7671961135) line by line on 2026-12-13.
+
 There are no per-token rate limits in the MVP. The built-in authenticator is `static_token`; the authentication protocol returns a `Principal`, so OIDC, RBAC, groups and credential management can replace the token check after the MVP without changing routes.
 
 ## Alternatives considered

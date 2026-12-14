@@ -543,7 +543,7 @@ async def test_run_events_client_wire_contract(run_events_bundle: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_run_events_codegen_matches_installed_schema(
-    serving_installation: Path, tmp_path: Path, sqlite_template: Path
+    console_installation: Path, tmp_path: Path, sqlite_template: Path
 ) -> None:
     settings = copy_sqlite_template(
         sqlite_template, tmp_path / "typescript-schema.sqlite"
@@ -556,18 +556,25 @@ async def test_run_events_codegen_matches_installed_schema(
     authorization = case.request.authorization
     assert authorization is not None
 
+    material = write_tls_material(tmp_path)
+    port = unused_loopback_port()
+    profile = https_environment(material, port)
     process = await asyncio.create_subprocess_exec(
-        *api_command(serving_installation, 0),
+        *api_command(console_installation, port),
         cwd=tmp_path,
-        env=api_environment(str(settings.url)),
+        env={**api_environment(str(settings.url)), **profile, "KORA_API_CONSOLE": "1"},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        port, early = await read_bound_port(process)
+        bound, early = await read_bound_port(process)
+        assert bound == port
         async with httpx.AsyncClient(
-            base_url=f"http://{LOOPBACK}:{port}", trust_env=False, timeout=10
+            base_url=profile[HTTPS_ORIGIN],
+            verify=ssl.create_default_context(cafile=str(material.authority)),
+            trust_env=False,
+            timeout=10,
         ) as client:
             response = await client.get(
                 SCHEMA, headers={"Authorization": authorization}
@@ -1138,6 +1145,7 @@ async def test_installed_sqlite_https_preserves_event_surface_parity(
             ) as client,
             installed_operating_mcp(https_installation, tmp_path, environment) as mcp,
         ):
+            assert (await client.get("/console/session")).status_code == 404
             remote = await observed_page(
                 raw_event_page(client, run_id, credential, None)
             )

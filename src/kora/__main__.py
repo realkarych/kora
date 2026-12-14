@@ -1297,9 +1297,15 @@ def compose_application(
             environment, diagnostics, run, namespace, limit, cursor, follow, as_json
         )
 
-    @app.command(name="open", help="Sign in and open a run's history in your browser.")
+    @app.command(
+        name="open",
+        help="Sign in to the console or open a specific run in your browser.",
+    )
     def open_console(
-        run: str, namespace: str | None = typer.Option(None, "--namespace")
+        run: Annotated[
+            str | None, typer.Argument(help="Run to open after sign-in.")
+        ] = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
     ) -> None:
         from kora.cli.open_console import open_console_command
 

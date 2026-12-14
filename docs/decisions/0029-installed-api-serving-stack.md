@@ -34,6 +34,10 @@ The ordinary verified SQLite HTTPS profile may separately opt in to the known-ru
 
 The project owner reviewed and accepted the installed browser amendment line by line on 2026-11-26. [Owner approval](https://github.com/realkarych/kora/issues/1896#issuecomment-7198632426).
 
+[Session entry](https://github.com/realkarych/kora/issues/2337#issuecomment-7671360939) adds the fixed document address `GET /console/session` to this opt-in listener. It serves the same packaged frontend as the run address. The browser reads account details separately under the current session.
+
+The project owner [reviewed and accepted the session entry amendment](https://github.com/realkarych/kora/issues/2337#issuecomment-7671961135) line by line on 2026-12-13.
+
 ### Private Unix HTTP for installed selection evidence
 
 The [catalog architecture approved under #1640](https://github.com/realkarych/kora/issues/1640#issuecomment-7082305733) specifies one additional private Unix-domain HTTP listener for future SQLite installed selection evidence. Ordinary SQLite serving uses only its single IPv4 loopback listener. A trusted, explicitly provisioned installation may also bind the private path after separate activation approval and startup verification. The original foreground serving owner owns both paths on the same selector loop. The private listener uses the same Worker HTTP operations and service authorization, with one request per accepted connection. The API binds the native peer observation on that connection to the independently verified original Worker launch and to the exact request.

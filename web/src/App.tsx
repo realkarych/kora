@@ -24,10 +24,11 @@ export default function App() {
 
   if (route.path === null) return null
   if (route.path.startsWith('/console/')) {
+    if (route.path === '/console/session') return <RunPage key={route.generation} />
     const [prefix, namespace, run, extra] = route.path.slice('/console/'.length).split('/')
     if (prefix === 'runs' && namespace !== undefined && run !== undefined && extra === undefined
       && validRunEventsScope(namespace, run)) {
-      return <RunPage namespace={namespace} run={run} navigation={route.generation} />
+      return <RunPage key={route.generation} scope={{ namespace, run }} />
     }
     return <main className="run-timeline"><h1>Run history</h1><p>This run link is invalid.</p></main>
   }

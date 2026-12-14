@@ -34,7 +34,7 @@ from kora.db.connection import Database, DatabaseSettings
 from kora.db.tables import api_token
 from kora.db.tokens import REVOKED
 from kora.ir.json import parse_json_object
-from kora.models.console import LOGIN_LINK_PATH, LoginSelection
+from kora.models.console import LOGIN_LINK_PATH, LoginSelection, SessionSelection
 from kora.models.run_events import RunEventPage
 from kora.observability import ProcessDiagnostics
 from kora.plugins.authentication.static_token import (
@@ -168,6 +168,61 @@ async def console(
 ) -> AsyncGenerator[ConsoleExercise]:
     async with console_exercise(database, api_capture.diagnostics) as exercise:
         yield exercise
+
+
+@pytest.mark.asyncio
+async def test_session_login_allows_only_a_fixed_document(
+    console: ConsoleExercise,
+) -> None:
+    target = {"destination": "session"}
+    mixed = {**target, **console.selection.model_dump()}
+    invalid = [
+        {},
+        {"destination": None},
+        {"destination": "/"},
+        {"namespace": "default"},
+        {"run_id": console.selection.run_id},
+        mixed,
+        {**target, "next": "/"},
+    ]
+
+    for value in invalid:
+        refused = await console.client.post(
+            LOGIN_LINK_PATH, json=value, headers=AUTHORIZATION
+        )
+        assert refused.json()["error"]["code"] == "API003"
+    issued = await console.client.post(
+        LOGIN_LINK_PATH, json=target, headers=AUTHORIZATION
+    )
+    assert issued.status_code == 201
+    url = issued.json()["url"]
+    redeemed = await console.redeem(url)
+    replay = await console.redeem(url)
+    document = await console.client.get("/console/session")
+    alias = await console.client.get("/console/%73ession")
+    wrong_host = await console.client.get(
+        "/console/session", headers={"host": "127.0.0.1:8481"}
+    )
+
+    assert redeemed.status_code == 303
+    assert redeemed.headers["location"] == "/console/session"
+    assert replay.status_code == 401
+    assert document.content == b"document"
+    assert document.headers["cache-control"] == "no-store"
+    assert document.headers["content-security-policy"].endswith("form-action 'none'")
+    assert alias.status_code == 404
+    assert wrong_host.status_code == 403
+    methods = parse_json_object(console.catalog[LOGIN_LINK_PATH])
+    spec = parse_json_object(methods["post"])
+    schema = parse_json_object(spec["requestBody"])
+    content = parse_json_object(schema["content"])
+    media = parse_json_object(content["application/json"])
+    assert media["schema"] == {
+        "oneOf": [
+            LoginSelection.model_json_schema(),
+            SessionSelection.model_json_schema(),
+        ]
+    }
 
 
 @pytest.mark.asyncio

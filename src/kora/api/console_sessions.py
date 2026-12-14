@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from secrets import token_hex
 
-from kora.models.console import LoginSelection
+from kora.models.console import LoginTarget
 from kora.protocols.time import Clock
 
 CAPACITY = 128
@@ -22,7 +22,7 @@ class Credential:
 @dataclass(frozen=True, slots=True)
 class LoginLink:
     credential: Credential
-    selection: LoginSelection
+    selection: LoginTarget
     expires: datetime
 
 
@@ -48,7 +48,7 @@ class ConsoleSessions:
         self.reserved.clear()
         self.sessions.clear()
 
-    def issue(self, selection: LoginSelection, credential: Credential) -> str | None:
+    def issue(self, selection: LoginTarget, credential: Credential) -> str | None:
         now = self.clock.now()
         self.links = {
             key: value for key, value in self.links.items() if value.expires > now

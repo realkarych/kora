@@ -50,7 +50,7 @@ from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
     REDEEM_PATH,
-    LoginSelection,
+    LoginTarget,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
@@ -446,7 +446,7 @@ class KoraClient:
             body=body,
         )
 
-    async def issue_console_login_link(self, selection: LoginSelection) -> str:
+    async def issue_console_login_link(self, selection: LoginTarget) -> str:
         if self._origin.scheme != "https" or self._origin.host != "127.0.0.1":
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         prefix = str(self._origin.copy_with(path=REDEEM_PATH.format(code="")))

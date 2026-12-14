@@ -1,15 +1,101 @@
-import { useLayoutEffect } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
 import RunTimeline from './RunTimeline'
+import SessionPanel from './SessionPanel'
 
-type RunAddress = { namespace: string; run: string; navigation: number }
+type Scope = { namespace: string; run: string }
+type Phase = 'active' | 'signing-out' | 'signed-out' | 'failed'
+type Theme = 'system' | 'light' | 'dark'
 
-export default function RunPage({ namespace, run, navigation }: RunAddress) {
+export default function RunPage({ scope }: { scope?: Scope }) {
+  const [marker] = useState(csrfToken)
+  const [phase, setPhase] = useState<Phase>(marker ? 'active' : 'signed-out')
+  const [access, setAccess] = useState<SessionResult | null>(null)
+  const [open, setOpen] = useState(false)
+  const [theme, setTheme] = useState<Theme>('system')
+  const read = useRef<AbortController | null>(null)
+  const logout = useRef<AbortController | null>(null)
+  const account = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  const discard = useCallback(() => {
+    read.current?.abort()
+    read.current = null
+    setAccess(null)
+  }, [])
+  const clear = useCallback((next: Phase) => {
+    discard()
+    setOpen(false)
+    setPhase(next)
+  }, [discard])
+  const expire = useCallback(() => { clear('signed-out') }, [clear])
+
+  const load = useCallback(async (position: string | null = null) => {
+    if (logout.current) return
+    if (!marker || marker !== csrfToken()) { expire(); return }
+    discard()
+    const request = new AbortController()
+    read.current = request
+    const result = await sessionPage(position, request.signal)
+    if (read.current !== request) return
+    read.current = null
+    if (marker !== csrfToken() || (result.kind === 'api-error' && result.error.error.code === 'API009')) {
+      expire()
+      return
+    }
+    setAccess(result)
+  }, [marker, discard, expire])
+
+  const refresh = useCallback(() => { void load() }, [load])
+
   useLayoutEffect(() => {
-    document.title = `Run history · ${namespace} · kora`
+    document.title = scope ? `Run history · ${scope.namespace} · kora` : 'Session · kora'
     return () => { document.title = 'kora' }
-  }, [namespace])
+  }, [scope])
 
-  return <main className="run-timeline">
+  useLayoutEffect(() => {
+    if (phase !== 'active') {
+      heading.current?.focus()
+      return
+    }
+    let current = true
+    const focus = () => {
+      if (marker !== csrfToken()) expire()
+      else if (scope) discard()
+      else refresh()
+    }
+    queueMicrotask(() => { if (current) refresh() })
+    window.addEventListener('focus', focus)
+    return () => {
+      current = false
+      window.removeEventListener('focus', focus)
+      read.current?.abort()
+      read.current = null
+    }
+  }, [scope, phase, marker, discard, expire, refresh])
+
+  useLayoutEffect(() => () => { logout.current?.abort(); logout.current = null }, [])
+
+  async function signOut() {
+    if (logout.current) return
+    if (!marker || marker !== csrfToken()) { expire(); return }
+    const controller = new AbortController()
+    logout.current = controller
+    clear('signing-out')
+    const ended = await endSession(controller, marker)
+    if (logout.current !== controller) return
+    logout.current = null
+    setPhase(ended ? 'signed-out' : 'failed')
+  }
+
+  const close = () => {
+    setOpen(false)
+    queueMicrotask(() => { account.current?.focus({ preventScroll: true }) })
+  }
+  const enabled = phase === 'active' && marker !== undefined
+  const owner = access?.kind === 'ready' ? access.page.owner : null
+
+  return <main className="run-timeline" data-theme={theme}>
     <header className="run-header">
       <div className="run-brand">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -18,11 +104,33 @@ export default function RunPage({ namespace, run, navigation }: RunAddress) {
           <circle cx="18" cy="5" r="2" /><circle cx="18" cy="19" r="2" />
         </svg>
         <strong>kora</strong>
-        <span>Namespace</span><code>{namespace}</code>
+        {scope && <><span>Namespace</span><code>{scope.namespace}</code></>}
+        {scope && enabled && <button className="account" type="button" ref={account}
+          aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}` : 'Account and access'}
+          aria-expanded={open}
+          onClick={() => { if (marker !== csrfToken()) expire(); else setOpen(true) }}>
+          <bdi data-personal="">{owner ?? 'Account'}</bdi> <i aria-hidden="true">⌄</i>
+        </button>}
       </div>
-      <h1 tabIndex={-1}>Run history</h1>
-      <code className="run-id">{run}</code>
+      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : 'Your session'}</h1>
+      {scope && <code className="run-id">{scope.run}</code>}
     </header>
-    <RunTimeline namespace={namespace} run={run} navigation={navigation} />
+    {enabled ? <>
+      {scope && <RunTimeline {...scope} marker={marker} suspended={open} expire={expire}
+        refreshed={refresh} signOut={() => { void signOut() }} />}
+      {(!scope || open) && <SessionPanel access={access} dialog={open} close={close}
+        signOut={() => { void signOut() }} load={position => { void load(position) }}
+        theme={theme} chooseTheme={setTheme} />}
+    </> : <div role="status">
+      {phase === 'signed-out' && <>
+        <p>{scope ? 'Sign in to view this run’s events.' : 'Sign in to view your account.'}</p>
+        <code>{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>
+      </>}
+      {phase === 'signing-out' && 'Signing out…'}
+      {phase === 'failed' && <>
+        <p>Could not confirm sign-out.</p>
+        <button type="button" onClick={() => { void signOut() }}>Sign out</button>
+      </>}
+    </div>}
   </main>
 }
