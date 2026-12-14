@@ -86,7 +86,8 @@ TRUST_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 REDEMPTION = re.compile(r"/api/v1/auth/session/[0-9a-f]{64}")
 SECRET_PATH = re.compile(rb"/api/v1/auth/session/[0-9a-f]{64}")
 SAFE_CAPTURE = re.compile(
-    r"(?:report\.json|(?:timeline|account)-(?:light|dark)-(?:1280|768|375)\.png)"
+    r"(?:report\.json|(?:timeline|account|interrupted|recovered)-"
+    r"(?:light|dark)-(?:1280|768|375)\.png)"
 )
 OWNED_HELPERS = (
     "awk",

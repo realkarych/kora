@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { SessionResult } from './api/currentSession'
+import { delivery, localMessages } from './historyFailure'
 import { HistoryTime } from './EventInspector'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -14,12 +15,6 @@ type Props = {
   chooseTheme: (theme: Theme) => void
 }
 
-const localMessages = {
-  CLT001: 'The API connection could not be established.',
-  CLT002: 'The API request deadline expired.',
-  CLT003: 'The API response was invalid.',
-  CLT004: 'The API response stream ended unexpectedly.',
-}
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 function AccessError({ result }: { result: Exclude<SessionResult, { kind: 'ready' }> }) {
@@ -31,7 +26,7 @@ function AccessError({ result }: { result: Exclude<SessionResult, { kind: 'ready
       {result.error.error.code === 'API003' && <p>The list has changed. Start again from the first page.</p>}
     </> : <>
       <p><code>{result.code}</code> {localMessages[result.code]}</p>
-      <p>{result.reason === 'destination_policy' ? 'Request not sent.' : 'Delivery unknown.'}</p>
+      <p>{delivery(result)}</p>
     </>}
     {result.requestId && <p>Request <code>{result.requestId}</code></p>}
     {bodyId && bodyId !== result.requestId && <p>Error request <code>{bodyId}</code></p>}
