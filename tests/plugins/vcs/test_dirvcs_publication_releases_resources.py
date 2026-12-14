@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Never
 
 import pytest
 
@@ -42,9 +43,7 @@ class Unwound:
 class StagedLauncher(StepLauncher):
     ready: Path
     marker: str
-    inner: StepLauncher = field(
-        default_factory=lambda: ProcessLauncher(kill_grace_ns=KILL_GRACE_NS)
-    )
+    inner: StepLauncher
     unwound: list[Unwound] = field(default_factory=lambda: [])
 
     async def run(self, spec: LaunchSpec) -> StepOutcome:
@@ -119,6 +118,14 @@ async def cancel_after(task: asyncio.Task[object], ready: asyncio.Event) -> None
         await asyncio.wait_for(task, DEADLINE_SECONDS)
 
 
+def fail_child_wait(pid: int, launched: set[int]) -> Never:
+    if pid == 0:
+        pytest.fail("no status ready, owner unknown", pytrace=False)
+    if pid in launched:
+        pytest.fail("status collected, launch number matched", pytrace=False)
+    pytest.fail("status collected, no launch number matched", pytrace=False)
+
+
 @pytest.mark.parametrize(
     "ending", ["success", "killed_mid_publish", "killed_mid_import", "cancelled_scan"]
 )
@@ -126,6 +133,11 @@ def test_dirvcs_publication_releases_resources(
     tmp_path: Path, kora_capture: Capture, ending: str
 ) -> None:
     baseline = len(os.listdir("/dev/fd"))
+    launched: set[int] = set()
+
+    class ObservedLauncher(ProcessLauncher):
+        def started(self, pid: int) -> None:
+            launched.add(pid)
 
     async def exercise() -> None:
         gate = asyncio.Event()
@@ -148,7 +160,13 @@ def test_dirvcs_publication_releases_resources(
 
         loop.add_reader(reader, received)
         marker = STAGED_MARKERS.get(ending)
-        staged = None if marker is None else StagedLauncher(ready_path, marker)
+        staged = (
+            None
+            if marker is None
+            else StagedLauncher(
+                ready_path, marker, ObservedLauncher(kill_grace_ns=KILL_GRACE_NS)
+            )
+        )
 
         def provider(config: LocalConfiguration) -> DirVcs:
             return (
@@ -160,7 +178,7 @@ def test_dirvcs_publication_releases_resources(
         world = make_dir_world(
             tmp_path,
             kora_capture,
-            launcher=staged or ProcessLauncher(),
+            launcher=staged or ObservedLauncher(),
             provider_type=provider,
         )
         live_baseline = len(os.listdir("/dev/fd"))
@@ -234,5 +252,8 @@ def test_dirvcs_publication_releases_resources(
     asyncio.run(exercise())
 
     assert len(os.listdir("/dev/fd")) == baseline
-    with pytest.raises(ChildProcessError):
-        os.waitpid(-1, os.WNOHANG)
+    try:
+        pid, _ = os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        return
+    fail_child_wait(pid, launched)
