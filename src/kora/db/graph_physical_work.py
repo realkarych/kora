@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Protocol
 
 from sqlalchemy import text
@@ -9,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.db.graph_physical_queries import (
     ATTEMPTS,
     NODES,
+    OPEN_WAITS,
     RunningRun,
     Seek,
     Source,
-    owned_runs,
+    owner_facts,
     read_batch,
 )
 from kora.db.identifiers import is_identifier
@@ -37,12 +38,12 @@ class PhysicalWorkLimit(ValueError):
         super().__init__("physical work read budget exhausted")
 
 
-def _check(budget: PhysicalReadBudget) -> None:
+def check_budget(budget: PhysicalReadBudget) -> None:
     if asyncio.get_running_loop().time() >= budget.deadline:
         raise PhysicalWorkLimit()
 
 
-async def _encoding(connection: AsyncConnection) -> str:
+async def read_encoding(connection: AsyncConnection) -> str:
     if connection.dialect.name != SQLITE:
         return "UTF-8"
     with await connection.execute(text("PRAGMA encoding")) as result:
@@ -57,6 +58,10 @@ async def _encoding(connection: AsyncConnection) -> str:
 
 
 def _position(source: Source, value: object, encoding: str) -> str | int:
+    if source is OPEN_WAITS:
+        if not isinstance(value, str) or not is_identifier(value):
+            raise PhysicalWorkRejected()
+        return value
     if source is ATTEMPTS:
         if not isinstance(value, int) or value < 1:
             raise PhysicalWorkRejected()
@@ -75,7 +80,7 @@ def _position(source: Source, value: object, encoding: str) -> str | int:
     return value
 
 
-async def _batches(
+async def read_batches(
     connection: AsyncConnection,
     source: Source,
     owners: Sequence[str],
@@ -84,21 +89,24 @@ async def _batches(
 ) -> AsyncIterator[list[tuple[object, ...]]]:
     pending: dict[str, str | int | None] = dict.fromkeys(owners)
     while pending:
-        _check(budget)
+        check_budget(budget)
         capacity = min(BATCH, budget.remaining)
         if capacity <= 0:
             raise PhysicalWorkLimit()
         continued = next(iter(pending.values())) is not None
+        width = max(1, capacity // 2) if source is OPEN_WAITS else capacity
         selected = [
             owner
             for owner, after in pending.items()
             if (after is not None) == continued
-        ][:capacity]
+        ][:width]
         limit = capacity // len(selected)
+        if source is OPEN_WAITS:
+            limit = min(2, limit)
         seeks = [Seek(owner, pending.pop(owner), limit) for owner in selected]
         rows = await read_batch(connection, source, seeks)
         budget.remaining -= len(rows)
-        _check(budget)
+        check_budget(budget)
         counts: Counter[str] = Counter()
         for owner, key, *_ in rows:
             if not isinstance(owner, str):
@@ -112,14 +120,14 @@ async def _batches(
         del rows
 
 
-async def _attempts(
+async def read_attempts(
     connection: AsyncConnection,
     nodes: dict[str, str],
     decisions: dict[str, bool],
     budget: PhysicalReadBudget,
     encoding: str,
 ) -> None:
-    async for rows in _batches(connection, ATTEMPTS, list(nodes), budget, encoding):
+    async for rows in read_batches(connection, ATTEMPTS, list(nodes), budget, encoding):
         for node, _, status, execution, recovery in rows:
             if (
                 not isinstance(node, str)
@@ -133,43 +141,69 @@ async def _attempts(
         del rows
 
 
+async def check_run_owners(
+    connection: AsyncConnection,
+    namespace_id: str,
+    runs: Sequence[RunningRun],
+    budget: PhysicalReadBudget,
+    *,
+    pinned: bool,
+) -> tuple[tuple[RunningRun, ...], dict[str, int]]:
+    check_budget(budget)
+    if len(runs) > BATCH:
+        raise PhysicalWorkLimit()
+    selected = tuple(runs)
+    keys = {run.run_id for run in selected}
+    if (
+        not is_identifier(namespace_id)
+        or len(keys) != len(selected)
+        or not all(is_identifier(key) for run in selected for key in run)
+    ):
+        raise PhysicalWorkRejected()
+    if not selected:
+        return selected, {}
+    charge = OWNER_ROWS * len(selected)
+    if charge > budget.remaining:
+        raise PhysicalWorkLimit()
+    budget.remaining -= charge
+    numbers = await owner_facts(connection, namespace_id, selected, pinned=pinned)
+    if numbers is None:
+        raise PhysicalWorkRejected()
+    check_budget(budget)
+    return selected, numbers
+
+
+def node_rows(
+    rows: list[tuple[object, ...]],
+) -> Iterator[tuple[str, str, list[object]]]:
+    for run_id, _, node_id, *fields in rows:
+        if (
+            not isinstance(run_id, str)
+            or not isinstance(node_id, str)
+            or not is_identifier(node_id)
+        ):
+            raise PhysicalWorkRejected()
+        yield run_id, node_id, fields
+
+
 async def read_graph_physical_work(
     connection: AsyncConnection,
     namespace_id: str,
     runs: Sequence[RunningRun],
     budget: PhysicalReadBudget,
 ) -> dict[str, bool]:
-    _check(budget)
-    if len(runs) > BATCH:
-        raise PhysicalWorkLimit()
-    decisions = dict.fromkeys((run.run_id for run in runs), False)
-    if (
-        not is_identifier(namespace_id)
-        or len(decisions) != len(runs)
-        or not all(is_identifier(key) for run in runs for key in run)
+    selected, _ = await check_run_owners(
+        connection, namespace_id, runs, budget, pinned=False
+    )
+    if not selected:
+        return {}
+    decisions = dict.fromkeys((run.run_id for run in selected), False)
+    encoding = await read_encoding(connection)
+    async for rows in read_batches(
+        connection, NODES, list(decisions), budget, encoding
     ):
-        raise PhysicalWorkRejected()
-    if not runs:
-        return decisions
-    charge = OWNER_ROWS * len(runs)
-    if charge > budget.remaining:
-        raise PhysicalWorkLimit()
-    budget.remaining -= charge
-    if not await owned_runs(connection, namespace_id, runs):
-        raise PhysicalWorkRejected()
-    _check(budget)
-    encoding = await _encoding(connection)
-    async for rows in _batches(connection, NODES, list(decisions), budget, encoding):
-        nodes: dict[str, str] = {}
-        for run_id, _, node_id in rows:
-            if (
-                not isinstance(run_id, str)
-                or not isinstance(node_id, str)
-                or not is_identifier(node_id)
-            ):
-                raise PhysicalWorkRejected()
-            nodes[node_id] = run_id
+        nodes = {node: run for run, node, _ in node_rows(rows)}
         del rows
-        await _attempts(connection, nodes, decisions, budget, encoding)
-    _check(budget)
+        await read_attempts(connection, nodes, decisions, budget, encoding)
+    check_budget(budget)
     return decisions

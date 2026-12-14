@@ -10,7 +10,7 @@ from sqlalchemy.util import await_
 
 from kora.client import KoraClient
 from kora.client.errors import ApiError
-from kora.db.connection import Database
+from kora.db.connection import Database, DatabaseSettings
 from kora.db.tables import (
     attempt,
     attempt_claim_read_admission,
@@ -487,6 +487,26 @@ class HeldDischargeCommit:
                 )
 
 
+async def prepare_discharge_probe(settings: DatabaseSettings) -> None:
+    database = Database(settings)
+    ledger = ConnectionLedger(database)
+    try:
+        async with database.transaction() as writer:
+            await writer.exec_driver_sql(
+                "CREATE TABLE first_claim_commit_parent (id INTEGER PRIMARY KEY)"
+            )
+            await writer.exec_driver_sql(
+                "CREATE TABLE first_claim_commit_probe (id INTEGER PRIMARY KEY, "
+                "parent_id INTEGER NOT NULL REFERENCES first_claim_commit_parent (id) "
+                "DEFERRABLE INITIALLY DEFERRED)"
+            )
+    finally:
+        await database.close()
+    assert ledger.opened == ledger.closed > 0
+    assert ledger.outstanding == ledger.closed_while_checked_out == 0
+    assert database.units_in_flight() == 0
+
+
 async def verify_original_commit_settlement(
     setup: SchedulerClaimSetup,
     target: Candidate,
@@ -500,16 +520,6 @@ async def verify_original_commit_settlement(
     engine = database.writer_engine.sync_engine
     probe = HeldDischargeCommit(commit)
     refusal: ApiError | None = None
-    if not commit:
-        async with database.transaction() as writer:
-            await writer.exec_driver_sql(
-                "CREATE TABLE first_claim_commit_parent (id INTEGER PRIMARY KEY)"
-            )
-            await writer.exec_driver_sql(
-                "CREATE TABLE first_claim_commit_probe (id INTEGER PRIMARY KEY, "
-                "parent_id INTEGER NOT NULL REFERENCES first_claim_commit_parent (id) "
-                "DEFERRABLE INITIALLY DEFERRED)"
-            )
 
     before = await state(database)
     (original,) = before["attempt"]

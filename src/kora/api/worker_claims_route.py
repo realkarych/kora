@@ -31,9 +31,20 @@ class WorkerClaimsRoute:
             raise RuntimeError("worker authentication is required")
         query = ClaimQuery(worker_id=worker_id, **body.model_dump(exclude={"max"}))
         try:
-            delivery = await self.poll.poll(
-                query, principal, admit=exchange.admit_claim
-            )
+            embedded = exchange.embedded_claim
+            admit = exchange.admit_claim
+            if embedded is not None:
+                if not embedded.authorize(principal, worker_id, body):
+                    raise ClaimAccessRejected("forbidden")
+
+                def admit_embedded() -> None:
+                    if not embedded.live():
+                        raise ClaimAccessRejected("forbidden")
+                    if exchange.admit_claim is not None:
+                        exchange.admit_claim()
+
+                admit = admit_embedded
+            delivery = await self.poll.poll(query, principal, admit=admit)
         except ClaimOverloaded:
             return error_response(
                 dependency_unavailable(

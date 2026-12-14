@@ -17,7 +17,7 @@ from kora.client.settings import (
     read_client_settings,
     read_namespace,
 )
-from kora.models.console import LoginSelection
+from kora.models.console import LoginSelection, SessionSelection
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 OPENERS = {"linux": "/usr/bin/xdg-open", "darwin": "/usr/bin/open"}
@@ -74,7 +74,7 @@ def launch_browser(
 def open_console_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
-    run: str,
+    run: str | None,
     namespace: str | None,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
@@ -84,10 +84,17 @@ def open_console_command(
         typer.echo(f"kora: {message}", err=True)
         return typer.Exit(code)
 
+    if run is None and namespace is not None:
+        raise fail("selection", "--namespace requires a run.", EXIT_USAGE)
+
     async def request_link() -> str:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-        selection = LoginSelection(
-            namespace=read_namespace(environment, namespace), run_id=run
+        selection = (
+            SessionSelection(destination="session")
+            if run is None
+            else LoginSelection(
+                namespace=read_namespace(environment, namespace), run_id=run
+            )
         )
         async with settings.client(diagnostics) as client:
             return await client.issue_console_login_link(selection)

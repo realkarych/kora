@@ -83,11 +83,11 @@ async def test_admission_discovery_migration_preserves_history_and_resumes(
 
         assert (upgraded.from_revision, upgraded.to_revision, upgraded.steps) == (
             "0029",
-            "run_event_metadata_0034",
-            5,
+            "first_claim_catalog_0035",
+            6,
         )
         assert repeated.steps == 0
-        assert revision == "run_event_metadata_0034"
+        assert revision == "first_claim_catalog_0035"
         assert before == after
         assert len(page.node_ids) == 2
         assert await migration_lock_count(database) == 0

@@ -113,6 +113,15 @@ async def test_kora_open_link_failure_uses_fixed_output(
     assert CREDENTIAL.encode() not in result.stderr
 
 
+@pytest.mark.asyncio
+async def test_open_refuses_a_namespace_without_a_run_before_configuration() -> None:
+    result = await kora(["open", "--namespace", "default"], {})
+
+    assert result.code == 2
+    assert result.stdout == b""
+    assert b"--namespace requires a run." in result.stderr
+
+
 def test_native_opener_does_not_inherit_private_descriptors(tmp_path: Path) -> None:
     private = tmp_path / "private-marker"
     private.write_bytes(b"private native file")

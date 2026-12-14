@@ -156,6 +156,59 @@
         "title": "ConflictDetails",
         "type": "object"
       },
+      "CurrentSessionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "title": "Approve",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionNamespace"
+            },
+            "maxItems": 100,
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "observed_at": {
+            "title": "Observed At",
+            "type": "string"
+          },
+          "owner": {
+            "pattern": "^[\\x21-\\x7e]{1,256}$",
+            "title": "Owner",
+            "type": "string"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "owner",
+          "approve",
+          "platform",
+          "items",
+          "next_cursor",
+          "observed_at"
+        ],
+        "title": "CurrentSessionPage",
+        "type": "object"
+      },
       "Diagnostic": {
         "additionalProperties": false,
         "properties": {
@@ -473,6 +526,26 @@
         "title": "RuntimeEvidenceDetails",
         "type": "object"
       },
+      "SessionNamespace": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "transcripts": {
+            "title": "Transcripts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "transcripts"
+        ],
+        "title": "SessionNamespace",
+        "type": "object"
+      },
       "SourceLocation": {
         "additionalProperties": false,
         "properties": {
@@ -594,6 +667,105 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/auth/current-session": {
+      "get": {
+        "operationId": "read_current_session",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 8192,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentSessionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Current Session"
+      }
+    },
     "/api/v1/namespaces/{ns}/runs/{run}/events": {
       "get": {
         "description": "RunEventRoute(database: kora.db.connection.Database, clock: kora.protocols.time.Clock)",

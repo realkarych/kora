@@ -21,6 +21,7 @@ from kora.db.connection import (
     SqliteOrdinaryUpgradeRefused,
     sqlite_connector,
 )
+from kora.db.first_claim_catalog import SqliteCatalogAcquisition
 from kora.db.migrations import upgrade_database
 from kora.observability import ProcessDiagnostics
 from kora.protocols.time import Clock
@@ -60,7 +61,9 @@ def prepare_directory(parent: Path) -> tuple[DatabaseSettings, bool]:
 
 
 async def require_current_installation(path: Path) -> None:
-    preview = sqlite_connector(path, 1, ordinary_upgrade=lambda: True)
+    preview = sqlite_connector(
+        path, 1, ordinary_upgrade=lambda: True, catalog=SqliteCatalogAcquisition()
+    )
     with NativeRetirement.observe(path) as settled:
         try:
             connection = await preview()

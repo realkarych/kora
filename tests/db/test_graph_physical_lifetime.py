@@ -20,6 +20,7 @@ from kora.db.graph_physical_work import (
     PhysicalWorkRejected,
     read_graph_physical_work,
 )
+from kora.db.graph_run_observation import read_graph_run_observations
 from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger, until
 from tests.db.native_read_support import SqliteTraceControl, owned_reader
 from tests.db.seed import Seeder
@@ -27,14 +28,18 @@ from tests.db.test_graph_physical_work import Allowance, select_runs, snapshot
 
 
 @asynccontextmanager
-async def block_postgres_read(database: Database) -> AsyncGenerator[None]:
+async def block_postgres_read(
+    database: Database, observation: bool
+) -> AsyncGenerator[None]:
     if database.dialect is Dialect.SQLITE:
         yield
     else:
         async with database.transaction() as writer:
             (
                 await writer.execute(
-                    text("LOCK TABLE attempt IN ACCESS EXCLUSIVE MODE")
+                    text("LOCK TABLE wait IN ACCESS EXCLUSIVE MODE")
+                    if observation
+                    else text("LOCK TABLE attempt IN ACCESS EXCLUSIVE MODE")
                 )
             ).close()
             yield
@@ -62,11 +67,29 @@ async def test_graph_physical_work_releases_snapshot(
     database: Database,
     ending: str,
 ) -> None:
+    await exercise_release(database, ending, observation=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancel", "deadline", "shutdown"])
+async def test_graph_run_observation_releases_snapshot(
+    database: Database, ending: str
+) -> None:
+    await exercise_release(database, ending, observation=True)
+
+
+async def exercise_release(
+    database: Database, ending: str, *, observation: bool
+) -> None:
+    table = "wait" if observation else "attempt"
     async with database.transaction() as writer:
         seed = Seeder(writer)
         namespace = await seed.namespace()
         runs = await select_runs(seed, namespace, 1)
-        await seed.attempt(await seed.node(runs[0].run_id, "queued"))
+        if observation:
+            await seed.node(runs[0].run_id, "root", "waiting")
+        else:
+            await seed.attempt(await seed.node(runs[0].run_id, "queued"))
     native_started = asyncio.Event()
     release_sqlite = Event()
     read_gate = asyncio.Event()
@@ -75,7 +98,7 @@ async def test_graph_physical_work_releases_snapshot(
     pid = 0
 
     def hold_sqlite(statement: str) -> None:
-        if "FROM main.attempt INDEXED BY" in statement:
+        if f"FROM main.{table} INDEXED BY" in statement:
             loop.call_soon_threadsafe(native_started.set)
             release_sqlite.wait(CONDITION_DEADLINE_SECONDS)
 
@@ -102,15 +125,18 @@ async def test_graph_physical_work_releases_snapshot(
                     pid = stored_pid
                 admitted.set()
                 await read_gate.wait()
-                await read_graph_physical_work(
-                    connection, namespace, runs, Allowance(100_000, deadline)
+                reader = (
+                    read_graph_run_observations
+                    if observation
+                    else read_graph_physical_work
                 )
+                await reader(connection, namespace, runs, Allowance(100_000, deadline))
 
         reading = asyncio.create_task(read())
         close_task: asyncio.Task[None] | None = None
         try:
             await asyncio.wait_for(admitted.wait(), CONDITION_DEADLINE_SECONDS)
-            async with block_postgres_read(database):
+            async with block_postgres_read(database, observation):
                 read_gate.set()
                 if database.dialect is Dialect.SQLITE:
                     await asyncio.wait_for(
@@ -161,14 +187,16 @@ async def test_graph_physical_work_releases_snapshot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("observation", [False, True])
 async def test_graph_physical_work_leaves_snapshot_with_the_caller(
-    database: Database,
+    database: Database, observation: bool
 ) -> None:
+    reader = read_graph_run_observations if observation else read_graph_physical_work
     async with database.transaction() as writer:
         seed = Seeder(writer)
         namespace = await seed.namespace()
         runs = await select_runs(seed, namespace, 1)
-        await seed.attempt(await seed.node(runs[0].run_id, "ready"))
+        await seed.attempt(await seed.node(runs[0].run_id, "root", "waiting"))
         missing = seed.new_id()
     async with owned_reader(database.settings) as owner:
         ledger = ConnectionLedger(owner)
@@ -186,19 +214,25 @@ async def test_graph_physical_work_leaves_snapshot_with_the_caller(
 
         async with snapshot(owner) as (connection, budget):
             event.listen(connection.sync_connection, "after_execute", observed)
-            first = await read_graph_physical_work(connection, namespace, runs, budget)
+            first = await reader(connection, namespace, runs, budget)
             with pytest.raises(PhysicalWorkRejected):
-                await read_graph_physical_work(connection, missing, runs, budget)
+                await reader(connection, missing, runs, budget)
             budget.remaining = 3
             with pytest.raises(PhysicalWorkLimit):
-                await read_graph_physical_work(connection, namespace, runs, budget)
+                await reader(connection, namespace, runs, budget)
             event.remove(connection.sync_connection, "after_execute", observed)
             encoding_reads = 2 if database.dialect is Dialect.SQLITE else 0
-            assert len(results) == 5 + encoding_reads
+            assert len(results) == (6 if observation else 5) + encoding_reads
             assert all(result.closed for result in results)
             assert ledger.outstanding == owner.units_in_flight() == 1
             assert await connection.scalar(select(1)) == 1
 
-        assert first == {runs[0].run_id: True}
+        if observation:
+            decision = first[runs[0].run_id]
+            assert not isinstance(decision, bool)
+            assert decision.physical_work
+            assert decision.admission_waits == 0
+        else:
+            assert first == {runs[0].run_id: True}
         assert ledger.outstanding == owner.units_in_flight() == 0
         assert ledger.checkouts == 1

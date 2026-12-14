@@ -2,6 +2,10 @@
 
 Status: design detail behind [docs/console.md](../../../docs/console.md), written 2026-10-16, revised after the design review of 2026-10-17. The two scenarios are the product-acceptance checks the architecture critique set for the console ([architecture-critique-2026-10-16.md](../../reviews/architecture-critique-2026-10-16.md), "Priorities for the user-experience design"; issue #23). Each step names the view that answers it and the API route behind the view; where the route did not expose the data before the console design, the step names the change in [ADR-0015](../../../docs/decisions/0015-web-console-design.md) that closed it. The scenarios run on the canonical SQL optimisation graph ([examples/sql-optimization.ir.yaml](../../specs/examples/sql-optimization.ir.yaml)).
 
+## Installed coverage
+
+Both pilots can start with one-time sign-in, checking current namespace permissions and opening a known run. The installed checks cover the finite timeline, its recorded node and attempt links, and sign-out. Graph discovery, live state, actions and the complete engineer and operator journeys below remain pending.
+
 ## Bounded read acceptance
 
 Both pilots use [the bounded-read contract](../../specs/bounded-read-projections.md) and remain required when the console activates. Every history is paged with exact incomplete markers, retained within one displayed page plus replacement. Approval facts/narrative use an explicitly selected complete context; forms and bound-digest maps must be fully verified before submission. Branch/change-request links require the exact complete bound VcsRef source, independently of summary availability. Graph colours/counts use a complete pinned scope, not run-list samples or event reconstruction. Recovery/worker details follow scoped paged attempt/dispatcher references. Target search cost is the API's named approval cohort, never a console sum.

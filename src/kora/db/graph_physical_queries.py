@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import NamedTuple, TypeAlias
 
 from sqlalchemy import (
+    Boolean,
     Integer,
     LargeBinary,
     Select,
@@ -22,8 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement, Executable
 from sqlalchemy.sql.elements import TextClause
 
+from kora.db.admission_wait_v1 import OPEN_ROWS
+from kora.db.graph_publication_ordinal_v1 import POSITIVE_INTEGER
 from kora.db.run_input_locator_v1 import canonical_locator_key
-from kora.db.tables import NON_TERMINAL_ATTEMPT_STATUSES
+from kora.db.tables import FINISHED_NODE_STATUSES, NON_TERMINAL_ATTEMPT_STATUSES
 from kora.db.types import PATH_LENGTH, SQLITE, canonical_json
 
 Field: TypeAlias = ColumnElement[int] | ColumnElement[str] | ColumnElement[bytes]
@@ -49,7 +52,7 @@ def _equal(field: str, expected: str, width: int) -> str:
     )
 
 
-def _owner_query(sqlite: bool) -> Executable:
+def _owner_query(sqlite: bool, pinned: bool) -> Executable:
     if sqlite:
         scope = text("""
             SELECT json_extract(value, '$[0]') AS graph_key,
@@ -93,29 +96,55 @@ def _owner_query(sqlite: bool) -> Executable:
 
     def matches(
         source: TextClause, key: TextClause, conditions: str
-    ) -> ColumnElement[int]:
+    ) -> ColumnElement[bool]:
         return (
-            select(literal_column(conditions, Integer()))
+            select(literal_column(conditions, Boolean()))
             .select_from(source)
             .where(key)
             .scalar_subquery()
         )
 
+    graph = matches(text("graph AS g"), text("g.id = s.graph_key"), graph_ns)
+    run = matches(text("run AS r"), text("r.id = s.run_key"), run_scope)
+    if pinned:
+        valid = POSITIVE_INTEGER if sqlite else "v.number > 0"
+        ordinal = (
+            select(
+                literal_column(
+                    f"CASE WHEN ({version_scope}) AND {valid} THEN v.number END",
+                    Integer(),
+                )
+            )
+            .select_from(text("graph_version AS v"))
+            .where(text("v.id = s.version_key"))
+            .scalar_subquery()
+        )
+        return select(selection.c.run_key, case((graph & run, ordinal))).select_from(
+            selection
+        )
     return select(
-        matches(text("graph AS g"), text("g.id = s.graph_key"), graph_ns),
-        matches(text("run AS r"), text("r.id = s.run_key"), run_scope),
+        graph,
+        run,
         matches(
             text("graph_version AS v"), text("v.id = s.version_key"), version_scope
         ),
     ).select_from(selection)
 
 
-_OWNERS = {sqlite: _owner_query(sqlite) for sqlite in (False, True)}
+_OWNERS = {
+    (sqlite, pinned): _owner_query(sqlite, pinned)
+    for sqlite in (False, True)
+    for pinned in (False, True)
+}
 
 
-async def owned_runs(
-    connection: AsyncConnection, namespace_id: str, runs: Sequence[RunningRun]
-) -> bool:
+async def owner_facts(
+    connection: AsyncConnection,
+    namespace_id: str,
+    runs: Sequence[RunningRun],
+    *,
+    pinned: bool,
+) -> dict[str, int] | None:
     sqlite = connection.dialect.name == SQLITE
     parameters: dict[str, object] = {"ns": namespace_id}
     if sqlite:
@@ -126,8 +155,19 @@ async def owned_runs(
             runs=[run.run_id for run in runs],
             versions=[run.version_id for run in runs],
         )
-    with await connection.execute(_OWNERS[sqlite], parameters) as result:
-        return all(graph and run and version for graph, run, version in result)
+    with await connection.execute(_OWNERS[sqlite, pinned], parameters) as result:
+        if not pinned:
+            return (
+                {}
+                if all(graph and run and version for graph, run, version in result)
+                else None
+            )
+        numbers: dict[str, int] = {}
+        for key, number in result:
+            if number is None:
+                return None
+            numbers[key] = number
+        return numbers
 
 
 def _codes(
@@ -188,6 +228,53 @@ def _node_fields(sqlite: bool) -> Sequence[Field]:
     )
 
 
+NODE_STATUSES = (
+    "pending",
+    "ready",
+    "queued",
+    "running",
+    "waiting",
+    *FINISHED_NODE_STATUSES,
+)
+
+
+def _observed_fields(sqlite: bool) -> Sequence[Field]:
+    top = "top_level::integer"
+    state = f"CASE WHEN status IN {NODE_STATUSES} THEN status END"
+    if sqlite:
+        top = """
+            CASE WHEN typeof(top_level) = 'integer'
+            AND top_level IN (0,1) THEN top_level END
+        """
+        width = 2 * max(map(len, NODE_STATUSES))
+        state = (
+            f"CASE WHEN typeof(status) = 'text' AND octet_length(status) <= {width} "
+            f"THEN {state} END"
+        )
+    return (
+        *_node_fields(sqlite),
+        literal_column(top, Integer()).label("is_top"),
+        literal_column(state, String()).label("node_state"),
+    )
+
+
+def _wait_fields(sqlite: bool) -> Sequence[Field]:
+    identity = column("id", String())
+    kinds = ("timer", "approval", "event", "poll", "retry_backoff")
+    admission = (
+        "CASE WHEN kind = 'admission' AND attempt_id IS NULL THEN 1 "
+        f"WHEN kind IN {kinds} THEN 0 END"
+    )
+    if sqlite:
+        identity = case((literal_column(SQLITE_ID), identity)).label("wait_id")
+        width = 2 * max(map(len, kinds))
+        admission = (
+            f"CASE WHEN typeof(kind) = 'text' AND octet_length(kind) <= {width} "
+            f"THEN {admission} END"
+        )
+    return (identity, literal_column(admission, Integer()).label("admission"))
+
+
 @dataclass(frozen=True, slots=True)
 class Source:
     sqlite_table: TextClause
@@ -205,6 +292,22 @@ NODES = Source(
     "node_path",
     _node_fields(True),
     _node_fields(False),
+)
+OBSERVED_NODES = Source(
+    NODES.sqlite_table,
+    NODES.postgres_table,
+    "run_id",
+    "node_path",
+    _observed_fields(True),
+    _observed_fields(False),
+)
+OPEN_WAITS = Source(
+    text("main.wait INDEXED BY ix_wait_open_owner"),
+    text("wait"),
+    "node_instance_id",
+    "id",
+    _wait_fields(True),
+    _wait_fields(False),
 )
 ATTEMPTS = Source(
     text("main.attempt INDEXED BY sqlite_autoindex_attempt_2"),
@@ -232,6 +335,8 @@ def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
             .order_by(key)
             .limit(seek.limit)
         )
+        if source is OPEN_WAITS:
+            statement = statement.where(literal_column(OPEN_ROWS))
         if seek.after is not None:
             statement = statement.where(key > seek.after)
         branches.append(select(statement.subquery()))
@@ -275,6 +380,8 @@ def _postgres_batch(source: Source, continued: bool) -> Executable:
         .order_by(key)
         .limit(selection.c.quota)
     )
+    if source is OPEN_WAITS:
+        statement = statement.where(literal_column(OPEN_ROWS))
     if continued:
         statement = statement.where(key > selection.c.boundary)
     page = statement.lateral("page")

@@ -81,6 +81,36 @@ export type ConflictDetails = {
 };
 
 /**
+ * CurrentSessionPage
+ */
+export type CurrentSessionPage = {
+    /**
+     * Approve
+     */
+    approve: boolean;
+    /**
+     * Items
+     */
+    items: Array<SessionNamespace>;
+    /**
+     * Next Cursor
+     */
+    next_cursor: string | null;
+    /**
+     * Observed At
+     */
+    observed_at: string;
+    /**
+     * Owner
+     */
+    owner: string;
+    /**
+     * Platform
+     */
+    platform: boolean;
+};
+
+/**
  * Diagnostic
  */
 export type Diagnostic = {
@@ -243,6 +273,20 @@ export type RuntimeEvidenceDetails = {
 };
 
 /**
+ * SessionNamespace
+ */
+export type SessionNamespace = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Transcripts
+     */
+    transcripts: boolean;
+};
+
+/**
  * SourceLocation
  */
 export type SourceLocation = {
@@ -309,6 +353,54 @@ export type ValidationDetails = {
      */
     warnings_omitted: number;
 };
+
+export type ReadCurrentSessionData = {
+    body?: never;
+    path?: never;
+    query?: {
+        limit?: number;
+        cursor?: string;
+    };
+    url: '/api/v1/auth/current-session';
+};
+
+export type ReadCurrentSessionErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorEnvelope;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorEnvelope;
+    /**
+     * Conflict
+     */
+    409: ApiErrorEnvelope;
+    /**
+     * Unprocessable Entity
+     */
+    422: ApiErrorEnvelope;
+    /**
+     * Internal Server Error
+     */
+    500: ApiErrorEnvelope;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorEnvelope;
+};
+
+export type ReadCurrentSessionError = ReadCurrentSessionErrors[keyof ReadCurrentSessionErrors];
+
+export type ReadCurrentSessionResponses = {
+    /**
+     * Successful Response
+     */
+    200: CurrentSessionPage;
+};
+
+export type ReadCurrentSessionResponse = ReadCurrentSessionResponses[keyof ReadCurrentSessionResponses];
 
 export type ListRunEventsData = {
     body?: never;
