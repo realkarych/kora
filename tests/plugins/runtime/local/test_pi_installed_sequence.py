@@ -30,12 +30,18 @@ from kora.protocols.lifetime import (
 )
 from kora.runner.filesystem import DirectoryAnchor, FileIdentity
 from kora.runner.identity import NativeIdentityReader
+from tests.plugins.runtime.local.pi_fixture_observation import FixtureObservation
 from tests.plugins.runtime.local.pi_native_support import (
     ModelPeer,
     receive_staged_pi_report,
 )
 from tests.plugins.runtime.local.pi_native_support import (
     stage_path as stage_path,
+)
+from tests.plugins.runtime.local.pi_sequence_failure import (
+    SEQUENCE_MODES,
+    SequenceFailureAttempt,
+    SequenceFailureRecord,
 )
 from tests.plugins.runtime.local.test_scoped_shell import (
     assert_gone,
@@ -78,6 +84,7 @@ class HandoffDeadline:
     done_ms: int | None = None
     saw_wait: bool = False
     pending: tuple[asyncio.CancelledError, str] | None = None
+    fixture: FixtureObservation | None = None
 
     def __enter__(self) -> Self:
         return self
@@ -134,6 +141,8 @@ class HandoffDeadline:
                         f"err={eof_state(process.stderr)}"
                     )
                     if note.isascii() and len(note) <= 96:
+                        if self.fixture is not None:
+                            note = self.fixture.annotate(note, limit=96)
                         self.pending = (cancelled, note)
                 except (OSError, RuntimeError, ValueError):
                     self.pending = None
@@ -268,23 +277,23 @@ async def observe_pi_sequence(
     return root, next_root, tuple(originals)
 
 
+@pytest.fixture(scope="module")
+def sequence_failure_attempt() -> SequenceFailureAttempt:
+    return SequenceFailureAttempt()
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "mode",
-    [
-        "success",
-        "unknown",
-        "stop",
-        "scoped_stop",
-        "publication_stop",
-        "repeat",
-        "ordinary",
-    ],
-)
+@pytest.mark.parametrize("mode", SEQUENCE_MODES)
 async def test_installed_pi_sequence_admits_after_original_settlement(
-    installed_conformance: InstalledTooling, stage_path: Path, mode: str
+    installed_conformance: InstalledTooling,
+    stage_path: Path,
+    mode: str,
+    sequence_failure_attempt: SequenceFailureAttempt,
 ) -> None:
-    with TemporaryDirectory(prefix="kora-pi-seq-", dir="/tmp") as temporary:
+    with (
+        SequenceFailureRecord(mode, sequence_failure_attempt),
+        TemporaryDirectory(prefix="kora-pi-seq-", dir="/tmp") as temporary,
+    ):
         workspace = Path(temporary).resolve()
         home = workspace / "home"
         home.mkdir(mode=0o700)
@@ -292,18 +301,19 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
         config.write_text('{"prefix":"installed-"}')
         data = workspace / "data.json"
         feedback = workspace / "feedback"
-        fixture_data = {"feedback": str(feedback)}
-        if mode == "repeat":
-            fixture_data["mode"] = mode
-        data.write_text(json.dumps(fixture_data))
         response = asyncio.Event()
         model = ModelPeer(response_gate=response, key=PI_READ_KEY)
         reader = NativeIdentityReader()
         with (
             socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as reports,
-            HandoffDeadline(mode) as deadline,
+            FixtureObservation(feedback, mode) as fixture_observation,
+            HandoffDeadline(mode, fixture=fixture_observation) as deadline,
         ):
+            fixture_data = fixture_observation.fixture_data()
+            if mode == "repeat":
+                fixture_data["mode"] = mode
+            data.write_text(json.dumps(fixture_data))
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             _, port = cast(tuple[str, int], listener.getsockname())
@@ -389,6 +399,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                 )
                 pass_fds = (listener.fileno(),)
             async with server, asyncio.timeout(55) as timer:
+                fixture_observation.cutoff = timer.when()
                 process = await asyncio.create_subprocess_exec(
                     *argv,
                     env=environment,
@@ -463,6 +474,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                             assert not root.exists()
                             assert not next_root.exists()
                 finally:
+                    fixture_observation.stop()
                     response.set()
                     if process.returncode is None:
                         process.terminate()

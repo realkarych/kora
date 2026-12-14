@@ -14,7 +14,12 @@ from kora.observability import CATALOG, ComponentLogger, EventSpec, FieldKind, L
 from kora.observability.redaction import StreamMasker
 from kora.plugins.runtime.local.channel import MAX_LOG_BYTES, LogName, delivery_error
 from kora.protocols.time import Clock
-from kora.runner.channels import MAX_FRAME_BYTES, ChannelError, wait_future
+from kora.runner.channels import (
+    MAX_FRAME_BYTES,
+    ChannelError,
+    ChannelFailure,
+    wait_future,
+)
 from kora.runner.filesystem import DirectoryAnchor
 from kora.runner.registry import synchronize
 
@@ -47,6 +52,23 @@ class CaptureOutcome(StrEnum):
     TRUNCATED = "truncated"
     WRITE_FAILED = "write_failed"
     UNSEALED = "unsealed"
+
+
+class UnsealedReason(StrEnum):
+    WRITER_START_REFUSED = "writer_start_refused"
+    SYNC_WAIT_EXPIRED = "sync_wait_expired"
+    SYNC_RETURNED_FALSE = "sync_returned_false"
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def negative_result(
+        cls, *, start_refused: bool, identified: bool
+    ) -> "UnsealedReason":
+        if start_refused and not identified:
+            return cls.WRITER_START_REFUSED
+        if identified and not start_refused:
+            return cls.SYNC_RETURNED_FALSE
+        return cls.UNKNOWN
 
 
 class CaptureIO(Protocol):
@@ -162,6 +184,8 @@ class CommandCapture:
         self._sync_requested = False
         self._closed = False
         self._settled = False
+        self._unsealed_reason: UnsealedReason | None = None
+        self._writer_start_refused = False
         self._facts: dict[str, CaptureFacts] | None = None
         self._ended: asyncio.Future[None] = self._loop.create_future()
         self._synced: asyncio.Future[bool] = self._loop.create_future()
@@ -183,6 +207,7 @@ class CommandCapture:
         try:
             self.writer.start()
         except (RuntimeError, MemoryError):
+            self._writer_start_refused = True
             close_all([directory, *(item.descriptor for item in logs if item)])
             with self._state:
                 for stream in self._streams:
@@ -194,6 +219,10 @@ class CommandCapture:
     def settled(self) -> bool:
         with self._state:
             return self._settled
+
+    @property
+    def unsealed_reason(self) -> UnsealedReason | None:
+        return self._unsealed_reason
 
     @property
     def high_water(self) -> int:
@@ -378,6 +407,7 @@ class CommandCapture:
     async def seal(self, started: int) -> None:
         deadline = started + SEAL_NS
         sealed = False
+        reason = UnsealedReason.UNKNOWN
         try:
             with self._state:
                 self._draining = True
@@ -394,12 +424,18 @@ class CommandCapture:
                 await wait_future(
                     self._synced, self._clock.monotonic_ns() + SEAL_NS, self._clock
                 )
-            except ChannelError:
-                pass
+            except ChannelError as error:
+                if error.reason is ChannelFailure.DEADLINE:
+                    reason = UnsealedReason.SYNC_WAIT_EXPIRED
             else:
                 sealed = self._synced.result()
+                if not sealed:
+                    reason = UnsealedReason.negative_result(
+                        start_refused=self._writer_start_refused,
+                        identified=self.writer.ident is not None,
+                    )
         finally:
-            self._settle(sealed, started)
+            self._settle(sealed, started, reason)
 
     def close(self) -> None:
         self._cut()
@@ -409,10 +445,16 @@ class CommandCapture:
         for stream in self._streams:
             self._end(stream, eof=False)
 
-    def _settle(self, sealed: bool, started: int) -> None:
+    def _settle(
+        self,
+        sealed: bool,
+        started: int,
+        reason: UnsealedReason = UnsealedReason.UNKNOWN,
+    ) -> None:
         with self._state:
             if self._settled:
                 return
+            self._unsealed_reason = None if sealed else reason
             self._settled = True
             self._closed = True
             self._queue.clear()
