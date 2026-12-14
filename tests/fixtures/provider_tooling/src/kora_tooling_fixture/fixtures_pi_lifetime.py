@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -14,6 +15,7 @@ from kora.conformance.harness import HarnessCase, HarnessCaseContext
 from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_FILE,
     PI_READ_TEXT,
+    PI_TEXT_ATTEMPTS,
     PiTextAttempt,
 )
 from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
@@ -43,6 +45,22 @@ class PiReadContext(ContextOwner):
             await run_case(self, self.lifetime, self.feedback, protocol)
         async with super().context(case, protocol) as context:
             yield context
+
+
+def mark_fixture(
+    enabled: bool,
+    feedback: str,
+    attempt: PiTextAttempt | None,
+    mark: Literal[b"A", b"C"],
+) -> None:
+    if not enabled or attempt not in (None, PI_TEXT_ATTEMPTS[1]):
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+            sender.setblocking(False)
+            sender.sendto(mark, str(Path(feedback).with_name("fx")))
+    except (OSError, ValueError):
+        return
 
 
 async def run_case(
@@ -96,8 +114,10 @@ async def run_case(
                 if decision == b"x":
                     os.kill(os.getpid(), signal.SIGKILL)
                 assert decision == b"a"
+                mark_fixture(owner.observe_pi_fixture, feedback, attempt, b"A")
         finally:
             await runtime.close()
+            mark_fixture(owner.observe_pi_fixture, feedback, attempt, b"C")
 
 
 @pytest.fixture

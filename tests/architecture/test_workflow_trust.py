@@ -1790,6 +1790,7 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
                 + (
                     " || matrix.lane == 'local-runtime-launch-3'"
                     " || matrix.lane == 'local-runtime-launch-4'"
+                    " || matrix.lane == 'local-runtime-launch-5'"
                     if location == "ci.yml:scaffold-tests-macos"
                     else ""
                 )
@@ -1983,25 +1984,24 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         in {"unit_collisions", "preparation", "teardown", "distributions"}
     }
 
-    fixture_only = "${{ matrix.lane == 'local-runtime' }}"
+    local = "(matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2')"
     expected = {
-        "preparation": fixture_only,
-        "teardown": "${{ always() && matrix.lane == 'local-runtime' }}",
+        "preparation": "${{ " + local + " }}",
+        "teardown": "${{ always() && " + local + " }}",
         "distributions": STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP],
     }
     if job == "scaffold-tests":
-        local = "(matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2')"
-        expected["preparation"] = "${{ " + local + " }}"
-        expected["teardown"] = "${{ always() && " + local + " }}"
         expected["unit_collisions"] = "${{ " + local + " && runner.os == 'Linux' }}"
     else:
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
             "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
+            "|| matrix.lane == 'local-runtime-2' "
             "|| matrix.lane == 'local-runtime-launch-1' "
             "|| matrix.lane == 'local-runtime-launch-2' "
             "|| matrix.lane == 'local-runtime-launch-3' "
-            "|| matrix.lane == 'local-runtime-launch-4' }}"
+            "|| matrix.lane == 'local-runtime-launch-4' "
+            "|| matrix.lane == 'local-runtime-launch-5' }}"
         )
         assert str(xcode["run"]).splitlines() == [
             "sudo xcode-select --switch /Applications/Xcode_26.3.app",

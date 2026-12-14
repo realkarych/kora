@@ -24,11 +24,15 @@ from typing import Literal
 import httpx
 from sqlalchemy import update
 
+from kora.api.console_routes import CSRF, SESSION
+from kora.api.console_routes import REDEMPTION as REDEMPTION_HEADERS
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.tables import api_token
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
+from kora.models.console import LOGIN_LINK_PATH, CurrentSessionPage, LoginLinkReceipt
 from kora.models.run_events import RunEventPage
+from kora.models.runs import AcceptedRun
 from tests.api.console_browser_children import (
     BrowserStderrOverflow,
     adopt_fixture_children,
@@ -38,6 +42,7 @@ from tests.api.console_browser_children import (
     signal_owned,
     wait_stopped,
 )
+from tests.api.serving_lifecycle_child import serving_event
 from tests.api.test_packaging import (
     HTTPS_ORIGIN,
     LOOPBACK,
@@ -61,11 +66,16 @@ from tests.api.test_packaging import (
     terminate_installed_api,
     unused_loopback_port,
 )
+from tests.api.test_standalone_startup import MAIN, deploy, read_credentials, running
 from tests.client.support import TlsMaterial, write_tls_material
 from tests.db.seed import START, Seeder
 from tests.db.test_run_event_reads import SYSTEM, EventScope, seed_event, seed_run
 from tests.plugins.authentication.support import seed_case
-from tests.support.databases import copy_sqlite_template, prepare_sqlite_template
+from tests.support.databases import (
+    copy_sqlite_template,
+    prepare_sqlite_template,
+    sqlite_settings,
+)
 
 PAGE_SIZE = 20
 EVENT_TIME = datetime(2026, 10, 20, 22, 30, 0, 123456, UTC)
@@ -299,7 +309,7 @@ class NativeOpener:
                 python,
                 directory,
                 {**environment, **self.conditions},
-                ["open", run_id, "--namespace", TLS_EVENTS_NAMESPACE],
+                ["open", run_id, "--namespace", environment["KORA_NAMESPACE"]],
             )
         finally:
             if mode == "missing":
@@ -450,6 +460,40 @@ async def installed_listener(
             probe.listen()
 
 
+async def installed_session_page(
+    client: httpx.AsyncClient, data: BrowserData, channels: PrivateChannels
+) -> str:
+    issued = await client.post(
+        LOGIN_LINK_PATH,
+        headers={"authorization": "Bearer " + data.first_credential},
+        json={"namespace": TLS_EVENTS_NAMESPACE, "run_id": data.run_id},
+    )
+    assert issued.status_code == 201
+    url = LoginLinkReceipt.model_validate_json(issued.content).url
+    channels.add_marker(url)
+    path = httpx.URL(url).path
+    assert REDEMPTION.fullmatch(path)
+    channels.add_marker(path.rsplit("/", 1)[1])
+    redeemed = await client.get(path, headers=REDEMPTION_HEADERS)
+    assert redeemed.status_code == 303
+    session = client.cookies[SESSION]
+    channels.add_marker(session)
+    channels.add_marker(client.cookies[CSRF])
+    response = await client.get(
+        "/api/v1/auth/current-session", headers={"sec-fetch-site": "same-origin"}
+    )
+    assert response.status_code == 200
+    page = CurrentSessionPage.model_validate_json(response.content)
+    assert page.owner == "private-authentication-owner-" + TLS_EVENTS_NAMESPACE
+    assert page.approve
+    assert page.platform
+    assert page.next_cursor is None
+    assert [item.model_dump() for item in page.items] == [
+        {"name": TLS_EVENTS_NAMESPACE, "transcripts": True}
+    ]
+    return session
+
+
 async def canonical_page(
     python: Path,
     root: Path,
@@ -486,6 +530,17 @@ async def send_json(writer: asyncio.StreamWriter, value: JsonObject) -> None:
     await writer.drain()
 
 
+def accept_markers(message: JsonObject, channels: PrivateChannels) -> None:
+    assert message.get("type") == "markers"
+    markers = message.get("values")
+    assert isinstance(markers, list)
+    assert len(markers) == 2
+    for marker in markers:
+        assert isinstance(marker, str)
+        assert re.fullmatch(r"[0-9a-f]{64}", marker)
+        channels.add_marker(marker)
+
+
 async def browser_exchange(
     process: asyncio.subprocess.Process,
     launch: JsonObject,
@@ -507,13 +562,7 @@ async def browser_exchange(
         while line := await process.stdout.readline():
             message = parse_json_object(json.loads(line))
             if message.get("type") == "markers":
-                markers = message.get("values")
-                assert isinstance(markers, list)
-                assert len(markers) == 2
-                for marker in markers:
-                    assert isinstance(marker, str)
-                    assert re.fullmatch(r"[0-9a-f]{64}", marker)
-                    channels.add_marker(marker)
+                accept_markers(message, channels)
                 continue
             channels.captured.append(line)
             assert next_action
@@ -637,6 +686,164 @@ async def check_browser_recovery(
     channels.checks.append(f"browser-{mode}-settled")
 
 
+def browser_environment(root: Path) -> dict[str, str]:
+    return {
+        "HOME": str(root),
+        "PATH": os.defpath,
+        "LANG": "C.UTF-8",
+        "PLAYWRIGHT_BROWSERS_PATH": os.environ.get(
+            "PLAYWRIGHT_BROWSERS_PATH",
+            str(Path.home() / ".cache/ms-playwright"),
+        ),
+    }
+
+
+async def schedule_example(
+    python: Path, root: Path, channels: PrivateChannels
+) -> tuple[str, str, RunEventPage]:
+    async with running(python, root, channels.captured) as (origin, child):
+        cli, mcp = await read_credentials(child)
+        for credential in (cli, mcp):
+            channels.add_marker(credential)
+            channels.add_marker(sha256(credential.encode()).hexdigest())
+        environment = {
+            "KORA_URL": origin,
+            "KORA_NAMESPACE": "default",
+            "KORA_TOKEN": cli,
+        }
+        version = await deploy(python, root, environment)
+        started = await installed_cli(
+            python,
+            root,
+            environment,
+            [
+                "trigger",
+                "skeleton",
+                "--graph-version",
+                version.graph_version_id,
+                "--json",
+            ],
+        )
+        channels.captured.extend((started.stderr, started.stdout))
+        assert started.code == 0
+        run_id = AcceptedRun.model_validate_json(started.stdout).run_id
+        assert child.stderr is not None
+        observed: list[dict[object, object]] = []
+        async with asyncio.timeout(SERVE_TIMEOUT):
+            await serving_event(
+                child.stderr,
+                "scheduler.transition",
+                outcome="admitted",
+                observed=observed,
+            )
+        channels.captured.append(json.dumps(observed).encode())
+        result = await installed_cli(
+            python, root, environment, ["events", run_id, "--json"]
+        )
+        channels.captured.extend((result.stderr, result.stdout))
+        assert result.code == 0
+        page = RunEventPage.model_validate_json(result.stdout)
+        assert page.next_cursor is None
+        assert sorted(event.kind for event in page.items) == [
+            "node.queued",
+            "node.ready",
+            "run.created",
+            "run.started",
+        ]
+        assert all(event.run_id == run_id for event in page.items)
+    return cli, run_id, page
+
+
+async def inspect_scheduled_run(
+    python: Path,
+    root: Path,
+    output: Path,
+    material: TlsMaterial,
+    channels: PrivateChannels,
+) -> None:
+    root.mkdir(mode=0o700)
+    output.mkdir(mode=0o700)
+    capture = root / "browser-evidence"
+    capture.mkdir(mode=0o700)
+    node = shutil.which("node")
+    assert node is not None
+    channels.stage = "schedule-example"
+    try:
+        cli, run_id, original = await schedule_example(python, root, channels)
+        settings = sqlite_settings(root / MAIN)
+        channels.stage = "reopen-example"
+        async with installed_listener(python, root, settings, material, channels) as (
+            origin,
+            server_pid,
+        ):
+            context = ssl.create_default_context(cafile=str(material.authority))
+            async with httpx.AsyncClient(
+                base_url=origin, verify=context, trust_env=False, timeout=SERVE_TIMEOUT
+            ) as client:
+                response = await client.get(
+                    f"/api/v1/namespaces/default/runs/{run_id}/events",
+                    params={"limit": PAGE_SIZE},
+                    headers={"Authorization": f"Bearer {cli}"},
+                )
+                assert response.status_code == 200
+                page = RunEventPage.model_validate_json(response.content)
+                assert page.items == original.items
+                assert page.next_cursor is None
+            environment = https_client_environment(
+                origin, cli, bundle=material.authority
+            )
+            environment["KORA_NAMESPACE"] = "default"
+            opener = NativeOpener.provision(root)
+            url = await opener.open(python, root, environment, run_id, channels)
+            assert url is not None
+            channels.stage = "scheduled-chromium"
+
+            async def exchange(
+                process: asyncio.subprocess.Process, _descriptor: int | None
+            ) -> None:
+                assert process.stdin is not None
+                assert process.stdout is not None
+                await send_json(
+                    process.stdin,
+                    {
+                        "journey": "scheduled",
+                        "origin": origin,
+                        "url": url,
+                        "authority": str(material.authority),
+                        "root": str(root),
+                        "output": str(capture),
+                        "run_id": run_id,
+                        "namespace": "default",
+                        "page": parse_json_object(page.model_dump(mode="json")),
+                    },
+                )
+                async with asyncio.timeout(125):
+                    line = await process.stdout.readline()
+                    assert line
+                    accept_markers(parse_json_object(json.loads(line)), channels)
+                    assert await process.stdout.readline() == b'{"type":"finish"}\n'
+                    assert await process.stdout.readline() == b""
+
+            code, stderr = await run_node(
+                node,
+                WEB_ROOT / "tests/browser/run-history.ts",
+                (),
+                root,
+                browser_environment(root),
+                exchange,
+                preserve=frozenset({server_pid}),
+            )
+            channels.captured.append(stderr)
+            assert code == 0
+        with closing(sqlite3.connect(root / MAIN, timeout=0)) as observer:
+            assert observer.execute("PRAGMA journal_mode=DELETE").fetchone() == (
+                "delete",
+            )
+    finally:
+        channels.publish(capture, output)
+    channels.checks.append("scheduled-run-inspection")
+
+
 async def exercise_browser(
     python: Path,
     root: Path,
@@ -651,15 +858,7 @@ async def exercise_browser(
     database = Database(settings)
     node = shutil.which("node")
     assert node is not None
-    variables = {
-        "HOME": str(root),
-        "PATH": os.defpath,
-        "LANG": "C.UTF-8",
-        "PLAYWRIGHT_BROWSERS_PATH": os.environ.get(
-            "PLAYWRIGHT_BROWSERS_PATH",
-            str(Path.home() / ".cache/ms-playwright"),
-        ),
-    }
+    variables = browser_environment(root)
     trust = sha256(TRUST_BUNDLE.read_bytes()).digest()
     try:
         data = await seed_data(database)
@@ -791,6 +990,9 @@ async def run(
         loop.add_signal_handler(number, task.cancel)
     adopt_fixture_children()
     try:
+        await inspect_scheduled_run(
+            python, root / "scheduled", output / "scheduled", material, channels
+        )
         await exercise_browser(python, root, output, settings, material, channels)
     finally:
         await release_adopted()

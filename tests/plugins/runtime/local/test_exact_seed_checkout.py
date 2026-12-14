@@ -14,11 +14,16 @@ import pytest
 from kora.conformance.capture import Capture
 from kora.conformance.common import check, kora_capture
 from kora.executor.launcher import LaunchSpec, ProcessLauncher, StepOutcome
+from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import ProcessRegistration
 from kora.runner.identity import ArgumentMatch, NativeIdentityReader
 from kora.testing.local import TestingLocal as LocalComposition
-from kora.testing.seed_checkout import SeedCheckoutPhase
+from kora.testing.seed_checkout import (
+    FIXTURE_TIMEOUT_NS,
+    SeedCheckout,
+    SeedCheckoutPhase,
+)
 from tests.plugins.runtime.local.testing_support import completed_script, composition
 from tests.support.event_loop import turn
 from tests.support.local_peers import until
@@ -329,8 +334,9 @@ async def test_testing_local_shutdown_refuses_new_workloads_before_runtime_close
         assert all(not cell.exists() for cell in cells)
 
 
+@pytest.mark.parametrize("source_only", [False, True])
 async def test_exact_seed_checkout_shutdown_revokes_prepared_source(
-    tmp_path: Path, kora_capture: Capture
+    tmp_path: Path, kora_capture: Capture, source_only: bool
 ) -> None:
     baseline = descriptors()
     async with composition(tmp_path.resolve(), kora_capture) as local:
@@ -351,6 +357,14 @@ async def test_exact_seed_checkout_shutdown_revokes_prepared_source(
                 await resumed.wait()
 
         async def prepare() -> str:
+            if source_only:
+                with pytest.raises(KoraProtocolError) as refused:
+                    await local.seed_checkout.verify_objects(
+                        lambda: local.commit == local.seed_checkout.object_ids[0],
+                        pause_prepared,
+                        deadline_ns=local.ctx.clock.monotonic_ns() + FIXTURE_TIMEOUT_NS,
+                    )
+                return refused.value.code
             with pytest.raises(KoraProtocolError) as refused:
                 async with local.exact_seed_checkout(
                     candidate, observe_source=pause_prepared
@@ -483,11 +497,15 @@ async def test_exact_seed_checkout_refuses_invalid_source_frames(
         observations.assert_released()
 
 
+@pytest.mark.parametrize("source_only", [False, True])
 @pytest.mark.parametrize(
     "cancel_at", [SeedCheckoutPhase.PREPARED, SeedCheckoutPhase.ACTIVATED]
 )
 async def test_exact_seed_checkout_cancellation_settles_its_source(
-    tmp_path: Path, kora_capture: Capture, cancel_at: SeedCheckoutPhase
+    tmp_path: Path,
+    kora_capture: Capture,
+    cancel_at: SeedCheckoutPhase,
+    source_only: bool,
 ) -> None:
     baseline = descriptors()
     async with composition(tmp_path.resolve(), kora_capture) as local:
@@ -506,6 +524,13 @@ async def test_exact_seed_checkout_cancellation_settles_its_source(
                 await hold.wait()
 
         async def prepare() -> None:
+            if source_only:
+                await local.seed_checkout.verify_objects(
+                    lambda: local.commit == local.seed_checkout.object_ids[0],
+                    pause_at_boundary,
+                    deadline_ns=local.ctx.clock.monotonic_ns() + FIXTURE_TIMEOUT_NS,
+                )
+                pytest.fail("cancelled verification returned a source")
             async with local.exact_seed_checkout(
                 candidate, observe_source=pause_at_boundary
             ):
@@ -525,3 +550,86 @@ async def test_exact_seed_checkout_cancellation_settles_its_source(
 
     assert_descriptor_closed(source_descriptor)
     assert descriptors() == baseline
+
+
+async def test_seed_verification_refuses_unrelated_commit(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with composition(tmp_path.resolve(), kora_capture) as local:
+        source = local.seed_checkout
+        tree = await git_operation(
+            local,
+            local.remote,
+            ("--git-dir=.", "hash-object", "-t", "tree", "-w", "--stdin"),
+        )
+        commit = await git_operation(
+            local,
+            local.remote,
+            (
+                "--git-dir=.",
+                "-c",
+                "user.name=kora",
+                "-c",
+                "user.email=kora@example.invalid",
+                "commit-tree",
+                tree.stdout.decode("ascii").strip(),
+            ),
+            stdin=b"Seed testing repository\n",
+        )
+        other = commit.stdout.decode("ascii").strip()
+        conflicting = SeedCheckout(
+            BoundCheckout.capture(local.root),
+            BoundCheckout.capture(local.remote),
+            source.git,
+            source.object_format,
+            (other, *source.object_ids[1:]),
+            local.ctx.clock,
+        )
+
+        try:
+            with pytest.raises(KoraProtocolError) as refused:
+                await conflicting.verify_objects(
+                    lambda: (
+                        conflicting.source.anchor.identity
+                        == source.source.anchor.identity
+                    ),
+                    deadline_ns=local.ctx.clock.monotonic_ns() + FIXTURE_TIMEOUT_NS,
+                )
+        finally:
+            await conflicting.close()
+
+        assert refused.value.code == "testing_seed_transfer_invalid"
+        assert not (local.root / "candidate").exists()
+
+
+@pytest.mark.parametrize("remove", [True, False])
+async def test_seed_verification_refuses_object_change_at_settlement(
+    tmp_path: Path, kora_capture: Capture, remove: bool
+) -> None:
+    async with composition(tmp_path.resolve(), kora_capture) as local:
+        source = local.seed_checkout
+        oid = source.object_ids[0]
+        loose = local.remote / "objects" / oid[:2] / oid[2:]
+        observed = SourceObservation(local, local.root / "candidate", descriptors())
+
+        async def change(
+            phase: SeedCheckoutPhase, registration: ProcessRegistration
+        ) -> None:
+            await observed.observe(phase, registration)
+            if phase is SeedCheckoutPhase.SOURCE_SETTLED:
+                if remove:
+                    loose.unlink()
+                else:
+                    loose.rename(loose.with_suffix(".original"))
+                    loose.write_bytes(b"changed")
+
+        with pytest.raises(KoraProtocolError) as refused:
+            await source.verify_objects(
+                lambda: local.commit == source.object_ids[0],
+                change,
+                deadline_ns=local.ctx.clock.monotonic_ns() + FIXTURE_TIMEOUT_NS,
+            )
+
+        assert refused.value.code == "testing_seed_binding_invalid"
+        assert observed.phases[-1] is SeedCheckoutPhase.SOURCE_SETTLED
+        observed.assert_released()

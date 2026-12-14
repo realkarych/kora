@@ -68,6 +68,7 @@ async def test_parity_operations_are_reachable(
     assert all("compile" not in path.lower() for path in paths)
     assert DEPLOY in schema_operations(paths)
     assert ("POST", "/api/v1/workers") in schema_operations(paths)
+    assert "/api/v1/auth/current-session" not in paths
     assert uncovered_operations(paths, SOURCE_ROOT) == []
 
 
@@ -107,12 +108,15 @@ def test_frontend_auth_exclusion_keeps_deferred_post_visible(tmp_path: Path) -> 
         **PATHS,
         "/api/v1/auth/login-links": {"post": {}},
         "/api/v1/auth/session/{code}": {"get": {}},
+        "/api/v1/auth/current-session": {"get": {}, "post": {}},
         "/api/v1/auth/session": {"delete": {}, "post": {}},
     }
 
     uncovered = uncovered_operations(paths, root)
 
     assert uncovered == [
+        "cli: POST /api/v1/auth/current-session",
         "cli: POST /api/v1/auth/session",
+        "mcp: POST /api/v1/auth/current-session",
         "mcp: POST /api/v1/auth/session",
     ]

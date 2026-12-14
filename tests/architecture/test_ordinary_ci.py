@@ -10,8 +10,7 @@ import pytest
 
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
-    MACOS_EXTRA_LAUNCH_LANE,
-    MACOS_PI_TOOLS_LANE,
+    MACOS_ONLY_LAUNCH_LANES,
     MAXIMUM_LANES,
     local_runtime_launch_lanes,
 )
@@ -165,6 +164,7 @@ LANE_NAMES = [
     ("ubuntu-24.04", "storage", True),
     ("macos-15", "local-runtime", True),
     ("ubuntu-24.04", "local-runtime-2", False),
+    ("macos-15", "local-runtime-2", False),
     *(
         (system, lane, True)
         for system in ("ubuntu-24.04", "macos-15")
@@ -173,8 +173,8 @@ LANE_NAMES = [
     ("ubuntu-24.04", "local-runtime-pi", False),
     ("macos-15", "local-runtime-pi", False),
     ("macos-15", "local-runtime-launch", False),
-    ("ubuntu-24.04", MACOS_EXTRA_LAUNCH_LANE, False),
-    ("ubuntu-24.04", MACOS_PI_TOOLS_LANE, False),
+    *(("ubuntu-24.04", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
+    ("macos-15", "local-runtime-launch-6", False),
     ("ubuntu-24.04", "general-0", False),
     ("macos-15", "general-10", True),
     ("macos-15", "general-13", True),
@@ -240,13 +240,11 @@ def test_lane_shell_admits_only_planned_lane_names(
         ("ubuntu-24.04", "3.11.17", "local-runtime-2", True),
         ("ubuntu-24.04", "3.15.0", "local-runtime-2", True),
         ("ubuntu-24.04", "3.14.0", "local-runtime-2", False),
-        ("macos-15", "3.11.17", "local-runtime-2", False),
-        ("macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE, True),
-        ("macos-15", "3.15.0", MACOS_EXTRA_LAUNCH_LANE, False),
-        ("ubuntu-24.04", "3.11.17", MACOS_EXTRA_LAUNCH_LANE, False),
-        ("macos-15", "3.11.17", MACOS_PI_TOOLS_LANE, True),
-        ("macos-15", "3.15.0", MACOS_PI_TOOLS_LANE, False),
-        ("ubuntu-24.04", "3.11.17", MACOS_PI_TOOLS_LANE, False),
+        ("macos-15", "3.11.17", "local-runtime-2", True),
+        ("macos-15", "3.15.0", "local-runtime-2", False),
+        *(("macos-15", "3.11.17", lane, True) for lane in MACOS_ONLY_LAUNCH_LANES),
+        *(("macos-15", "3.15.0", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
+        *(("ubuntu-24.04", "3.11.17", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
     ],
 )
 def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(
@@ -275,11 +273,14 @@ def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(
     [
         (system, lane)
         for system in ("ubuntu-24.04", "macos-15")
-        for lane in local_runtime_launch_lanes(system)
-    ]
-    + [("ubuntu-24.04", "local-runtime-2")],
+        for lane in (
+            "local-runtime",
+            "local-runtime-2",
+            *local_runtime_launch_lanes(system),
+        )
+    ],
 )
-def test_native_launch_shell_selects_nonmeasurement_tests(
+def test_local_runtime_shell_selects_nonmeasurement_tests(
     tmp_path: Path, system: str, lane: str
 ) -> None:
     environment = {

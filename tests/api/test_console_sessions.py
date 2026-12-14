@@ -36,6 +36,7 @@ from kora.db.tokens import REVOKED
 from kora.ir.json import parse_json_object
 from kora.models.console import LOGIN_LINK_PATH, LoginSelection
 from kora.models.run_events import RunEventPage
+from kora.observability import ProcessDiagnostics
 from kora.plugins.authentication.static_token import (
     StaticTokenAuthenticator,
     credential_digest,
@@ -57,6 +58,7 @@ __all__ = ["api_capture"]
 
 ORIGIN = "https://127.0.0.1:8480"
 LOGOUT = "/api/v1/auth/session"
+CURRENT_SESSION = "/api/v1/auth/current-session"
 VIEWER_CREDENTIAL = "private-console-personal-credential"
 AUTHORIZATION = {"authorization": "Bearer " + VIEWER_CREDENTIAL}
 SAME_ORIGIN = {"sec-fetch-site": "same-origin"}
@@ -95,7 +97,7 @@ class ConsoleExercise:
 
 @asynccontextmanager
 async def console_exercise(
-    database: Database, api_capture: Capture
+    database: Database, diagnostics: ProcessDiagnostics
 ) -> AsyncGenerator[ConsoleExercise]:
     async with database.transaction() as connection:
         scope = await seed_run(connection)
@@ -125,10 +127,11 @@ async def console_exercise(
         credential_digest,
         authenticator.authenticate_digest,
         events,
+        database,
     )
     app = create_application(
         authenticator,
-        api_capture.diagnostics,
+        diagnostics,
         clock,
         RequestIds(),
         run_events=events,
@@ -163,7 +166,7 @@ async def console_exercise(
 async def console(
     database: Database, api_capture: Capture
 ) -> AsyncGenerator[ConsoleExercise]:
-    async with console_exercise(database, api_capture) as exercise:
+    async with console_exercise(database, api_capture.diagnostics) as exercise:
         yield exercise
 
 
@@ -335,7 +338,9 @@ async def native_console_listener(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["link", "events", "oversized-events"])
+@pytest.mark.parametrize(
+    "surface", ["link", "events", "oversized-events", "session", "names"]
+)
 async def test_console_h11_disconnect_releases_pending_current_authority(
     console: ConsoleExercise, database: Database, tmp_path: Path, surface: str
 ) -> None:
@@ -345,7 +350,11 @@ async def test_console_h11_disconnect_releases_pending_current_authority(
     oversized = surface == "oversized-events"
     if surface != "link":
         assert (await console.redeem(login)).status_code == 303
-        path = "/console" + console.canonical_path
+        path = (
+            CURRENT_SESSION
+            if surface in ("session", "names")
+            else "/console" + console.canonical_path
+        )
         headers = {
             "host": "127.0.0.1:8480",
             "cookie": f"{SESSION}={console.client.cookies[SESSION]}",
@@ -375,7 +384,11 @@ async def test_console_h11_disconnect_releases_pending_current_authority(
     def hold_read(
         _connection: Connection, _cursor: object, statement: str, *_unused: object
     ) -> None:
-        if "FROM api_token" in statement and "api_token.digest" in statement:
+        if (
+            "FROM namespace" in statement
+            if surface == "names"
+            else "FROM api_token" in statement and "api_token.digest" in statement
+        ):
             entered.set()
             try:
                 await_(release.wait())
@@ -454,7 +467,7 @@ def test_console_event_page_budget_starts_after_current_authority(
     async def exercise() -> None:
         database = Database(database_settings)
         try:
-            async with console_exercise(database, api_capture) as active:
+            async with console_exercise(database, api_capture.diagnostics) as active:
                 assert (await active.redeem(await active.issue())).status_code == 303
                 admitted, release = asyncio.Event(), asyncio.Event()
                 engine = database.reader_engine.sync_engine
@@ -586,12 +599,16 @@ async def test_console_session_signout_requires_origin_and_csrf(
     stale = await console.client.get(
         "/console" + console.canonical_path, headers=SAME_ORIGIN
     )
+    old_session = await console.client.get(
+        CURRENT_SESSION, headers={**SAME_ORIGIN, "cookie": f"{SESSION}={session}"}
+    )
 
     assert [response.status_code for response in refusals] == [403, 403, 403, 403, 401]
     assert success.status_code == 204
     assert not console.client.cookies
     assert all("Max-Age=0" in value for value in success.headers.get_list("set-cookie"))
     assert stale.json()["error"]["code"] == "API009"
+    assert old_session.json()["error"]["code"] == "API009"
 
 
 @pytest.mark.asyncio

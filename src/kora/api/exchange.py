@@ -109,6 +109,7 @@ class Exchange:
     embedded_claim: EmbeddedClaim | None = None
     admit_claim: Callable[[], None] | None = None
     authorize_run_events: Callable[[], Awaitable[Response | None]] | None = None
+    session_query: bytes | None = field(default=None, repr=False)
     response_policy: tuple[tuple[bytes, bytes], ...] = ()
     acquire_live_response: Callable[[], LiveResponse] | None = None
 

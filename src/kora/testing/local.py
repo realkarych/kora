@@ -9,17 +9,13 @@ from pathlib import Path
 from typing import Final, TypeVar
 
 from kora.executor.digests import object_digest
-from kora.executor.launcher import run_sync
-from kora.executor.steps import resolve_tools
 from kora.ir.config import NodeLimits
 from kora.ir.cost import PriceRevision
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.plugins.harness.fake import CallScope, FakeHarness
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
 from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
-from kora.plugins.runtime.local.spawn import SYSTEM_PATH
-from kora.plugins.vcs.git import GitConfiguration, GitVcs
-from kora.plugins.vcs.git.environment import git_environment, trusted_options
+from kora.plugins.vcs.git import GitVcs
 from kora.protocols.common import ProtocolContext
 from kora.protocols.deadlines import duration_ns
 from kora.protocols.errors import KoraProtocolError
@@ -31,10 +27,10 @@ from kora.runner.identity import NativeIdentityReader
 from kora.runner.registry import refusal
 from kora.testing.script import FakeScript
 from kora.testing.seed_checkout import (
-    FIXTURE_TIMEOUT_NS,
     SeedCheckout,
     SeedSourceObserver,
 )
+from kora.testing.seed_repository import create_seed_repository
 
 T = TypeVar("T")
 TESTING_PROMPT: Final[str] = "run the script"
@@ -132,78 +128,8 @@ class TestingLocal:
         root = original_root.path
         remote = original_remote.path
         home = root / "home"
-        home.mkdir(mode=0o700)
-        hooks = root / "hooks"
-        hooks.mkdir(mode=0o700)
-        seed = root / "seed"
-        seed.mkdir(mode=0o700)
-        git = resolve_tools(("git",), SYSTEM_PATH.split(":"))["git"]
-        environment = git_environment(git, str(home), trusted_options(str(hooks), ()))
-        environment.update(
-            {
-                "GIT_AUTHOR_NAME": "kora",
-                "GIT_AUTHOR_EMAIL": "kora@example.invalid",
-                "GIT_COMMITTER_NAME": "kora",
-                "GIT_COMMITTER_EMAIL": "kora@example.invalid",
-            }
-        )
-
-        def command(*arguments: str) -> str:
-            result = run_sync((git, *arguments), seed, environment, FIXTURE_TIMEOUT_NS)
-            if result.exit_code != 0:
-                raise KoraProtocolError(
-                    "testing_repository_failed",
-                    "repository preparation failed",
-                    False,
-                    {},
-                )
-            return result.stdout.decode("utf-8").strip()
-
-        command("init", "--bare", "--template=", str(remote))
-        provider = GitVcs(
-            GitConfiguration.model_validate(
-                {
-                    "tool_path": SYSTEM_PATH.split(":"),
-                    "identity": {"name": "kora", "email": "kora@example.invalid"},
-                    "remotes": {
-                        "local": {
-                            "path": str(remote),
-                            "binding": "testing-local",
-                            "binding_revision": 1,
-                            "credential_mode": "local_credential_free",
-                            "principal": {
-                                "provider_instance": "testing",
-                                "stable_id": "testing",
-                                "display_name": "testing",
-                            },
-                        }
-                    },
-                }
-            )
-        )
-        command("init", "--template=", str(seed))
-        (seed / "seed.txt").write_text("testing composition\n")
-        (seed / "script.json").write_text(
-            '{"end":"cli_exit_without_result","on_interrupt":"ignore","steps":[]}'
-        )
-        command("add", "seed.txt", "script.json")
-        command("commit", "-m", "Seed testing repository")
-        command("push", str(remote), "HEAD:refs/heads/kora")
-        seed_checkout = SeedCheckout(
-            original_root,
-            original_remote,
-            git,
-            command("rev-parse", "--show-object-format"),
-            tuple(
-                command(
-                    "rev-parse",
-                    "HEAD",
-                    "HEAD^{tree}",
-                    "HEAD:seed.txt",
-                    "HEAD:script.json",
-                ).splitlines()
-            ),
-            ctx.clock,
+        provider, seed_checkout = create_seed_repository(
+            original_root, original_remote, ctx.clock
         )
         (root / "state").mkdir(mode=0o700)
         runtime = await LocalRuntime.open(

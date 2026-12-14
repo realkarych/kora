@@ -31,6 +31,7 @@ class ConsoleSession:
     credential: Credential
     csrf: str = field(repr=False)
     expires: datetime
+    page_tag: str = field(default_factory=lambda: token_hex(16), repr=False)
 
 
 class ConsoleSessions:

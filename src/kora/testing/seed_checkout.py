@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import re
 import signal
@@ -35,6 +36,10 @@ _TRANSFER_LIMIT: Final[int] = 65_536
 _HEADER_LIMIT: Final[int] = 128
 _CANDIDATE_ENTRIES: Final[int] = 256
 _OBJECT_TYPES: Final[tuple[str, ...]] = ("commit", "tree", "blob", "blob")
+SEED_TEXT: Final = b"testing composition\n"
+DECOY_SCRIPT: Final = (
+    b'{"end":"cli_exit_without_result","on_interrupt":"ignore","steps":[]}'
+)
 _SEED_FILES: Final[tuple[str, ...]] = ("seed.txt", "script.json")
 
 
@@ -108,15 +113,24 @@ def _require_absent(parent: int, name: str) -> None:
     raise FilesystemError("seed_store_redirected")
 
 
-def _require_regular_object(objects: int, oid: str, *, required: bool = False) -> None:
+def _require_regular_object(
+    objects: int, oid: str, *, required: bool = False
+) -> tuple[int, ...]:
     try:
         with _directory(objects, oid[:2]) as fanout:
             metadata = os.stat(oid[2:], dir_fd=fanout, follow_symlinks=False)
     except FileNotFoundError:
         if required:
             raise
-        return
+        return ()
     _require_file(metadata)
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
 
 
 async def _read_objects(
@@ -209,7 +223,11 @@ class SeedCheckout:
             "GIT_NO_REPLACE_OBJECTS": "1",
         }
 
-    def _verify_source(self, current: Callable[[], bool], cutoff: int) -> None:
+    def _verify_source(
+        self, current: Callable[[], bool], cutoff: int, *, required: bool = False
+    ) -> tuple[tuple[int, ...], ...]:
+        if self._closing:
+            _refuse(SeedCheckoutFailure.BINDING)
         _require_current(current)
         try:
             self.source.verify(self.source.path, cutoff, self._clock)
@@ -229,8 +247,10 @@ class SeedCheckout:
                 with _directory(objects, "pack") as pack, os.scandir(pack) as entries:
                     if next(entries, None) is not None:
                         _refuse(SeedCheckoutFailure.BINDING)
-                for oid in self.object_ids:
-                    _require_regular_object(objects, oid)
+                return tuple(
+                    _require_regular_object(objects, oid, required=required)
+                    for oid in self.object_ids
+                )
         except (BoundCheckoutError, FilesystemError, OSError):
             _refuse(SeedCheckoutFailure.BINDING)
 
@@ -241,6 +261,64 @@ class SeedCheckout:
         current: Callable[[], bool],
         observe_source: SeedSourceObserver | None,
     ) -> AsyncGenerator[BoundCheckout]:
+        async with self._access(path, current, observe_source) as candidate:
+            if candidate is None:
+                _refuse(SeedCheckoutFailure.BINDING)
+            yield candidate
+
+    async def verify_objects(
+        self,
+        current: Callable[[], bool],
+        observe_source: SeedSourceObserver | None = None,
+        *,
+        deadline_ns: int,
+    ) -> None:
+        original = self._verify_source(current, deadline_ns)
+        async with self._access(None, current, observe_source, deadline_ns):
+            _require_current(current)
+        if self._verify_source(current, deadline_ns, required=True) != original:
+            _refuse(SeedCheckoutFailure.BINDING)
+
+    def _check_seed(self, objects: tuple[bytes, ...]) -> None:
+        for oid, kind, body in zip(
+            self.object_ids, _OBJECT_TYPES, objects, strict=True
+        ):
+            header = f"{kind} {len(body)}\0".encode("ascii")
+            observed = hashlib.new(
+                self.object_format, header + body, usedforsecurity=False
+            )
+            if observed.hexdigest() != oid:
+                _refuse(SeedCheckoutFailure.TRANSFER)
+        commit, tree, text, script = objects
+        _, tree_id, text_id, script_id = self.object_ids
+        headers, _, message = commit.partition(b"\n\n")
+        lines = headers.split(b"\n")
+        if (
+            text != SEED_TEXT
+            or script != DECOY_SCRIPT
+            or tree
+            != (
+                b"100644 script.json\0"
+                + bytes.fromhex(script_id)
+                + b"100644 seed.txt\0"
+                + bytes.fromhex(text_id)
+            )
+            or len(lines) != 3
+            or lines[0] != f"tree {tree_id}".encode("ascii")
+            or not lines[1].startswith(b"author kora <kora@example.invalid> ")
+            or not lines[2].startswith(b"committer kora <kora@example.invalid> ")
+            or message != b"Seed testing repository\n"
+        ):
+            _refuse(SeedCheckoutFailure.TRANSFER)
+
+    @asynccontextmanager
+    async def _access(
+        self,
+        path: Path | None,
+        current: Callable[[], bool],
+        observe_source: SeedSourceObserver | None,
+        deadline_ns: int | None = None,
+    ) -> AsyncGenerator[BoundCheckout | None]:
         if (
             self._active
             or self._closing
@@ -248,14 +326,25 @@ class SeedCheckout:
             or self._candidate is not None
         ):
             _refuse(SeedCheckoutFailure.BINDING)
+        start = self._clock.monotonic_ns()
+        cutoff = start + FIXTURE_TIMEOUT_NS
+        if deadline_ns is not None:
+            cutoff = min(deadline_ns, cutoff)
+        if cutoff <= start:
+            _refuse(SeedCheckoutFailure.BINDING)
         self._active = True
-        cutoff = self._clock.monotonic_ns() + FIXTURE_TIMEOUT_NS
         try:
             try:
-                async with asyncio.timeout(FIXTURE_TIMEOUT_NS / 1_000_000_000):
-                    candidate = await self._prepare(
-                        path, current, cutoff, observe_source
-                    )
+                async with asyncio.timeout((cutoff - start) / 1_000_000_000):
+                    objects = await self._read_source(current, cutoff, observe_source)
+                    if path is None:
+                        self._check_seed(objects)
+                    else:
+                        candidate = self.root.create_child(path)
+                        self._candidate = candidate
+                        await self._checkout(candidate, objects, cutoff, current)
+                    self._verify_source(current, cutoff)
+                    self.root.verify(self.root.path, cutoff, self._clock)
             except (
                 BoundCheckoutError,
                 ChannelError,
@@ -267,20 +356,19 @@ class SeedCheckout:
                 TimeoutError,
             ):
                 _refuse(SeedCheckoutFailure.TRANSFER)
-            yield candidate
+            yield self._candidate
         finally:
             try:
                 await self._release()
             finally:
                 self._active = False
 
-    async def _prepare(
+    async def _read_source(
         self,
-        path: Path,
         current: Callable[[], bool],
         cutoff: int,
         observe_source: SeedSourceObserver | None,
-    ) -> BoundCheckout:
+    ) -> tuple[bytes, ...]:
         self._verify_source(current, cutoff)
         gate = self._start(self.source, self.argv, cutoff)
         registration = await gate.prepare()
@@ -300,11 +388,7 @@ class SeedCheckout:
             await observe_source(SeedCheckoutPhase.SOURCE_SETTLED, registration)
             self._verify_source(current, cutoff)
         self.root.verify(self.root.path, cutoff, self._clock)
-        candidate = self.root.create_child(path)
-        self._candidate = candidate
-        await self._checkout(candidate, objects, cutoff, current)
-        self._verify_source(current, cutoff)
-        return candidate
+        return objects
 
     def _start(
         self, directory: BoundCheckout, argv: tuple[str, ...], cutoff: int
