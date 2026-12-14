@@ -1,12 +1,14 @@
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
-from kora.db.connection import Database
+from kora.db.connection import Database, DatabaseSettings
 from kora.db.cost_reads import read_latest_price
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
@@ -14,6 +16,7 @@ from tests.api.claim_support import BEARER, claim_application
 from tests.api.deployment_cases import GRAPH, NAMESPACE, preparer
 from tests.api.first_claim_deadline_support import (
     admit_after_first_claim_deadline_crossing,
+    prepare_discharge_probe,
 )
 from tests.api.scheduler_claim_support import (
     PARAMS,
@@ -33,14 +36,28 @@ from tests.engine.test_http_trigger_admission import KEY
 __all__ = ["api_capture", "preparer"]
 
 
+@pytest_asyncio.fixture
+async def handoff_database(
+    database_settings: DatabaseSettings, transport: str
+) -> AsyncIterator[Database]:
+    if transport == "http":
+        await prepare_discharge_probe(database_settings)
+    database = Database(database_settings)
+    try:
+        yield database
+    finally:
+        await database.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["http", "asgi"])
 async def test_real_scheduler_admission_hands_pinned_attempt_to_worker_claim(
-    database: Database,
+    handoff_database: Database,
     preparer: DeploymentPreparer,
     api_capture: Capture,
     transport: str,
 ) -> None:
+    database = handoff_database
     ledger = ConnectionLedger(database)
     setup = await scheduler_claim_setup(database, preparer, api_capture)
     clock = setup.clock
