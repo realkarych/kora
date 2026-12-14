@@ -159,18 +159,24 @@ export default function RunTimeline({ namespace, run, marker, suspended, signOut
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload
   const retry = view.kind !== 'ready' && view.retry
-  const failed = view.kind === 'failed' || retry
+  const initial = busy && reload === undefined
 
   const close = useCallback(() => { select(null) }, [])
 
   return <>
-    {(!busy || reload) && <div className="timeline-actions">
+    {!initial && <div className="timeline-actions">
       {reload && <button type="button" ref={latest} aria-disabled={busy}
         onClick={() => { if (!busy) void load(null) }}>Reload latest</button>}
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
-    <div className={failed ? 'history-failure' : busy && !page ? 'timeline-loading' : undefined}>
-      {failed && <h2 ref={heading} tabIndex={-1}>Events</h2>}
+    <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
+      {!initial && <div className={page ? 'timeline-observed' : undefined}>
+        <h2 ref={heading} tabIndex={-1}>Events</h2>
+        {page && <>
+          <span>Newest first · {page.items.length} on this page</span>
+          <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
+        </>}
+      </div>}
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
           : busy ? view.label : page?.items.length === 0 ? 'No events yet.' : null}
@@ -178,25 +184,18 @@ export default function RunTimeline({ namespace, run, marker, suspended, signOut
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(session.current.cursor) }}>Retry page</button>}
     </div>
-    {page !== undefined && <>
-      <div className="timeline-observed">
-        <h2 ref={heading} tabIndex={-1}>Events</h2>
-        <span>Newest first · {page.items.length} on this page</span>
-        <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
+    {page !== undefined && page.items.length > 0 && <div className="history-layout">
+      <div className="history-list">
+        <ol aria-busy={busy} role="list" aria-label="Run events">
+          {page.items.map(event => <EventRow key={event.id} event={event}
+            selected={event.id === source?.id} busy={busy} inspect={select} />)}
+        </ol>
+        {cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
+          onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
       </div>
-      {page.items.length > 0 && <div className="history-layout">
-        <div className="history-list">
-          <ol aria-busy={busy} role="list" aria-label="Run events">
-            {page.items.map(event => <EventRow key={event.id} event={event}
-              selected={event.id === source?.id} busy={busy} inspect={select} />)}
-          </ol>
-          {cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
-            onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
-        </div>
-        {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
-          attempt={selection.attempt} busy={busy} close={close}
-          choose={attempt => { select({ ...selection, attempt }) }} />}
-      </div>}
-    </>}
+      {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
+        attempt={selection.attempt} busy={busy} close={close}
+        choose={attempt => { select({ ...selection, attempt }) }} />}
+    </div>}
   </>
 }

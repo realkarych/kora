@@ -235,7 +235,7 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
 }
 
 const expectedRefusals = retryOnly ? [] : accessOnly ? ['stale-grants:access:422'] : scheduled ? [
-  'grant-focus:event:403', 'grant-reload:event:403',
+  'grant-focus:event:403', 'grant-recheck:event:403', 'grant-reload:event:403',
 ] : [
   'native-sign-in:signIn:401',
   'native-sign-in:canonical:401',
@@ -1450,11 +1450,14 @@ async function bookmarkJourney(browser: Browser): Promise<void> {
   }
 }
 
-async function assertGrantRevoked(page: Page, observed: Promise<Response>): Promise<void> {
+async function assertGrantRevoked(page: Page, observed: Promise<Response>, focused?: Locator): Promise<void> {
   const response = await observed
   assert.equal(response.status(), 403)
-  await page.getByRole('status').filter({ hasText: 'You don’t have access' }).waitFor()
+  const notice = page.getByRole('status').filter({ hasText: 'You don’t have access' })
+  await notice.getByText(string(await response.headerValue('x-request-id')), { exact: true }).waitFor()
+  if (focused) assert(await focused.evaluate(element => element === document.activeElement))
   assert.equal(await retryPage(page).count(), 0)
+  assert.equal(await refresh(page).count(), 0)
   assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(await rows(page).count(), 0)
   validatedReads.add(response.request())
@@ -1492,8 +1495,24 @@ async function changeGrants(context: BrowserContext, peer: Page): Promise<void> 
   stage('grant-reload')
   const refused = waitEventPage(manual)
   void refused.catch(() => undefined)
-  await refresh(manual).click()
-  await assertGrantRevoked(manual, refused)
+  const heading = manual.getByRole('heading', { name: 'Events', exact: true })
+  await withHeldRead(manual, context, () => refresh(manual).click(), 'grant-reload', async release => {
+    await heading.focus()
+    await release()
+  }, undefined, eventPath, 403)
+  await assertGrantRevoked(manual, refused, heading)
+  await manual.keyboard.press('Escape')
+  stage('grant-recheck')
+  const exit = signOut(manual)
+  await exit.focus()
+  const repeated = waitEventPage(manual)
+  void repeated.catch(() => undefined)
+  await withHeldRead(manual, context, () => revalidate(manual), 'grant-recheck', async release => {
+    assert(await exit.evaluate(element => element === document.activeElement))
+    await release()
+  }, undefined, eventPath, 403)
+  await assertGrantRevoked(manual, repeated, exit)
+  evidence.checks.push('grant-refusal-focus-preserved')
   await manual.close()
   stage('revoked-grant-sign-out')
   const panel = peer.getByRole('dialog', { name: 'Account and access' })

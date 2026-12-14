@@ -27,6 +27,7 @@ from sqlalchemy import update
 from kora.api.console_routes import CSRF, SESSION
 from kora.api.console_routes import REDEMPTION as REDEMPTION_HEADERS
 from kora.db.connection import Database, DatabaseSettings
+from kora.db.reads import TokenRow, token_by_digest
 from kora.db.tables import api_token
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
@@ -564,6 +565,23 @@ def accept_markers(message: JsonObject, channels: PrivateChannels) -> str:
         assert re.fullmatch(r"[0-9a-f]{64}", marker)
         channels.add_marker(marker)
     return session
+
+
+async def browser_authorities(
+    database: Database, data: BrowserData
+) -> tuple[TokenRow, TokenRow]:
+    async with database.read_transaction() as reader:
+        first = await token_by_digest(
+            reader, sha256(data.first_credential.encode()).hexdigest()
+        )
+        second = await token_by_digest(
+            reader, sha256(data.second_credential.encode()).hexdigest()
+        )
+    assert first is not None
+    assert second is not None
+    assert first.id == data.first_token
+    assert second.id == data.second_token
+    return first, second
 
 
 async def retry_exchange(
@@ -1142,6 +1160,7 @@ async def exercise_browser(
                 "earlier_page": parse_json_object(earlier.model_dump(mode="json")),
             }
             channels.stage = "retry-listener"
+            authorities = await browser_authorities(database, data)
             retry_url = await opener.open(
                 python, root, environment, data.run_id, channels
             )
@@ -1198,6 +1217,9 @@ async def exercise_browser(
                     assert observed.items == expected.items
                     assert observed.next_cursor == expected.next_cursor
                 channels.checks.append("retry-history-preserved")
+                if await browser_authorities(database, data) != authorities:
+                    raise ValueError("The retry visit changed installed authority.")
+                channels.checks.append("retry-grants-preserved")
         channels.stage = "browser-listener"
         async with installed_listener(python, root, settings, material, channels) as (
             origin,
