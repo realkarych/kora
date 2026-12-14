@@ -1,9 +1,13 @@
 import asyncio
+import os
+import socket
 import sqlite3
-from contextlib import closing
-from multiprocessing import get_context
-from multiprocessing.synchronize import Event as ProcessEvent
+import subprocess
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from alembic import command
@@ -12,6 +16,7 @@ from sqlalchemy import Connection, event, func, select
 from sqlalchemy.util import await_
 
 from kora.cel_eval.thread import Evaluator
+from kora.db.completion import complete, wait_through_cancellations
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations import current_revision
@@ -47,50 +52,89 @@ async def prepare_revision(settings: DatabaseSettings, revision: str) -> None:
         await database.close()
 
 
-def hold_upgrade_reader(
-    path: Path, revision: str, entered: ProcessEvent, release: ProcessEvent
+def release_peer(
+    process: subprocess.Popen[bytes], control: socket.socket, *, interrupt: bool
 ) -> None:
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as reader:
-        reader.execute("BEGIN")
-        assert reader.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            revision,
-        )
-        entered.set()
-        assert release.wait(10)
-        reader.rollback()
-
-
-def hold_upgrade_writer(
-    settings: DatabaseSettings,
-    revision: str,
-    entered: ProcessEvent,
-    release: ProcessEvent,
-) -> None:
-    async def keep_writer() -> None:
-        previous = Database(settings)
+    try:
+        if interrupt:
+            process.kill()
+        else:
+            control.sendall(b"L")
+    finally:
         try:
-            async with previous.transaction() as writer:
-                assert await writer.run_sync(current_revision) == revision
-                entered.set()
-                assert await asyncio.to_thread(release.wait, 20)
-                assert await writer.run_sync(current_revision) == revision
-        finally:
-            await previous.close()
+            status = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            if not interrupt and process.poll() is None:
+                try:
+                    process.terminate()
+                finally:
+                    process.wait(timeout=5)
+            raise
+        assert status == (-9 if interrupt else 0)
+    assert control.recv(1) == b""
 
-    asyncio.run(keep_writer())
 
-
-def leave_uncommitted_rollback(
-    path: Path, changed: ProcessEvent, release: ProcessEvent
+async def finish_peer(
+    process: subprocess.Popen[bytes],
+    control: socket.socket,
+    original: BaseException | None,
+    *,
+    interrupt: bool,
 ) -> None:
-    with closing(sqlite3.connect(path)) as writer:
-        writer.execute("PRAGMA cache_size=8").close()
-        writer.execute("PRAGMA synchronous=FULL").close()
-        writer.execute("BEGIN IMMEDIATE").close()
-        writer.execute("UPDATE legacy_payload SET contents = zeroblob(4096)").close()
-        changed.set()
-        assert release.wait(20)
-        writer.execute("ROLLBACK").close()
+    task = asyncio.create_task(
+        asyncio.to_thread(release_peer, process, control, interrupt=interrupt)
+    )
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError as cancelled:
+        await wait_through_cancellations(task)
+        if task.exception() is not None:
+            failure = original if original is not None else cancelled
+            failure.add_note("SQLite peer cleanup failed during cancellation")
+        if original is None:
+            raise
+        original.add_note("SQLite peer cleanup received cancellation")
+    except (AssertionError, OSError, subprocess.TimeoutExpired) as error:
+        if original is None:
+            raise
+        original.add_note(f"SQLite peer cleanup failed: {type(error).__name__}")
+
+
+@asynccontextmanager
+async def upgrade_peer(
+    mode: Literal["reader", "writer", "rollback"], path: Path, revision: str
+) -> AsyncGenerator[None]:
+    control, child = socket.socketpair()
+    with control, child:
+        control.setblocking(False)
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "tests.db.ordinary_sqlite_upgrade_peer",
+                mode,
+                str(path),
+                revision,
+                str(child.fileno()),
+            ],
+            cwd=Path(__file__).resolve().parents[2],
+            env={"PATH": os.environ["PATH"]},
+            stdin=subprocess.DEVNULL,
+            pass_fds=(child.fileno(),),
+        )
+        original = None
+        try:
+            child.close()
+            async with asyncio.timeout(5):
+                ready = await asyncio.get_running_loop().sock_recv(control, 2)
+            assert ready == b"R"
+            assert process.poll() is None
+            yield
+        except BaseException as error:
+            original = error
+            raise
+        finally:
+            await finish_peer(process, control, original, interrupt=mode == "rollback")
 
 
 def sqlite_files(path: Path) -> dict[str, tuple[int, int, bytes]]:
@@ -106,14 +150,7 @@ async def retain_upgrade_wal(
 ) -> None:
     main = settings.sqlite_path
     original = main.read_bytes()
-    context = get_context("spawn")
-    entered, release = context.Event(), context.Event()
-    reader = context.Process(
-        target=hold_upgrade_reader, args=(main, before, entered, release)
-    )
-    reader.start()
-    try:
-        assert await asyncio.to_thread(entered.wait, 5)
+    async with upgrade_peer("reader", main, before):
         if foreign:
             with closing(sqlite3.connect(main)) as writer, writer:
                 writer.execute("UPDATE alembic_version SET version_num=?", (after,))
@@ -123,17 +160,9 @@ async def retain_upgrade_wal(
                 async with database.transaction() as writer:
                     await Seeder(writer).namespace("retained-head")
             finally:
-                await database.close()
+                await complete(database.close())
         else:
-            await prepare_revision(settings, after)
-    finally:
-        release.set()
-        await asyncio.to_thread(reader.join, 5)
-        if reader.is_alive():
-            reader.terminate()
-            await asyncio.to_thread(reader.join, 5)
-        assert reader.exitcode == 0
-        reader.close()
+            await complete(prepare_revision(settings, after))
     assert main.read_bytes() == original
     files = sqlite_files(main)
     assert set(files) == {main.name, f"{main.name}-wal", f"{main.name}-shm"}
@@ -178,34 +207,21 @@ async def test_ordinary_upgrade_cli_preserves_receipt_from_wal(
     await prepare_revision(settings, "0032")
     main = settings.sqlite_path
     original = main.read_bytes()
-    context = get_context("spawn")
-    entered, release = context.Event(), context.Event()
-    reader = context.Process(
-        target=hold_upgrade_reader, args=(main, "0032", entered, release)
-    )
-    reader.start()
-    database = Database(settings)
-    try:
-        assert await asyncio.to_thread(entered.wait, 5)
-        await prepare_revision(settings, "0033")
-        claim = await claim_case(database, evaluator)
-        first = await claim.claim(database)
-        assert first.delivery is not None
-        async with database.read_snapshot() as snapshot:
-            assert await snapshot.run_sync(current_revision) == "0033"
-            receipt = (await snapshot.execute(select(attempt_dispatcher))).one()
-            basis = (await snapshot.execute(select(attempt_first_claim_basis))).one()
-    finally:
+    async with upgrade_peer("reader", main, "0032"):
+        database = Database(settings)
         try:
-            await database.close()
+            await complete(prepare_revision(settings, "0033"))
+            claim = await claim_case(database, evaluator)
+            first = await claim.claim(database)
+            assert first.delivery is not None
+            async with database.read_snapshot() as snapshot:
+                assert await snapshot.run_sync(current_revision) == "0033"
+                receipt = (await snapshot.execute(select(attempt_dispatcher))).one()
+                basis = (
+                    await snapshot.execute(select(attempt_first_claim_basis))
+                ).one()
         finally:
-            release.set()
-            await asyncio.to_thread(reader.join, 5)
-            if reader.is_alive():
-                reader.terminate()
-                await asyncio.to_thread(reader.join, 5)
-            assert reader.exitcode == 0
-            reader.close()
+            await complete(database.close())
     assert main.read_bytes() == original
     assert main.with_name(f"{main.name}-wal").stat().st_size > 0
     if source == RUN_EVENT_REVISION:
@@ -285,26 +301,11 @@ async def test_ordinary_upgrade_cli_refuses_a_held_predecessor_writer(
     settings = sqlite_settings(tmp_path / "maintenance.db")
     await prepare_revision(settings, revision)
     main = settings.sqlite_path
-    context = get_context("spawn")
-    entered, release = context.Event(), context.Event()
-    predecessor = context.Process(
-        target=hold_upgrade_writer, args=(settings, revision, entered, release)
-    )
-    predecessor.start()
-    try:
-        assert await asyncio.to_thread(entered.wait, 5)
+    async with upgrade_peer("writer", main, revision):
         before = sqlite_files(main)
-        refusal = await run_upgrade_cli(settings)
+        refusal = await complete(run_upgrade_cli(settings))
         assert (refusal.code, refusal.stdout) == (70, b"")
         assert sqlite_files(main) == before
-    finally:
-        release.set()
-        await asyncio.to_thread(predecessor.join, 5)
-        if predecessor.is_alive():
-            predecessor.terminate()
-            await asyncio.to_thread(predecessor.join, 5)
-        assert predecessor.exitcode == 0
-        predecessor.close()
 
     closed = Database(settings)
     try:
@@ -416,22 +417,9 @@ async def test_ordinary_upgrade_cli_refuses_hot_rollback_until_recovered(
             ((b"original" * 512,) for _ in range(32)),
         ).close()
     original_main = main.read_bytes()
-    context = get_context("spawn")
-    changed, release = context.Event(), context.Event()
-    owner = context.Process(
-        target=leave_uncommitted_rollback, args=(main, changed, release)
-    )
-    owner.start()
-    try:
-        assert await asyncio.to_thread(changed.wait, 5)
+    async with upgrade_peer("rollback", main, "0033"):
         assert main.read_bytes() != original_main
         assert journal.read_bytes().startswith(bytes.fromhex("d9d505f920a163d7"))
-    finally:
-        if owner.is_alive():
-            owner.kill()
-        await asyncio.to_thread(owner.join, 5)
-        assert owner.exitcode == -9
-        owner.close()
     frozen = sqlite_files(main)
     result = await run_upgrade_cli(settings)
     assert (result.code, result.stdout) == (70, b"")
