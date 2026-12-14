@@ -121,7 +121,14 @@ async def sqlite_work(connection: AsyncConnection, queries: list[Query]) -> int:
             "EXPLAIN QUERY PLAN " + sql, args
         ) as result:
             plan = [str(tuple(row)[3]) for row in result]
-        if "main.attempt" in sql or "main.node_instance" in sql:
+        if "main.wait " in sql:
+            seeks = [step for step in plan if "ix_wait_open_owner" in step]
+            assert len(seeks) == sql.count("INDEXED BY")
+            assert all(
+                "SEARCH" in step and "node_instance_id=?" in step for step in seeks
+            )
+            assert not any("SCAN wait" in step for step in plan)
+        elif "main.attempt" in sql or "main.node_instance" in sql:
             table = "attempt" if "main.attempt" in sql else "node_instance"
             parent = "node_instance_id" if table == "attempt" else "run_id"
             key = "number" if table == "attempt" else "node_path"
@@ -197,7 +204,16 @@ async def postgres_work(
         top = re.search(r"Buffers: shared hit=(\d+)(?: read=(\d+))?", plan)
         assert top is not None, plan
         hits += int(top[1]) + int(top[2] or 0)
-        if "LATERAL" in sql:
+        if "FROM wait " in sql or "FROM wait\n" in sql:
+            assert "Limit (actual" in plan, plan
+            if grown:
+                assert "Index Scan using ix_wait_node_status" in plan, plan
+                assert re.search(
+                    r"Index Cond:.*node_instance_id.*=.*status.*=.*'open'", plan
+                ), plan
+                assert "Seq Scan on wait" not in plan, plan
+                assert "Sort" not in plan.split("Limit (actual", 1)[1], plan
+        elif "LATERAL" in sql:
             table = "attempt" if "FROM attempt" in sql else "node_instance"
             parent = "node_instance_id" if table == "attempt" else "run_id"
             key = "number" if table == "attempt" else "node_path"
