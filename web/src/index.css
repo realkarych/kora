@@ -198,3 +198,75 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
   .inspector-content { padding: 16px; }
   .inspector-heading button { width: 44px; }
 }
+
+.run-timeline[data-theme="light"], body:has([data-theme="light"]) { color-scheme: light; }
+.run-timeline[data-theme="dark"], body:has([data-theme="dark"]) { color-scheme: dark; }
+.run-brand:has(.account) { padding-block: 0; }
+.run-brand code { max-width: 46%; }
+.run-brand .account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 44px;
+  max-width: 32%;
+  margin-left: auto;
+  border-color: transparent;
+  padding-inline: 8px;
+}
+.account bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account i { font: 16px/1 var(--font-sans); }
+.run-timeline dialog.account-dialog[open] {
+  position: fixed;
+  inset: 0 0 0 auto;
+  height: 100dvh;
+  font: inherit;
+}
+.account-dialog::backdrop { background: rgb(0 0 0 / 32%); }
+body:has(.account-dialog[open]) { overflow: hidden; }
+.session-panel { max-width: 48rem; padding: 20px 0 40px; }
+.account-dialog .session-panel { padding: 12px 24px 32px; }
+.session-toolbar { display: flex; align-items: center; justify-content: space-between; }
+.session-toolbar button { width: 44px; padding: 0; font-size: 22px; border-color: transparent; }
+.session-panel p { margin: 4px 0; }
+.session-preferences {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-top: 20px;
+}
+.account-summary { padding-block: 16px 0; min-height: 158px; margin-bottom: 20px; }
+.account-summary:empty { min-height: var(--ready-height, 158px); }
+.account-summary:empty, .pending-grants {
+  background: linear-gradient(var(--fill-gray), var(--fill-gray)) left 24px / 64% 20px no-repeat,
+    linear-gradient(var(--fill-gray), var(--fill-gray)) left 64px / 100% 20px no-repeat;
+}
+.access-list:has([role="status"]) .pending-grants { background: none; }
+.pending-grants { min-height: 118px; }
+.account-summary bdi { display: block; font: 16px/24px var(--font-mono); }
+.account-summary dl { margin: 16px 0 0; }
+.account-summary dl div {
+  padding: 8px 0;
+  border-top: 1px solid var(--fill-gray);
+  display: flex;
+  justify-content: space-between;
+}
+.account-summary dd { margin: 0; font-weight: 700; }
+.themes { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; }
+.themes legend, .access-list h3 { font: 700 16px/24px var(--font-sans); padding: 0; margin: 0; }
+.themes label { display: flex; align-items: center; gap: 8px; min-height: 44px; padding-right: 20px; cursor: pointer; }
+.themes input { width: 16px; height: 16px; margin: 0; accent-color: var(--text); }
+.access-list { border-block: 1px solid var(--line-gray); padding: 20px 0; }
+.access-list p { font-size: 13px; }
+.access-list table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+.access-list th, .access-list td { text-align: left; padding-block: 10px; }
+.access-list tr > :last-child { width: 7rem; text-align: right; }
+.access-list tbody tr { border-top: 1px solid var(--fill-gray); }
+.access-list button { margin: 12px 8px 0 0; }
+@media (max-width: 767px) {
+  .run-brand span { display: none; }
+  .run-brand code { max-width: 38%; }
+  .run-brand .account { padding-inline: 4px; max-width: 34%; gap: 4px; }
+  .account-dialog .session-panel { padding: 12px 16px 24px; }
+  .themes label { padding-right: 12px; }
+}

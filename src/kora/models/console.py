@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictStr
 
@@ -15,6 +15,13 @@ NamespaceName = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 class LoginSelection(WireRecord):
     namespace: NamespaceName
     run_id: RunIdentity
+
+
+class SessionSelection(WireRecord):
+    destination: Literal["session"]
+
+
+LoginTarget = LoginSelection | SessionSelection
 
 
 class LoginLinkReceipt(WireRecord):

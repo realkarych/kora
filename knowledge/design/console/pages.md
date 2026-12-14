@@ -19,10 +19,11 @@ Each result binds namespace, identity, object and navigation generation; cancell
 
 ## Addresses
 
-Every page has a browser address with the namespace in its path; the console root redirects to the last chosen namespace or, on first entry, to the token's first namespace. What a person would point a colleague at lives in the address; transient filters do not. These are the console's own addresses, not API routes; every page remains a composition of the API routes named in the tables below. Browser Back returns to the previous address with its selection.
+Except for the sign-in confirmation, each page has a browser address with the namespace in its path; the console root redirects to the last chosen namespace or, on first entry, to the token's first namespace. What a person would point a colleague at lives in the address; transient filters do not. These are the console's own addresses, not API routes; every page remains a composition of the API routes named in the tables below. Browser Back returns to the previous address with its selection.
 
 | page | address | carried in the address |
 |---|---|---|
+| sign-in confirmation | `/console/session` | no namespace or run |
 | known run history | `/console/runs/{ns}/{run}` | namespace and run ID |
 | Graphs | `/{ns}/graphs` | the search text as `?q=` |
 | graph page | `/{ns}/graphs/{graph}` for the newest run; `/{ns}/graphs/{graph}/runs/{run}` for a selected run | `?node={node_path}` for the open node panel (the path percent-encoded); each repeated `expand=` value is one percent-encoded JSON array containing the complete declared topology scope path, using the same IDs/path meaning as API `scope`. Reused subgraph bodies retain their distinct parent paths; runtime element indexes are excluded. Restore against the selected pinned version and apply the eight-scope expansion-limit state, including Back restoration. Before decoding, raw encoded expansion values use the 8 KiB selector bound and entries use the existing eight-scope admission; only flat string arrays are accepted. Invalid values show an inert restoration state without an invalid API call. The timeline filter stays out. |
@@ -33,6 +34,12 @@ Every page has a browser address with the namespace in its path; the console roo
 | System | `/{ns}/system` | |
 | logs | `/{ns}/runs/{run}/nodes/{node_path}/attempts/{att}/logs` | |
 | attempt comparison | `/{ns}/runs/{run}/nodes/{node_path}/attempts/{att}/compare` | `?against={att}` |
+
+## Installed session entry
+
+`kora open` signs in without a run. The confirmation document shows the account panel directly. On a run, the same panel opens from the user control in the top bar. Closing it restores the prior selection. Only one dialog is active at a time. System follows the device theme. Light and Dark override it for this document. The panel and the timeline share sign-out.
+
+The panel shows the owner, approval and platform permissions, observation time and one page of up to 100 namespace names with transcript rights in grant order. Next page replaces the list. First page restarts it. Empty initial access, exhausted continuation, stale continuation, denial, unavailable data and expired sign-in have distinct messages. No partial list establishes absence of a particular grant. Namespace navigation waits for Graphs. No run ID carries across namespaces.
 
 ## Installed known-run history
 

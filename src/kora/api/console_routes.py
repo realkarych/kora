@@ -6,6 +6,7 @@ from functools import partial
 from secrets import compare_digest
 
 from fastapi import FastAPI
+from pydantic import RootModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import Scope
@@ -35,6 +36,8 @@ from kora.models.console import (
     CurrentSessionPage,
     LoginLinkReceipt,
     LoginSelection,
+    LoginTarget,
+    SessionSelection,
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_events import CURSOR_BYTES, CURSOR_PATTERN, DEFAULT_LIMIT
@@ -146,12 +149,20 @@ class ConsoleRoutes:
                 ]
             },
         )
-        selection = {"schema": LoginSelection.model_json_schema()}
+        selection = {
+            "schema": {
+                "oneOf": [
+                    LoginSelection.model_json_schema(),
+                    SessionSelection.model_json_schema(),
+                ]
+            }
+        }
         request_body = {"required": True, "content": {"application/json": selection}}
         for name, handler, status, schema in (
             (RouteName.LOGIN_LINKS, self.issue, 201, True),
             (RouteName.REDEEM_LOGIN, self.redeem, 303, True),
             (RouteName.CONSOLE_LOGOUT, self.logout, 204, True),
+            (RouteName.SESSION_PAGE, self.page, 200, False),
             (RouteName.CONSOLE_PAGE, self.page, 200, False),
             (RouteName.CONSOLE_ASSET, self.asset, 200, False),
             (RouteName.CONSOLE_EVENTS, self.events, 200, False),
@@ -184,7 +195,9 @@ class ConsoleRoutes:
         if digest is None or principal is None:
             return console_error(request, ApiErrorCode.UNAUTHENTICATED)
         try:
-            selection = await read_json_body(request, LoginSelection, 1024)
+            selection = (
+                await read_json_body(request, RootModel[LoginTarget], 1024)
+            ).root
         except BodyRejected:
             return console_error(request, ApiErrorCode.VALIDATION)
         credential = Credential(digest, principal.token_id, principal.owner)
@@ -246,7 +259,11 @@ class ConsoleRoutes:
                 return console_error(request, ApiErrorCode.UNAVAILABLE)
             key, session = started
             selection = link.selection
-            target = f"/console/runs/{selection.namespace}/{selection.run_id}"
+            target = (
+                RouteName.SESSION_PAGE.value
+                if isinstance(selection, SessionSelection)
+                else f"/console/runs/{selection.namespace}/{selection.run_id}"
+            )
             response = RedirectResponse(target, status_code=303)
             max_age = int(SESSION_LIFETIME.total_seconds())
             _set_cookies(response, key, session.csrf, max_age)
