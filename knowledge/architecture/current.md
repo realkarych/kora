@@ -96,7 +96,7 @@ On Linux and macOS one API selector loop checks SQLite before bind and owns the 
 
 ### Testing composition
 
-The [installed test](../../tests/api/test_standalone_startup.py) uses private `kora.standalone` startup to initialize SQLite and restart the API and Scheduler. Personal access and one queued attempt survive. No Worker runs.
+The [installed tests](../../tests/api/test_standalone_startup.py) restart the private SQLite API and Scheduler. Personal access and a queued attempt survive. A test client recovers a lost ordinary Claim after restart. The catalog stays empty.
 
 Separately, #2258 tests Worker credential rotation on restart.
 
@@ -106,7 +106,7 @@ The isolated Linux SQLite startup qualification lets the original active partici
 
 ### Metadata schema
 
-On `master` at `ee9d5e83`, both databases share [ordinary Alembic head](../../src/kora/db/migrations/versions) `run_event_metadata_0034` after `0033`. SQLite adds the event-page index. PostgreSQL advances its stamp. Private SQLite forks here. Check `alembic_version.version_num` or run the [migration test](../../tests/db/test_migrations.py).
+The [ordinary Alembic head](../../src/kora/db/migrations/versions) is `first_claim_catalog_0035`. SQLite adds an empty catalog. PostgreSQL advances only its revision. Private SQLite branches from `run_event_metadata_0034`. See the [migration test](../../tests/db/test_migrations.py).
 
 <a name="size"></a>
 

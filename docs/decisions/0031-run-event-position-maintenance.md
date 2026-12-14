@@ -2,6 +2,7 @@
 
 - Status: original decision accepted 2026-11-27 under [issue #1992](https://github.com/realkarych/kora/issues/1992#issuecomment-7227091941). Migration order amended 2026-12-02 under [issue #2110](https://github.com/realkarych/kora/issues/2110).
 - Review record: [original wording, 2026-11-27](https://github.com/realkarych/kora/pull/1998#verification) and [December amendment](https://github.com/realkarych/kora/issues/2110)
+- The owner approved the separate ordinary catalog delivery on 2026-12-13 under [#2340](https://github.com/realkarych/kora/issues/2340#issuecomment-7671740724).
 - Decider: project owner
 - Amends: [NFR-7.2](../requirements/non-functional.md#7-operability)
 - Related: [ADR-0018](0018-immutable-attempt-history.md), [ADR-0029](0029-installed-api-serving-stack.md), [run-event follow](../../knowledge/specs/run-event-follow.md)
@@ -12,7 +13,7 @@ Durable run-event positions must include every saved event from the previous wri
 
 ## Decision
 
-The next ordinary revision after `run_event_metadata_0034` is `first_claim_catalog_0035`. [#1974](https://github.com/realkarych/kora/issues/1974) ships the additive [catalog migration and first installed Claim](../../knowledge/specs/installed-execution-selection.md#schema-and-upgrade) as one delivery. The migration adds the empty catalog on SQLite and advances only the schema revision on PostgreSQL. The ordinary migration and compatibility rules govern this transition.
+The next ordinary revision after `run_event_metadata_0034` is `first_claim_catalog_0035`. The ordinary catalog migration and read-only recovery of ordinary Claim responses may ship independently before the first installed Claim. The catalog starts empty on SQLite. PostgreSQL advances only its revision. An ordinary upgrade or replay supplies no installed execution authority. The first installed Claim remains subject to every installation, admission, recovery and release check in [#1974](https://github.com/realkarych/kora/issues/1974). The [ordinary migration and compatibility rules](../../knowledge/specs/installed-execution-selection.md#schema-and-upgrade) govern this transition.
 
 Allow one operator-controlled maintenance window per existing ordinary installation for the exact transition from a genuine `first_claim_catalog_0035` to `run_event_position_0036`. [#1999](https://github.com/realkarych/kora/issues/1999) owns this transition. Ingress and original writes may be unavailable while the installation is held. The duration depends on the saved history. The private SQLite lineage still branches at `run_event_metadata_0034`. Qualified custody uses its separately qualified whole-image procedure.
 

@@ -18,6 +18,8 @@ from kora.db.connection import (
     SqliteOrdinaryUpgradeCurrent,
     SqliteOrdinaryUpgradeRefused,
 )
+from kora.db.first_claim_catalog import sqlite_catalog_matches
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations.environment import (
     MigrationReport,
     alembic_config,
@@ -27,7 +29,6 @@ from kora.db.migrations.environment import (
     schema_differences,
     upgrade_to_head,
 )
-from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.observability import ComponentLogger, current_diagnostics
 
 BASE_REVISION: str = "base"
@@ -76,7 +77,11 @@ def is_current_revision(connection: Connection) -> bool:
 
 async def database_is_at_head(database: Database) -> bool:
     async with database.read_transaction() as connection:
-        return await connection.run_sync(is_current_revision)
+        if not await connection.run_sync(is_current_revision):
+            return False
+        return database.dialect is not Dialect.SQLITE or await sqlite_catalog_matches(
+            connection, expected=True
+        )
 
 
 async def upgrade_database(
@@ -89,7 +94,7 @@ async def upgrade_database(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == RUN_EVENT_REVISION
+            and head_revision(alembic_config()) == FIRST_CLAIM_CATALOG_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -104,7 +109,7 @@ async def upgrade_database(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = RUN_EVENT_REVISION
+        revision = FIRST_CLAIM_CATALOG_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:
