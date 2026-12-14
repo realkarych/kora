@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
+import pytest
 from sqlalchemy import update
 
 from kora.api.console_routes import CSRF, SESSION
@@ -29,7 +30,8 @@ from kora.api.console_routes import REDEMPTION as REDEMPTION_HEADERS
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.reads import TokenRow, token_by_digest
 from kora.db.tables import api_token
-from kora.db.tokens import revoke_token
+from kora.db.tokens import authentication_errors, revoke_token
+from kora.db.transactions import raise_private_metadata_error
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.console import LOGIN_LINK_PATH, CurrentSessionPage, LoginLinkReceipt
 from kora.models.errors import ApiErrorEnvelope
@@ -571,17 +573,36 @@ async def browser_authorities(
     database: Database, data: BrowserData
 ) -> tuple[TokenRow, TokenRow]:
     async with database.read_transaction() as reader:
-        first = await token_by_digest(
-            reader, sha256(data.first_credential.encode()).hexdigest()
-        )
-        second = await token_by_digest(
-            reader, sha256(data.second_credential.encode()).hexdigest()
-        )
+        try:
+            first = await token_by_digest(
+                reader, sha256(data.first_credential.encode()).hexdigest()
+            )
+            second = await token_by_digest(
+                reader, sha256(data.second_credential.encode()).hexdigest()
+            )
+        except authentication_errors(database):
+            raise_private_metadata_error(
+                RuntimeError("Installed authority read failed.")
+            )
     assert first is not None
     assert second is not None
     assert first.id == data.first_token
     assert second.id == data.second_token
     return first, second
+
+
+async def check_private_authority_failure(root: Path, data: BrowserData) -> None:
+    empty = root / "unmigrated.sqlite"
+    empty.touch(mode=0o600, exist_ok=False)
+    database = Database(sqlite_settings(empty))
+    try:
+        with pytest.raises(RuntimeError) as refused:
+            await browser_authorities(database, data)
+        assert refused.value.args == ("Installed authority read failed.",)
+        assert refused.value.__cause__ is None
+        assert refused.value.__context__ is None
+    finally:
+        await database.close()
 
 
 async def retry_exchange(
@@ -1104,6 +1125,9 @@ async def exercise_browser(
         for credential in (data.first_credential, data.second_credential):
             channels.add_marker(credential)
             channels.add_marker(sha256(credential.encode()).hexdigest())
+        channels.stage = "authority-read-refusal"
+        await check_private_authority_failure(root, data)
+        channels.checks.append("authority-read-refusal-private")
         channels.stage = "browser-recovery"
         await check_browser_recovery(node, root, variables, channels, "overflow")
         await check_browser_recovery(node, root, variables, channels, "forced")
