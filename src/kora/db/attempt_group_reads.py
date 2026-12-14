@@ -1,12 +1,14 @@
 import asyncio
 from bisect import bisect_left
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncGenerator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.attempt_group_queries import probe_flags, read_ranges
 from kora.db.connection import (
+    Database,
     DatabaseClosedError,
     DatabaseSnapshotRejected,
     require_snapshot_time,
@@ -22,11 +24,35 @@ from kora.db.types import SQLITE
 from kora.observability.errors import clear_exception_details
 
 
-@dataclass(frozen=True, slots=True, repr=False)
-class VerifiedAttemptGroup:
+@dataclass(slots=True, repr=False)
+class AttemptGroupSnapshot:
     connection: AsyncConnection
     budget: PhysicalReadBudget
+    settled: bool = field(default=False, init=False)
+
+
+@asynccontextmanager
+async def attempt_group_snapshot(
+    database: Database, budget: PhysicalReadBudget
+) -> AsyncGenerator[AttemptGroupSnapshot]:
+    async with database.read_snapshot(deadline=budget.deadline) as connection:
+        snapshot = AttemptGroupSnapshot(connection, budget)
+        yield snapshot
+    snapshot.settled = True
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VerifiedAttemptGroup:
+    snapshot: AttemptGroupSnapshot
     nodes: tuple[str, ...]
+
+    @property
+    def connection(self) -> AsyncConnection:
+        return self.snapshot.connection
+
+    @property
+    def budget(self) -> PhysicalReadBudget:
+        return self.snapshot.budget
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -206,7 +232,7 @@ async def _observe(
             _check_live(group.budget)
             finished = True
         _check_live(group.budget)
-        if not finished or not group.connection.closed:
+        if not finished or not group.snapshot.settled or not group.connection.closed:
             raise PhysicalWorkRejected()
         return AttemptGroupObservation(
             selection.ceiling, tuple(selection.attempts), selection.extra_id

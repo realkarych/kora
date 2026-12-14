@@ -17,6 +17,7 @@ from kora.db.attempt_group_reads import (
     AttemptInterval,
     RetainedAttempt,
     VerifiedAttemptGroup,
+    attempt_group_snapshot,
     read_attempt_group,
 )
 from kora.db.connection import Database, Dialect
@@ -57,7 +58,8 @@ async def borrowed(
     database: Database, group: Group, budget: Allowance | None = None
 ) -> AsyncGenerator[VerifiedAttemptGroup]:
     budget = budget or allowance()
-    async with database.read_snapshot(deadline=budget.deadline) as reader:
+    async with attempt_group_snapshot(database, budget) as snapshot:
+        reader = snapshot.connection
         if budget.remaining < group.parent_rows:
             raise PhysicalWorkLimit()
         with await reader.execute(
@@ -78,7 +80,7 @@ async def borrowed(
             budget.remaining -= len(nodes)
             if nodes != set(group.nodes):
                 raise PhysicalWorkRejected()
-        yield VerifiedAttemptGroup(reader, budget, group.nodes)
+        yield VerifiedAttemptGroup(snapshot, group.nodes)
 
 
 async def populate_group(

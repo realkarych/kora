@@ -64,6 +64,8 @@ async def test_attempt_group_settles_original_read(
     saved = await members(database, group)
     gate = asyncio.Event()
     release = asyncio.Event()
+    rolling_back = asyncio.Event()
+    finish_rollback = asyncio.Event()
     results: list[Result[object]] = []
     checkouts: list[object] = []
     checkins: list[object] = []
@@ -88,6 +90,12 @@ async def test_attempt_group_settles_original_read(
             pause()
         checkins.append(connection)
 
+    def rollback(connection: object) -> None:
+        rollbacks.append(connection)
+        if ending == "cancel" and phase == "batch":
+            rolling_back.set()
+            await_(asyncio.wait_for(finish_rollback.wait(), CONDITION_DEADLINE_SECONDS))
+
     def checkout(connection: object, *args: object) -> None:
         checkouts.append(connection)
 
@@ -106,7 +114,7 @@ async def test_attempt_group_settles_original_read(
         event.listen(engine, "checkout", checkout)
         event.listen(engine, "checkin", returned)
         event.listen(engine, "commit", commits.append)
-        event.listen(engine, "rollback", rollbacks.append)
+        event.listen(engine, "rollback", rollback)
         ledger = ConnectionLedger(reader)
         budget = allowance(seconds=1.5 if ending == "deadline" else 5.0)
 
@@ -133,10 +141,14 @@ async def test_attempt_group_settles_original_read(
             probes = 2 if database.dialect is Dialect.SQLITE else 0
             assert spent == probes + (100 if phase == "batch" else len(saved))
             if ending == "cancel":
-                task.cancel("original cancellation")
-                if phase == "release":
-                    await asyncio.sleep(0)
-                task.cancel("repeated cancellation")
+                assert task.cancel("original cancellation")
+                if phase == "batch":
+                    await asyncio.wait_for(
+                        rolling_back.wait(), CONDITION_DEADLINE_SECONDS
+                    )
+                    assert ledger.outstanding == reader.units_in_flight() == 1
+                    assert not task.done()
+                    assert task.cancel("repeated cancellation")
             elif ending == "deadline":
                 await until(lambda: task.cancelling() > 0 or task.done())
                 if phase == "release":
@@ -144,11 +156,13 @@ async def test_attempt_group_settles_original_read(
                     assert ledger.outstanding == 1
         finally:
             release.set()
+            finish_rollback.set()
         if ending == "success":
             assert await task == expected(saved, 1)
         elif ending == "cancel":
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            with pytest.raises(asyncio.CancelledError) as cancelled:
+                await asyncio.wait_for(task, CONDITION_DEADLINE_SECONDS)
+            assert cancelled.value.args == ("original cancellation",)
         else:
             with pytest.raises(DatabaseSnapshotRejected) as refused:
                 await task
@@ -373,4 +387,51 @@ async def test_attempt_group_requires_confirmed_return(database: Database) -> No
         assert not live.connection.closed
         assert_private(refused.value, (group.nodes[0], saved[0].attempt_id))
     assert live.connection.closed
+    assert await read_attempt_group(borrowed(database, group)) == expected(saved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore", [False, True])
+async def test_attempt_group_requires_successful_snapshot_exit(
+    database: Database, restore: bool
+) -> None:
+    group = await populate_group(database, count=205)
+    saved = await members(database, group)
+    async with owned_reader(database.settings) as reader:
+        ledger = ConnectionLedger(reader)
+        budget = allowance()
+
+        @asynccontextmanager
+        async def suppress_exit_failure() -> AsyncGenerator[VerifiedAttemptGroup]:
+            source: VerifiedAttemptGroup | None = None
+            try:
+                async with borrowed(reader, group, budget) as source:
+                    yield source
+                    if restore:
+                        sync = source.connection.sync_connection
+                        assert sync is not None
+                        close_native(reader, sync)
+                    else:
+                        await source.connection.exec_driver_sql(
+                            "SELECT private_attempt_group_failure"
+                        )
+            except DatabaseSnapshotRejected as refused_exit:
+                reason = refused_exit.reason
+            else:
+                pytest.fail("the original snapshot unexpectedly succeeded")
+            assert reason is DatabaseSnapshotFailure.UNAVAILABLE
+            assert source is not None
+            assert source.connection.closed
+            assert not source.snapshot.settled
+
+        with pytest.raises(PhysicalWorkRejected) as refused:
+            await read_attempt_group(suppress_exit_failure(), limit=1)
+        assert_private(
+            refused.value,
+            (group.nodes[0], saved[0].attempt_id, "private_attempt_group_failure"),
+        )
+        probes = 2 if database.dialect is Dialect.SQLITE else 0
+        assert budget.remaining == 100_000 - group.parent_rows - probes - len(saved)
+        assert ledger.checkouts == 1
+        assert ledger.outstanding == reader.units_in_flight() == 0
     assert await read_attempt_group(borrowed(database, group)) == expected(saved)
