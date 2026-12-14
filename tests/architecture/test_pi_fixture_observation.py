@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from kora.plugins.runtime.local.pi_read_stage import PI_TEXT_ATTEMPTS, PiTextAttempt
+from tests.architecture.test_pi_sequence_deadline import pending_command
 from tests.conformance.lifetime_helpers import turn
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture import (
     fixtures_pi_lifetime,
@@ -147,3 +148,174 @@ async def test_fixture_skips_other_modes_and_closes_on_cancellation(
     assert not hasattr(escaped.value, "__notes__")
     assert receiver.fileno() == -1
     assert not asyncio.get_running_loop().remove_reader(descriptor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "marks", "suffix"),
+    [
+        ("success", b"AC", " fx=AC"),
+        ("late_unknown", b"AC", " fx=AC"),
+        ("late_unknown", b"A", " fx=A?"),
+        ("late_unknown", b"C", " fx=?C"),
+        ("late_unknown", b"", " fx=??"),
+        ("late_unknown", b"CA", ""),
+    ],
+)
+async def test_read_expiry_reports_only_timely_marks_before_cleaning_up(
+    feedback: Path, mode: str, marks: bytes, suffix: str
+) -> None:
+    cancellations: list[asyncio.CancelledError] = []
+    async with pending_command() as (process, finished):
+        with FixtureObservation(feedback, mode, read=True) as observer:
+            assert observer.fixture_data()["observe_pi_fixture"] is True
+            receiver = observer.receiver
+            assert receiver is not None
+            descriptor = receiver.fileno()
+            timer = asyncio.timeout(10)
+
+            async def expire_read() -> None:
+                async with observer.read_deadline(timer, process, finished) as deadline:
+                    assert observer.cutoff == deadline
+                    observer.complete_remaining_ms = 42
+                    observer.ack_remaining_ms = -1
+                    for mark in marks:
+                        fixtures_pi_lifetime.mark_fixture(
+                            True,
+                            str(feedback),
+                            None,
+                            b"A" if mark == ord("A") else b"C",
+                        )
+                        observer.receive()
+                    timer.reschedule(asyncio.get_running_loop().time())
+                    try:
+                        await asyncio.shield(finished)
+                    except asyncio.CancelledError as cancelled:
+                        cancellations.append(cancelled)
+                        raise
+
+            with pytest.raises(TimeoutError) as escaped:
+                await expire_read()
+
+            assert receiver.fileno() == -1
+            assert not asyncio.get_running_loop().remove_reader(descriptor)
+            assert not finished.done()
+            assert process.returncode is None
+
+    (note,) = escaped.value.__notes__
+    assert cancellations == [escaped.value.__cause__]
+    assert note == (
+        "complete_remaining_ms=42 ack_remaining_ms=-1 returncode=None "
+        "communicate_done=False communicate_cancelled=False "
+        "stdout_eof=False stderr_eof=False" + suffix
+    )
+    assert len(suffix.encode("ascii")) <= 6
+
+
+@pytest.mark.asyncio
+async def test_late_read_observer_failure_retains_exit_and_stream_state(
+    feedback: Path,
+) -> None:
+    occupied = feedback.with_name("fx")
+    occupied.write_bytes(b"occupied")
+    async with pending_command() as (process, finished):
+        with FixtureObservation(feedback, "late_unknown", read=True) as observer:
+            assert observer.fixture_data() == {"feedback": str(feedback)}
+            process.terminate()
+            await asyncio.wait_for(asyncio.shield(finished), 10)
+
+            with pytest.raises(TimeoutError) as escaped:
+                async with observer.read_deadline(
+                    asyncio.timeout(0), process, finished
+                ):
+                    await asyncio.Event().wait()
+
+    assert occupied.read_bytes() == b"occupied"
+    assert escaped.value.__notes__ == [
+        "complete_remaining_ms=None ack_remaining_ms=None "
+        f"returncode={process.returncode} communicate_done=True "
+        "communicate_cancelled=False stdout_eof=True stderr_eof=True"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["nested", "replacement", "other_mode"])
+async def test_read_never_labels_another_timeout(feedback: Path, case: str) -> None:
+    mode = "exit" if case == "other_mode" else "late_unknown"
+    other = TimeoutError("inner")
+    async with pending_command() as (process, finished):
+        with FixtureObservation(feedback, mode, read=True) as observer:
+            timer = asyncio.timeout(0 if case != "nested" else 10)
+
+            async def wait_for_result() -> None:
+                async with observer.read_deadline(timer, process, finished):
+                    if case == "nested":
+                        raise other
+                    try:
+                        await asyncio.shield(finished)
+                    except asyncio.CancelledError as cancelled:
+                        if case == "replacement":
+                            raise other from cancelled
+                        raise
+
+            with pytest.raises(TimeoutError) as escaped:
+                await wait_for_result()
+
+    assert timer.expired() is (case != "nested")
+    assert (escaped.value is other) is (case != "other_mode")
+    assert not hasattr(escaped.value, "__notes__")
+
+
+@pytest.mark.asyncio
+async def test_read_external_cancellation_releases_the_observer(
+    feedback: Path,
+) -> None:
+    receivers: list[socket.socket] = []
+    async with pending_command() as (process, finished):
+        ready = asyncio.Event()
+
+        async def observe() -> None:
+            with FixtureObservation(feedback, "late_unknown", read=True) as observer:
+                async with observer.read_deadline(
+                    asyncio.timeout(10), process, finished
+                ):
+                    assert observer.receiver is not None
+                    receivers.append(observer.receiver)
+                    ready.set()
+                    await asyncio.shield(finished)
+
+        async with asyncio.TaskGroup() as group, asyncio.timeout(10):
+            task = group.create_task(observe())
+            await ready.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError) as escaped:
+                await task
+
+        assert not hasattr(escaped.value, "__notes__")
+        assert not finished.done()
+        (receiver,) = receivers
+        assert receiver.fileno() == -1
+
+
+@pytest.mark.asyncio
+async def test_read_opt_in_is_local_and_keeps_normal_completion(feedback: Path) -> None:
+    with (
+        FixtureObservation(feedback, "late_unknown") as sequence,
+        FixtureObservation(feedback, "exit", read=True) as other,
+    ):
+        assert (
+            sequence.fixture_data()
+            == other.fixture_data()
+            == {"feedback": str(feedback)}
+        )
+    async with pending_command() as (process, finished):
+        with FixtureObservation(feedback, "late_unknown", read=True) as observer:
+            receiver = observer.receiver
+            assert receiver is not None
+
+            async with observer.read_deadline(asyncio.timeout(10), process, finished):
+                process.terminate()
+                await asyncio.shield(finished)
+
+        assert finished.done()
+        assert receiver.fileno() == -1
