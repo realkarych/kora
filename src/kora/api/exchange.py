@@ -15,6 +15,7 @@ from kora.api.live_response import (
     LiveResponseRefusal,
     original_live_response,
 )
+from kora.models.request_uploads import RequestUploadRequest
 from kora.models.worker_claims import WorkerClaimRequest
 from kora.observability import (
     CATALOG,
@@ -70,10 +71,14 @@ HTTP_SCOPE_FIELDS: tuple[str, ...] = (
 
 @dataclass(slots=True, repr=False)
 class EmbeddedClaim:
-    matches: Callable[[Principal, str, WorkerClaimRequest], bool]
+    matches: Callable[[Principal, str, WorkerClaimRequest | RequestUploadRequest], bool]
     active: Callable[[], bool]
     _origin: ReferenceType["Exchange"] | None = field(init=False, default=None)
     _used: bool = field(init=False, default=False)
+    _matched: bool = field(init=False, default=False)
+
+    def authenticated(self) -> bool:
+        return self._matched and self.live()
 
     def bind(self, exchange: "Exchange") -> None:
         if self._origin is None:
@@ -89,12 +94,16 @@ class EmbeddedClaim:
         )
 
     def authorize(
-        self, principal: Principal, worker_id: str, body: WorkerClaimRequest
+        self,
+        principal: Principal,
+        target: str,
+        body: WorkerClaimRequest | RequestUploadRequest,
     ) -> bool:
         if self._used or not self.live():
             return False
         self._used = True
-        return self.matches(principal, worker_id, body)
+        self._matched = self.matches(principal, target, body)
+        return self._matched
 
 
 @dataclass
