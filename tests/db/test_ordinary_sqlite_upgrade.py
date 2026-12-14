@@ -71,7 +71,6 @@ def release_peer(
                     process.wait(timeout=5)
             raise
         assert status == (-9 if interrupt else 0)
-    assert control.recv(1) == b""
 
 
 async def finish_peer(
@@ -135,6 +134,7 @@ async def upgrade_peer(
             raise
         finally:
             await finish_peer(process, control, original, interrupt=mode == "rollback")
+        assert control.recv(1) == b""
 
 
 def sqlite_files(path: Path) -> dict[str, tuple[int, int, bytes]]:
