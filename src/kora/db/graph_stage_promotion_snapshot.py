@@ -41,6 +41,7 @@ from kora.db.graph_stage_promotion_projection import (
 )
 from kora.db.maintenance import PromotionIntentScalarsRejected
 from kora.db.transactions import raise_private_metadata_error
+from kora.observability.errors import clear_exception_details
 
 MAX_PROMOTION_SNAPSHOT_BYTES: int = MAX_STAGE_OCCURRENCES * MAX_PROMOTION_PAIR_BYTES
 
@@ -83,12 +84,6 @@ def _require_time(deadline: float) -> None:
         raise GraphStagePromotionSnapshotRejected(
             GraphStagePromotionSnapshotFailure.DEADLINE
         )
-
-
-def _clear_failure(error: BaseException) -> None:
-    error.__traceback__ = None
-    error.__cause__ = None
-    error.__context__ = None
 
 
 def _document_width(width: object) -> int:
@@ -205,7 +200,7 @@ async def _read_current(
         )
     except GraphStagePromotionSnapshotRejected as error:
         reason = error.reason
-        _clear_failure(error)
+        clear_exception_details(error)
     except (
         GraphPreparationReadFailed,
         GraphPreparationRejected,
@@ -219,7 +214,7 @@ async def _read_current(
         OSError,
     ) as error:
         reason = GraphStagePromotionSnapshotFailure.UNVERIFIED
-        _clear_failure(error)
+        clear_exception_details(error)
     del connection, binding, max_stages, max_document_bytes, deadline
     raise_private_metadata_error(GraphStagePromotionSnapshotRejected(reason))
 
@@ -228,7 +223,7 @@ def _require_binding(binding: GraphPreparationBinding) -> None:
     try:
         require_graph_preparation_binding(binding)
     except (GraphPreparationRejected, AttributeError) as error:
-        _clear_failure(error)
+        clear_exception_details(error)
     else:
         return
     raise _unverified()
@@ -273,18 +268,18 @@ async def read_graph_stage_promotion_snapshot(
             database, binding, max_stages, max_document_bytes, deadline
         )
     except asyncio.CancelledError as error:
-        _clear_failure(error)
+        clear_exception_details(error)
         del database, binding, max_stages, max_document_bytes, deadline
         raise
     except GraphStagePromotionSnapshotRejected as error:
         reason = error.reason
-        _clear_failure(error)
+        clear_exception_details(error)
     except DatabaseSnapshotRejected as error:
         reason = (
             GraphStagePromotionSnapshotFailure.DEADLINE
             if error.reason is DatabaseSnapshotFailure.DEADLINE
             else GraphStagePromotionSnapshotFailure.UNVERIFIED
         )
-        _clear_failure(error)
+        clear_exception_details(error)
     del database, binding, max_stages, max_document_bytes, deadline
     raise_private_metadata_error(GraphStagePromotionSnapshotRejected(reason))

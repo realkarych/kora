@@ -18,7 +18,7 @@ from kora.db.run_queue_index_v1 import (
 from kora.db.tables import run
 from kora.engine.run_queue import QueueState
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.predecessor import upgrade_to_run_event_metadata
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.db.test_graph_read_admission import executed_queries, sqlite_instructions
@@ -68,6 +68,7 @@ async def test_queue_index_upgrade_recovers_and_preserves_existing_history(
         async with database.transaction() as writer:
             await writer.exec_driver_sql(f"CREATE INDEX {index} ON run (status)")
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises(
             (RuntimeError, DBAPIError), match="incompatible|already exists"
         ):
@@ -95,6 +96,7 @@ async def test_queue_index_upgrade_recovers_and_preserves_existing_history(
                     text("SELECT indisvalid FROM pg_index WHERE indexrelid = :oid"),
                     {"oid": invalid_oid},
                 )
+        await close_idle_sqlite_connections(database)
         report = await upgrade_to_run_event_metadata(
             empty_database_settings, open_migrator
         )
@@ -155,6 +157,7 @@ async def test_sqlite_queue_index_keeps_wide_legacy_ids_out_of_the_ordered_key(
         )
         parameters = {"namespace": case.namespace, "graph": case.graph}
 
+        await close_idle_sqlite_connections(database)
         await upgrade_to_run_event_metadata(settings)
         async with database.transaction() as writer:
             state = await case.observe(writer, await acquire(writer, case))

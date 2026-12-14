@@ -29,6 +29,7 @@ from kora.protocols.harness import (
     ToolCallEvent,
     ToolResultEvent,
 )
+from kora.protocols.identity_records import MAX_COUNT
 from kora.protocols.time import Clock
 from kora.runner.calls import TRACKING_CEILING, EventCount
 from kora.runner.journal import BatchAppend, JournalAppendOutcome
@@ -52,6 +53,8 @@ ADAPTER_KINDS: Final[frozenset[str]] = frozenset(
         "error",
     }
 )
+MAX_ADAPTER_KIND_LENGTH: Final[int] = max(map(len, ADAPTER_KINDS))
+DROPPED_CATEGORIES: Final[tuple[str, ...]] = (*sorted(ADAPTER_KINDS), "other")
 TEXT_FIELDS: Final[dict[str, str]] = {
     "turn": "text",
     "tool_result": "content",
@@ -118,6 +121,18 @@ class Gap:
     omitted: int
 
 
+@dataclass
+class JournalBarrier:
+    event: asyncio.Event
+    completed_ns: int | None = None
+
+
+@dataclass(frozen=True)
+class JournalSettlement:
+    drained: bool
+    complete: bool
+
+
 def fits_text(text: str) -> bool:
     try:
         spend_string(CanonicalBudget(MAX_TEXT_BYTES), text, "text", 0)
@@ -139,7 +154,7 @@ def recut(text: str) -> tuple[str, bool]:
     return text[:low], True
 
 
-def adapter_record(item: Record | Gap | asyncio.Event) -> bool:
+def adapter_record(item: Record | Gap | JournalBarrier) -> bool:
     return isinstance(item, Record) and item.kind in ADAPTER_KINDS
 
 
@@ -201,10 +216,11 @@ class RunnerSink:
         self._stopped: asyncio.Future[RunnerCause] = self._loop.create_future()
         self._written = asyncio.Event()
         self._state = threading.Condition()
-        self._queue: deque[Record | Gap | asyncio.Event] = deque()
+        self._queue: deque[Record | Gap | JournalBarrier] = deque()
         self._queued_bytes = 0
         self._cause: RunnerCause | None = None
         self._omitted = 0
+        self._dropped: dict[str, int] = dict.fromkeys(DROPPED_CATEGORIES, 0)
         self._errors = 0
         self._sequence = 0
         self._fenced = False
@@ -305,8 +321,20 @@ class RunnerSink:
                 self._state.notify_all()
 
     def observe_dropped(self, kind: str) -> None:
+        category = (
+            kind
+            if len(kind) <= MAX_ADAPTER_KIND_LENGTH and kind in ADAPTER_KINDS
+            else "other"
+        )
         with self._state:
             self._last_event_ns = self._clock.monotonic_ns()
+            self._dropped[category] = min(self._dropped[category] + 1, MAX_COUNT)
+
+    def dropped_observations(self) -> tuple[tuple[str, int], ...]:
+        with self._state:
+            return tuple(
+                (category, count) for category, count in self._dropped.items() if count
+            )
 
     def liveness(self) -> Liveness:
         with self._state:
@@ -360,7 +388,10 @@ class RunnerSink:
             self._fenced = True
 
     async def settle(self, deadline_ns: int) -> bool:
-        barrier = asyncio.Event()
+        return (await self.settlement(deadline_ns)).complete
+
+    async def settlement(self, deadline_ns: int) -> JournalSettlement:
+        barrier = JournalBarrier(asyncio.Event())
         with self._state:
             if self._errors > MAX_ERROR_EVENTS:
                 omitted = self._errors - MAX_ERROR_EVENTS
@@ -373,14 +404,20 @@ class RunnerSink:
                 self._queue.append(barrier)
                 self._state.notify_all()
         if halted:
-            return False
-        waiter = asyncio.ensure_future(barrier.wait())
+            return JournalSettlement(drained=False, complete=False)
+        waiter = asyncio.ensure_future(barrier.event.wait())
         try:
             reached = await settled_by(waiter, self._clock, deadline_ns)
         finally:
             waiter.cancel()
         with self._state:
-            return reached and self._omitted == 0 and not self._halted
+            completed = barrier.completed_ns
+            return JournalSettlement(
+                drained=completed is not None
+                and completed < deadline_ns
+                and not self._halted,
+                complete=reached and self._omitted == 0 and not self._halted,
+            )
 
     def close(self) -> None:
         with self._state:
@@ -421,12 +458,14 @@ class RunnerSink:
                     self._full_since_ns = None
                 if isinstance(item, Record):
                     self._queued_bytes -= item.size
-            if isinstance(item, asyncio.Event):
+            if isinstance(item, JournalBarrier):
                 if not self._settle_cap():
                     self._halt()
-                    self._wake(item.set)
+                    self._wake(item.event.set)
                     return
-                self._wake(item.set)
+                with self._state:
+                    item.completed_ns = self._clock.monotonic_ns()
+                self._wake(item.event.set)
                 continue
             if isinstance(item, Gap):
                 lost = 0
@@ -483,7 +522,7 @@ class RunnerSink:
                 self._full_since_ns = None
                 for record in batch[result.admitted :]:
                     self._count_capped(record)
-                retained: deque[Record | Gap | asyncio.Event] = deque()
+                retained: deque[Record | Gap | JournalBarrier] = deque()
                 for item in self._queue:
                     if isinstance(item, Gap):
                         self._capped_records += item.omitted
@@ -529,7 +568,7 @@ class RunnerSink:
             self._queued_bytes = 0
             self._omitted += sum(1 for item in pending if adapter_record(item))
         for item in pending:
-            if isinstance(item, asyncio.Event):
-                self._wake(item.set)
+            if isinstance(item, JournalBarrier):
+                self._wake(item.event.set)
         if not fenced:
             self.terminate("journal_unavailable")

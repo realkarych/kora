@@ -4,7 +4,12 @@ import signal
 import socket
 from types import FrameType
 
-from kora.conformance.io_helper import MUTATION, respond_mutation
+from kora.conformance.io_helper import (
+    MUTATION,
+    STAGED_CHECKING,
+    STAGED_VERIFIED,
+    respond_mutation,
+)
 from kora.protocols.time import SystemClock
 from kora.runner.channels import BoundedChannel
 
@@ -44,6 +49,15 @@ async def run() -> None:
         previous_wakeup = signal.set_wakeup_fd(PROBE)
     try:
         mutation = MUTATION.validate_json(await channel.read_record(deadline, 1048576))
+        if phase == "lose_recovery_result":
+            await channel.write_record(STAGED_CHECKING, deadline)
+            await channel.write_record(STAGED_VERIFIED, deadline)
+            if (
+                await channel.read_frame(deadline, len(STAGED_VERIFIED))
+                != STAGED_VERIFIED
+            ):
+                raise ValueError("missing early recovery acknowledgement")
+            return
         if fifo_directory is not None and phase in ("before", "both"):
             pause(int(fifo_directory))
         await respond_mutation(endpoint, channel, mutation, descriptors, deadline)

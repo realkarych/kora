@@ -15,7 +15,6 @@ from kora.cel_eval.artifact_projection_codec import (
     decode_record,
 )
 from kora.cel_eval.artifact_projection_view import prepare_record
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import GraphValueRejected
 from kora.engine.artifact_projection_source import ProjectionBinding, projection_source
 from kora.engine.graph_execution_contract import CheckedExecutionContract
@@ -26,6 +25,7 @@ from kora.ir.cel_inventory_admission import (
 from kora.ir.standard_schema_policy import LIMITS as SCHEMA_LIMITS
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 from kora.protocols.common import ProtocolContext
 from kora.protocols.effective_artifact_type import (
     EffectiveArtifactType,

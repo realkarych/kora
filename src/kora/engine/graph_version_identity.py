@@ -2,7 +2,6 @@ import hashlib
 from dataclasses import dataclass
 from typing import Never
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
@@ -21,6 +20,7 @@ from kora.db.graph_version_reads import (
 )
 from kora.db.reads import GraphVersionRow
 from kora.db.types import DIGEST_LENGTH
+from kora.observability.errors import raise_safe
 
 DEPLOYMENT_START = b'{"ir":'
 DEPLOYMENT_CONTRACT = b',"execution_contract":'

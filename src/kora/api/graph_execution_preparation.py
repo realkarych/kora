@@ -5,7 +5,7 @@ from typing import Never, Self, cast
 
 from kora.api.graph_cel import GraphCelChecks, GraphCelResult, verify_graph_cel
 from kora.cel.limits import MAX_CODE_POINTS
-from kora.cel_eval.errors import EvaluatorUnavailable, raise_safe
+from kora.cel_eval.errors import EvaluatorUnavailable
 from kora.cel_eval.thread import FIXED_REPLY_BYTES, Evaluator
 from kora.db.graph_value_json import (
     GraphValueFailure,
@@ -66,6 +66,7 @@ from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
 from kora.ir.standard_schema_policy import SourceDecision
+from kora.observability.errors import clear_traceback, raise_safe
 from kora.protocols.storage_models import StorageIdentity
 
 
@@ -553,7 +554,7 @@ async def prepare_logical_execution_contract(
             ir_text, evaluator, limits, binding, parameter_binding
         )
     except UnsupportedParameterSchema as unsupported:
-        unsupported.__traceback__ = None
+        clear_traceback(unsupported)
         return parameter_schema_findings()
     except GraphValueRejected as rejected:
         error = GraphValueRejected(rejected.reason)
@@ -601,7 +602,7 @@ async def prepare_graph_deployment_inputs(
             return PreparedGraphDeploymentInputs(result, groups)
         return GraphDeploymentCelRefusal(result)
     except UnsupportedParameterSchema as unsupported:
-        unsupported.__traceback__ = None
+        clear_traceback(unsupported)
         return GraphDeploymentCelRefusal(parameter_schema_findings())
     except GraphValueRejected as rejected:
         error = GraphValueRejected(rejected.reason)
@@ -630,7 +631,7 @@ async def prepare_execution_contract(
             ir_text, scope, owners, evaluator, limits, binding, parameter_binding
         )
     except UnsupportedParameterSchema as unsupported:
-        unsupported.__traceback__ = None
+        clear_traceback(unsupported)
         return parameter_schema_findings()
     except GraphValueRejected as rejected:
         error = GraphValueRejected(rejected.reason)

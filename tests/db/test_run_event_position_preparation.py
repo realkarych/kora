@@ -2,9 +2,12 @@ import asyncio
 import os
 import re
 import signal
+import sqlite3
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
+from multiprocessing import get_context
+from multiprocessing.synchronize import Event as ProcessEvent
 from pathlib import Path
 from typing import cast
 
@@ -20,6 +23,7 @@ from kora.db.connection import (
     Database,
     DatabaseSettings,
     Dialect,
+    parse_database_url,
 )
 from kora.db.custody_schema import ISOLATED_FRONTIER_REVISION
 from kora.db.migrations import current_revision, upgrade_database
@@ -59,10 +63,13 @@ from tests.db.run_event_position_cancellation import (
     cancel_position_preparation,
 )
 from tests.db.seed import START, Seeder
+from tests.db.test_first_claim_catalog_migration import ordinary_catalog_files
 from tests.db.test_grant_history_reads import plan_nodes
 from tests.db.test_graph_read_admission import executed_queries, sqlite_instructions
 from tests.db.test_run_event_reads import SYSTEM, USER, seed_event, seed_run
 from tests.engine.lock_support import DeliberateRollback, lock_inventory
+from tests.observability.conftest import run_kora
+from tests.support.databases import sqlite_settings
 
 OPERATION: str = "2" * 32
 PROOF: str = "a" * 64
@@ -107,6 +114,29 @@ async def test_prepared_catalog_refuses_drift_in_retained_run_schema(
     with pytest.raises(RunEventPositionRejected):
         await upgrade_database(settings)
     if settings.dialect is Dialect.SQLITE:
+        with pytest.raises(RunEventPositionRejected):
+            await asyncio.to_thread(sqlite_serving_admit, settings, None)
+
+
+@pytest.mark.asyncio
+async def test_prepared_positions_require_the_native_claim_catalog(
+    database: Database,
+) -> None:
+    settings = database.settings
+    assert (await upgrade_database(settings)).steps == 0
+    sqlite = settings.dialect is Dialect.SQLITE
+    damage = (
+        "DROP TABLE first_claim_renderer_behavior"
+        if sqlite
+        else "CREATE TABLE first_claim_renderer_behavior (foreign_id integer)"
+    )
+    async with database.transaction() as writer:
+        (await writer.exec_driver_sql(damage)).close()
+    await database.close()
+
+    with pytest.raises(RunEventPositionRejected):
+        await upgrade_database(settings)
+    if sqlite:
         with pytest.raises(RunEventPositionRejected):
             await asyncio.to_thread(sqlite_serving_admit, settings, None)
 
@@ -205,6 +235,7 @@ async def test_prepared_catalog_refuses_missing_retained_run_input_lookup(
     "stamp",
     [
         pytest.param("unrecognized_revision", id="foreign"),
+        pytest.param("run_event_position_0035", id="obsolete-positions"),
         pytest.param(ISOLATED_FRONTIER_REVISION, id="isolated"),
         pytest.param("界" * 24, id="oversized"),
     ],
@@ -240,6 +271,36 @@ async def test_current_revision_bounds_and_refuses_invalid_stamps(
             await reader.scalar(text("SELECT version_num FROM alembic_version"))
             == stamp
         )
+
+
+@pytest.mark.asyncio
+async def test_sqlite_catalog_target_refuses_obsolete_stamp_before_writer(
+    tmp_path: Path,
+) -> None:
+    settings = parse_database_url(f"sqlite+aiosqlite:///{tmp_path / 'catalog.sqlite'}")
+    await upgrade_database(settings, target=PREDECESSOR_REVISION)
+    source = Database(settings)
+    try:
+        async with source.transaction() as writer:
+            await writer.execute(
+                text("UPDATE alembic_version SET version_num = :stamp"),
+                {"stamp": "run_event_position_0035"},
+            )
+    finally:
+        await source.close()
+    original = settings.sqlite_path.read_bytes()
+    probe = Database(settings)
+    ledger = ConnectionLedger(probe)
+    try:
+        with pytest.raises(PositionMaintenanceRefused):
+            await upgrade_database(
+                settings, lambda _: probe, target=PREDECESSOR_REVISION
+            )
+        assert ledger.opened == ledger.checkouts == 0
+        assert not sqlite_companions(probe)
+        assert settings.sqlite_path.read_bytes() == original
+    finally:
+        await probe.close()
 
 
 @pytest.mark.asyncio
@@ -897,3 +958,174 @@ async def test_cancelled_position_preparation_settles_native_statement(
         )
     assert await original_rows(database) == before
     await observe_settled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [PREDECESSOR_REVISION, "head"])
+@pytest.mark.parametrize(
+    "statement", ["PRAGMA application_id=1", "PRAGMA user_version=1"]
+)
+async def test_empty_ordinary_schema_with_application_metadata_is_refused(
+    tmp_path: Path, target: str, statement: str
+) -> None:
+    settings = sqlite_settings(tmp_path / "foreign.db")
+    path = settings.sqlite_path
+    with closing(sqlite3.connect(path)) as foreign:
+        foreign.execute(statement).close()
+        assert foreign.execute("SELECT COUNT(*) FROM sqlite_schema").fetchone() == (0,)
+    path.chmod(0o600)
+    before = ordinary_catalog_files(path)
+    assert path.name in before
+    assert before[path.name][2]
+    with pytest.raises(PositionMaintenanceRefused):
+        await upgrade_database(settings, target=target)
+    assert ordinary_catalog_files(path) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [PREDECESSOR_REVISION, "head"])
+@pytest.mark.parametrize("companion", ["-wal", "-shm", "-journal"])
+async def test_orphaned_ordinary_companion_does_not_create_main(
+    tmp_path: Path, target: str, companion: str
+) -> None:
+    settings = sqlite_settings(tmp_path / "absent.db")
+    path = settings.sqlite_path
+    path.with_name(path.name + companion).write_bytes(b"orphan")
+    before = ordinary_catalog_files(path)
+    with pytest.raises(PositionMaintenanceRefused):
+        await upgrade_database(settings, target=target)
+    assert ordinary_catalog_files(path) == before
+
+
+def populate_earlier_revision(path: Path) -> None:
+    asyncio.run(upgrade_database(sqlite_settings(path), target="0033"))
+    with closing(sqlite3.connect(path)) as other:
+        assert other.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "0033",
+        )
+        assert other.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage", ["before-preview", "after-preview", "after-empty-file"]
+)
+async def test_fresh_migration_cannot_change_a_concurrent_predecessor(
+    tmp_path: Path, stage: str
+) -> None:
+    settings = sqlite_settings(tmp_path / "fresh.db")
+    path = settings.sqlite_path
+    path.touch(mode=0o600)
+    if stage != "after-empty-file":
+        with closing(sqlite3.connect(path)) as empty:
+            empty.execute("VACUUM").close()
+    original = path.stat()
+    probe = Database(settings)
+    ledger = ConnectionLedger(probe)
+    engine = probe.writer_engine.sync_engine
+    observed: dict[str, tuple[int, int, bytes]] = {}
+
+    def populate(*args: object) -> None:
+        assert not observed
+        other = get_context("spawn").Process(
+            target=populate_earlier_revision, args=(path,)
+        )
+        other.start()
+        try:
+            other.join(20)
+            assert other.exitcode == 0
+        finally:
+            if other.is_alive():
+                other.terminate()
+                other.join(5)
+            other.close()
+        observed.update(ordinary_catalog_files(path))
+        assert observed[path.name][:2] == (original.st_dev, original.st_ino)
+
+    def open_probe(requested: DatabaseSettings) -> Database:
+        assert requested == settings
+        if stage == "before-preview":
+            populate()
+        return probe
+
+    if stage != "before-preview":
+        listen(engine, "checkout", populate)
+    try:
+        with pytest.raises(PositionMaintenanceRefused):
+            await upgrade_database(settings, open_probe)
+    finally:
+        if stage != "before-preview":
+            remove(engine, "checkout", populate)
+        await probe.close()
+    assert ledger.opened == ledger.closed
+    assert ledger.outstanding == probe.units_in_flight() == 0
+    assert probe.writer_is_free()
+    assert ledger.checkouts == int(stage != "before-preview")
+    assert ordinary_catalog_files(path) == observed
+    with closing(sqlite3.connect(path)) as current:
+        assert current.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+
+
+def hold_ordinary_0035_writer(
+    path: Path, entered: ProcessEvent, release: ProcessEvent
+) -> None:
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("BEGIN IMMEDIATE").close()
+        assert writer.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            PREDECESSOR_REVISION,
+        )
+        entered.set()
+        assert release.wait(20)
+        writer.rollback()
+
+
+@pytest.mark.asyncio
+async def test_bare_position_upgrade_refuses_catalog_before_and_after_writer_closes(
+    tmp_path: Path,
+) -> None:
+    settings = sqlite_settings(tmp_path / "catalog.db")
+    path = settings.sqlite_path
+    await upgrade_database(settings, target=PREDECESSOR_REVISION)
+    context = get_context("spawn")
+    entered, release = context.Event(), context.Event()
+    writer = context.Process(
+        target=hold_ordinary_0035_writer, args=(path, entered, release)
+    )
+    environment = {DATABASE_URL_VARIABLE: str(settings.url)}
+    writer.start()
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        before = ordinary_catalog_files(path)
+        result = await asyncio.to_thread(run_kora, ["db", "upgrade"], environment)
+        assert (result.code, result.stdout) == (78, b"")
+        assert ordinary_catalog_files(path) == before
+    finally:
+        release.set()
+        await asyncio.to_thread(writer.join, 5)
+        if writer.is_alive():
+            writer.terminate()
+            await asyncio.to_thread(writer.join, 5)
+        assert writer.exitcode == 0
+        writer.close()
+
+    before = ordinary_catalog_files(path)
+    result = await asyncio.to_thread(run_kora, ["db", "upgrade"], environment)
+    assert (result.code, result.stdout) == (78, b"")
+    assert ordinary_catalog_files(path) == before
+
+
+def test_bare_position_upgrade_is_a_physical_no_op_on_ready_0036(
+    tmp_path: Path,
+) -> None:
+    settings = sqlite_settings(tmp_path / "ready.db")
+    path = settings.sqlite_path
+    environment = {DATABASE_URL_VARIABLE: str(settings.url)}
+    output = f"{POSITION_REVISION}\n".encode()
+    created = run_kora(["db", "upgrade"], environment)
+    assert (created.code, created.stdout) == (0, output)
+    with closing(sqlite3.connect(path)) as current:
+        assert current.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+    before = ordinary_catalog_files(path)
+    result = run_kora(["db", "upgrade"], environment)
+    assert (result.code, result.stdout) == (0, output)
+    assert ordinary_catalog_files(path) == before

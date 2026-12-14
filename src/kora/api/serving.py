@@ -40,6 +40,7 @@ from kora.api.private_registration import (
 from kora.api.serving_buffers import ConnectionSendQueues
 from kora.cel_eval.binding import BindingUnavailable
 from kora.db import run_event_maintenance_admission as maintenance
+from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.completion import complete
 from kora.db.connection import (
     DEFAULT_CLOSE_DEADLINE_SECONDS,
@@ -47,6 +48,7 @@ from kora.db.connection import (
     DatabaseConfigurationError,
     DatabaseSettings,
 )
+from kora.db.first_claim_basis import first_claim_basis_available
 from kora.db.migrations import is_current_revision
 from kora.db.migrations.environment import admitted_position_state
 from kora.db.run_event_position_v1 import RunEventPositionRejected
@@ -465,15 +467,19 @@ class PrivateRegistrationListener:
             )
             self.exchange = exchange
             self.job = self.loop.create_task(
-                self.serve(endpoint, stamp, make(exchange))
+                self.serve_and_release(endpoint, stamp, make(exchange))
             )
-            self.job.add_done_callback(self.released)
+            self.job.add_done_callback(self.fence_on_failure)
             cleanup.pop_all()
 
-    def released(self, task: asyncio.Task[None]) -> None:
+    def fence_on_failure(self, task: asyncio.Task[None]) -> None:
         if task.cancelled() or task.exception() is not None:
             self.fence()
-            return
+
+    async def serve_and_release(
+        self, endpoint: socket.socket, stamp: int, protocol: _PrivateHttpConnection
+    ) -> None:
+        await self.serve(endpoint, stamp, protocol)
         self.exchange = None
         self.job = None
 
@@ -1072,6 +1078,22 @@ def sqlite_serving_admit(
     return maintenance.sqlite_snapshot(path, original, inspect)
 
 
+async def sqlite_schema_ready_for_serving(database: Database) -> bool:
+    try:
+        async with database.read_snapshot() as connection:
+            if not await connection.run_sync(is_current_revision):
+                return False
+            state = await connection.run_sync(admitted_position_state)
+            return (
+                state.ready
+                and state.operation is None
+                and state.proof is None
+                and await first_claim_basis_available(connection)
+            )
+    except (ClaimSourcesRejected, RunEventPositionRejected, KoraProtocolError):
+        return False
+
+
 async def serve_on_loop(
     settings: DatabaseSettings,
     port: int,
@@ -1101,7 +1123,18 @@ async def serve_on_loop(
             admission = await complete(
                 asyncio.to_thread(sqlite_serving_admit, settings, maintenance_acl)
             )
-        except (DBAPIError, RunEventPositionRejected, KoraProtocolError, OSError):
+            async with database.read_snapshot() as connection:
+                if not await connection.run_sync(
+                    is_current_revision
+                ) or not await first_claim_basis_available(connection):
+                    raise RunEventPositionRejected()
+        except (
+            ClaimSourcesRejected,
+            DBAPIError,
+            RunEventPositionRejected,
+            KoraProtocolError,
+            OSError,
+        ):
             failure = ServingRefusal.SQLITE_UNPREPARED
         if failure is None and signals.received is None:
             if preparer is not None:

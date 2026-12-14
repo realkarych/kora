@@ -5,6 +5,7 @@ import pytest
 
 from kora.cel import (
     ABSENT,
+    Code,
     Diagnostic,
     Field,
     JsonValue,
@@ -128,6 +129,20 @@ def test_cel_paths_accept_selection_and_literal_indexes() -> None:
     assert len(limit.steps) == 33
 
 
+def test_cel_paths_accept_maximum_signed_list_index() -> None:
+    maximum = "items[9223372036854775807]"
+    overflow = "items[9223372036854775808]"
+
+    path = parsed_path(maximum)
+    diagnostic = rejected_path(overflow)
+
+    assert path.steps == (Field("items"), Position(9_223_372_036_854_775_807))
+    assert diagnostic.code is Code.SYNTAX
+    assert diagnostic.reason is Reason.INVALID_LITERAL
+    assert type(diagnostic.offset) is int
+    assert diagnostic.offset == 6
+
+
 def test_cel_paths_walker_follows_cel_indexing() -> None:
     commit = parsed_path("bundle.facts.change.commit")
     second = parsed_path("items[1].name")
@@ -146,3 +161,14 @@ def test_cel_paths_walker_follows_cel_indexing() -> None:
     assert resolve(DOCUMENT, missing.steps) is ABSENT
     assert resolve([True, False], (Position(1),)) is False
     assert resolve({"a": [1, 2]}, (Field("a"), Position(-1))) is ABSENT
+
+
+def test_cel_paths_resolve_first_index_and_refuse_past_end() -> None:
+    first = parsed_path("items[0].name")
+    past_end = parsed_path("items[3].name")
+
+    first_value = resolve(DOCUMENT, first.steps)
+    past_end_value = resolve(DOCUMENT, past_end.steps)
+
+    assert first_value == "first"
+    assert past_end_value is ABSENT

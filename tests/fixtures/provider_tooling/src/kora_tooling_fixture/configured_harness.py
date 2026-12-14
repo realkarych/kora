@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 from copy import deepcopy
 from dataclasses import replace
 from typing import Literal
+from weakref import ReferenceType, ref
 
 from kora.conformance.bridge import ConstructorArguments, PreparedConformance
 from kora.conformance.harness import (
@@ -15,7 +16,15 @@ from kora.ir.json import JsonObject, JsonValue
 from kora.plugins.harness.fake import CallScope, FakeHarness, ListedScript, ScriptHeader
 from kora.plugins.harness.fake.script import STEP_ADAPTER, EventStep, Step
 from kora.protocols.common import ProtocolContext
-from kora.protocols.harness import HarnessAdapter, SessionInputs, SessionSpec
+from kora.protocols.harness import (
+    EventSummary,
+    HarnessAdapter,
+    OutputCandidate,
+    RunnerOutcome,
+    SessionInputs,
+    SessionResult,
+    SessionSpec,
+)
 from kora.protocols.lifetime import ConformanceLifetime
 from kora.protocols.metadata import ProtocolName, ProviderMetadata
 from kora.protocols.policy import PolicyLayers
@@ -99,6 +108,7 @@ def script(case: HarnessCase | None) -> ListedScript:
                     },
                 },
             },
+            output("result_text", {"answer": [42]}),
             result,
         ]
     elif case is HarnessCase.STRUCTURED_OUTPUT:
@@ -159,6 +169,8 @@ class ConfiguredHarness(FakeHarness):
     }
 
     def __init__(self) -> None:
+        self.case: HarnessCase | None = None
+        self.reported_output: ReferenceType[OutputCandidate] | None = None
         self.script_source = Source()
         self.scope_value = CallScope(
             harness="claude",
@@ -177,8 +189,21 @@ class ConfiguredHarness(FakeHarness):
         )
 
     def select(self, case: HarnessCase | None, context: ProtocolContext) -> None:
+        if self.case is HarnessCase.USAGE:
+            assert case is HarnessCase.NO_USAGE
+            assert self.reported_output is not None
+            assert self.reported_output() is None
+            self.reported_output = None
+        self.case = case
         self.script_source.script = script(case)
         super().__init__(self.script_source, self.scope_value, context)
+
+    def finalise(self, summary: EventSummary, outcome: RunnerOutcome) -> SessionResult:
+        result = super().finalise(summary, outcome)
+        if self.case is HarnessCase.USAGE:
+            assert result.output is not None
+            self.reported_output = ref(result.output)
+        return result
 
     def build_session_spec(
         self,

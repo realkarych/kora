@@ -1,6 +1,8 @@
 import asyncio
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated
@@ -11,14 +13,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import ClaimSourcesRejected, ClaimWriterFailed
 from kora.db.connection import (
     WRITER_ENTRY_NATIVE_ERRORS,
     Database,
     DatabaseSnapshotRejected,
     DatabaseWriterRejected,
-    clear_snapshot_error,
     complete,
 )
 from kora.db.deadline_discovery import RunningRunSweep
@@ -26,6 +26,7 @@ from kora.db.first_claim_basis import (
     FirstClaimBasis,
     first_claim_basis_available,
     read_first_claim_basis,
+    require_sqlite_claim_catalog,
 )
 from kora.db.first_claim_basis_v1 import FIRST_CLAIM_BASIS_SQLITE_BYTES
 from kora.db.grant_history import (
@@ -83,11 +84,34 @@ from kora.engine.locks import COMPONENT, LockError, TransitionLocks
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, Level, ProcessDiagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Identifier
 from kora.protocols.runtime import RuntimeCapabilities
 from kora.protocols.time import Clock
+
+
+@dataclass(slots=True)
+class ClaimReceiptLookupTiming:
+    entered_at: float | None = None
+    settled: tuple[float, bool] | None = None
+
+
+_CLAIM_RECEIPT_LOOKUP: ContextVar[ClaimReceiptLookupTiming | None] = ContextVar(
+    "claim_receipt_lookup", default=None
+)
+
+
+@contextmanager
+def observe_claim_receipt_lookup() -> Generator[ClaimReceiptLookupTiming]:
+    timing = ClaimReceiptLookupTiming()
+    token = _CLAIM_RECEIPT_LOOKUP.set(timing)
+    try:
+        yield timing
+    finally:
+        _CLAIM_RECEIPT_LOOKUP.reset(token)
+
 
 RECOVERY_FINISHED: EventSpec = CATALOG.register(
     EventSpec(
@@ -310,12 +334,14 @@ class WorkerClaimPoll:
 
     async def _finish_expiry(self, parent: ClaimRun) -> None:
         async with self.database.transaction() as writer:
+            await require_sqlite_claim_catalog(writer)
             locks = TransitionLocks(writer)
             await locks.acquire_run(parent.id)
             await finish_run_expiry(self._context(writer, locks, parent))
 
     async def _recover_run_expiry(self, run_id: str) -> None:
         async with self.database.transaction() as writer:
+            await require_sqlite_claim_catalog(writer)
             locks = TransitionLocks(writer)
             await locks.acquire_run(run_id)
             parent = await claim_record(
@@ -334,6 +360,7 @@ class WorkerClaimPoll:
         while True:
             deadline = loop.time() + self.limits.read_seconds
             async with self.database.read_snapshot(deadline=deadline) as reader:
+                await require_sqlite_claim_catalog(reader)
                 page = await sweep.next_page(reader)
                 if not page.run_ids:
                     return
@@ -353,7 +380,7 @@ class WorkerClaimPoll:
         try:
             await self._recover_run_expiries()
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             raise
         except (
             *WRITER_ENTRY_NATIVE_ERRORS,
@@ -381,6 +408,7 @@ class WorkerClaimPoll:
                 asyncio.timeout_at(deadline),
                 self.database.transaction(admission_deadline=deadline) as writer,
             ):
+                await require_sqlite_claim_catalog(writer)
                 locks = TransitionLocks(writer)
                 if not await locks.acquire_run(target.run.id, wait=False):
                     raise ClaimWriterFailed()
@@ -421,6 +449,7 @@ class WorkerClaimPoll:
         cursor: ClaimCursor,
     ) -> ClaimDecision:
         async with self.database.read_transaction() as reader:
+            await require_sqlite_claim_catalog(reader)
             target = await claim_target(
                 reader, attempt_id, self.limits.snapshot.sources
             )
@@ -448,6 +477,7 @@ class WorkerClaimPoll:
         run_expiry = False
         try:
             async with self.database.transaction() as writer:
+                await require_sqlite_claim_catalog(writer)
                 locks = TransitionLocks(writer)
                 if not await locks.acquire_run(target.run.id, wait=False):
                     return ClaimDecision(ClaimOutcome.INELIGIBLE)
@@ -500,6 +530,7 @@ class WorkerClaimPoll:
     ) -> ClaimDecision:
         async with self.database.transaction() as writer:
             await self._guard(writer, query, principal)
+            await require_sqlite_claim_catalog(writer)
             receipt = await claim_receipt(
                 writer, query, self.limits.history.dispatcher_row
             )
@@ -592,7 +623,11 @@ class WorkerClaimPoll:
             raise ClaimAccessRejected("forbidden")
         async with self.database.read_transaction() as reader:
             await claim_worker(reader, query, principal, self.limits.worker_bytes)
+            await require_sqlite_claim_catalog(reader)
             cursor = await self._cursor(reader, query)
+            timing = _CLAIM_RECEIPT_LOOKUP.get()
+            if timing is not None:
+                timing.entered_at = asyncio.get_running_loop().time()
             receipt = await claim_receipt(
                 reader, query, self.limits.history.dispatcher_row
             )
@@ -620,6 +655,8 @@ class WorkerClaimPoll:
                     )
                 )
             )
+        if timing is not None:
+            timing.settled = (asyncio.get_running_loop().time(), receipt is not None)
         if receipt is not None:
             return await self.replay(query, principal, admit=admit)
         position = cursor.claim_cursor if unknown is not None else None
@@ -631,7 +668,7 @@ class WorkerClaimPoll:
             except (ClaimWriterFailed, HistoryWriterFailed):
                 raise
             except (ClaimSourcesRejected, GrantHistoryRejected) as error:
-                clear_snapshot_error(error)
+                clear_exception_details(error)
                 result = None
             if result is None:
                 try:
@@ -664,7 +701,7 @@ class WorkerClaimPoll:
         except ClaimAccessRejected:
             raise
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             raise
         except (
             DatabaseSnapshotRejected,

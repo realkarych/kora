@@ -4,7 +4,6 @@ from typing import Literal, Never, cast
 
 from pydantic import TypeAdapter, ValidationError
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_resource_owner_reads import (
     MAX_OWNER_SIZE,
     AcquiredGraphResourceOwners,
@@ -30,6 +29,7 @@ from kora.ir.config import COMMAND_RESOURCE_MAX_BYTES
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.scalars import NodeId
 from kora.ir.vcs_ref_json import lexical_depth_valid, unique_object, valid_scalars
+from kora.observability.errors import raise_safe
 from kora.protocols.storage_models import MAX_STORAGE_METADATA, ContentRef
 
 INTERPRETATION = "kora.graph-resource-refs.v1"

@@ -85,10 +85,14 @@ async def test_first_claim_basis_upgrade_preserves_receipt_and_refuses_downgrade
             predecessor = await first_claim_basis_available(reader)
             original = (await reader.execute(select(attempt_dispatcher))).one()
 
+        await database.close()
+        database = Database(empty_database_settings)
         async with database.migration_connection(target="0033") as migrator:
             await migrator.run_sync(
                 lambda sync: command.upgrade(alembic_config(sync), "0033")
             )
+        await database.close()
+        database = Database(empty_database_settings)
         async with database.read_snapshot() as reader:
             migrated = await first_claim_basis_available(reader)
             retained = (await reader.execute(select(attempt_dispatcher))).one()

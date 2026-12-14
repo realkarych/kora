@@ -9,6 +9,7 @@ from alembic.runtime.migration import MigrationContext
 from sqlalchemy import Connection, MetaData
 
 from kora.db.connection import Database, DatabaseSettings
+from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.migrations import MigrationReport, current_revision, upgrade_database
 from kora.db.migrations.environment import column_types_differ, include_schema_object
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
@@ -46,7 +47,12 @@ def historical_schema_differences(connection: Connection) -> list[str]:
     assert current_revision(connection) == RUN_EVENT_REVISION
     expected = MetaData(naming_convention=metadata.naming_convention)
     for table in metadata.tables.values():
-        if table.name not in (POSITION_TABLE, POSITION_TRANSITION, RUN_POSITION_STATE):
+        if table.name not in (
+            *CATALOG_TABLE_NAMES,
+            POSITION_TABLE,
+            POSITION_TRANSITION,
+            RUN_POSITION_STATE,
+        ):
             table.to_metadata(expected)
     context = MigrationContext.configure(
         connection,

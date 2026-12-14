@@ -47,6 +47,7 @@ from tests.db.test_sqlite_writer_entry import sqlite_driver, writer_driver
 CREATE_PROBE: str = "CREATE TABLE scope_deadline_probe (id INTEGER PRIMARY KEY)"
 INSERT_PROBE: str = "INSERT INTO scope_deadline_probe VALUES (17)"
 READ_PROBE: str = "SELECT id FROM scope_deadline_probe"
+STATEMENT_ARM_SPACING_SECONDS: float = 0.04
 EARLIER = Scope(ScopeKind.NAMESPACE, ("timed-earlier-scope",))
 LATER = Scope(ScopeKind.GRAPH, ("timed-later-scope",))
 
@@ -70,6 +71,10 @@ def contender_outcome(task: asyncio.Task[None]) -> str:
         if error.reason is DatabaseWriterFailure.DEADLINE:
             return "writer_deadline"
         return "writer_unavailable"
+    if isinstance(error, ScopeDeadlineExpired):
+        return "scope_deadline"
+    if isinstance(error, TimedScopeLockFailed):
+        return "scope_lock_failed"
     if isinstance(error, IntegrityError):
         return "integrity_error"
     if isinstance(error, SQLAlchemyError):
@@ -139,26 +144,73 @@ async def current_statement_timeout(connection: AsyncConnection) -> int:
     return value
 
 
+async def postgresql_scope_wait(
+    observer: AsyncConnection, waiter: Backend, holder: Backend
+) -> bool:
+    earlier_kind, earlier_key = EARLIER.key
+    later_kind, later_key = LATER.key
+    waiting = await observer.scalar(
+        text(
+            "SELECT count(*) = 3 "
+            "AND :holder = ANY(pg_catalog.pg_blocking_pids(:waiter)) "
+            "FROM pg_catalog.pg_locks AS lock "
+            "JOIN pg_catalog.pg_stat_activity AS activity USING (pid) "
+            "WHERE lock.locktype = 'advisory' AND lock.objsubid = 2 "
+            "AND lock.mode = 'ExclusiveLock' AND lock.database = activity.datid "
+            "AND activity.xact_start IS NOT NULL "
+            "AND (pid, activity.backend_start) IN "
+            "((:waiter, :waiter_started), (:holder, :holder_started)) "
+            "AND (pid, lock.classid::bigint, lock.objid::bigint, lock.granted) IN ("
+            "(:waiter, :earlier_kind, :earlier_key, true), "
+            "(:waiter, :later_kind, :later_key, false), "
+            "(:holder, :later_kind, :later_key, true))"
+        ),
+        {
+            "holder": holder.pid,
+            "holder_started": holder.started,
+            "waiter": waiter.pid,
+            "waiter_started": waiter.started,
+            "earlier_kind": earlier_kind,
+            "earlier_key": earlier_key & 0xFFFFFFFF,
+            "later_kind": later_kind,
+            "later_key": later_key & 0xFFFFFFFF,
+        },
+    )
+    return waiting is True
+
+
+async def prepare_postgresql_scope_wait(
+    database: Database, candidate: Database, holder: Backend
+) -> Backend:
+    async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):
+        async with candidate.read_transaction() as reader:
+            waiter = await backend(reader)
+        async with database.read_transaction() as observer:
+            assert not await postgresql_scope_wait(observer, waiter, holder)
+    return waiter
+
+
 async def observe_postgresql_wait(
-    database: Database, waiter: Backend, holder: Backend
+    database: Database,
+    waiter: Backend,
+    holder: Backend,
+    task: asyncio.Task[None],
+    *,
+    cutoff: float | None,
 ) -> None:
+    loop = asyncio.get_running_loop()
     async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):
         while True:
             async with database.read_transaction() as observer:
-                waiting = await observer.scalar(
-                    text(
-                        "SELECT :holder = ANY(pg_catalog.pg_blocking_pids(pid)) "
-                        "FROM pg_catalog.pg_stat_activity "
-                        "WHERE pid = :waiter AND backend_start = :started "
-                        "AND wait_event_type = 'Lock' AND wait_event = 'advisory'"
-                    ),
-                    {
-                        "holder": holder.pid,
-                        "waiter": waiter.pid,
-                        "started": waiter.started,
-                    },
-                )
-            if waiting is True:
+                waiting = await postgresql_scope_wait(observer, waiter, holder)
+            assert not task.done(), (
+                "contender finished before advisory wait observation: "
+                f"{contender_outcome(task)}"
+            )
+            assert cutoff is None or loop.time() < cutoff, (
+                "the cutoff elapsed before observing the advisory wait"
+            )
+            if waiting:
                 return
 
 
@@ -182,16 +234,6 @@ async def verify_settled_postgresql_backend(
                 absent is not True and present is True
             ):
                 return
-
-
-async def cross_clock_boundary(delay: float) -> None:
-    clock = asyncio.get_running_loop()
-    boundary = asyncio.Event()
-    scheduled = clock.call_at(clock.time() + delay, boundary.set)
-    try:
-        await boundary.wait()
-    finally:
-        scheduled.cancel()
 
 
 @pytest.mark.asyncio
@@ -319,6 +361,8 @@ async def wait_on_later_scope(
     mode: str,
     readiness: ContenderReadiness,
     observed: list[tuple[str, tuple[object, ...]]],
+    *,
+    clock: WriterCutoffLoop | None = None,
 ) -> None:
     arms = 0
 
@@ -331,12 +375,13 @@ async def wait_on_later_scope(
         executemany: bool,
     ) -> None:
         nonlocal arms
+        assert clock is not None
         if "pg_advisory_xact_lock" in statement and parameters == EARLIER.key:
-            await_(cross_clock_boundary(0.04))
+            clock.advance_to(clock.time() + STATEMENT_ARM_SPACING_SECONDS)
         if "set_config" in statement:
             arms += 1
             if arms == 2:
-                await_(cross_clock_boundary(0.04))
+                clock.advance_to(clock.time() + STATEMENT_ARM_SPACING_SECONDS)
 
     async with database.transaction(admission_deadline=deadline) as writer:
         readiness.phase = "probe_insert"
@@ -348,7 +393,7 @@ async def wait_on_later_scope(
         readiness.ready.set_result(await backend(writer))
         locks = TransitionLocks(writer)
         engine_connection = writer.sync_connection
-        if mode == "deadline":
+        if clock is not None:
             event.listen(
                 engine_connection, "after_cursor_execute", separate_submissions
             )
@@ -360,7 +405,7 @@ async def wait_on_later_scope(
                     observed.extend(queries)
             raise AssertionError("the contended scope set was handed off")
         finally:
-            if mode == "deadline":
+            if clock is not None:
                 event.remove(
                     engine_connection, "after_cursor_execute", separate_submissions
                 )
@@ -413,17 +458,9 @@ async def sqlite_contention_control(database: Database, mode: str) -> None:
     assert database.writer_is_free()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["deadline", "native", "cancel"])
-async def test_timed_scope_contention_releases_partial_owned_set(
-    database: Database, mode: str
+async def check_postgresql_scope_contention(
+    database: Database, loop: WriterCutoffLoop, mode: str
 ) -> None:
-    loop = asyncio.get_running_loop()
-    async with database.transaction() as writer:
-        await writer.exec_driver_sql(CREATE_PROBE)
-    if database.dialect is Dialect.SQLITE:
-        await sqlite_contention_control(database, mode)
-        return
     candidate = Database(narrow_settings(database.settings, pool_size=1))
     ledger = ConnectionLedger(candidate)
     observed: list[tuple[str, tuple[object, ...]]] = []
@@ -448,23 +485,40 @@ async def test_timed_scope_contention_releases_partial_owned_set(
             statement_timeouts.append(context.parameters)
 
     engine = candidate.writer_engine.sync_engine
-    event.listen(engine, "commit", record_commit)
-    if mode == "native":
-        event.listen(engine, "handle_error", record_statement_timeout)
+    event.listen(engine, "handle_error", record_statement_timeout)
+    deadline_clock = loop if mode == "deadline" else None
     try:
         async with database.transaction() as holder:
             lock = TransitionLocks(holder)
             await lock.acquire_scopes((LATER,))
             blocker = await backend(holder)
+            prepared = (
+                await prepare_postgresql_scope_wait(database, candidate, blocker)
+                if deadline_clock is not None
+                else None
+            )
+            event.listen(engine, "commit", record_commit)
             cutoff = loop.time() + (
-                1.5 if mode == "deadline" else CONDITION_DEADLINE_SECONDS
+                1.5 if deadline_clock is not None else CONDITION_DEADLINE_SECONDS
             )
             task = asyncio.create_task(
-                wait_on_later_scope(candidate, cutoff, mode, readiness, observed)
+                wait_on_later_scope(
+                    candidate, cutoff, mode, readiness, observed, clock=deadline_clock
+                )
             )
             original = await readiness.wait(task)
             if mode != "native":
-                await observe_postgresql_wait(database, original, blocker)
+                await observe_postgresql_wait(
+                    database,
+                    original,
+                    blocker,
+                    task,
+                    cutoff=cutoff if deadline_clock is not None else None,
+                )
+            if deadline_clock is not None:
+                assert original == prepared
+                assert deadline_clock.time() < cutoff
+                deadline_clock.advance_to(cutoff)
             if mode == "cancel":
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError) as cancelled:
@@ -504,8 +558,7 @@ async def test_timed_scope_contention_releases_partial_owned_set(
             if task is not None:
                 await settle_scope_contender(task)
         finally:
-            if mode == "native":
-                event.remove(engine, "handle_error", record_statement_timeout)
+            event.remove(engine, "handle_error", record_statement_timeout)
             await candidate.close()
 
     keys = [
@@ -520,12 +573,38 @@ async def test_timed_scope_contention_releases_partial_owned_set(
         assert type(first) is str
         assert type(second) is str
         assert 0 < int(second) < int(first) <= 1500
+        assert int(first) - int(second) >= int(STATEMENT_ARM_SPACING_SECONDS * 1000) - 1
     elif mode == "native":
         assert armed == ["600", "600"]
-        assert statement_timeouts == [LATER.key]
+    assert statement_timeouts == ([LATER.key] if mode == "native" else [])
     assert committed == [17]
     assert ledger.opened == ledger.closed
     assert ledger.outstanding == 0
+
+
+async def run_timed_scope_contention(
+    settings: DatabaseSettings, loop: WriterCutoffLoop, mode: str
+) -> None:
+    database = Database(settings)
+    try:
+        async with database.transaction() as writer:
+            await writer.exec_driver_sql(CREATE_PROBE)
+        if database.dialect is Dialect.SQLITE:
+            await sqlite_contention_control(database, mode)
+        else:
+            await check_postgresql_scope_contention(database, loop, mode)
+    finally:
+        await database.close()
+
+
+@pytest.mark.parametrize("mode", ["deadline", "native", "cancel"])
+def test_timed_scope_contention_releases_partial_owned_set(
+    database_settings: DatabaseSettings, mode: str
+) -> None:
+    loop = WriterCutoffLoop()
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        runner.run(run_timed_scope_contention(database_settings, loop, mode))
 
 
 @pytest.mark.asyncio

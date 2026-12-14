@@ -8,7 +8,6 @@ from kora.api.graph_execution_preparation import (
     PreparedGraphDeploymentInputs,
     PreparedLogicalExecutionContract,
 )
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.identifiers import is_identifier
 from kora.db.types import DIGEST_LENGTH
@@ -28,6 +27,7 @@ from kora.engine.graph_resource_references import (
 )
 from kora.engine.graph_version_identity import GraphVersionDigests
 from kora.ir.config import COMMAND_RESOURCE_MAX_BYTES
+from kora.observability.errors import raise_safe
 from kora.protocols.storage_models import (
     MAX_STORAGE_METADATA,
     ContentAddress,

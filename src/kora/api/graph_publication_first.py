@@ -4,7 +4,6 @@ from sqlalchemy import Text, bindparam, text
 from sqlalchemy.sql.elements import TextClause
 
 from kora.api.graph_deployment_attachment import is_checked_graph_attachment
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import Dialect
 from kora.db.graph_preparation_reads import (
     GraphPreparationBinding,
@@ -14,6 +13,7 @@ from kora.db.graph_preparation_reads import (
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.identifiers import is_identifier
 from kora.db.types import UtcTimestamp, normalise_timestamp
+from kora.observability.errors import raise_safe
 
 
 def _bind_insert(statement: TextClause) -> TextClause:

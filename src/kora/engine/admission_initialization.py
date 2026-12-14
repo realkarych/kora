@@ -3,7 +3,6 @@ from collections.abc import Callable, Sequence
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import CustodyUnavailable, Database
 from kora.db.cost_reads import CostReadRefused
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
@@ -21,6 +20,7 @@ from kora.engine.price_initialization import (
 )
 from kora.ir.cost import PriceRevision
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
+from kora.observability.errors import raise_safe
 from kora.protocols.time import Clock
 
 FINISHED: EventSpec = CATALOG.register(

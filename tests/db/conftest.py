@@ -5,7 +5,8 @@ import shutil
 import subprocess
 import sysconfig
 import tarfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -24,15 +25,17 @@ from tests.support.databases import DatabaseKind
 from tests.support.observability import ProcessResult
 from tests.support.provider_tooling import (
     REPOSITORY,
+    CoreWheelPhases,
     build_core_wheel,
     core_wheel_workspace,
 )
 
 PREDECESSOR: Path = REPOSITORY / "tests/db/predecessor_revision.txt"
+CATALOG_PREDECESSOR: Path = REPOSITORY / "tests/db/catalog_predecessor_revision.txt"
 
 
-def archive_predecessor(root: Path) -> Path:
-    revision = PREDECESSOR.read_text(encoding="ascii").strip()
+def archive_predecessor(root: Path, revision_file: Path) -> Path:
+    revision = revision_file.read_text(encoding="ascii").strip()
     if re.fullmatch("[0-9a-f]{40}", revision) is None:
         raise ValueError("The predecessor artifact requires an exact Git revision.")
     git = shutil.which("git")
@@ -63,13 +66,14 @@ def archive_predecessor(root: Path) -> Path:
     return source
 
 
-@pytest.fixture(scope="session")
-def predecessor_installation(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> Iterator[PredecessorInstallation]:
+@contextmanager
+def install_predecessor(
+    tmp_path_factory: pytest.TempPathFactory, revision_file: Path
+) -> Generator[PredecessorInstallation]:
     with core_wheel_workspace() as root:
-        source = archive_predecessor(root)
-        wheel = build_core_wheel(root, source=source)
+        source = archive_predecessor(root, revision_file)
+        with CoreWheelPhases() as phases:
+            wheel = build_core_wheel(root, source=source, phases=phases)
         python = installed_core(
             wheel,
             tmp_path_factory.mktemp("run-event-position-predecessor"),
@@ -79,10 +83,25 @@ def predecessor_installation(
 
 
 @pytest.fixture(scope="session")
-def predecessor_db_upgrade(
-    predecessor_installation: PredecessorInstallation,
+def predecessor_installation(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[PredecessorInstallation]:
+    with install_predecessor(tmp_path_factory, PREDECESSOR) as installation:
+        yield installation
+
+
+@pytest.fixture(scope="session")
+def catalog_predecessor_installation(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[PredecessorInstallation]:
+    with install_predecessor(tmp_path_factory, CATALOG_PREDECESSOR) as installation:
+        yield installation
+
+
+def installed_db_upgrade(
+    installation: PredecessorInstallation,
 ) -> Callable[[Mapping[str, str]], ProcessResult]:
-    python = predecessor_installation.python
+    python = installation.python
 
     def upgrade(environment: Mapping[str, str]) -> ProcessResult:
         completed = subprocess.run(
@@ -95,6 +114,20 @@ def predecessor_db_upgrade(
         return ProcessResult(completed.returncode, completed.stdout, completed.stderr)
 
     return upgrade
+
+
+@pytest.fixture(scope="session")
+def predecessor_db_upgrade(
+    predecessor_installation: PredecessorInstallation,
+) -> Callable[[Mapping[str, str]], ProcessResult]:
+    return installed_db_upgrade(predecessor_installation)
+
+
+@pytest.fixture(scope="session")
+def catalog_predecessor_db_upgrade(
+    catalog_predecessor_installation: PredecessorInstallation,
+) -> Callable[[Mapping[str, str]], ProcessResult]:
+    return installed_db_upgrade(catalog_predecessor_installation)
 
 
 @pytest.fixture(scope="session")

@@ -12,7 +12,6 @@ from kora.api.graph_deployment_attachment import (
     AttachedGraphDeployment,
     is_checked_graph_attachment,
 )
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import Dialect
 from kora.db.graph_read_admission import GraphVersionReadAdmission
 from kora.db.graph_resource_transport import graph_resource_binary_projection
@@ -27,6 +26,7 @@ from kora.db.identifiers import is_identifier
 from kora.db.types import DIGEST_LENGTH, normalise_timestamp
 from kora.engine.graph_resource_references import GraphResourceReferences
 from kora.engine.graph_version_identity import GraphVersionDigests
+from kora.observability.errors import raise_safe
 
 IR_PARAMETER = "publication_ir_json"
 CONTRACT_PARAMETER = "publication_execution_json"

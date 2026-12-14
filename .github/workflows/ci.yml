@@ -97,7 +97,7 @@ jobs:
     env:
       KORA_TEST_DATABASES: ${{ matrix.databases }}
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      KORA_SCAFFOLD_DIRECTORY: ${{ github.workspace }}/scaffold-evidence/scaffold-tests-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
+      KORA_SCAFFOLD_DIRECTORY: ${{ github.workspace }}/scaffold-evidence/scaffold-tests-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane == 'static-checks' && matrix.python == '3.11.17' && 'storage-source' || matrix.lane }}
       KORA_SCAFFOLD_RUN: ${{ github.run_id }}
       KORA_SCAFFOLD_ATTEMPT: ${{ github.run_attempt }}
       KORA_WORKFLOW_REVISION: ${{ github.sha }}
@@ -180,7 +180,7 @@ jobs:
           pnpm --dir web run build
       - name: Verify Linux unit collision ownership
         id: unit_collisions
-        if: ${{ matrix.lane == 'local-runtime' && runner.os == 'Linux' }}
+        if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') && runner.os == 'Linux' }}
         run: |
           printf 'KORA_RUNNER_UBUNTU_APT_NONCE=%s\n' "$(/usr/bin/python3 -I -B -c 'import secrets; print(secrets.token_hex(16))')" >> "$GITHUB_ENV"
           sudo bash scripts/ci/check-local-runtime-unit-collisions.sh root
@@ -191,7 +191,7 @@ jobs:
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
-        if: ${{ matrix.lane == 'local-runtime' }}
+        if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: |
           SECONDS=0
           sudo --preserve-env=RUNNER_TEMP,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,KORA_RUNNER_UBUNTU_APT_NONCE scripts/ci/prepare-local-runtime-fixtures.sh prepare --runner-ubuntu-apt
@@ -199,12 +199,14 @@ jobs:
       - name: Verify installed SQLite and native PostgreSQL maintenance
         if: ${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}
         run: |
-          uv run --no-sync python -m tests.support.run_event_predecessor \
+          uv run --no-sync python -m tests.support.run_event_predecessor catalog \
             uv run --no-sync pytest -q tests/db/run_event_maintenance_installed_fixture.py \
             tests/db/run_event_postgres_qualification_fixture.py
       - name: Collect and execute the exact test lane
         id: tests
-        if: ${{ matrix.lane != 'static-checks' }}
+        if: ${{ matrix.lane != 'static-checks' || matrix.python == '3.11.17' }}
+        env:
+          KORA_SCAFFOLD_LANE: ${{ matrix.lane == 'static-checks' && matrix.python == '3.11.17' && 'storage-source' || matrix.lane }}
         run: bash scripts/ci/scaffold_lane.sh tests
       - name: Preserve general lane evidence
         id: cohort_evidence
@@ -212,14 +214,14 @@ jobs:
         run: bash scripts/ci/scaffold_lane.sh preserve
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         id: evidence_upload
-        if: ${{ always() && matrix.lane != 'static-checks' }}
+        if: ${{ always() && (matrix.lane != 'static-checks' || matrix.python == '3.11.17') }}
         with:
-          name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
+          name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane == 'static-checks' && matrix.python == '3.11.17' && 'storage-source' || matrix.lane }}
           path: ${{ env.KORA_SCAFFOLD_DIRECTORY }}
           if-no-files-found: error
       - name: Remove local runtime host fixtures
         id: teardown
-        if: ${{ always() && matrix.lane == 'local-runtime' }}
+        if: ${{ always() && (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: |
           status=0
           if [[ -n "${KORA_RUNNER_UBUNTU_APT_NONCE:-}" ]]; then
@@ -257,9 +259,54 @@ jobs:
           bash scripts/ci/require_outcomes.sh scaffold-lane
           bash scripts/ci/require_outcomes.sh check KORA_PNPM_CACHE_OUTCOME=success
 
-  scaffold-tests-macos:
-    needs: [change-scope, scaffold-plan]
+  scaffold-macos-storage-prepare:
+    needs: [change-scope]
     if: ${{ needs.change-scope.outputs.full != 'false' }}
+    name: Prepare macOS storage frontend
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      payload_sha256: ${{ steps.prepare.outputs.payload_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      KORA_REQUESTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/kora-acquisitions
+          key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-node-${{ hashFiles('scripts/ci/acquire.py') }}
+      - name: Prepare verified Scaffold Node cache
+        run: bash scripts/ci/setup_scaffold_node.sh
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        with:
+          package_json_file: web/package.json
+          run_install: false
+          cache: false
+      - name: Verify and pack locked frontend dependencies
+        id: prepare
+        run: bash scripts/ci/macos_storage_frontend.sh prepare
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: upload
+        with:
+          name: macos-storage-frontend-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kora-macos-storage/frontend.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  scaffold-tests-macos:
+    needs: [change-scope, scaffold-plan, scaffold-macos-storage-prepare]
+    if: ${{ !cancelled() && needs.change-scope.outputs.full != 'false' && needs.scaffold-plan.result == 'success' }}
     name: Scaffold tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.lane }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -275,7 +322,7 @@ jobs:
     env:
       KORA_TEST_DATABASES: ${{ matrix.databases }}
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      KORA_SCAFFOLD_DIRECTORY: ${{ github.workspace }}/scaffold-evidence/scaffold-tests-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
+      KORA_SCAFFOLD_DIRECTORY: ${{ github.workspace }}/scaffold-evidence/scaffold-tests-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}
       KORA_SCAFFOLD_RUN: ${{ github.run_id }}
       KORA_SCAFFOLD_ATTEMPT: ${{ github.run_attempt }}
       KORA_WORKFLOW_REVISION: ${{ github.sha }}
@@ -288,6 +335,12 @@ jobs:
     steps:
       - name: Record lane job start
         run: printf 'KORA_LANE_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - name: Require successful macOS storage preparation job
+        id: frontend_prepared
+        if: ${{ matrix.lane == 'storage' }}
+        env:
+          PREPARATION_RESULT: ${{ needs.scaffold-macos-storage-prepare.result }}
+        run: test "$PREPARATION_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -296,19 +349,19 @@ jobs:
           path: ${{ runner.temp }}/kora-acquisitions
           key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-node-uv-python-${{ matrix.python }}-${{ hashFiles('scripts/ci/acquire.py') }}
       - name: Prepare verified Scaffold Node cache
-        if: ${{ matrix.lane != 'local-runtime' }}
+        if: ${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' }}
         run: bash scripts/ci/setup_scaffold_node.sh
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
-        if: ${{ matrix.lane != 'local-runtime' }}
+        if: ${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' }}
         with:
           node-version-file: web/.node-version
           package-manager-cache: false
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
-        if: ${{ matrix.lane != 'local-runtime' }}
+        if: ${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' }}
         with:
           package_json_file: web/package.json
           run_install: false
-          cache: true
+          cache: ${{ matrix.lane != 'storage' }}
           cache_dependency_path: web/pnpm-lock.yaml
       - name: Prepare verified uv and Python
         env:
@@ -324,12 +377,29 @@ jobs:
       - name: Install locked dependencies
         id: dependencies
         run: bash scripts/ci/scaffold_lane.sh dependencies
+      - name: Validate macOS storage artifact ID
+        if: ${{ matrix.lane == 'storage' }}
+        env:
+          FRONTEND_ARTIFACT_ID: ${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}
+        run: '[[ "$FRONTEND_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: ${{ matrix.lane == 'storage' }}
+        with:
+          artifact-ids: ${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/kora-macos-storage-download
       - name: Install locked frontend dependencies
         id: frontend_dependencies
-        if: ${{ matrix.lane != 'local-runtime' }}
-        run: pnpm --dir web install --frozen-lockfile
+        if: ${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' }}
+        env:
+          KORA_FRONTEND_PAYLOAD_SHA256: ${{ needs.scaffold-macos-storage-prepare.outputs.payload_sha256 }}
+        run: |
+          if test "$KORA_SCAFFOLD_LANE" = storage; then
+            bash scripts/ci/macos_storage_frontend.sh consume
+          else
+            pnpm --dir web install --frozen-lockfile
+          fi
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
+        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
@@ -355,18 +425,19 @@ jobs:
           pnpm --dir web run build
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
-        if: ${{ matrix.lane == 'local-runtime' }}
+        if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: |
           SECONDS=0
           sudo --preserve-env=RUNNER_TEMP scripts/ci/prepare-local-runtime-fixtures.sh prepare
           printf 'Host fixture preparation took %s s\n' "$SECONDS"
       - name: Collect and execute the exact test lane
         id: tests
-        if: ${{ matrix.lane != 'static-checks' }}
+        env:
+          KORA_SCAFFOLD_LANE: ${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}
         run: bash scripts/ci/scaffold_lane.sh tests
       - name: Preserve general lane evidence
         id: cohort_evidence
@@ -374,14 +445,14 @@ jobs:
         run: bash scripts/ci/scaffold_lane.sh preserve
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         id: evidence_upload
-        if: ${{ always() && matrix.lane != 'static-checks' }}
+        if: ${{ always() && steps.frontend_prepared.outcome != 'failure' }}
         with:
-          name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
+          name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}
           path: ${{ env.KORA_SCAFFOLD_DIRECTORY }}
           if-no-files-found: error
       - name: Remove local runtime host fixtures
         id: teardown
-        if: ${{ always() && matrix.lane == 'local-runtime' }}
+        if: ${{ always() && (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: sudo scripts/ci/prepare-local-runtime-fixtures.sh teardown
       - name: Check the synced environment and unchanged dependency files
         id: final_sync
@@ -399,6 +470,7 @@ jobs:
         if: ${{ always() }}
         env:
           DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          FRONTEND_PREPARATION_OUTCOME: ${{ steps.frontend_prepared.outcome }}
           PREPARATION_OUTCOME: ${{ steps.preparation.outcome }}
           TEARDOWN_OUTCOME: ${{ steps.teardown.outcome }}
           FRONTEND_OUTCOME: ${{ steps.frontend_dependencies.outcome }}
@@ -618,7 +690,7 @@ jobs:
   scaffold-evidence:
     name: Scaffold evidence
     if: ${{ always() }}
-    needs: [change-scope, scaffold-plan, scaffold-tests, scaffold-tests-macos, scaffold-tests-macos-general]
+    needs: [change-scope, scaffold-plan, scaffold-tests, scaffold-macos-storage-prepare, scaffold-tests-macos, scaffold-tests-macos-general]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -697,6 +769,7 @@ jobs:
           FULL_SCOPE: ${{ needs.change-scope.outputs.full }}
           PLAN_RESULT: ${{ needs.scaffold-plan.result }}
           LANES_RESULT: ${{ needs.scaffold-tests.result }}
+          MACOS_STORAGE_PREPARATION_RESULT: ${{ needs.scaffold-macos-storage-prepare.result }}
           MACOS_LANES_RESULT: ${{ needs.scaffold-tests-macos.result }}
           MACOS_OFFLINE_BUILD: ${{ needs.scaffold-tests-macos.outputs.offline_build }}
           MACOS_GENERAL_LANES_RESULT: ${{ needs.scaffold-tests-macos-general.result }}
@@ -1179,11 +1252,14 @@ jobs:
       - name: Install diagram discovery tool
         run: sudo --preserve-env=RUNNER_TEMP bash scripts/ci/apt_install.sh ripgrep
       - name: Install pinned Mermaid renderer
-        run: python3 scripts/ci/acquire.py run 90 -- npx --yes @mermaid-js/mermaid-cli@12.0.0 --version
+        env:
+          npm_config_cache: ${{ runner.temp }}/kora-mermaid-npm
+          PUPPETEER_CACHE_DIR: ${{ runner.temp }}/kora-mermaid-browser
+        run: python3 scripts/ci/acquire.py run 90 -- bash scripts/ci/install_mermaid.sh
       - name: Parse every Mermaid diagram
         shell: bash
         env:
-          npm_config_prefer_offline: "true"
+          PUPPETEER_CACHE_DIR: ${{ runner.temp }}/kora-mermaid-browser
         run: |
           set -euo pipefail
           KORA_DOC_FILES="$(mktemp)"
@@ -1196,7 +1272,7 @@ jobs:
           out="$(mktemp -d)"
           while IFS= read -r -d '' file; do
             echo "parsing $file"
-            npx --yes @mermaid-js/mermaid-cli@12.0.0 --quiet \
+            .github/mermaid/node_modules/.bin/mmdc --quiet \
               --puppeteerConfigFile .github/puppeteer-config.json \
               --input "$file" --output "$out/${file//\//_}" --artefacts "$out"
           done < "$KORA_MERMAID_FILES"

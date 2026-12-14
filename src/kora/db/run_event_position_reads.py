@@ -13,6 +13,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.identifiers import is_identifier
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.run_event_position_v1 import (
@@ -28,7 +29,9 @@ from kora.db.tables import (
 from kora.db.types import POSTGRESQL, SQLITE
 
 BATCH_EVENTS: int = 256
-LEGACY_REVISIONS: frozenset[str] = frozenset(("0032", "0033", RUN_EVENT_REVISION))
+LEGACY_REVISIONS: frozenset[str] = frozenset(
+    ("0032", "0033", RUN_EVENT_REVISION, FIRST_CLAIM_CATALOG_REVISION)
+)
 
 
 @dataclass(frozen=True)

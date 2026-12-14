@@ -382,12 +382,17 @@ def write_receipt(
 
 
 def timing_lane_directory(
-    root: Path, lane: str, attempt: str | None, *, system: str = "ubuntu-24.04"
+    root: Path,
+    lane: str,
+    attempt: str | None,
+    *,
+    system: str = "ubuntu-24.04",
+    python: str = "3.11.17",
 ) -> Path:
     prefix = (
         "scaffold-tests" if attempt is None else f"scaffold-tests-attempt-{attempt}"
     )
-    return root / f"{prefix}-{system}-3.11.17-{lane}"
+    return root / f"{prefix}-{system}-{python}-{lane}"
 
 
 def recorded_lane(
@@ -410,6 +415,30 @@ def recorded_lane(
     cases = {identity(node): seconds for node in nodes}
     (directory / "child-1.xml").write_text(junit_text(cases))
     return directory
+
+
+@pytest.mark.parametrize(
+    ("lane", "system", "python"),
+    [
+        ("storage-source", "ubuntu-24.04", "3.15.0"),
+        ("storage-installed-2", "ubuntu-24.04", "3.15.0"),
+        ("local-runtime-2", "macos-15", "3.15.0"),
+        ("local-runtime-2", "ubuntu-24.04", "3.14.0"),
+    ],
+)
+def test_timing_import_rejects_a_special_lane_outside_its_environment(
+    tmp_path: Path, lane: str, system: str, python: str
+) -> None:
+    artifact = timing_lane_directory(tmp_path, lane, "2", system=system, python=python)
+    artifact.mkdir()
+
+    with pytest.raises(PlanFailure, match="unexpected lane for its platform"):
+        recorded_table(
+            tmp_path,
+            validated_collection,
+            frozenset(),
+            validate_managed_sqlite_timing_lane,
+        )
 
 
 @pytest.mark.parametrize("attempt", [None, "2"])
@@ -450,8 +479,36 @@ def test_refresh_records_milliseconds_and_tests_per_module(
     ("lane", "system", "outcome", "receipt_attempt", "failure"),
     [
         ("local-runtime-launch", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-2", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-2", "ubuntu-24.04", "1", "2", "one green complete master run"),
+        ("local-runtime-2", "macos-15", "0", "2", None),
+        ("local-runtime-2", "macos-15", "1", "2", "one green complete master run"),
         ("local-runtime-launch-1", "ubuntu-24.04", "0", "2", None),
         ("local-runtime-launch-2", "ubuntu-24.04", "0", "2", None),
+        ("local-runtime-launch-3", "macos-15", "0", "2", None),
+        ("local-runtime-launch-4", "macos-15", "0", "2", None),
+        ("local-runtime-launch-5", "macos-15", "0", "2", None),
+        (
+            "local-runtime-launch-5",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
+        (
+            "local-runtime-launch-4",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
+        (
+            "local-runtime-launch-3",
+            "ubuntu-24.04",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
         (
             "local-runtime-launch-2",
             "macos-15",
@@ -460,6 +517,25 @@ def test_refresh_records_milliseconds_and_tests_per_module(
             "one green complete master run",
         ),
         ("local-runtime-pi", "macos-15", "0", "2", None),
+        ("storage-source", "macos-15", "0", "2", None),
+        ("storage-source", "macos-15", "1", "2", "one green complete master run"),
+        ("storage-source", "ubuntu-24.04", "0", "2", None),
+        ("storage-source", "ubuntu-24.04", "1", "2", "one green complete master run"),
+        ("storage-installed-2", "ubuntu-24.04", "0", "2", None),
+        (
+            "storage-installed-2",
+            "ubuntu-24.04",
+            "0",
+            "1",
+            "one green complete master run",
+        ),
+        (
+            "storage-installed-2",
+            "macos-15",
+            "0",
+            "2",
+            "unexpected lane for its platform",
+        ),
         ("local-runtime-pi", "macos-15", "1", "2", "one green complete master run"),
         ("local-runtime-pi", "macos-15", "0", "1", "one green complete master run"),
         (
@@ -471,7 +547,7 @@ def test_refresh_records_milliseconds_and_tests_per_module(
         ),
     ],
 )
-def test_timing_refresh_validates_and_excludes_current_and_archived_launcher_work(
+def test_timing_refresh_validates_current_and_archived_special_lanes(
     tmp_path: Path,
     lane: str,
     system: str,

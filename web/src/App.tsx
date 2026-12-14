@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { validRunEventsScope } from './api/runEvents'
-import RunTimeline from './RunTimeline'
+import RunPage from './RunPage'
 
 export default function App() {
   const [route, setRoute] = useState<{ path: string | null; generation: number }>(
@@ -24,10 +24,11 @@ export default function App() {
 
   if (route.path === null) return null
   if (route.path.startsWith('/console/')) {
+    if (route.path === '/console/session') return <RunPage key={route.generation} />
     const [prefix, namespace, run, extra] = route.path.slice('/console/'.length).split('/')
     if (prefix === 'runs' && namespace !== undefined && run !== undefined && extra === undefined
       && validRunEventsScope(namespace, run)) {
-      return <RunTimeline namespace={namespace} run={run} navigation={route.generation} />
+      return <RunPage key={route.generation} scope={{ namespace, run }} />
     }
     return <main className="run-timeline"><h1>Run history</h1><p>This run link is invalid.</p></main>
   }

@@ -3,7 +3,7 @@ from sqlalchemy.schema import SchemaItem, conv
 
 from kora.db.types import BYTE_ORDER_COLLATION, POSTGRESQL, SQLITE
 
-POSITION_REVISION: str = "run_event_position_0035"
+POSITION_REVISION: str = "run_event_position_0036"
 POSITION_TABLE: str = "run_event_position"
 RUN_POSITION_STATE: str = "run_event_position_state"
 POSITION_TRANSITION: str = "run_event_position_transition"

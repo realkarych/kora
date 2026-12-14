@@ -26,6 +26,7 @@ from tests.db.cancel_cause_support import (
     migration_lock_count,
     seed_attempts,
 )
+from tests.db.closing import close_idle_sqlite_connections
 from tests.db.predecessor import (
     PredecessorDbUpgrade,
     historical_schema_differences,
@@ -87,6 +88,7 @@ async def test_deadline_migration_preserves_legacy_scalars(
                     )
                 )
             ).scalar_one()
+        await close_idle_sqlite_connections(database)
         noop = await upgrade_to_run_event_metadata(empty_database_settings)
 
         assert (report.from_revision, report.to_revision, report.steps) == (
@@ -236,6 +238,7 @@ async def test_deadline_migration_recovers_partial_schema(
     )
     try:
         before = await seed_deadline_predecessor(database)
+        await close_idle_sqlite_connections(database)
         await interrupt_upgrade(database, empty_database_settings, stage, ending)
         async with database.read_transaction() as connection:
             revision = await connection.run_sync(current_revision)
@@ -243,6 +246,7 @@ async def test_deadline_migration_recovers_partial_schema(
                 lambda sync: predecessor_snapshot(sync, before.history.columns)
             )
         locks = await migration_lock_count(database)
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_to_run_event_metadata(empty_database_settings)
         async with database.read_transaction() as connection:
             differences = await connection.run_sync(historical_schema_differences)

@@ -4,7 +4,6 @@ from datetime import timedelta
 from hashlib import sha256
 from typing import cast
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.first_claim_basis import FirstClaimBasis
 from kora.db.run_input_reads import RunInputBinding, RunInputField
 from kora.engine.deadline_records import duration_us
@@ -23,6 +22,7 @@ from kora.ir.graph_json import (
 )
 from kora.ir.json import JsonObject, JsonValue
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_policy import prepare_node_policy
 from kora.protocols.worker_claim_wire import (
     MAX_IMMUTABLE_BYTES,

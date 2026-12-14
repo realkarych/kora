@@ -4,6 +4,8 @@ import os
 import signal
 import socket
 import sys
+from collections.abc import AsyncGenerator
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +19,7 @@ from kora.models.errors import ApiErrorEnvelope
 from kora.models.graphs import DeployResponse
 from tests.api.deployment_cases import HARNESS, NAMESPACE, preparer, skeleton_ir
 from tests.api.support import api_capture, application, deployment_services
-from tests.client.support import running_app
+from tests.client.support import BOUND, running_app
 from tests.plugins.authentication.support import seed_case
 from tests.support.observability import ProcessResult
 
@@ -235,36 +237,94 @@ async def test_cli_deploy_without_files(
     assert token.encode() not in human.stderr + machine.stderr + refusal.stderr
 
 
+@asynccontextmanager
+async def refused_deploy_pair() -> AsyncGenerator[tuple[socket.socket, socket.socket]]:
+    loop = asyncio.get_running_loop()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as peer, ExitStack() as held:
+        async with asyncio.timeout(BOUND):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.setblocking(False)
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                address = listener.getsockname()
+                peer.setblocking(False)
+                await loop.sock_connect(peer, address)
+                readable = asyncio.Event()
+                loop.add_reader(listener.fileno(), readable.set)
+                try:
+                    await readable.wait()
+                finally:
+                    loop.remove_reader(listener.fileno())
+                accepted = held.enter_context(listener.accept()[0])
+                assert accepted.getpeername() == peer.getsockname()
+                assert accepted.getsockname() == peer.getpeername() == address
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as control:
+                control.setblocking(False)
+                with pytest.raises(ConnectionRefusedError):
+                    await loop.sock_connect(control, address)
+        yield accepted, peer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["error", "cancel"])
+async def test_refused_deploy_pair_releases_both_endpoints_on_interruption(
+    interruption: Literal["error", "cancel"],
+) -> None:
+    endpoints: list[socket.socket] = []
+
+    async def interrupt() -> None:
+        async with refused_deploy_pair() as pair:
+            endpoints.extend(pair)
+            if interruption == "error":
+                raise ValueError("deploy interrupted")
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel("deploy interrupted")
+            await asyncio.Event().wait()
+
+    expected = ValueError if interruption == "error" else asyncio.CancelledError
+    async with asyncio.timeout(BOUND):
+        with pytest.raises(expected, match="deploy interrupted"):
+            await asyncio.create_task(interrupt())
+
+    assert len(endpoints) == 2
+    assert all(endpoint.fileno() == -1 for endpoint in endpoints)
+
+
 @pytest.mark.asyncio
 async def test_cli_deploy_refuses_locally_before_sending(tmp_path: Path) -> None:
     graph = written(tmp_path, "skeleton.ir.json", skeleton_ir())
     malformed = tmp_path / "malformed.ir.json"
     malformed.write_text('{"graph": {"id": "skeleton"}, "graph": {}}', encoding="utf-8")
-    origin = closed_origin()
 
-    unconfigured = await kora(["deploy", str(graph)], {"KORA_URL": origin})
-    invalid = await kora(
-        ["deploy", str(malformed)], {"KORA_URL": origin, "KORA_TOKEN": "token"}
-    )
-    unreachable = await kora(
-        ["deploy", str(graph), "--json"], {"KORA_URL": origin, "KORA_TOKEN": "token"}
-    )
-    refused_origin = await kora(
-        ["deploy", str(graph)],
-        {"KORA_URL": "http://localhost:9", "KORA_TOKEN": "token"},
-    )
-    levelled = await kora(
-        ["deploy", str(graph)],
-        {
-            "KORA_URL": origin,
-            "KORA_TOKEN": "token",
-            "KORA_LOG_COMPONENT_LEVELS": "client=DEBUG,mcp=DEBUG",
-        },
-    )
-    quiet = await kora(
-        ["deploy", str(graph)], {"KORA_URL": origin, "KORA_TOKEN": "token"}
-    )
+    async with refused_deploy_pair() as (accepted, peer):
+        origin = f"http://127.0.0.1:{accepted.getsockname()[1]}"
+        unconfigured = await kora(["deploy", str(graph)], {"KORA_URL": origin})
+        invalid = await kora(
+            ["deploy", str(malformed)], {"KORA_URL": origin, "KORA_TOKEN": "token"}
+        )
+        unreachable = await kora(
+            ["deploy", str(graph), "--json"],
+            {"KORA_URL": origin, "KORA_TOKEN": "token"},
+        )
+        refused_origin = await kora(
+            ["deploy", str(graph)],
+            {"KORA_URL": "http://localhost:9", "KORA_TOKEN": "token"},
+        )
+        levelled = await kora(
+            ["deploy", str(graph)],
+            {
+                "KORA_URL": origin,
+                "KORA_TOKEN": "token",
+                "KORA_LOG_COMPONENT_LEVELS": "client=DEBUG,mcp=DEBUG",
+            },
+        )
+        quiet = await kora(
+            ["deploy", str(graph)], {"KORA_URL": origin, "KORA_TOKEN": "token"}
+        )
+        assert accepted.getpeername() == peer.getsockname()
 
+    assert accepted.fileno() == peer.fileno() == -1
     record = json.loads(unreachable.stdout)
     assert (unconfigured.code, unconfigured.stdout) == (78, b"")
     assert b"KORA_TOKEN: missing" in unconfigured.stderr

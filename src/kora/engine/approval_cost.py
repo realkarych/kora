@@ -14,7 +14,6 @@ from kora.db.approval_cost_reads import (
     cost_usage_statement,
     cost_usage_value,
 )
-from kora.db.connection import clear_snapshot_error
 from kora.db.cost_reads import CostReadRefused
 from kora.db.identifiers import is_identifier
 from kora.db.tables import run
@@ -25,6 +24,7 @@ from kora.engine.locks import COMPONENT, LockError, TransitionLocks
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.ir.cost import RunCost
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 CALCULATED: EventSpec = CATALOG.register(
     EventSpec(
@@ -101,7 +101,7 @@ async def calculate_approval_cost(
         record_cost("prepared")
         return result
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except ApprovalCostOverflow:
         failure = ApprovalCostOverflow()

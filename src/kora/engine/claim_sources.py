@@ -8,7 +8,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import (
     ClaimSourcesRejected,
     ClaimWriterFailed,
@@ -28,6 +27,7 @@ from kora.db.types import POSTGRESQL
 from kora.engine.locks import COMPONENT, TransitionLocks
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(

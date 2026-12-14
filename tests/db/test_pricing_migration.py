@@ -20,7 +20,7 @@ from kora.db.migrations import (
 )
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.tables import metadata, price_table, usage_record
-from tests.db.closing import legacy_preparation, until
+from tests.db.closing import close_idle_sqlite_connections, legacy_preparation, until
 from tests.db.predecessor import (
     historical_schema_differences,
     upgrade_to_run_event_metadata,
@@ -95,6 +95,7 @@ async def test_price_schema_upgrade_preserves_history(
             references = await connection.run_sync(
                 lambda sync: inspect(sync).get_foreign_keys("attempt")
             )
+        await close_idle_sqlite_connections(database)
         retry = await upgrade_to_run_event_metadata(empty_database_settings)
 
         assert report.to_revision == revision == "run_event_metadata_0034"
@@ -395,6 +396,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
                 else:
                     with pytest.raises((DBAPIError, sqlite3.OperationalError)):
                         await task
+            await close_idle_sqlite_connections(database)
             recovered = await upgrade_to_run_event_metadata(empty_database_settings)
             assert recovered.to_revision == "run_event_metadata_0034"
         finally:

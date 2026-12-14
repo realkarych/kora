@@ -28,7 +28,7 @@ from kora.db.tables import (
     graph_version,
 )
 from kora.engine.locks import SQLITE_ORDINAL_OBSERVATION
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.predecessor import upgrade_to_run_event_metadata
 from tests.db.seed import Seeder
 from tests.db.test_graph_deployment_stage_migration import insert_fence
@@ -273,6 +273,7 @@ async def test_migrated_sqlite_ordinal_indexes_exclude_wide_number_payloads(
             await replace_with_blob(writer, small_version, SMALL_BLOB)
             await replace_with_blob(writer, large_version, WIDE_BLOB)
 
+        await close_idle_sqlite_connections(database)
         await upgrade_to_run_event_metadata(settings)
         async with database.read_transaction() as reader:
             initial, statements = await native_observations(
@@ -363,6 +364,7 @@ async def test_sqlite_ordinal_migration_rolls_back_first_index_on_second_conflic
             retained_indexes = await writer.run_sync(reflected_indexes)
             failed_custody = await custody_rows(writer)
             await writer.exec_driver_sql(f"DROP INDEX {ORDINAL_INVALID_INDEX}")
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_to_run_event_metadata(settings)
         after = await history(database)
         observed = await read_ordinal(database, binding, selected)

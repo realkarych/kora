@@ -70,6 +70,10 @@ def test_db_upgrade_succeeds_and_reruns_as_a_no_op(
     assert (second.code, second.stdout) == (0, f"{POSITION_REVISION}\n".encode())
     assert "db.migration.started" in events(first)
     assert "db.migration.finished" in events(first)
+    assert [name for name in events(second) if name.startswith("db.migration.")] == [
+        "db.migration.started",
+        "db.migration.finished",
+    ]
     first_finished = [
         record
         for record in records(first)
@@ -80,7 +84,7 @@ def test_db_upgrade_succeeds_and_reruns_as_a_no_op(
         for record in records(second)
         if record["event"] == "db.migration.finished"
     ]
-    assert first_finished[0]["steps"] == 35
+    assert first_finished[0]["steps"] == 36
     assert second_finished[0]["steps"] == 0
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     with closing(sqlite3.connect(path)) as connection:

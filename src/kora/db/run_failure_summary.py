@@ -8,12 +8,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.db.connection import clear_snapshot_error
 from kora.db.tables import NON_TERMINAL_ATTEMPT_STATUSES, attempt, node_instance, run
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import POSTGRESQL
 from kora.ir import ErrorClass
 from kora.ir.scalars import NodeId
+from kora.observability.errors import clear_exception_details
 
 FailureState = Literal["failed", "upstream_failed", "cancelled"]
 FAILURE_STATES: tuple[FailureState, ...] = ("failed", "upstream_failed", "cancelled")
@@ -200,7 +200,7 @@ async def read_run_failure_summary(
             raise ValueError("incomplete failure sample")
         return RunFailureSummary(count, sample)
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (SQLAlchemyError, ValueError, TypeError, OverflowError, RecursionError):
         failure = RunFailureSummaryUnavailable()

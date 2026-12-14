@@ -76,9 +76,9 @@ from tests.plugins.runtime.local.test_scoped_shell import (
     subreaper,
 )
 from tests.plugins.runtime.local.test_workspace_target import (
+    aggregate_budget_target,
     apfs_aliases,
     checkout_path,
-    count_ancestry_names,
     fill_files,
     native_file_key,
     native_names,
@@ -702,27 +702,18 @@ async def test_scoped_read_enforces_native_visit_and_operation_limits(
         assert excess.value.reason is ReadFailure.REFUSED
     for name in ranked:
         (root / name).unlink()
-    ancestry = count_ancestry_names(root)
-    remaining = 8192 - ancestry
-    assert remaining > 0
-    checked = root
-    components: list[str] = []
-    while remaining >= 4096:
-        for index in range(4096):
-            (checked / f"entry-{index:05}").mkdir()
-        name = native_names(checked)[4094]
-        components.append(name)
-        checked /= name
-        remaining -= 4095
-    assert remaining > 0
-    ranked = fill_files(checked, remaining + 1)
-    assert 2 * (ancestry + 4095 * len(components) + remaining) == 16384
+    file = root / "file"
+    file.write_text("ordinary", encoding="utf-8")
     async with read_fixture(root, read_diagnostics) as active:
-        assert await active.read("/".join((*components, ranked[-2]))) == ""
-        path = "/".join((*components, ranked[-1]))
-        call = active.call(path)
+        assert await active.read(file.name) == "ordinary"
+        assert assert_reaped(active.owner.gates[-1], active.reaper) == 0
+    file.unlink()
+
+    excess_target = aggregate_budget_target(root)
+    async with read_fixture(root, read_diagnostics) as active:
+        call = active.call(excess_target.relative_to(root).as_posix())
         prepared = await active.owner.prepare(call)
-        assert prepared.target.key == native_file_key(checked / ranked[-1])
+        assert prepared.target.key == native_file_key(excess_target)
         with pytest.raises(ScopedReadError) as excess:
             await active.owner.complete(
                 prepared.handle, ReadAdmission(call, ReadProof.INDEPENDENT)

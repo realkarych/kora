@@ -13,7 +13,16 @@ from kora.db import (
     MIGRATION_FINISHED,
     MIGRATION_STARTED,
 )
-from kora.db.connection import Database, DatabaseSettings, Dialect
+from kora.db.completion import complete
+from kora.db.connection import (
+    SQLITE_ORDINARY_UPGRADE_LEASE,
+    Database,
+    DatabaseSettings,
+    Dialect,
+    SqliteOrdinaryUpgradeCurrent,
+    SqliteOrdinaryUpgradeRefused,
+)
+from kora.db.first_claim_catalog import sqlite_catalog_matches
 from kora.db.migrations.environment import (
     HEAD,
     MigrationReport,
@@ -26,6 +35,7 @@ from kora.db.migrations.environment import (
     upgrade_to_head,
 )
 from kora.db.run_event_maintenance_admission import (
+    PREDECESSOR_REVISION,
     SQLITE_FRESH_EMPTY,
     PositionMaintenanceRefused,
     earlier_position_target,
@@ -33,6 +43,7 @@ from kora.db.run_event_maintenance_admission import (
     sqlite_snapshot,
 )
 from kora.db.run_event_position_v1 import POSITION_REVISION
+from kora.db.types import SQLITE
 from kora.observability import ComponentLogger, current_diagnostics
 from kora.sqlite.driver import Admission, NativeRetirement
 from kora.sqlite.driver import Error as NativeSQLiteError
@@ -87,7 +98,22 @@ def is_current_revision(connection: Connection) -> bool:
 
 async def database_is_at_head(database: Database) -> bool:
     async with database.read_transaction() as connection:
-        return await connection.run_sync(is_current_revision)
+        if not await connection.run_sync(is_current_revision):
+            return False
+        return database.dialect is not Dialect.SQLITE or await sqlite_catalog_matches(
+            connection, expected=True, positioned=True
+        )
+
+
+def record_current_start(revision: str) -> None:
+    log = migration_logger()
+    if log is not None:
+        log.emit(
+            MIGRATION_STARTED,
+            dialect=SQLITE,
+            from_revision=revision,
+            to_revision=revision,
+        )
 
 
 def sqlite_preflight(path: Path) -> Admission | MigrationReport | None:
@@ -126,17 +152,19 @@ async def upgrade_database(
 ) -> MigrationReport:
     database: Database | None = None
     started = perf_counter()
+    path = (
+        settings.sqlite_path.absolute() if settings.dialect is Dialect.SQLITE else None
+    )
+    catalog = path is not None and target == PREDECESSOR_REVISION
+    positioned = not earlier_position_target(target)
     try:
-        positioned = not earlier_position_target(target)
         if positioned and target not in (HEAD, POSITION_REVISION):
             raise PositionMaintenanceRefused
         existing = None
-        qualify_sqlite = settings.dialect is Dialect.SQLITE and positioned
-        if qualify_sqlite:
-            existing = await asyncio.to_thread(
-                sqlite_preflight, settings.sqlite_path.absolute()
-            )
+        if path is not None and positioned:
+            existing = await complete(asyncio.to_thread(sqlite_preflight, path))
         if isinstance(existing, MigrationReport):
+            record_current_start(existing.to_revision)
             return record_finished(existing, started)
         database = open_database(settings)
         async with database.migration_connection(
@@ -144,7 +172,26 @@ async def upgrade_database(
             sqlite_admit=existing,
             sqlite_existing_empty=existing is not None,
         ) as connection:
+            if (
+                path is not None
+                and (positioned or catalog)
+                and (
+                    connection.info.get(SQLITE_ORDINARY_UPGRADE_LEASE) is not True
+                    or not connection.in_transaction()
+                )
+            ):
+                raise PositionMaintenanceRefused
             report = await connection.run_sync(upgrade_with_diagnostics, target)
+    except SqliteOrdinaryUpgradeCurrent:
+        if not catalog:
+            raise PositionMaintenanceRefused from None
+        record_current_start(target)
+        report = MigrationReport(SQLITE, target, target, 0)
+    except SqliteOrdinaryUpgradeRefused as error:
+        log = migration_logger()
+        if log is not None:
+            log.emit(MIGRATION_FAILED, dialect=str(settings.dialect), exception=error)
+        raise PositionMaintenanceRefused from None
     except Exception as error:
         log = migration_logger()
         if log is not None:
@@ -152,10 +199,13 @@ async def upgrade_database(
         raise
     finally:
         if database is not None:
-            await database.close()
-    if qualify_sqlite:
-        if not NativeRetirement.drain(settings.sqlite_path.absolute()):
-            raise PositionMaintenanceRefused
+            await complete(database.close())
+    if (
+        path is not None
+        and (positioned or catalog)
+        and not NativeRetirement.drain(path)
+    ):
+        raise PositionMaintenanceRefused
     return record_finished(report, started)
 
 

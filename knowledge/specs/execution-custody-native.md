@@ -8,13 +8,21 @@ The authority specification's governing decisions, uncertainty rules and resourc
 
 ## Private SQLite writer
 
-Issue #1981 exercises the existing token revocation through the original aiosqlite writer and the guarded SQLite engine. The private composition uses a disposable fixture with the v1 frontier rooted at `run_event_metadata_0034`. The installed CLI, API and ordinary database configuration expose no selector for the private composition.
+Issue #1981 exercises the existing token revocation through the original aiosqlite writer and the guarded SQLite engine. The private composition uses a disposable fixture with the v1 frontier. Its migration chain branches from `run_event_metadata_0034`. The [ordinary first Claim catalog](installed-execution-selection.md#schema-and-upgrade) at `first_claim_catalog_0035` precedes the [managed position transition](run-event-follow.md#legacy-prefix-and-activation) to `run_event_position_0036` on a separate branch. The installed CLI, API and ordinary database configuration expose no selector for the private composition.
 
 The original J owner admits the actual writable `authority.sqlite3` main through the same native engine as ordinary installed metadata and storage. The main classifier runs before SQL, recovery and sidecar access. The journal's anchored rollback sidecar is `authority.sqlite3-journal`. An explicit disposable initializer checks a zero-length main with positional EOF and no companions. Existing-journal opens require the existing main and its saved identity. J retains the exact attempted native receipt through refusal and actual retirement.
 
 Both original-root witnesses apply to revocation and its frontier change. After durable dispatch authorization, the original worker issues the single native COMMIT. A failed original operation uses the original rollback path. Durable outcome and compaction follow actual checkout return or worker retirement. J closes before C and its accounting are returned. Cancellation and unresolved native closure preserve the original owner. The private fork hook drains active native jobs and closes inherited custody descriptors in the child while the parent keeps its locks.
 
 Production provisioning, the first operational OPEN, installed custody migration, upload readiness and physical qualification retain their separate requirements.
+
+## Private MacBook demonstration
+
+Only the [single MacBook run](first-slice.md#private-macbook-demonstration) may use this fresh SQLite profile ([#2324](https://github.com/realkarych/kora/issues/2324)). The trusted launch owner selects it before opening either file. Require an empty private root under exclusive lock, the original process and boot, owner, permissions and held directory anchors. Refuse existing, partial, mixed or competing state. No configuration, request, environment value or stored discriminator can select the profile.
+
+Use the [reserved test headers](installed-sqlite-driver.md#private-macbook-demonstration). Require metadata frontier schema version `1073741827` with the actual migrations and checked catalog through `first_claim_catalog_0035`. Require journal authority `format_version` `1073741828` and provisioning `format_version` `1073741829`. Both test relations must enforce `qualification_digest IS NULL` in the schema and on validation. Never infer a version from a row or supply a report substitute. Qualified formats and their required digest, the Linux test versions and its mount authority remain unchanged.
+
+The same API holds the original lifetime, participant and single writer. Confirm the original migration commit and checkout retirement, first frontier and journal `OPEN` before service. Keep the original transaction witnesses and journal confirmation for every write, including initialization. A metadata commit alone cannot admit a read. Settle recovery before intake. On uncertainty fence new effects and retain ownership. Never accept or export restart state. Retire uploads, database, journal and remaining native resources before releasing the directory. Discard the store after closure. The [physical qualification method](#62-physical-qualification) remains mandatory for release.
 
 ## 1. Native ownership and installation binding
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kora.conformance.io_helper import KernelChildReaper
+from kora.conformance.io_helper import InstalledIOHelperLauncher, KernelChildReaper
 from kora.conformance.lifetime import LifetimeError, RecoveryAttempts
 from kora.protocols.lifetime import (
     CleanupOutcome,
@@ -197,6 +197,31 @@ async def test_recovery_construction_refusal_releases_exact_admission(
     assert refused.value.reason is LifetimeReason.CAPACITY_EXCEEDED
     assert attempts.context is None
     assert not tuple(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_streamed_recovery_refuses_intermediate_symlink(tmp_path: Path) -> None:
+    home = tmp_path.resolve() / "home"
+    home.mkdir(mode=0o700)
+    reference = retained_invocation(home, "tree")
+    path = journal_file(home, reference.invocation_id)
+    saved = path.read_bytes()
+    alias = home.parent / "alias"
+    alias.symlink_to(home, target_is_directory=True)
+    launcher = InstalledIOHelperLauncher(home=alias, state_home=alias / "state")
+    attempts = RecoveryAttempts()
+
+    report = await attempts.resume(
+        reference,
+        limits(),
+        launcher=launcher,
+        home=launcher.home,
+        state_home=launcher.state_home,
+    )
+
+    assert report.state is CleanupOutcome.UNKNOWN
+    assert report.cleanup_reference == reference
+    assert path.read_bytes() == saved
 
 
 @pytest.mark.asyncio

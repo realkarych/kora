@@ -6,8 +6,10 @@ import pytest
 
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
+    MACOS_ONLY_LAUNCH_LANES,
     MANAGED_SQLITE_LANE,
     MAXIMUM_LANES,
+    local_runtime_launch_lanes,
 )
 from tests.support.workflows import step_list, table, workflow_document
 
@@ -46,13 +48,16 @@ LANE_OUTCOMES = {
     f"general-{MAXIMUM_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
-    **dict.fromkeys(LOCAL_RUNTIME_LAUNCH_LANES, TESTS_ONLY),
+    "local-runtime-2": WITHOUT_STATIC_CHECKS,
+    **dict.fromkeys(local_runtime_launch_lanes(MACOS), TESTS_ONLY),
     "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
 }
-PLATFORM_LANES = (
-    *((platform, lane) for platform in (LINUX, MACOS) for lane in LANE_OUTCOMES),
-    (MACOS, MANAGED_SQLITE_LANE),
-)
+PLATFORM_LANES = tuple(
+    (platform, lane)
+    for platform in (LINUX, MACOS)
+    for lane in LANE_OUTCOMES
+    if lane not in MACOS_ONLY_LAUNCH_LANES or platform == MACOS
+) + ((MACOS, MANAGED_SQLITE_LANE),)
 UNPLANNED_LANES = (
     "general-0",
     f"general-{MAXIMUM_LANES + 1}",
@@ -62,13 +67,14 @@ UNPLANNED_LANES = (
     "static",
     "static-checks-1",
     "local-runtime-launch",
+    "local-runtime-launch-6",
     "local-runtime-pi",
-    "local-runtime-launch-3",
     MANAGED_SQLITE_LANE,
 )
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
     "LANES_RESULT",
+    "MACOS_STORAGE_PREPARATION_RESULT",
     "MACOS_LANES_RESULT",
     "MACOS_GENERAL_LANES_RESULT",
     "DEPENDENCIES_OUTCOME",
@@ -224,12 +230,24 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **(TESTS_ONLY if lane == MANAGED_SQLITE_LANE else LANE_OUTCOMES[lane]),
+        **(
+            dict.fromkeys(WITHOUT_TESTS, "success")
+            if (platform, lane) == (MACOS, "static-checks")
+            else {}
+        ),
         "FRONTEND_OUTCOME": (
-            "skipped" if (platform, lane) == (MACOS, "local-runtime") else "success"
+            "skipped"
+            if platform == MACOS and lane in ("local-runtime", "local-runtime-2")
+            else "success"
+        ),
+        **(
+            {"FRONTEND_PREPARATION_OUTCOME": "success"}
+            if (platform, lane) == (MACOS, "storage")
+            else {}
         ),
         "DISTRIBUTIONS_OUTCOME": "success" if lane == "static-checks" else "skipped",
         "PI_SDK_STAGE_OUTCOME": (
-            "success" if lane in LOCAL_RUNTIME_LAUNCH_LANES else "skipped"
+            "success" if lane in local_runtime_launch_lanes(platform) else "skipped"
         ),
         "WORKFLOW_CANCELLED": "false",
     }
@@ -285,13 +303,53 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     values: dict[str, str | None] = {
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": None,
+        "KORA_SCAFFOLD_PYTHON": (
+            "3.11.17"
+            if lane in (*MACOS_ONLY_LAUNCH_LANES, "local-runtime", "local-runtime-2")
+            else None
+        ),
         "KORA_SCAFFOLD_LANE": lane,
+    }
+
+    versions = (
+        ("3.11.17", "3.15.0")
+        if platform == LINUX and lane in ("local-runtime", "local-runtime-2")
+        else (values["KORA_SCAFFOLD_PYTHON"],)
+    )
+    for python in versions:
+        result = run_gate(
+            ["scaffold-lane"],
+            {**values, "KORA_SCAFFOLD_PYTHON": python},
+            tmp_path / "output",
+        )
+        assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("system", "python", "admitted"),
+    [
+        (LINUX, "3.11.17", True),
+        (LINUX, "3.15.0", True),
+        (LINUX, "3.14.0", False),
+        (LINUX, None, False),
+        (MACOS, "3.11.17", True),
+        (MACOS, "3.15.0", False),
+        (MACOS, None, False),
+    ],
+)
+def test_second_local_runtime_requires_a_supported_environment(
+    tmp_path: Path, system: str, python: str | None, admitted: bool
+) -> None:
+    values = {
+        **expected_lane_outcomes(system, "local-runtime-2"),
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": "local-runtime-2",
     }
 
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
 
-    assert result.returncode != 0
+    assert (result.returncode == 0) is admitted
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])
@@ -338,6 +396,84 @@ def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
     assert (result.returncode == 0) is admitted
 
 
+@pytest.mark.parametrize(
+    ("system", "python"),
+    [(LINUX, "3.11.17"), (MACOS, "3.15.0"), (MACOS, "")],
+)
+@pytest.mark.parametrize("lane", MACOS_ONLY_LAUNCH_LANES)
+def test_macos_launcher_guard_refuses_every_other_environment(
+    tmp_path: Path, system: str, python: str, lane: str
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(MACOS, lane),
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": lane,
+        },
+        tmp_path / "output",
+    )
+
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("tests", "upload", "admitted"),
+    [
+        ("success", "success", True),
+        ("skipped", "success", False),
+        ("failure", "success", False),
+        ("cancelled", "success", False),
+        ("success", "skipped", False),
+        ("success", "failure", False),
+        ("success", "cancelled", False),
+    ],
+)
+def test_linux_floor_static_guard_requires_storage_tests_and_upload(
+    tmp_path: Path, tests: str, upload: str, admitted: bool
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(LINUX, "static-checks"),
+            "KORA_SCAFFOLD_OS": LINUX,
+            "KORA_SCAFFOLD_PYTHON": "3.11.17",
+            "KORA_SCAFFOLD_LANE": "static-checks",
+            "TESTS_OUTCOME": tests,
+            "UPLOAD_OUTCOME": upload,
+        },
+        tmp_path / "output",
+    )
+
+    assert (result.returncode == 0) is admitted
+
+
+@pytest.mark.parametrize(
+    ("system", "python", "admitted"),
+    [
+        (LINUX, "3.11.17", True),
+        (LINUX, "3.15.0", False),
+        (MACOS, "3.11.17", False),
+    ],
+)
+def test_extra_installed_storage_guard_requires_linux_floor(
+    tmp_path: Path, system: str, python: str, admitted: bool
+) -> None:
+    result = run_gate(
+        ["scaffold-lane"],
+        {
+            **expected_lane_outcomes(LINUX, "storage"),
+            "KORA_SCAFFOLD_OS": system,
+            "KORA_SCAFFOLD_PYTHON": python,
+            "KORA_SCAFFOLD_LANE": "storage-installed-2",
+        },
+        tmp_path / "output",
+    )
+
+    assert (result.returncode == 0) is admitted
+
+
 @pytest.mark.parametrize(("platform", "lane"), PLATFORM_LANES)
 def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     tmp_path: Path, platform: str, lane: str
@@ -345,6 +481,7 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     values: dict[str, str | None] = {
         **expected_lane_outcomes(platform, lane),
         "KORA_SCAFFOLD_OS": platform,
+        "KORA_SCAFFOLD_PYTHON": "3.15.0" if platform == LINUX else "3.11.17",
         "KORA_SCAFFOLD_LANE": lane,
     }
 
@@ -627,14 +764,32 @@ def test_installed_migration_preflight_is_frozen_and_lane_scoped() -> None:
     job, step = direct_calls[0]
     assert job == "scaffold-tests"
     assert step["if"] == "${{ matrix.lane == 'storage' && matrix.python == '3.11.17' }}"
-    assert str(step["run"]).splitlines()[0].removesuffix(" \\") == wrapper
+    assert str(step["run"]).replace("\\\n", " ").split() == [
+        *wrapper.split(),
+        "catalog",
+        "uv",
+        "run",
+        "--no-sync",
+        "pytest",
+        "-q",
+        "tests/db/run_event_maintenance_installed_fixture.py",
+        "tests/db/run_event_postgres_qualification_fixture.py",
+    ]
     assert lane_script.count(wrapper) == 2
-    assert f"managed-sqlite) KORA_TEST_LAUNCH=({wrapper}) ;;" in lane_script
+    assert (
+        f'historical|catalog|both) launch=({wrapper} "$scope" "${{launch[@]}}") ;;'
+        in lane_script
+    )
+    assert f"managed-sqlite) KORA_TEST_LAUNCH=({wrapper} catalog) ;;" in lane_script
     assert lane_script.index("scaffold_evidence assign-for-ci") < lane_script.index(
         '"${launch[@]}" >'
     )
     assert (
         'git archive "$revision" web/package.json web/pnpm-lock.yaml '
         "web/pnpm-workspace.yaml" in setup
+    )
+    assert "historical) revision_file=tests/db/predecessor_revision.txt ;;" in setup
+    assert (
+        "catalog) revision_file=tests/db/catalog_predecessor_revision.txt ;;" in setup
     )
     assert setup.count(frozen) == 2

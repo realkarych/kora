@@ -7,7 +7,6 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.claim_source_values import decode_claim_source
 from kora.db.connection import (
     SNAPSHOT_NATIVE_ERRORS,
@@ -15,6 +14,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     require_snapshot_time,
 )
+from kora.db.first_claim_basis import require_sqlite_claim_catalog
 from kora.db.grant_history import (
     GrantHistoryRejected,
     HistoryPosition,
@@ -30,6 +30,7 @@ from kora.db.tables import attempt, attempt_dispatcher
 from kora.db.types import SQLITE
 from kora.engine.locks import COMPONENT, TransitionLocks
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 from kora.protocols.history import (
     GRANT_HISTORY_LABEL,
     MAX_PAGE_ROWS,
@@ -118,6 +119,7 @@ async def _acquire(
             connection.sync_connection, "before_cursor_execute", before_statement
         )
         try:
+            await require_sqlite_claim_catalog(connection)
             if not await verify_history_scope(connection, scope, limits):
                 raise GrantHistoryRejected()
             prior = await read_history_rows(

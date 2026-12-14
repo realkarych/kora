@@ -1,12 +1,11 @@
 # ADR-0019: Immutable run target identity and atomic acceptance of target-source results
 
-- Status: direction and implementation plan accepted, 2026-10-17; document wording pending owner review
-- Reviewed: implementation plan by the project owner, 2026-10-17; document wording pending line-by-line review
+- Status: direction and implementation plan accepted, 2026-10-17
+- Wording review: [documentation review ledger](../review-ledger.md#priority-decision-records)
 - Deciders: project owner
 - Resolves: issue #54
 - Amends: [ADR-0014](0014-target-identity.md) (binding and historical attribution)
 - Related: ADR-0002, ADR-0006, ADR-0007, ADR-0008, ADR-0017, ADR-0018
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
 
 ## Context
 

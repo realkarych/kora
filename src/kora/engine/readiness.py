@@ -2,7 +2,6 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import GraphValueRejected, TextBudget
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_resource_references import GraphResourceScope
@@ -12,6 +11,7 @@ from kora.engine.locks import COMPONENT
 from kora.ir.first_slice_configuration import KINDS, validate_first_slice_configuration
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import raise_safe
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(

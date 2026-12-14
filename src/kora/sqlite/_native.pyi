@@ -21,6 +21,9 @@ def open(
     exclusive: bool = False,
     /,
 ) -> None: ...
+def begin_ordinary_upgrade(
+    handle: object, full: bool, fullfsync: bool, preview: bool, fresh: bool, /
+) -> int: ...
 def commit_marker(handle: object, /) -> None: ...
 def begin_migration(
     handle: object, observer: Callable[[int, int], bool], /

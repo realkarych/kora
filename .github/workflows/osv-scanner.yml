@@ -32,6 +32,7 @@ jobs:
         --lockfile=.github/osv/common-expression-language/Cargo.lock
         --recursive
         src/kora/plugins/harness
+        .github
       fail-on-vuln: true
 
   full-scan:
@@ -48,4 +49,5 @@ jobs:
         --lockfile=web/pnpm-lock.yaml
         --lockfile=.github/osv/common-expression-language/Cargo.lock
         --lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml
+        --lockfile=.github/mermaid/package-lock.json
       fail-on-vuln: true

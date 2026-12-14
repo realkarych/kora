@@ -62,6 +62,13 @@ def legacy_preparation(
     return database.transaction()
 
 
+async def close_idle_sqlite_connections(database: Database) -> None:
+    if database.dialect is Dialect.SQLITE:
+        assert database.units_in_flight() == 0
+        await database.writer_engine.dispose()
+        await database.reader_engine.dispose()
+
+
 def admitted_migration_checkout(
     database: Database,
 ) -> AbstractAsyncContextManager[AsyncConnection]:

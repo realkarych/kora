@@ -6,10 +6,10 @@ from typing import Annotated, Literal, Never, Self, TypeAlias, cast
 
 from pydantic import AfterValidator, ConfigDict, Field, StrictInt, StrictStr
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.identifiers import is_identifier
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.observability.errors import raise_safe
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Sha256
 

@@ -6,7 +6,11 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 if [[ ${1:-} == changed-test && $# == 1 ]]; then
   status=0
   git -C "$repo" diff --quiet --no-ext-diff --no-textconv --diff-filter=AMR HEAD^1 HEAD -- \
-    tests/plugins/runtime/local/test_pi_native_launch.py || status=$?
+    tests/plugins/runtime/local/test_pi_native_launch.py \
+    tests/plugins/runtime/local/test_pi_native_tools.py \
+    tests/plugins/runtime/local/test_pi_installed_read.py \
+    tests/plugins/runtime/local/test_pi_installed_sequence.py \
+    tests/plugins/runtime/local/test_pi_installed_suite.py || status=$?
   case $status in
     0) exit 0 ;;
     1) ;;
@@ -60,7 +64,7 @@ done
 
 install=(RAYON_NUM_THREADS=1 "$build/pnpm" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
   --ignore-workspace
-  '--config.overrides={"@earendil-works/pi-coding-agent@1.6.1>cross-spawn":"7.1.0","@earendil-works/pi-mcp@1.6.1>cross-spawn":"7.1.0"}'
+  '--config.overrides={"@earendil-works/pi-coding-agent@1.6.1>cross-spawn":"7.1.1","@earendil-works/pi-coding-agent@1.6.1>minimatch":"11.0.10","@earendil-works/pi-mcp@1.6.1>cross-spawn":"7.1.1"}'
   --registry=https://registry.npmjs.org/ --store-dir="$build/store"
   --config.manage-package-manager-versions=false --config.package-import-method=copy
   --config.node-linker=hoisted --config.bin-links=false)
@@ -90,7 +94,7 @@ mkdir -- "$witness/installed/fixture"
 cp -- "$peer" "$witness/installed/fixture/"
 rm -rf -- "$build"
 
-python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" "$stage"
+python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" --emit-sha256 "$stage" > "$stages/ordinary-manifest.sha256"
 witness_sha256=$(python3 -I "$repo/scripts/ci/pi_sdk_manifest.py" --emit-sha256 "$witness")
 if [[ -n ${GITHUB_ENV:-} ]]; then
   printf 'KORA_PI_SDK_STAGE=%s\n' "$stage" >> "$GITHUB_ENV"

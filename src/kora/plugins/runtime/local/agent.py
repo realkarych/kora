@@ -48,6 +48,7 @@ from kora.plugins.runtime.local.workspace import (
 from kora.protocols.activity import NoActivity
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.first_agent import FirstAgentMismatch, FirstAgentSource
 from kora.protocols.harness import AgentExecution
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.policy import Policy
@@ -62,11 +63,12 @@ from kora.protocols.vcs import WorkspaceRef
 from kora.runner.agent import COMPONENT as HOST_COMPONENT
 from kora.runner.agent import (
     AgentHost,
+    AgentRequest,
     HarnessResolver,
     HostedHarness,
     HostServices,
     ResultPreparation,
-    SessionLimits,
+    agent_request,
 )
 from kora.runner.filesystem import (
     DirectoryAnchor,
@@ -171,7 +173,14 @@ class AgentSources:
     credentials: HarnessCredentials = field(default_factory=EmptyCredentials)
 
 
-def agent_admission(workload: Workload) -> Admitted | str:
+@dataclass(frozen=True)
+class AgentAdmission(Admitted):
+    request: AgentRequest
+
+
+def agent_admission(
+    workload: Workload, *, original: FirstAgentSource | None = None
+) -> AgentAdmission | str:
     admitted = checkout_admission(workload)
     if isinstance(admitted, str):
         return admitted
@@ -189,22 +198,21 @@ def agent_admission(workload: Workload) -> Admitted | str:
     ):
         return UNAVAILABLE
     try:
-        AgentExecution.model_validate(workload.execution_request)
-        SessionLimits.model_validate(workload.limits)
+        request = agent_request(workload, original)
         config = AgentConfig.model_validate(dict(workload.resolved_config))
-    except ValidationError:
+    except (ValidationError, FirstAgentMismatch):
         return UNAVAILABLE
     if config.extensions or any(
         getattr(config, name) is not MISSING for name in UNHONOURED
     ):
         return UNAVAILABLE
-    return admitted
+    return AgentAdmission(admitted.source, admitted.plan, request)
 
 
 @dataclass(frozen=True)
 class _Admitted:
     workload: Workload
-    execution: AgentExecution
+    request: AgentRequest
 
 
 class _Stage(StrEnum):
@@ -236,6 +244,7 @@ class AgentSession:
         self._identities = identities
         self._reaper = reaper
         self._scope = SecretScope(diagnostics)
+        self._retain_scope_for_process_exit = False
         self._attempt = attempt
         self._candidate = candidate
         self._diagnostics = diagnostics
@@ -261,6 +270,7 @@ class AgentSession:
         self._control: DirectoryAnchor | None = None
         self._host: AgentHost | None = None
         self._finished: asyncio.Task[None] | None = None
+        self._settled = False
         self._closing: asyncio.Task[None] | None = None
 
     def capture_prelaunch(
@@ -297,11 +307,11 @@ class AgentSession:
                 if claimed is not None:
                     admitted, workspace = claimed
                     authorize()
-                    policy = self._policy(admitted.execution)
+                    policy = self._policy(admitted.request.execution)
                     asyncio.run_coroutine_threadsafe(
                         self._begin(
                             admitted.workload,
-                            admitted.execution,
+                            admitted.request,
                             workspace,
                             policy,
                             submitter,
@@ -358,8 +368,7 @@ class AgentSession:
             base_commit=prepared.base_commit,
             branch=prepared.branch,
         )
-        execution = AgentExecution.model_validate(workload.execution_request)
-        return _Admitted(workload, execution), workspace
+        return _Admitted(workload, admitted.request), workspace
 
     def _check_claim(self) -> None:
         if self._fenced or self._journal.closed:
@@ -382,7 +391,7 @@ class AgentSession:
     async def _begin(
         self,
         workload: Workload,
-        execution: AgentExecution,
+        request: AgentRequest,
         workspace: WorkspaceRef,
         policy: Policy,
         submitter: Submitter,
@@ -390,8 +399,8 @@ class AgentSession:
         if self._fenced:
             raise delivery_error("journal_unavailable")
         if (
-            object_digest(workload.execution_request)
-            != workload.execution_request_digest
+            request.request_digest != workload.execution_request_digest
+            or object_digest(workload.execution_request) != request.request_digest
         ):
             self._fail("workload_conflict")
             await self._close_launches()
@@ -409,7 +418,9 @@ class AgentSession:
             activity=NoActivity(),
         )
         try:
-            credentials = await self._sources.credentials.resolve(execution, ctx)
+            credentials = await self._sources.credentials.resolve(
+                request.execution, ctx
+            )
         except KoraProtocolError:
             if self._fenced:
                 await self._close_launches()
@@ -486,6 +497,8 @@ class AgentSession:
             await host.finished()
         finally:
             await self._close_launches()
+        with self._lock:
+            self._settled = True
 
     async def _close_launches(self) -> None:
         if self._launch_cleanup is None:
@@ -512,9 +525,18 @@ class AgentSession:
                     self._placements.close()
             finally:
                 host = self._host
-                if host is not None:
+                if host is None:
+                    self._release_scope()
+                else:
                     await host.drain_result_work()
-                self._scope.release()
+                    host.when_adapter_ends(self._release_scope)
+
+    def retain_scope_for_process_exit(self) -> None:
+        self._retain_scope_for_process_exit = True
+
+    def _release_scope(self) -> None:
+        if not self._retain_scope_for_process_exit:
+            self._scope.release()
 
     def bind_launch_socket(self, path: Path) -> None:
         self._launch_socket = path
@@ -846,6 +868,23 @@ class AgentSession:
         if finished is None or not finished.done():
             return Completion.PENDING
         return Completion.COMPLETE
+
+    def first_closure_ready(self, *, retry: bool = False) -> None:
+        with self._lock:
+            if self._journal.closed:
+                raise delivery_error("journal_unavailable")
+            if (
+                self._fenced
+                or self._stage is _Stage.FAILED
+                or self._workspace.state is WorkspaceState.FAILED
+            ):
+                raise delivery_error("workload_unsettled")
+            finished = self._finished
+            if finished is None or not finished.done():
+                raise delivery_error("workload_busy")
+            host = self._host
+            if not self._settled or host is None or not host.first_closure_settled():
+                raise delivery_error("workload_unsettled")
 
     def result_reference(self) -> ControlFileRef | None:
         host = self._host

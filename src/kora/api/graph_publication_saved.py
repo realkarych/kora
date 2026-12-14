@@ -1,10 +1,10 @@
 from sqlalchemy import bindparam, text
 from sqlalchemy.sql.elements import TextClause
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import Dialect
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.types import UtcTimestamp
+from kora.observability.errors import raise_safe
 
 SAVED_LOCATOR = "publication_saved_locator"
 _TIMESTAMPS = ("deployed_at", "created_at", "updated_at")

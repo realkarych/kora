@@ -6,14 +6,12 @@ from pydantic import MISSING
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.attempt_capacity import (
     RunRecovery,
     read_attempt_capacity,
     read_graph_cap_source,
     read_run_recovery,
 )
-from kora.db.connection import clear_snapshot_error
 from kora.db.graph_value_json import TextBudget
 from kora.db.run_input_parent import verify_run_input_parent
 from kora.db.tables import namespace
@@ -26,6 +24,7 @@ from kora.engine.locks import COMPONENT
 from kora.engine.namespace_policy import running_attempt_limit
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details, raise_safe
 
 CHECKED: EventSpec = CATALOG.register(
     EventSpec(
@@ -169,7 +168,7 @@ async def check_attempt_capacity(
     try:
         result = await _check(context, runtime, caps, global_limit, runtime_limit)
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except AttemptCapSourceChanged:
         del context, runtime, caps, global_limit, runtime_limit

@@ -27,7 +27,11 @@ from kora.db.tables import (
     graph_version_read_admission,
 )
 from tests.db.cancel_cause_support import migration_lock_count
-from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger
+from tests.db.closing import (
+    CONDITION_DEADLINE_SECONDS,
+    ConnectionLedger,
+    close_idle_sqlite_connections,
+)
 from tests.db.predecessor import upgrade_to_run_event_metadata
 from tests.db.seed import DIGEST, Seeder
 
@@ -596,6 +600,7 @@ async def test_graph_admission_migration_recovers_without_rewriting_history(
             before = (await connection.execute(select(graph_version))).all()
         preparation_query = select(graph_deployment_preparation)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises(
             AdmissionMigrationRefused, match="late graph admission stamp"
         ):
@@ -614,6 +619,7 @@ async def test_graph_admission_migration_recovers_without_rewriting_history(
                 (await connection.execute(preparation_query)).mappings().one()
             )
         locks = await migration_lock_count(database)
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_to_run_event_metadata(empty_database_settings)
         async with database.read_snapshot() as connection:
             after = (await connection.execute(select(graph_version))).all()

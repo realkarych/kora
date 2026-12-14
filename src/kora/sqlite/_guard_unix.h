@@ -207,9 +207,33 @@ static int koraSidecarReady(KoraFd *main) {
   return main && !koraUnresolvedIdentity && koraRetireOwned(main, 0);
 }
 
+static const struct stat *koraUpgradeCompanion(KoraFd *main, int role) {
+  KoraUpgradeCheck *check = koraUpgradeCheck;
+  if (!check || !check->pinned || check->main != main) return NULL;
+  if (role == KORA_SHM) return check->shm;
+  return role == SQLITE_OPEN_WAL ? check->wal : check->journal;
+}
+
+static int koraUpgradeAbsent(KoraFd *main, int role) {
+  return koraUpgradeCheck && koraUpgradeCheck->pinned && koraUpgradeCheck->main == main &&
+    !koraUpgradeCompanion(main, role);
+}
+
+static int koraUpgradeOpenFlags(KoraFd *main, int role, int flags) {
+  if (!koraUpgradeCheck || !koraUpgradeCheck->pinned || koraUpgradeCheck->main != main ||
+      !(flags & O_CREAT)) return flags;
+  return koraUpgradeCompanion(main, role) ? flags & ~O_CREAT : flags | O_EXCL;
+}
+
 static int koraSelectSidecar(KoraFd *owner, KoraFd *main, int fd, int role, mode_t mode) {
   struct stat info;
   int result = koraCapture(owner, fd, role, main, &info);
+  const struct stat *expected = koraUpgradeCompanion(main, role);
+  if (result == SQLITE_OK && expected &&
+      (expected->st_dev != info.st_dev || expected->st_ino != info.st_ino)) {
+    koraCloseSidecar(owner, main);
+    return SQLITE_CANTOPEN;
+  }
   if (result == SQLITE_OK && mode && info.st_size == 0 &&
       (info.st_mode & 0777) != mode) osFchmod(fd, mode);
   return result;

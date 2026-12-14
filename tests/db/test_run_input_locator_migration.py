@@ -18,6 +18,7 @@ from kora.db.run_input_locator_v1 import (
 )
 from kora.db.tables import run, run_inputs
 from tests.db.cancel_cause_support import migration_lock_count
+from tests.db.closing import close_idle_sqlite_connections
 from tests.db.predecessor import (
     historical_schema_differences,
     upgrade_to_run_event_metadata,
@@ -166,6 +167,7 @@ async def test_run_input_locators_exclude_noncanonical_historical_keys(
         keys = (selected, without_input, missing, *bad_keys)
         before = await saved_rows(database)
 
+        await close_idle_sqlite_connections(database)
         report = await upgrade_to_run_event_metadata(settings)
         after = await saved_rows(database)
         async with database.read_transaction() as reader:
@@ -220,6 +222,7 @@ async def test_run_input_locator_migration_preserves_existing_schema_and_values(
         async with database.read_transaction() as reader:
             before_indexes = await native_indexes(reader)
 
+        await close_idle_sqlite_connections(database)
         report = await upgrade_to_run_event_metadata(
             empty_database_settings, observation.open
         )
@@ -296,12 +299,14 @@ async def test_run_input_locator_conflict_rolls_back_first_index_and_revision(
             await writer.exec_driver_sql(CONFLICT)
             original_indexes = await native_indexes(writer)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises(OperationalError, match="already exists"):
             await upgrade_to_run_event_metadata(settings, observation.open)
         async with database.transaction() as writer:
             refused_revision = await writer.run_sync(current_revision)
             refused_indexes = await native_indexes(writer)
             await writer.exec_driver_sql("DROP INDEX ix_run_inputs_locator")
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_to_run_event_metadata(settings)
         after = await saved_rows(database)
         async with database.read_transaction() as reader:

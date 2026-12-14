@@ -1,13 +1,11 @@
 # ADR-0021: Observe external systems outside database transactions and apply only to the current owner
 
-- Status: direction and implementation plan accepted, 2026-10-17; document wording pending owner review
-- Reviewed: implementation plan by the project owner, 2026-10-17; document wording pending line-by-line review
+- Status: direction and implementation plan accepted, 2026-10-17
+- Wording review: [documentation review ledger](../review-ledger.md#priority-decision-records)
 - Deciders: project owner
 - Resolves: issue #56
 - Amends: [ADR-0008](0008-content-bound-approvals.md) (observation and channel-delivery lifecycle)
 - Related: ADR-0002, ADR-0003, ADR-0005, ADR-0011, ADR-0013, ADR-0017, ADR-0018, ADR-0019, ADR-0020
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
-- CEL amendment dated 2026-10-19: the approval status `failed` added under [issue #126](https://github.com/realkarych/kora/issues/126); wording pending line-by-line owner review.
 
 ## Context
 

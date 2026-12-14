@@ -25,12 +25,13 @@ from kora.api.graph_deployment_route import (
 )
 from kora.api.graph_services import GraphServices
 from kora.api.responses import error_response
-from kora.api.run_trigger_limits import START_PREPARATION
+from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
 from kora.cel_eval.thread import Evaluator
 from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.db.types import NAME_LENGTH
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
+    ManualStartSelection,
     StartAcceptance,
     StartCandidate,
     StartPreparation,
@@ -115,13 +116,17 @@ def manual_start_preparation(
     services: GraphServices, request: PreparedManualStartRequest, key: str
 ) -> StartPreparation:
     async def prepare(
-        candidate: StartCandidate,
+        candidate: StartCandidate, deadline: float
     ) -> StartAcceptance | StartFactsResult | None:
         async with services.preparer.reserve() as reservation:
             if reservation is None:
                 return None
             selected = await acquire_manual_start(
-                services.database, request, candidate, limits=START_PREPARATION
+                services.database,
+                request,
+                candidate,
+                limits=START_PREPARATION,
+                deadline=deadline,
             )
             if isinstance(selected, StartAcceptance):
                 return selected
@@ -149,7 +154,11 @@ def _response(
     if isinstance(result, StartRefusal):
         return request_rejection(REJECTIONS[result], request_id=request_id)
     outcome = result.outcome
-    if outcome is AcceptanceOutcome.STALE:
+    if outcome in (
+        AcceptanceOutcome.STALE,
+        AcceptanceOutcome.READ_EXPIRED,
+        AcceptanceOutcome.SELECTION_BUSY,
+    ):
         return dependency_unavailable(
             DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
         )
@@ -172,6 +181,7 @@ def _response(
 
 async def _trigger(
     services: GraphServices,
+    selection: ManualStartSelection,
     clock: Clock,
     request: Request,
     principal: Principal,
@@ -213,11 +223,12 @@ async def _trigger(
         return request_rejection(RequestRejection.PARAMETERS, request_id=request_id)
     key = services.identifiers.new() if key is None else key
     result = await accept_manual_start(
-        services.database,
+        selection,
         principal,
         start,
         key,
         manual_start_preparation(services, start, key),
+        deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
         identifiers=services.identifiers,
         clock=clock.now,
     )
@@ -225,11 +236,15 @@ async def _trigger(
 
 
 def trigger_handler(services: GraphServices, clock: Clock) -> TriggerHandler:
+    selection = ManualStartSelection(services.database)
+
     async def trigger(request: Request, ns: str, graph: str) -> Response:
         principal = current_exchange().principal
         if principal is None:
             raise RuntimeError("A start requires an authenticated principal.")
-        result = await _trigger(services, clock, request, principal, (ns, graph))
+        result = await _trigger(
+            services, selection, clock, request, principal, (ns, graph)
+        )
         if isinstance(result, ApiErrorEnvelope):
             return error_response(result, method=request.method)
         return result

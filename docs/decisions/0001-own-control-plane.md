@@ -110,6 +110,8 @@ The project owner approved a direct `pi` adapter in MVP under [issue #1930](http
 
 The project owner scoped the canonical end-to-end check for the 16 December MVP to Git and Codex under [#2085](https://github.com/realkarych/kora/issues/2085). Run the canonical SQL optimisation workflow with Git and Codex on an admitted runtime profile. The run must exercise sub-graph retry, content-bound approval and attempt lineage. Record the actual runtime and profile, graph and deployment identities, and the Git input and published revision. Qualification and claims apply to the exact profile exercised. Release acceptance depends on the Codex and Git path being implemented and qualified under its own contracts. The existing [ordinary v2 publisher](../../knowledge/specs/execution-request.md#publishing-agent) is scoped to its selected Claude profile and grants no Codex publication authority.
 
+Under [#2098](https://github.com/realkarych/kora/issues/2098#issuecomment-7351922079), the project owner selected a controlled installation with qualified Linux LocalRuntime and local/2 lifecycle closure, anchored bare Git, local artifact storage and CLI approval. The authored graph retains real SQL equivalence, ReviewBundle, rejection, sub-graph retry and approval bound to the exact commit and fact digests. The [Codex publishing contract](../../knowledge/specs/codex-git-sql-handoff.md) defines the separate v3 request, the literal first Git revision and the saved predecessor for a later iteration. It governs the proposed installation's admission and requires real qualification before this reference can run.
+
 Evaluate the December check on its own Git and Codex evidence. Separate Claude and Pi runs, and completion of historical slice or pilot milestones that depend on those runs, are outside this check. Each slice, the pilot and the Scheduler prototype still require their own evidence for any claim of acceptance. Claude and Pi require their applicable qualifications before any claim that their own profiles are ready.
 
 The unchanged canonical graph on the adopter's runtime and non-Git VCS moves to post-MVP under [#1932](https://github.com/realkarych/kora/issues/1932). Provider contracts and conformance under [ADR-0005](0005-eleven-protocols-with-conformance-suites.md) continue to govern composition.
@@ -117,6 +119,15 @@ The unchanged canonical graph on the adopter's runtime and non-Git VCS moves to 
 The selected protected native Linux Claude publisher installation under [#2049](https://github.com/realkarych/kora/issues/2049) is independent of the December milestone. Any claim for that installation or its dependent [live demo profile](../../knowledge/specs/live-demo-execution-profile.md) requires its own original qualification. [ADR-0016](0016-trusted-execution-and-publication.md) continues to govern trusted publication and the evidence required for protected execution, including Docker.
 
 The real Git pilot under [#2029](https://github.com/realkarych/kora/issues/2029) and its [pre-release target count and metrics](../positioning.md#evidence-hypotheses-and-open-risks) still apply. A proposed Git example assembled from open-source components under `examples/` waits for a separate owner request. It contributes no current pilot evidence.
+
+## Private MacBook demonstration
+
+On 2026-12-13 the [project owner approved](https://github.com/realkarych/kora/issues/2323#issuecomment-7670453983) one private run of the fixed `example/skeleton` graph on the designated MacBook.
+The API must create a marked, disposable SQLite database and retain exclusive ownership for the entire [demonstration](../../knowledge/specs/first-slice.md#private-macbook-demonstration).
+This test needs no physical qualification report. Never supply a substitute, reopen the store or promote it to a release.
+
+Success requires a real Claim and an accepted result that remains readable under the same run and attempt IDs after an orderly [Scheduler restart](0003-scheduler-and-workers-over-http.md#original-embedded-worker-on-macos).
+This establishes no crash recovery or power-loss durability. The Linux exercise, first-slice gates and installed release qualifications remain separate.
 
 ## Decision
 

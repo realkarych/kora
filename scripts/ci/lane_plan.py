@@ -13,9 +13,26 @@ TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
 UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
+UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.17"
+EXTRA_RUNTIME_LANE = "local-runtime-2"
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
-SPECIAL_LANES = ("storage", "local-runtime", *LOCAL_RUNTIME_LAUNCH_LANES)
+MACOS_EXTRA_LAUNCH_LANE = "local-runtime-launch-3"
+MACOS_PI_TOOLS_LANE = "local-runtime-launch-4"
+MACOS_PI_SEQUENCE_LANE = "local-runtime-launch-5"
+MACOS_ONLY_LAUNCH_LANES = (
+    MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_PI_TOOLS_LANE,
+    MACOS_PI_SEQUENCE_LANE,
+)
+SPECIAL_LANES = (
+    "storage",
+    "local-runtime",
+    *LOCAL_RUNTIME_LAUNCH_LANES,
+    EXTRA_RUNTIME_LANE,
+)
+STORAGE_SOURCE_LANE = "storage-source"
+STORAGE_EXTRA_INSTALLED_LANE = "storage-installed-2"
 LEGACY_LAUNCH_LANES = ("local-runtime-launch", "local-runtime-pi")
 MANAGED_SQLITE_LANE = "managed-sqlite"
 TABLE = Path(__file__).with_name("lane_durations.json")
@@ -64,6 +81,12 @@ class Item:
     estimate: int
     key: str
     nodes: tuple[str, ...]
+
+
+def local_runtime_launch_lanes(operating_system: str) -> tuple[str, ...]:
+    if operating_system == "macos-15":
+        return (*LOCAL_RUNTIME_LAUNCH_LANES, *MACOS_ONLY_LAUNCH_LANES)
+    return LOCAL_RUNTIME_LAUNCH_LANES
 
 
 def module_of(node: str) -> str:
@@ -290,7 +313,28 @@ def recorded_table(
         if match is None or directory.is_symlink() or not directory.is_dir():
             raise PlanFailure("the timing input has an unexpected entry")
         environment, lane = match["environment"], match["lane"]
-        if lane == "local-runtime-pi" and not environment.startswith("macos-15-"):
+        macos = environment.startswith("macos-15-")
+        if (
+            (lane == "local-runtime-pi" and not macos)
+            or (
+                lane == EXTRA_RUNTIME_LANE
+                and environment
+                not in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.0", "macos-15-3.11.17")
+            )
+            or (
+                lane == STORAGE_SOURCE_LANE
+                and not macos
+                and environment != UBUNTU_PYTHON_FLOOR
+            )
+            or (
+                lane == STORAGE_EXTRA_INSTALLED_LANE
+                and environment != UBUNTU_PYTHON_FLOOR
+            )
+        ):
+            raise PlanFailure(
+                "the timing input has an unexpected lane for its platform"
+            )
+        if lane in MACOS_ONLY_LAUNCH_LANES and environment != "macos-15-3.11.17":
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
@@ -306,7 +350,13 @@ def recorded_table(
             validate_managed_sqlite(directory, *source)
             continue
         require_success(directory)
-        if lane not in (*SPECIAL_LANES, *LEGACY_LAUNCH_LANES):
+        if lane not in (
+            *SPECIAL_LANES,
+            *LEGACY_LAUNCH_LANES,
+            *MACOS_ONLY_LAUNCH_LANES,
+            STORAGE_SOURCE_LANE,
+            STORAGE_EXTRA_INSTALLED_LANE,
+        ):
             environments.setdefault(environment, []).append(directory)
     if len(sources) != 1 or not environments:
         raise PlanFailure(COMPLETE_RUN_ONLY)

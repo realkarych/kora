@@ -241,6 +241,7 @@ class Adapter:
         feedback = fixture_data.get("feedback")
         assert feedback is None or isinstance(feedback, str)
         self.owner.feedback = feedback
+        self.owner.observe_pi_fixture = fixture_data.get("observe_pi_fixture") is True
         return self
 
     def bind_configuration(self, config: JsonObject) -> ConstructorArguments:

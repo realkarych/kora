@@ -9,6 +9,7 @@ from typing import Final, Literal, Protocol, cast
 
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.json import JsonObject
+from kora.ir.text import fits_utf8
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.harness.pi.file_call import FileRequest, PiFileCalls
 from kora.plugins.harness.pi.mcp_witness_call import (
@@ -53,6 +54,10 @@ class BridgeRefused(ValueError):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__("pi_bridge_refused")
+
+
+class BridgeReportedFailure(BridgeRefused):
+    pass
 
 
 class FileHistory:
@@ -103,6 +108,7 @@ class BridgeChannel:
         if len(profiles) > 1 or (profiles and self._receive is None):
             raise BridgeRefused("protocol")
         self._profile = profiles[0] if profiles else None
+        self._observe_turns = files is not None and files.observer is not None
         self._read_bytes: int = 0
         self._endpoint = cast(_Endpoint, self._writer.get_extra_info("socket"))
         self._nonce = nonce
@@ -130,7 +136,7 @@ class BridgeChannel:
         profile: dict[str, str] = {}
         if self._profile is not None:
             profile = {
-                "profile": self._profile,
+                "profile": "files-observed" if self._observe_turns else self._profile,
                 "cutoff": str(self._native_cutoff()),
             }
         await self._exchange(
@@ -154,13 +160,24 @@ class BridgeChannel:
             raise BridgeRefused("protocol")
         return self._usage
 
-    async def credential(self, key: SecretValue) -> None:
+    async def credential(self, key: SecretValue | Callable[[], SecretValue]) -> None:
         await self._exchange("credential", "credential_ready", "prompt", key)
 
-    async def prompt(self, text: str) -> str:
-        if len(text) > MAX_PROMPT_BYTES or len(text.encode()) > MAX_PROMPT_BYTES:
+    async def prompt(
+        self, text: str, *, system_prompt_append: str | None = None
+    ) -> str:
+        if len(text) > MAX_PROMPT_BYTES or not fits_utf8(text, MAX_PROMPT_BYTES):
             raise BridgeRefused("protocol")
-        return await self._exchange("prompt", "terminal", None, text=text)
+        fields = {"text": text}
+        if system_prompt_append is not None:
+            if (
+                self._profile is not None
+                or len(system_prompt_append) > MAX_FRAME_BYTES
+                or not fits_utf8(system_prompt_append, MAX_FRAME_BYTES)
+            ):
+                raise BridgeRefused("protocol")
+            fields["system_prompt_append"] = system_prompt_append
+        return await self._exchange("prompt", "terminal", None, **fields)
 
     def revoke(self) -> None:
         if self._revoked:
@@ -194,11 +211,15 @@ class BridgeChannel:
         kind: Command,
         reply: Reply,
         following: Command | None,
-        secret: SecretValue | None = None,
+        secret: SecretValue | Callable[[], SecretValue] | None = None,
         /,
         **fields: str,
     ) -> str:
-        self._remaining()
+        try:
+            self._remaining()
+        except BridgeRefused:
+            self.revoke()
+            raise
         if self._phase != kind:
             raise BridgeRefused("protocol")
         self._phase = None
@@ -207,7 +228,8 @@ class BridgeChannel:
             self._require_binding(False)
             challenge = new_operation_id()
             if secret is not None:
-                fields["key"] = secret.reveal()
+                key = secret() if callable(secret) else secret
+                fields["key"] = key.reveal()
             await self._send(kind, **fields)
             await self._send("activate", challenge=challenge)
             if kind == "prompt":
@@ -399,7 +421,7 @@ class BridgeChannel:
                 len(frame) == 2 and code in _FAILURES
             ):
                 await self._verify_final_binding()
-                raise BridgeRefused(code)
+                raise BridgeReportedFailure(code)
             case {"kind": "terminal", "text": str(text)} if (
                 len(frame) == 2 and expected == "terminal"
             ):
@@ -467,7 +489,7 @@ class BridgeChannel:
                     "name": "read" | "edit" | "write" as name,
                     "action": str(raw),
                 } if (
-                    len(frame) == 5
+                    len(frame) == (6 if self._observe_turns else 5)
                     and len(ids) < MAX_FILE_CALLS
                     and _CALL_ID.fullmatch(id_) is not None
                     and id_ not in ids
@@ -477,7 +499,14 @@ class BridgeChannel:
                     action = decode_strict_json(raw.encode(), MAX_COMMAND_BYTES, 3)
                     if not isinstance(action, dict):
                         raise BridgeRefused("protocol")
-                    call = FileRequest(id_, name, action)
+                    turn = frame.get("turn")
+                    if self._observe_turns and (
+                        not isinstance(turn, str) or _CALL_ID.fullmatch(turn) is None
+                    ):
+                        raise BridgeRefused("protocol")
+                    call = FileRequest(
+                        id_, name, action, turn if isinstance(turn, str) else None
+                    )
                 case _:
                     raise BridgeRefused("protocol")
             ids.add(id_)

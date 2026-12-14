@@ -28,8 +28,8 @@ from kora.runner.filesystem import (
     FilesystemError,
     open_created_directory,
 )
+from kora.runner.gate import LOCAL_SUPERVISOR_MODULE, READINESS_DESCRIPTOR
 from kora.runner.registry import (
-    READINESS_DESCRIPTOR,
     READY,
     SOCKET_NAME_LENGTH,
     SOCKET_PATH_LENGTH,
@@ -44,7 +44,7 @@ READINESS_DEADLINE_NS: Final[int] = 30_000_000_000
 LAUNCHER_EXIT_NS: Final[int] = 5_000_000_000
 SYSTEM_PATH: Final[str] = "/usr/bin:/bin"
 DARWIN_USER_TEMP_DIR: Final[int] = 65537
-RUNNER_MODULE: Final[str] = "kora.plugins.runtime.local.supervisor"
+RUNNER_MODULE: Final[str] = LOCAL_SUPERVISOR_MODULE
 LAUNCHER: Final[str] = "\n".join(
     [
         "import os, sys",
@@ -290,7 +290,9 @@ def launch_deadline(clock: Clock, inherited: ExecutionDeadline | None = None) ->
     return cutoff
 
 
-async def read_readiness(read_end: int, clock: Clock, deadline_ns: int) -> Readiness:
+async def read_readiness(
+    read_end: int, clock: Clock, deadline_ns: int, expected: bytes = READY
+) -> Readiness:
     if clock.monotonic_ns() >= deadline_ns:
         return Readiness.TIMEOUT
     waiter = DescriptorReadiness(read_end, writing=False)
@@ -304,7 +306,7 @@ async def read_readiness(read_end: int, clock: Clock, deadline_ns: int) -> Readi
         waiter.close()
     if clock.monotonic_ns() >= deadline_ns:
         return Readiness.TIMEOUT
-    return Readiness.READY if os.read(read_end, 1) == READY else Readiness.ENDED
+    return Readiness.READY if os.read(read_end, 1) == expected else Readiness.ENDED
 
 
 async def spawn_runner(

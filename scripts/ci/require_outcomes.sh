@@ -27,11 +27,25 @@ require_scaffold_lane() {
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    macos-15:local-runtime) test "$FRONTEND_OUTCOME" = skipped ;;
+    macos-15:local-runtime|macos-15:local-runtime-2) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac
+  if test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" = macos-15:storage; then
+    test "${FRONTEND_PREPARATION_OUTCOME:-}" = success
+  else
+    test "${FRONTEND_PREPARATION_OUTCOME-skipped}" = skipped
+  fi
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[345] ]]; then
+    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.17
+  fi
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then
+    case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
+      ubuntu-24.04:3.11.17|ubuntu-24.04:3.15.0|macos-15:3.11.17) ;;
+      *) exit 1 ;;
+    esac
+  fi
   case "$KORA_SCAFFOLD_LANE" in
-    local-runtime-launch-[12]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
+    local-runtime-launch-[12345]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
     *) test "$PI_SDK_STAGE_OUTCOME" = skipped ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
@@ -41,24 +55,29 @@ require_scaffold_lane() {
   if test "$KORA_SCAFFOLD_LANE" = managed-sqlite; then
     test "$KORA_SCAFFOLD_OS" = macos-15
   fi
-  if test "$KORA_SCAFFOLD_LANE" = general-24; then
+  if [[ $KORA_SCAFFOLD_LANE == general-24 || $KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then
     test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17
   fi
   case "$KORA_SCAFFOLD_LANE" in
-    general-[1-9]|general-1[0-9]|general-2[0-4]|storage|local-runtime-launch-[12]|managed-sqlite)
+    general-[1-9]|general-1[0-9]|general-2[0-4]|storage|storage-installed-2|local-runtime-launch-[12345]|managed-sqlite)
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
       ;;
-    local-runtime)
+    local-runtime|local-runtime-2)
       require_test_lane
       test "$PREPARATION_OUTCOME" = success
       test "$TEARDOWN_OUTCOME" = success
       ;;
     static-checks)
       test "$STATIC_OUTCOME" = success
-      test "$TESTS_OUTCOME" = skipped
-      test "$UPLOAD_OUTCOME" = skipped
+      if [[ $KORA_SCAFFOLD_OS == macos-15 || $KORA_SCAFFOLD_OS:${KORA_SCAFFOLD_PYTHON:-} == ubuntu-24.04:3.11.17 ]]; then
+        test "$TESTS_OUTCOME" = success
+        test "$UPLOAD_OUTCOME" = success
+      else
+        test "$TESTS_OUTCOME" = skipped
+        test "$UPLOAD_OUTCOME" = skipped
+      fi
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
       ;;
@@ -73,6 +92,7 @@ require_scaffold_evidence() {
   if test "$FULL_SCOPE" = false; then
     test "$PLAN_RESULT" = skipped
     test "$LANES_RESULT" = skipped
+    test "$MACOS_STORAGE_PREPARATION_RESULT" = skipped
     test "$MACOS_LANES_RESULT" = skipped
     test -z "$MACOS_OFFLINE_BUILD"
     test "$MACOS_GENERAL_LANES_RESULT" = skipped
@@ -85,6 +105,7 @@ require_scaffold_evidence() {
   test "$FULL_SCOPE" = true
   test "$PLAN_RESULT" = success
   test "$LANES_RESULT" = success
+  test "$MACOS_STORAGE_PREPARATION_RESULT" = success
   test "$MACOS_LANES_RESULT" = success
   if test "$MACOS_OFFLINE_BUILD" != \
     "$KORA_SCAFFOLD_RUN:$KORA_SCAFFOLD_ATTEMPT:$KORA_WORKFLOW_REVISION:$KORA_REQUESTED_REVISION"; then

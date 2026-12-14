@@ -11,6 +11,7 @@ from kora.db.graph_stage_promotion_snapshot import GraphStagePromotionDocuments
 from kora.db.identifiers import is_identifier
 from kora.db.transactions import raise_private_metadata_error
 from kora.ir.config import COMMAND_RESOURCE_MAX_BYTES
+from kora.observability.errors import clear_exception_details
 from kora.protocols.identity_records import MAX_COUNT
 from kora.protocols.storage_models import (
     MAX_STORAGE_METADATA,
@@ -160,7 +161,7 @@ class PreparedGraphStagePromotionIntent:
                 raise GraphStagePromotionRejected()
             return self._prepare_settlement(observation_bytes)
         except (GraphStagePromotionRejected, ValueError) as refused:
-            _discard_private_error(refused)
+            clear_exception_details(refused)
         del self, observation_bytes
         raise_private_metadata_error(GraphStagePromotionRejected())
 
@@ -260,12 +261,6 @@ def _require_document_bytes(document: bytes) -> None:
         raise GraphStagePromotionRejected()
 
 
-def _discard_private_error(error: BaseException) -> None:
-    error.__traceback__ = None
-    error.__cause__ = None
-    error.__context__ = None
-
-
 def _require_stage_shape(stage: GraphStage, content_generation: int) -> None:
     if (
         type(stage) is not GraphStage
@@ -362,7 +357,7 @@ def prepare_graph_stage_promotion_intent(
     try:
         return _prepare_intent(stage, content_generation, request_bytes)
     except (GraphStagePromotionRejected, ValueError) as refused:
-        _discard_private_error(refused)
+        clear_exception_details(refused)
     del stage, content_generation, request_bytes
     raise_private_metadata_error(GraphStagePromotionRejected())
 
@@ -431,7 +426,7 @@ def read_detached_graph_stage_promotion(
     try:
         return _read_detached_graph_stage_promotion(stage, documents)
     except (GraphStagePromotionRejected, ValueError) as refused:
-        _discard_private_error(refused)
+        clear_exception_details(refused)
     del stage, documents
     raise_private_metadata_error(GraphStagePromotionRejected())
 

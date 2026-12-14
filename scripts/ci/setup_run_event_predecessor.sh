@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $# == 2 && $1 == frontend ]]
+[[ $# == 2 ]]
+case "$1" in
+  historical) revision_file=tests/db/predecessor_revision.txt ;;
+  catalog) revision_file=tests/db/catalog_predecessor_revision.txt ;;
+  *) exit 1 ;;
+esac
 scratch=$2
 [[ -d $scratch && -O $scratch && ! -L $scratch ]]
 
-revision=$(cat tests/db/predecessor_revision.txt)
+revision=$(cat "$revision_file")
 [[ $revision =~ ^[0-9a-f]{40}$ ]]
 
 if ! type=$(git cat-file -t "$revision" 2>/dev/null) || [[ $type != commit ]]; then

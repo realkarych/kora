@@ -125,7 +125,7 @@ function frameFields(source: Uint8Array): Record<string, string> {
   return parsed as Record<string, string>;
 }
 
-function emptyResources(): ResourceLoader {
+function hermeticResources(getAppendSystemPrompt: () => string[]): ResourceLoader {
   const extensions = { extensions: [], errors: [], runtime: createExtensionRuntime() };
   return {
     getExtensions: () => extensions,
@@ -135,11 +135,16 @@ function emptyResources(): ResourceLoader {
     getAgentsFiles: () => ({ agentsFiles: [] }),
     getSystemPrompt: () => undefined,
     getSystemPromptSource: () => undefined,
-    getAppendSystemPrompt: () => [],
+    getAppendSystemPrompt,
     getAppendSystemPromptSources: () => [],
     extendResources: () => { throw new Error(); },
     reload: async () => { throw new Error(); },
   };
+}
+
+function requireEmptyToolInventory(session: AgentSession): void {
+  if (session.getActiveToolNames().length || session.getCallableToolNames().length
+    || session.getAllTools().length || session.agent.state.tools.length) throw new Error();
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -307,6 +312,8 @@ class MessageWitness {
     signature?: string[];
   } | undefined;
   private call: ToolCall | undefined;
+  private hasTextBlock = false;
+  private hasNonemptyText = false;
   readonly blocks: Record<string, unknown>[] = [];
   readonly texts: string[] = [];
 
@@ -323,6 +330,7 @@ class MessageWitness {
   private readonly profile: Profile;
   private readonly names: readonly ToolName[];
   private readonly usage: UsageWitness | undefined;
+  messageId: string | undefined;
 
   async push(chunk: Uint8Array): Promise<void> {
     this.decoder.decode(chunk, { stream: true });
@@ -336,6 +344,10 @@ class MessageWitness {
     return this.call;
   }
 
+  get hasExplicitEmptyText(): boolean {
+    return this.hasTextBlock && !this.hasNonemptyText;
+  }
+
   private async accept(event: ServerSentEvent): Promise<void> {
     const countFields = this.usage !== undefined && (event.event === "message_start" || event.event === "message_delta");
     const data = object(strictJson(event.data, countFields));
@@ -345,6 +357,7 @@ class MessageWitness {
       const message = object(data.message);
       if (message.model !== this.model || message.role !== "assistant" || message.type !== "message"
         || list(message.content).length || message.stop_reason !== null) throw new Error();
+      if (typeof message.id === "string") this.messageId = message.id;
       this.state = "blocks";
       await this.usage?.record("start", message.usage);
     } else if (this.state === "blocks" && data.type === "content_block_start") {
@@ -360,6 +373,7 @@ class MessageWitness {
         const thinking = block.type === "thinking" && typeof block.thinking === "string"
           && (!Object.hasOwn(block, "signature") || typeof block.signature === "string");
         if ((!text && !thinking) || typeof block.type !== "string") throw new Error();
+        if (text) this.hasNonemptyText ||= block.text !== "";
         this.open = { type: block.type };
         if (exactHistory(this.profile)) {
           this.open.parts = [String(text ? block.text : block.thinking)];
@@ -386,6 +400,7 @@ class MessageWitness {
           this.blocks.push({ type: "text", text });
         }
       }
+      this.hasTextBlock ||= this.open.type === "text";
       this.open = undefined;
       this.nextIndex++;
     } else if (this.state === "blocks" && data.type === "message_delta") {
@@ -410,6 +425,7 @@ class MessageWitness {
       if (open.input.bytes > commandLimit) throw new Error();
       open.input.parts.push(delta.partial_json);
     } else if (open.type === "text" && delta.type === "text_delta" && typeof delta.text === "string") {
+      this.hasNonemptyText ||= delta.text.length !== 0;
       open.parts?.push(delta.text);
     } else if (open.type === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       open.parts?.push(delta.thinking);
@@ -467,8 +483,10 @@ class ModelExchange {
   private readonly seen = new Set<string>();
   private assistant: unknown[] = [];
   call: ToolCall | undefined;
+  turnId: string | undefined;
   result: ToolResult | undefined;
   terminal = false;
+  terminalHasExplicitEmptyText = false;
   terminalText: string | undefined;
   prompt: string | undefined;
 
@@ -553,9 +571,11 @@ class ModelExchange {
           if (this.seen.has(call.id)) throw new Error();
           this.seen.add(call.id);
           this.call = call;
+          this.turnId = witness.messageId;
           this.assistant = witness.blocks;
         } else {
           this.terminal = true;
+          this.terminalHasExplicitEmptyText = witness.hasExplicitEmptyText;
           if (exactHistory(this.profile)) this.terminalText = witness.texts.join("");
         }
       },
@@ -617,11 +637,14 @@ class Bridge {
   private staged: (() => void) | undefined;
   private readonly challenges: string[] = [];
   private session: AgentSession | undefined;
+  private profile: Profile | undefined;
+  private systemPromptAppend: string[] = [];
   private models: ModelRuntime | undefined;
   private model: string | undefined;
   private key: string | undefined;
   private exchange: ModelExchange | undefined;
   private pendingCall: PendingCall | undefined;
+  private observeTurns = false;
   private readonly witness: WitnessTool | undefined;
 
   constructor(witness: WitnessTool | undefined) {
@@ -666,7 +689,10 @@ class Bridge {
   }
 
   private accept(fields: Record<string, string>): void {
-    const { kind, nonce, challenge, origin, model, key, text, id, call, result, profile, cutoff } = fields;
+    const {
+      kind, nonce, challenge, origin, model, key, text, id, call, result, profile, cutoff,
+      system_prompt_append: systemPromptAppend,
+    } = fields;
     const count = Object.keys(fields).length;
     if (!nonce || !exchangeId.test(nonce) || (this.nonce !== undefined && nonce !== this.nonce)) throw new Error();
     if (!this.staged && this.phase === "running" && count === 6
@@ -692,18 +718,21 @@ class Bridge {
     if (this.staged) throw new Error();
     if (this.phase === "init" && kind === "init"
       && (count === 4 && profile === undefined && cutoff === undefined
-        || count === 6 && (profile === "bash" || profile === "files" || profile === "mcp-witness")
+        || count === 6 && (profile === "bash" || profile === "files" || profile === "files-observed" || profile === "mcp-witness")
           && cutoff !== undefined && cutoffText.test(cutoff))
       && origin && model && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)
       && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model)) {
       this.nonce = nonce;
+      this.observeTurns = profile === "files-observed";
       const deadline = cutoff === undefined ? undefined : BigInt(cutoff);
       if (deadline !== undefined && deadline > (1n << 63n) - 1n) throw new Error();
-      this.stage("starting", () => this.start(origin, model, profile ?? "text", deadline), "startup");
+      this.stage("starting", () => this.start(origin, model, profile === "files-observed" ? "files" : profile ?? "text", deadline), "startup");
     } else if (this.phase === "credential" && kind === "credential" && count === 3 && key !== undefined) {
       this.stage("installing", () => this.installCredential(key), "credential");
-    } else if (this.phase === "prompt" && kind === "prompt" && count === 3 && text !== undefined) {
-      this.stage("running", () => this.prompt(text), "prompt");
+    } else if (this.phase === "prompt" && kind === "prompt" && text !== undefined
+      && (count === 3 && systemPromptAppend === undefined
+        || count === 4 && systemPromptAppend !== undefined && this.profile === "text")) {
+      this.stage("running", () => this.prompt(text, systemPromptAppend), "prompt");
     } else {
       throw new Error();
     }
@@ -750,7 +779,7 @@ class Bridge {
       noTools: "all",
       tools: names,
       customTools: definitions.map(({ tool }) => tool),
-      resourceLoader: emptyResources(),
+      resourceLoader: hermeticResources(() => this.systemPromptAppend),
       sessionManager: SessionManager.inMemory(workspace),
       settingsManager: SettingsManager.inMemory({
         compaction: { enabled: false },
@@ -799,6 +828,7 @@ class Bridge {
     };
     this.models = models;
     this.model = modelId;
+    this.profile = profile;
     this.phase = "credential";
     this.send({ kind: "ready" });
   }
@@ -821,6 +851,8 @@ class Bridge {
     if (this.phase !== "running" || this.pendingCall || !exchange || exchange.result
       || !isDeepStrictEqual(exchange.call, { id, name, input }) || !this.key) throw new Error();
     requireCredentialFree(input, this.key);
+    const turn = exchange.turnId;
+    if (this.observeTurns && (!turn || !callId.test(turn) || turn.includes(this.key) || id.includes(this.key))) throw new Error();
     const challenge = randomBytes(16).toString("hex");
     if (this.challenges.includes(challenge) || challenge === this.nonce) throw new Error();
     const bash = name === "bash";
@@ -835,7 +867,10 @@ class Bridge {
     signal?.addEventListener("abort", stopped, { once: true });
     this.send(bash
       ? { kind: "bash_call", id, call: challenge, command: commandOf(input) }
-      : { kind: mcp ? "mcp_call" : "file_call", id, call: challenge, name, action: JSON.stringify(input) });
+      : {
+        kind: mcp ? "mcp_call" : "file_call", id, call: challenge, name, action: JSON.stringify(input),
+        ...(this.observeTurns ? { turn } : {}),
+      });
     try {
       const value = await reply;
       signal?.throwIfAborted();
@@ -850,13 +885,19 @@ class Bridge {
     }
   }
 
-  private async prompt(text: string): Promise<void> {
+  private async prompt(text: string, systemPromptAppend: string | undefined): Promise<void> {
     await this.pendingWrite;
     this.stop.signal.throwIfAborted();
     const session = this.session;
     if (!session || !this.exchange || !text.length || Buffer.byteLength(text) > promptLimit
-      || !this.key || text.includes(this.key)) throw new Error();
+      || !this.key || text.includes(this.key) || systemPromptAppend?.includes(this.key)) throw new Error();
 
+    if (systemPromptAppend !== undefined) {
+      requireEmptyToolInventory(session);
+      this.systemPromptAppend = [systemPromptAppend];
+      session.setActiveToolsByName([]);
+      requireEmptyToolInventory(session);
+    }
     this.exchange.prompt = text;
     await session.prompt(text, { expandPromptTemplates: false });
     if (this.phase !== "running") return;
@@ -868,7 +909,8 @@ class Bridge {
     const segments = message.content.flatMap((part) => part.type === "text" ? [part.text] : []);
     if (segments.some((segment) => typeof segment !== "string" || !segment.isWellFormed())) throw new Error();
     const answer = segments.join("");
-    if (!answer.length || answer.includes(this.key)
+    const confirmedEmpty = segments.length > 0 && this.exchange.terminalHasExplicitEmptyText;
+    if ((!answer.length && !confirmedEmpty) || answer.includes(this.key)
       || (this.exchange.terminalText !== undefined && answer !== this.exchange.terminalText)) throw new Error();
     session.dispose();
     this.phase = "closed";

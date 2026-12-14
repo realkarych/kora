@@ -16,7 +16,10 @@ from kora.db.graph_value_json import (
     render_object,
 )
 from kora.engine import graph_types
-from kora.engine.graph_native_outputs import build_graph_native_output_contract
+from kora.engine.graph_native_outputs import (
+    build_graph_native_output_contract,
+    derive_native_output,
+)
 from kora.engine.graph_native_sources import VIEW_BYTES
 from kora.engine.graph_output_inventory import (
     build_graph_output_inventory,
@@ -28,7 +31,9 @@ from kora.engine.graph_outputs import build_graph_output_contract
 from kora.engine.graph_schema_preparation import prepare_installed_graph_schema
 from kora.ir.json import JsonObject
 from kora.ir.output_schemas import validate_output_schemas
+from kora.ir.standard_output_preparation import prepare_standard_output
 from kora.protocols.effective_artifact_type import EffectiveRefusal
+from tests.api.deployment_cases import skeleton_ir
 from tests.engine.graph_inventory_cases import (
     canonical_size,
     complete_inventory,
@@ -113,6 +118,47 @@ def test_complete_inventory_preserves_mixed_root_and_unused_body_leaves() -> Non
         assert render_object(record["contract"], TextBudget(LIMIT)) == leaf.text
     default = child(saved[5], "contract", "inline_schema")
     assert default["origin"] == "approval_form_default"
+
+
+def test_claim_inventory_checks_shared_sources_once() -> None:
+    arguments = inventory_arguments(skeleton_ir())
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    owners = (
+        graph_types.read_graph_type_contracts.__code__,
+        validate_output_schemas.__code__,
+        derive_native_output.__code__,
+        prepare_standard_output.__code__,
+    )
+
+    with observe_calls(owners) as counts:
+        restored = read_graph_output_inventory(
+            *arguments, saved, max_encoded_bytes=LIMIT
+        )
+
+    assert len(saved) == 4
+    assert restored == text
+    assert counts == [1, 1, 2, 2]
+
+
+def test_saved_inventory_preserves_late_policy_refusal_before_digest_comparison() -> (
+    None
+):
+    arguments = inventory_arguments(skeleton_ir())
+    saved = entries(complete_inventory(arguments))
+    assert child(saved[0], "contract")["declared_type"] == "AgentSession"
+    structured = next(
+        record
+        for record in saved[1:]
+        if "schema_validation" in child(record, "contract")
+    )
+    saved[0]["contract_digest"] = "0" * 64
+    child(structured, "contract", "schema_validation")["policy"] = "unavailable"
+
+    with pytest.raises(GraphValueRejected) as failure:
+        read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+
+    assert failure.value.reason is GraphValueFailure.VERSION
 
 
 def test_inventory_uses_saved_structured_ancestry() -> None:

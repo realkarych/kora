@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses } from './types.gen';
+import type { ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,11 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * Current Session
+ */
+export const readCurrentSession = <ThrowOnError extends boolean = false>(options?: Options<ReadCurrentSessionData, ThrowOnError>): RequestResult<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError> => (options?.client ?? client).get<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError>({ url: '/api/v1/auth/current-session', ...options });
 
 /**
  * Runeventroute

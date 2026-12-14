@@ -90,6 +90,8 @@ class McpLaunchBarrier:
     started: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
     process: asyncio.subprocess.Process | None = None
+    exited: asyncio.Task[int] | None = None
+    receipts_drained: asyncio.Task[None] | None = None
 
 
 class _ReceiptProtocol(asyncio.StreamReaderProtocol):
@@ -353,6 +355,12 @@ class McpWitnessPeer:
                 barrier_read, self._barrier = os.pipe()
                 passed.append(barrier_read)
                 local.callback(os.close, barrier_read)
+            loop = asyncio.get_running_loop()
+            receipt_reader = asyncio.StreamReader(limit=LINE_LIMIT - 1)
+            self._receipt_reader = receipt_reader
+            protocol = _ReceiptProtocol(receipt_reader)
+            transport, _ = await loop.connect_read_pipe(lambda: protocol, receipt)
+            self._receipt_transport = transport, protocol
             current()
             peer = self._installation.recheck_mcp_peer(cutoff_ns, self._clock)
             if _interpreter_stamp(self._executable) != self._executable_stamp:
@@ -374,26 +382,23 @@ class McpWitnessPeer:
                 pass_fds=tuple(passed),
                 limit=LINE_LIMIT - 1,
             )
+        exited = asyncio.create_task(process.wait())
+        receipts_drained = asyncio.create_task(self._read_receipts(receipt_reader))
+        self._tasks.extend((exited, receipts_drained))
         if self._launch_barrier is not None:
             self._launch_barrier.process = process
+            self._launch_barrier.exited = exited
+            self._launch_barrier.receipts_drained = receipts_drained
             self._launch_barrier.started.set()
             await self._launch_barrier.release.wait()
         self.process = process
         self._stdout, self._stderr = process.stdout, process.stderr
         assert process.stdout is not None
         assert process.stderr is not None
-        self._tasks.append(asyncio.create_task(process.wait()))
         self._tasks.append(
             asyncio.create_task(self._relay_stdout(process.stdout, send, stdin))
         )
         self._tasks.append(asyncio.create_task(_discard(process.stderr)))
-        loop = asyncio.get_running_loop()
-        receipt_reader = asyncio.StreamReader(limit=LINE_LIMIT - 1)
-        self._receipt_reader = receipt_reader
-        protocol = _ReceiptProtocol(receipt_reader)
-        transport, _ = await loop.connect_read_pipe(lambda: protocol, receipt)
-        self._receipt_transport = transport, protocol
-        self._tasks.append(asyncio.create_task(self._read_receipts(receipt_reader)))
 
     async def _exchange(
         self,

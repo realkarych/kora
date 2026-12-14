@@ -1357,7 +1357,8 @@ def test_macos_static_checks_build_offline_with_the_locked_frontend_and_xcode() 
         prepare_node < node < pnpm < dependencies < frozen < xcode < build < vite < sync
     )
     assert all(
-        steps[index]["if"] == "${{ matrix.lane != 'local-runtime' }}"
+        steps[index]["if"]
+        == "${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' }}"
         for index in (prepare_node, node, pnpm, frozen)
     )
     assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [

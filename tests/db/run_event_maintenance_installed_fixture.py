@@ -27,6 +27,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from kora.db.connection import Database
+from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.run_event_maintenance_admission import (
     CONTROL_LOCK,
     PREDECESSOR_REVISION,
@@ -345,6 +346,45 @@ def observe_database(
     with closing(NativeConnection()) as connection:
         connection.open(path, True, 0, sqlite_main_admit(path), snapshot=snapshot)
         yield connection
+
+
+def catalog_snapshot(path: Path) -> tuple[object, ...]:
+    with observe_database(path) as reader:
+        with closing(
+            reader.execute(
+                "SELECT name, sql FROM sqlite_schema WHERE name IN (?, ?, ?, ?) "
+                "AND type = 'table' ORDER BY name",
+                CATALOG_TABLE_NAMES,
+            )
+        ) as schema:
+            definitions = schema.fetchall()
+        with closing(
+            reader.execute(
+                "SELECT descriptor_sha256, descriptor "
+                "FROM first_claim_renderer_behavior "
+                "ORDER BY descriptor_sha256"
+            )
+        ) as saved:
+            data = saved.fetchall()
+    assert len(definitions) == len(CATALOG_TABLE_NAMES)
+    assert len(data) == 1
+    return (*definitions, *data)
+
+
+async def seed_retained_catalog(path: Path) -> None:
+    database = Database(sqlite_settings(path))
+    descriptor = b'{"profile":"position-maintenance-fixture"}'
+    try:
+        async with database.transaction() as writer:
+            (
+                await writer.exec_driver_sql(
+                    "INSERT INTO first_claim_renderer_behavior "
+                    "(descriptor_sha256, descriptor) VALUES (?, ?)",
+                    (sha256(descriptor).digest(), descriptor),
+                )
+            ).close()
+    finally:
+        await database.close()
 
 
 def keep_settled_wal_only(path: Path, operator: InstalledProcess) -> None:
@@ -695,6 +735,8 @@ async def managed_transition(
         original.python, original.uid, original.gid, database, root
     )
     credential, existing = await seed_installed_run_events(sqlite_settings(database))
+    await seed_retained_catalog(database)
+    original_catalog = catalog_snapshot(database)
     tls = root / "tls"
     tls.mkdir(mode=0o755)
     await read_https_events(original, database, existing, credential, tls)
@@ -813,6 +855,7 @@ async def managed_transition(
     shutil.copy2(backup, restored)
     transfer_directory(isolated, restored, original)
     await read_https_events(original, restored, final_page, credential, tls)
+    assert catalog_snapshot(restored) == original_catalog
     await replay_installed_claim(
         original.python, original.uid, original.gid, restored, claim
     )
@@ -928,6 +971,7 @@ async def managed_transition(
         PreparationCut.CHECKPOINT,
     )
     checkpoint("prepared")
+    assert catalog_snapshot(database) == original_catalog
 
     other_control = root / "other-control"
     other_control.mkdir(mode=0o755)
@@ -995,6 +1039,7 @@ async def managed_transition(
     checkpoint("released")
     await read_https_events(successor, database, final_page, credential, tls)
     checkpoint("successor_https")
+    assert catalog_snapshot(database) == original_catalog
     fresh = await issue_installed_claim(
         successor.python,
         successor.uid,
@@ -1075,7 +1120,7 @@ def main(arguments: Sequence[str]) -> None:
 
 def test_installed_sqlite_managed_transition(
     core_wheel: Path,
-    predecessor_installation: PredecessorInstallation,
+    catalog_predecessor_installation: PredecessorInstallation,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1085,7 +1130,7 @@ def test_installed_sqlite_managed_transition(
     original.mkdir()
     successor.mkdir()
     original_python = installed_core(
-        predecessor_installation.wheel, original, serve=True
+        catalog_predecessor_installation.wheel, original, serve=True
     )
     successor_python = installed_core(core_wheel, successor, serve=True)
     completed = subprocess.run(

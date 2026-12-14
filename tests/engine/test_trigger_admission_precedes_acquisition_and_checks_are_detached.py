@@ -18,7 +18,7 @@ from kora.engine.start_facts import (
 )
 from tests.api.deployment_cases import SELECTION, evaluator
 from tests.db.closing import ConnectionLedger
-from tests.engine.start_cases import KEY, deploy, request_for
+from tests.engine.start_cases import KEY, deploy, request_for, start_read_deadline
 
 __all__ = ["evaluator"]
 
@@ -29,7 +29,10 @@ async def test_trigger_admission_precedes_acquisition_and_checks_are_detached(
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
-    candidate = await select_manual_start(database, case.user, request, KEY)
+    deadline = start_read_deadline()
+    candidate = await select_manual_start(
+        database, case.user, request, KEY, deadline=deadline
+    )
     assert isinstance(candidate, StartCandidate)
     ledger = ConnectionLedger(database)
     before = ledger.checkouts
@@ -39,10 +42,12 @@ async def test_trigger_admission_precedes_acquisition_and_checks_are_detached(
             START_PREPARATION, **{field: getattr(START_PREPARATION, field) - 1}
         )
         with pytest.raises(GraphValueRejected):
-            await acquire_manual_start(database, request, candidate, limits=short)
+            await acquire_manual_start(
+                database, request, candidate, limits=short, deadline=deadline
+            )
     refused_checkouts = ledger.checkouts
     acquired = await acquire_manual_start(
-        database, request, candidate, limits=START_PREPARATION
+        database, request, candidate, limits=START_PREPARATION, deadline=deadline
     )
     assert isinstance(acquired, SelectedStartVersion)
     detached_checkouts = ledger.checkouts

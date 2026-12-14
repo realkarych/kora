@@ -83,6 +83,9 @@ ENVELOPE_ERRORS: Final[dict[str, EnvelopeEntry]] = {
     ),
     "submitter_superseded": EnvelopeEntry("the recorded submitter has changed", True),
     "workload_busy": EnvelopeEntry("a workload message is already admitted", True),
+    "workload_unsettled": EnvelopeEntry(
+        "the workload did not settle and cannot be acknowledged", False
+    ),
     "workload_kind_unavailable": EnvelopeEntry(
         "the held workload cannot be executed as a command", False
     ),

@@ -1,16 +1,12 @@
 # ADR-0003: Scheduler and workers are separate processes; workers reach the control plane only through the HTTP API
 
 - Status: accepted, 2026-10-15; amended 2026-10-16 (reclaim on lease expiry alone, adoption within the execution domain; [architecture critique of 2026-10-16, finding A07](../../knowledge/reviews/architecture-critique-2026-10-16.md#a07-execution-domain), issue #13)
-- Reviewed: by the project owner, 2026-10-16
-- Amended by: [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md), 2026-10-17 (execution uncertainty, dispatch closure and retained reservations); wording pending owner review
-- Amended by: [ADR-0022](0022-inherited-execution-deadlines.md), 2026-10-17 (inherited lifecycle deadlines and expiry); wording pending owner review
-- Amendment: durable readiness discovery, 2026-10-17, issue #70; direction, implementation plan and final wording accepted by the project owner on 2026-10-17. Evidence: [discovery review](../../knowledge/reviews/durable-readiness-discovery-review-2026-10-17.md).
+- Amended by: [ADR-0017](0017-execution-uncertainty-and-safe-replacement.md), 2026-10-17 (execution uncertainty, dispatch closure and retained reservations)
+- Amended by: [ADR-0022](0022-inherited-execution-deadlines.md), 2026-10-17 (inherited lifecycle deadlines and expiry)
 - Deciders: project owner, after the design review of 2026-10-15 (both cycles)
 - Absorbs: DD-13, DD-15, requirements decision 18 (the worker part), DD-36 (claim response, lease and polling defaults)
 - Related: ADR-0001, ADR-0004, ADR-0007, ADR-0011, ADR-0013
-- Installed SQLite staging amendment under [#1780](https://github.com/realkarych/kora/issues/1780), reviewed line by line and accepted by the project owner on 2026-11-22. [Owner acceptance](https://github.com/realkarych/kora/issues/1780#issuecomment-7082988581)
-- Live demo placement amendment under [#1948](https://github.com/realkarych/kora/issues/1948), design plan approved by the project owner on 2026-11-27. [Owner decision](https://github.com/realkarych/kora/issues/1948#issuecomment-7218290052)
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
+- Wording history: [Documentation review ledger](../review-ledger.md#first-graph-scheduler-and-worker-http-decision)
 
 ## Context
 
@@ -47,6 +43,18 @@ Timed waits/admission rechecks, pending promotion, observations/delivery, deadli
 **Stall detection** (DD-15). Agent-loop liveness is `last_event_at`, advanced by every normalised event. After `stall_after` of silence the session runner terminates the session; the attempt fails with class `stalled`, which the node's retry policy may retry. `stall_after` resolves from the node's `limits.stall_after`, else the graph's `runtime.stall_after`, else the runtime's `default_stall_after` (15 minutes in the reference runtimes). The window is extended while the last event is an unanswered tool call, up to the inherited execution deadline, so a long dev-run inside one `Bash` call is not a stall.
 
 **Waits hold no worker** (NFR-1.3). A waiting node is one `wait` row (plus an `approval_request` row for approvals): no coroutine, no container, no lease. Resolution by time, event or poll happens in scheduler passes; a sensor poll is a short call.
+
+### Original embedded Worker on macOS
+
+On 2026-12-12 the [project owner approved](https://github.com/realkarych/kora/issues/2026#issuecomment-7651411700) the following binding for `kora standalone` on macOS. One process runs the API, Scheduler and one local Worker. The Worker uses its own scoped service token and the shared HTTP client over the in-process ASGI transport. Only the API may write the Worker's execution request to SQLite. The Worker receives no database access.
+
+The trusted standalone launch owner identifies the original live Worker task and its installed components to the API. At the original Claim and before saving the request, the API verifies that the exact exchange belongs to that task and launch under the [installed selection rules](../../knowledge/specs/installed-execution-selection.md#embedded-worker-on-macos). This binding supplies local caller evidence within that process without a Unix socket. The separate Worker retains its [private peer requirements](0029-installed-api-serving-stack.md#private-unix-http-for-installed-selection-evidence).
+
+The API must establish the [original commit outcome](../../knowledge/specs/execution-custody-native.md#3-original-metadata-commit-protocol) and retain responsibility for [recovery and cleanup](../../knowledge/specs/execution-request.md#4-original-handoff-and-recovery) even if the Worker loses the response. Implementation, physical qualification and activation remain separate.
+
+For the [private MacBook demonstration of 2026-12-13](0001-own-control-plane.md#private-macbook-demonstration), an independent checker must first verify the local installation.
+The API checks the original Worker task and execution domain, commits one selection generation before registration and binds the verified launch to the confirmed registration before Claim.
+Only the Scheduler restarts. The API joins the first Scheduler and its work before starting the second with the same live Worker and database.
 
 ## Alternatives considered
 

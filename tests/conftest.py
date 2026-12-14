@@ -43,10 +43,14 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
 
 @pytest.fixture(scope="session")
 def core_wheel() -> Iterator[Path]:
-    from tests.support.provider_tooling import build_core_wheel, core_wheel_workspace
+    from tests.support.provider_tooling import (
+        CoreWheelPhases,
+        build_core_wheel,
+        core_wheel_workspace,
+    )
 
-    with core_wheel_workspace() as output:
-        yield build_core_wheel(output)
+    with CoreWheelPhases() as phases, core_wheel_workspace() as output:
+        yield build_core_wheel(output, phases=phases)
 
 
 @pytest.fixture(scope="session")

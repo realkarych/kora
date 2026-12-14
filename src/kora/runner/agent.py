@@ -21,6 +21,11 @@ from kora.protocols.deadlines import (
     thresholds,
 )
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.first_agent import (
+    FirstAgentMismatch,
+    FirstAgentSource,
+    project_first_agent_workload,
+)
 from kora.protocols.harness import (
     AgentExecution,
     HarnessAdapter,
@@ -103,6 +108,15 @@ SESSION_FINISHED: Final[EventSpec] = CATALOG.register(
         },
     )
 )
+OBSERVATIONS_DROPPED: Final[EventSpec] = CATALOG.register(
+    EventSpec(
+        "runner.agent.observations_dropped",
+        COMPONENT,
+        Level.INFO,
+        "the adapter intentionally ignored observations",
+        {"category": FieldKind.STRING, "count": FieldKind.INTEGER},
+    )
+)
 SESSION_FAILED: Final[EventSpec] = CATALOG.register(
     EventSpec(
         "runner.agent.session_failed",
@@ -154,9 +168,28 @@ class SessionLimits(BoundaryModel):
     max_events: Annotated[StrictInt, Field(ge=1, le=TRACKING_CEILING)] | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class AgentRequest:
+    execution: AgentExecution
+    limits: SessionLimits
+    request_digest: str
+
+
+def agent_request(
+    workload: Workload, original: FirstAgentSource | None
+) -> AgentRequest:
+    limits = SessionLimits.model_validate(workload.limits)
+    if original is None:
+        execution = AgentExecution.model_validate(workload.execution_request)
+        return AgentRequest(execution, limits, workload.execution_request_digest)
+    verified = project_first_agent_workload(workload, original)
+    return AgentRequest(verified.execution, limits, verified.request_digest)
+
+
 @dataclass(frozen=True)
 class AdmittedSession:
     execution: AgentExecution
+    request_digest: str
     spec: SessionSpec
     max_events: int | None
     stall_after_ns: int
@@ -370,6 +403,7 @@ class AgentHost:
         self._finalization_cancelled = False
         self._has_result = False
         self._result_work: NativeResultWork | None = None
+        self._first_closure_settled = False
 
     def start(
         self,
@@ -438,13 +472,18 @@ class AgentHost:
         self._session = Session(sink, hosted, run, supervised, timer, deadline)
         services.log.emit(SESSION_STARTED)
 
-    def admitted(self, workload: Workload, workspace: WorkspaceRef) -> AdmittedSession:
+    def admitted(
+        self,
+        workload: Workload,
+        workspace: WorkspaceRef,
+        *,
+        original: FirstAgentSource | None = None,
+    ) -> AdmittedSession:
         if workload.kind != "agent":
             raise refused("workload_kind_unavailable")
         try:
-            execution = AgentExecution.model_validate(workload.execution_request)
-            limits = SessionLimits.model_validate(workload.limits)
-        except ValidationError:
+            request = agent_request(workload, original)
+        except (ValidationError, FirstAgentMismatch):
             raise refused("agent_execution_invalid") from None
         spec = workload.session_spec
         if spec is None:
@@ -454,11 +493,22 @@ class AgentHost:
             or workspace.attempt_id != workload.attempt_id
         ):
             raise refused("workspace_untrusted")
+        if original is not None:
+            checkout = workload.checkout_request
+            if (
+                checkout is None
+                or workspace.repo != checkout.repo
+                or workspace.commit != checkout.rev
+                or workspace.base_commit != checkout.rev
+                or workspace.branch is not None
+            ):
+                raise refused("workspace_untrusted")
         return AdmittedSession(
-            execution,
+            request.execution,
+            request.request_digest,
             spec,
-            limits.max_events,
-            int(limits.stall_after_us) * 1000,
+            request.limits.max_events,
+            int(request.limits.stall_after_us) * 1000,
             workload.deadline,
         )
 
@@ -480,7 +530,9 @@ class AgentHost:
             await self._cancel_timer(timer)
         ended = await self._ended(hosted, run)
         clock = self._services.clock
-        complete = await sink.settle(clock.monotonic_ns() + SYNC_DEADLINE_NS)
+        settlement = await sink.settlement(clock.monotonic_ns() + SYNC_DEADLINE_NS)
+        if ended and settlement.drained:
+            self._first_closure_settled = True
         if sink.omitted():
             self._services.log.emit(JOURNAL_GAP, omitted=sink.omitted())
         if not ended:
@@ -504,7 +556,7 @@ class AgentHost:
                 kind="result",
                 result=result,
                 cause=sink.cause(),
-                journal_complete=complete,
+                journal_complete=settlement.complete,
             ),
             sink,
             measurement=measurement,
@@ -700,12 +752,13 @@ class AgentHost:
             stop_reason=prepared.stop_reason,
             journal_complete=prepared.journal_complete,
         )
-
         if measure:
             self._services.log.emit(
                 FINALIZATION,
                 outcome=self._seal_finalization(prepared.finalization),
             )
+        for category, count in sink.dropped_observations():
+            log.emit(OBSERVATIONS_DROPPED, category=category, count=count)
 
     def _seal_finalization(self, prepared: PreparedFinalization | None) -> str:
         with self._lock:
@@ -777,6 +830,16 @@ class AgentHost:
 
     async def finished(self) -> None:
         await asyncio.shield(self._started().supervised)
+
+    def when_adapter_ends(self, release: Callable[[], None]) -> None:
+        session = self._session
+        if session is None or session.run.done():
+            release()
+        else:
+            session.run.add_done_callback(lambda _: release())
+
+    def first_closure_settled(self) -> bool:
+        return self._first_closure_settled
 
     def result_reference(self) -> ResultFile | None:
         with self._lock:

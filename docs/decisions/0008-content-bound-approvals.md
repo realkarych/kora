@@ -1,12 +1,11 @@
 # ADR-0008: Approvals bind to content — commit SHA plus ReviewBundle fact digests — and VCS approvals must come from a real reviewer
 
 - Status: accepted, 2026-10-15; amended 2026-10-16 (a push during review fails the approval node with `candidate_moved` and nothing re-requests on the old evidence; [architecture critique of 2026-10-16, finding A03](../../knowledge/reviews/architecture-critique-2026-10-16.md#a03-review-revision), issue #16); amended 2026-10-16 (gate facts carry the protected paths in force and the result of the digest check; [architecture critique of 2026-10-16, finding A04](../../knowledge/reviews/architecture-critique-2026-10-16.md#a04-evaluator-independence), issue #21); amended 2026-10-18 by [ADR-0023](0023-code-host-identity-and-purpose-scoped-credentials.md) (author and automation checks by stable principal); amended 2026-10-18 by [ADR-0025](0025-notifications.md) (requested reviewers are notified, not authorised)
-- Reviewed: by the project owner, 2026-10-16
 - Deciders: project owner, after the design review of 2026-10-15 (second cycle, threat-model lens), see [review-2026-10-15.md](../../knowledge/reviews/review-2026-10-15.md)
 - Absorbs: requirements decision 7, requirements decision 10 (the approval part; downstream invalidation is [ADR-0007](0007-attempt-model-and-retries.md)), DD-33, DD-35
 - Related: [ADR-0005](0005-eleven-protocols-with-conformance-suites.md), [ADR-0007](0007-attempt-model-and-retries.md), [ADR-0009](0009-target-repository-trust-boundary.md), [ADR-0010](0010-cost-accounting-and-limits.md), [ADR-0011](0011-namespaces-and-personal-tokens.md), [ADR-0012](0012-no-transform-node.md)
-
-Observation/delivery amendment dated 2026-10-17: direction and implementation plan accepted by the project owner; wording pending line-by-line review. [ADR-0021](0021-external-observations-outside-transactions.md) defines unlocked calls, exact current-wait authority, conservative unordered-push handling and recoverable channel closure.
+- Observation/delivery amendment, 2026-10-17. [ADR-0021](0021-external-observations-outside-transactions.md) defines unlocked calls, exact current-wait authority, conservative unordered-push handling and recoverable channel closure.
+- Review history: [Documentation review ledger](../review-ledger.md#attempt-retry-and-content-bound-approval-decisions)
 
 ## Context
 

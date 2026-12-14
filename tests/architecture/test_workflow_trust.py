@@ -257,6 +257,19 @@ LANE_TEST_COMMAND = "scaffold_lane.sh tests"
 MACOS = "macos-15"
 MACOS_PARALLEL_LIMIT = 2
 MACOS_PLATFORMS = frozenset({"macos", "macos_general"})
+MACOS_STORAGE_PREPARER = "scaffold-macos-storage-prepare"
+LINUX_LANE_JOB = "ci.yml:scaffold-tests"
+LINUX_STORAGE_TESTS_CONDITION = (
+    "matrix.lane != 'static-checks' || matrix.python == '3.11.17'"
+)
+LINUX_RECEIPT_LANE_EXPRESSION = (
+    "${{ matrix.lane == 'static-checks' && matrix.python == '3.11.17' "
+    "&& 'storage-source' || matrix.lane }}"
+)
+MACOS_RECEIPT_LANE_EXPRESSION = (
+    "${{ matrix.lane == 'static-checks' && 'storage-source' || matrix.lane }}"
+)
+MACOS_PLATFORM_JOB = "ci.yml:scaffold-tests-macos"
 MACOS_GENERAL_JOB = "ci.yml:scaffold-tests-macos-general"
 MACOS_GENERAL_CONDITION = (
     "${{ !cancelled() && (github.event_name == 'schedule' "
@@ -277,7 +290,9 @@ COMPLETE_MACOS_ROWS = {
     "ci.yml:mutation-tooling": "os",
     "ci.yml:local-runtime-diagnostics": "include",
 }
-PULL_REQUEST_MACOS_JOBS = frozenset({"ci.yml:scaffold-tests-macos"})
+PULL_REQUEST_MACOS_JOBS = frozenset(
+    {MACOS_PLATFORM_JOB, f"ci.yml:{MACOS_STORAGE_PREPARER}"}
+)
 MATRIX_REFERENCE = re.compile(r"matrix\.([\w-]+)")
 MATRIX_VALUE = re.compile(r"\$\{\{ matrix\.([\w-]+) \}\}")
 STEP_OUTCOME = re.compile(r"steps\.([\w-]+)\.outcome")
@@ -673,7 +688,7 @@ def matrix_scenarios(
     conditions = " ".join(str(step.get("if", "")) for step in step_list(job))
     keys = set(MATRIX_REFERENCE.findall(conditions))
     if location in COMPUTED_MATRIX_ROWS:
-        keys.add("os")
+        keys.update(("os", "python"))
     rows = gate_rows(location, job)
     if rows is None:
         return None
@@ -687,6 +702,13 @@ def matrix_scenarios(
 
 def expected_outcome(step: dict[str, object], scenario: dict[str, str]) -> str:
     condition = str(step.get("if", ""))
+    if LINUX_STORAGE_TESTS_CONDITION in condition:
+        return (
+            "skipped"
+            if scenario.get("lane") == STATIC_CHECK_LANE
+            and scenario.get("python") != "3.11.17"
+            else "success"
+        )
     for key, value in scenario.items():
         admitted = re.findall(rf"matrix\.{re.escape(key)} == '([^']*)'", condition)
         excluded = re.findall(rf"matrix\.{re.escape(key)} != '([^']*)'", condition)
@@ -1708,6 +1730,11 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
     steps = {str(step["id"]): step for step in step_list(job) if "id" in step}
     static = steps.get(STATIC_CHECK_STEP, {})
     commands = tuple(str(static.get("run", "")).splitlines())
+    conditions: dict[str, str | None] = dict(STATIC_CHECK_CONDITIONS)
+    if location == MACOS_PLATFORM_JOB:
+        conditions["tests"] = None
+    elif location == LINUX_LANE_JOB:
+        conditions["tests"] = f"${{{{ {LINUX_STORAGE_TESTS_CONDITION} }}}}"
     return [
         *(
             [f"{location}: static check commands {commands}"]
@@ -1726,8 +1753,8 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
         ),
         *(
             f"{location}: {identity} runs {steps.get(identity, {}).get('if')}"
-            for identity, condition in STATIC_CHECK_CONDITIONS.items()
-            if steps.get(identity, {}).get("if") != condition
+            for identity, condition in conditions.items()
+            if identity not in steps or steps[identity].get("if") != condition
         ),
     ]
 
@@ -1759,7 +1786,15 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
             "id": "pi_sdk_stage",
             "if": (
                 "${{ matrix.lane == 'local-runtime-launch-1' "
-                "|| matrix.lane == 'local-runtime-launch-2' }}"
+                "|| matrix.lane == 'local-runtime-launch-2'"
+                + (
+                    " || matrix.lane == 'local-runtime-launch-3'"
+                    " || matrix.lane == 'local-runtime-launch-4'"
+                    " || matrix.lane == 'local-runtime-launch-5'"
+                    if location == "ci.yml:scaffold-tests-macos"
+                    else ""
+                )
+                + " }}"
             ),
             "run": stage_command,
         }
@@ -1852,6 +1887,7 @@ def pull_request_macos_jobs(jobs: dict[str, dict[str, object]]) -> set[str]:
 
 def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
     jobs = ci_jobs(workflows)
+    preparer = jobs.get(f"ci.yml:{MACOS_STORAGE_PREPARER}", {})
     return [
         *(
             f"{platform} plan: {row['os']} {row['lane']}"
@@ -1875,6 +1911,15 @@ def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
             for location, job in jobs.items()
             if COMPUTED_MATRIX_ROWS.get(location) in MACOS_PLATFORMS
             and not admitted_macos_parallelism(job)
+        ),
+        *(
+            [f"{MACOS_STORAGE_PREPARER}: unsequenced preparation"]
+            if needs_of(preparer) != ["change-scope"]
+            or preparer.get("runs-on") != MACOS
+            or preparer.get("timeout-minutes") != 10
+            or "strategy" in preparer
+            or MACOS_STORAGE_PREPARER not in needs_of(jobs.get(MACOS_PLATFORM_JOB, {}))
+            else []
         ),
         *(
             [f"{MACOS_GENERAL_JOB}: runs beside the platform lanes"]
@@ -1907,26 +1952,20 @@ def lane_job_step(workflows: Workflows, job: str, identity: str) -> dict[str, ob
 
 def test_scaffold_artifact_names_and_download_use_the_same_attempt() -> None:
     workflows = repository_workflows()
-    producer_jobs = (
-        "scaffold-tests",
-        "scaffold-tests-macos",
-        "scaffold-tests-macos-general",
-    )
+    producer_lanes = {
+        "scaffold-tests": LINUX_RECEIPT_LANE_EXPRESSION,
+        "scaffold-tests-macos": MACOS_RECEIPT_LANE_EXPRESSION,
+        "scaffold-tests-macos-general": "${{ matrix.lane }}",
+    }
     attempt_prefix = "scaffold-tests-attempt-${{ github.run_attempt }}-"
-
-    uploads = [
-        lane_job_step(workflows, job, "evidence_upload") for job in producer_jobs
-    ]
     download = lane_job_step(workflows, "scaffold-evidence", "evidence_download")
 
-    assert all(
-        action_name(step["uses"]) == "actions/upload-artifact" for step in uploads
-    )
-    assert all(
-        table(step["with"])["name"]
-        == attempt_prefix + "${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}"
-        for step in uploads
-    )
+    for job, lane in producer_lanes.items():
+        upload = lane_job_step(workflows, job, "evidence_upload")
+        assert action_name(upload["uses"]) == "actions/upload-artifact"
+        assert table(upload["with"])["name"] == (
+            attempt_prefix + "${{ matrix.os }}-${{ matrix.python }}-" + lane
+        )
     assert action_name(download["uses"]) == "actions/download-artifact"
     assert table(download["with"])["pattern"] == attempt_prefix + "*"
 
@@ -1945,22 +1984,24 @@ def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
         in {"unit_collisions", "preparation", "teardown", "distributions"}
     }
 
-    fixture_only = "${{ matrix.lane == 'local-runtime' }}"
+    local = "(matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2')"
     expected = {
-        "preparation": fixture_only,
-        "teardown": "${{ always() && matrix.lane == 'local-runtime' }}",
+        "preparation": "${{ " + local + " }}",
+        "teardown": "${{ always() && " + local + " }}",
         "distributions": STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP],
     }
     if job == "scaffold-tests":
-        expected["unit_collisions"] = (
-            "${{ matrix.lane == 'local-runtime' && runner.os == 'Linux' }}"
-        )
+        expected["unit_collisions"] = "${{ " + local + " && runner.os == 'Linux' }}"
     else:
         xcode = next(step for step in steps if "xcode-select" in str(step.get("run")))
         assert xcode["if"] == (
             "${{ matrix.lane == 'static-checks' || matrix.lane == 'local-runtime' "
+            "|| matrix.lane == 'local-runtime-2' "
             "|| matrix.lane == 'local-runtime-launch-1' "
-            "|| matrix.lane == 'local-runtime-launch-2' }}"
+            "|| matrix.lane == 'local-runtime-launch-2' "
+            "|| matrix.lane == 'local-runtime-launch-3' "
+            "|| matrix.lane == 'local-runtime-launch-4' "
+            "|| matrix.lane == 'local-runtime-launch-5' }}"
         )
         assert str(xcode["run"]).splitlines() == [
             "sudo xcode-select --switch /Applications/Xcode_26.3.app",
@@ -2163,6 +2204,13 @@ def run_the_general_macos_lanes_beside_the_platform_lanes(
     general_macos_job(workflows)["needs"] = ["change-scope", "scaffold-plan"]
 
 
+def run_storage_preparation_beside_the_macos_matrix(
+    workflows: Workflows, plan: Plan
+) -> None:
+    matrix = job_of(workflows, "ci.yml", "scaffold-tests-macos")
+    matrix["needs"] = ["change-scope", "scaffold-plan"]
+
+
 def run_the_general_macos_lanes_in_pull_requests(
     workflows: Workflows, plan: Plan
 ) -> None:
@@ -2205,6 +2253,7 @@ def add_a_macos_job_that_only_mentions_pushes(workflows: Workflows, plan: Plan) 
         drop_the_macos_parallel_limit,
         raise_the_general_macos_parallel_limit,
         run_the_general_macos_lanes_beside_the_platform_lanes,
+        run_storage_preparation_beside_the_macos_matrix,
         run_the_general_macos_lanes_in_pull_requests,
         plan_a_general_macos_lane_into_the_platform_matrix,
         run_the_macos_mutation_tooling_in_pull_requests,
@@ -2407,12 +2456,14 @@ def planned_lane_names() -> frozenset[str]:
 def test_recovery_tables_match_the_ci_workflow() -> None:
     jobs = recovery_ci_jobs()
     names = {identity: expanded_names(job) for identity, job in jobs.items()}
+    storage = frozenset({"Scaffold tests (macos-15, Python 3.11.17, storage)"})
     joins = {
         join.names: (
             frozenset(join.needs),
             join.checks,
         )
         for join in ci_recovery.JOINS
+        if join.names != storage
     }
     workflow_joins = {
         names[identity]: (
@@ -2456,3 +2507,149 @@ def test_recovery_tables_match_the_ci_workflow() -> None:
     assert ci_recovery.CEL_PRODUCER_STEPS <= step_names(jobs["cel-measurements"])
     assert ci_recovery.HOSTED_LABELS == runner_labels
     assert all((ROOT / path).is_file() for path in ci_recovery.GATE_INPUTS)
+
+
+def test_macos_storage_checks_and_consumes_only_its_same_attempt_preparation() -> None:
+    workflows = repository_workflows()
+    producer = job_of(workflows, "ci.yml", MACOS_STORAGE_PREPARER)
+    matrix = job_of(workflows, "ci.yml", "scaffold-tests-macos")
+    evidence = job_of(workflows, "ci.yml", "scaffold-evidence")
+    route = "${{ matrix.lane == 'storage' }}"
+    gate = lane_job_step(workflows, "scaffold-tests-macos", "frontend_prepared")
+    upload = lane_job_step(workflows, MACOS_STORAGE_PREPARER, "upload")
+    download = next(
+        step
+        for step in step_list(matrix)
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    )
+    check_id = next(
+        step
+        for step in step_list(matrix)
+        if step.get("name") == "Validate macOS storage artifact ID"
+    )
+    store = lane_job_step(workflows, "scaffold-tests-macos", "frontend_dependencies")
+    recovery = next(
+        join
+        for join in ci_recovery.JOINS
+        if "Scaffold tests (macos-15, Python 3.11.17, storage)" in join.names
+    )
+
+    assert producer["if"] == "${{ needs.change-scope.outputs.full != 'false' }}"
+    assert str(table(cache_steps(producer)[0]["with"])["key"]) == (
+        "kora-acquisitions-${{ runner.os }}-${{ runner.arch }}"
+        "-node-${{ hashFiles('scripts/ci/acquire.py') }}"
+    )
+    assert matrix["if"] == (
+        "${{ !cancelled() && needs.change-scope.outputs.full != 'false' "
+        "&& needs.scaffold-plan.result == 'success' }}"
+    )
+    assert gate["if"] == route
+    assert table(gate["env"]) == {
+        "PREPARATION_RESULT": "${{ needs.scaffold-macos-storage-prepare.result }}",
+    }
+    assert gate["run"] == 'test "$PREPARATION_RESULT" = success'
+    assert recovery.needs == (MACOS_STORAGE_PREPARER,)
+    assert recovery.required_failure == gate["name"]
+    assert recovery.checks == {str(gate["name"]), str(step_list(matrix)[-1]["name"])}
+    assert table(upload["with"])["name"] == (
+        "macos-storage-frontend-attempt-${{ github.run_attempt }}"
+    )
+    assert table(producer["outputs"]) == {
+        "artifact_id": "${{ steps.upload.outputs.artifact-id }}",
+        "payload_sha256": "${{ steps.prepare.outputs.payload_sha256 }}",
+    }
+    assert download["if"] == route
+    assert check_id["if"] == route
+    assert check_id["run"] == '[[ "$FRONTEND_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+    assert (
+        table(check_id["env"])["FRONTEND_ARTIFACT_ID"]
+        == (table(download["with"])["artifact-ids"])
+    )
+    assert step_list(matrix).index(check_id) < step_list(matrix).index(download)
+    assert table(download["with"]) == {
+        "artifact-ids": (
+            "${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}"
+        ),
+        "path": "${{ runner.temp }}/kora-macos-storage-download",
+    }
+    assert table(store["env"]) == {
+        "KORA_FRONTEND_PAYLOAD_SHA256": (
+            "${{ needs.scaffold-macos-storage-prepare.outputs.payload_sha256 }}"
+        ),
+    }
+    assert MACOS_STORAGE_PREPARER in needs_of(evidence)
+    assert table(step_list(evidence)[-1]["env"])[
+        "MACOS_STORAGE_PREPARATION_RESULT"
+    ] == ("${{ needs.scaffold-macos-storage-prepare.result }}")
+
+
+def test_macos_static_checks_publish_storage_on_the_same_matrix_row() -> None:
+    workflows = repository_workflows()
+    linux = job_of(workflows, "ci.yml", "scaffold-tests")
+    macos = job_of(workflows, "ci.yml", "scaffold-tests-macos")
+    evidence = job_of(workflows, "ci.yml", "scaffold-evidence")
+    route = MACOS_RECEIPT_LANE_EXPRESSION
+    tests = lane_job_step(workflows, "scaffold-tests-macos", "tests")
+    upload = lane_job_step(workflows, "scaffold-tests-macos", "evidence_upload")
+    completion = lane_job_step(workflows, "scaffold-tests-macos", "completion")
+    steps = step_list(macos)
+    ordered_ids = (
+        "distributions",
+        "static_checks",
+        "tests",
+        "evidence_upload",
+        "final_sync",
+        "completion",
+    )
+
+    assert macos["timeout-minutes"] == linux["timeout-minutes"] == 10
+    assert table(macos["strategy"])["max-parallel"] == 2
+    assert table(macos["env"])["KORA_SCAFFOLD_LANE"] == "${{ matrix.lane }}"
+    assert str(table(macos["env"])["KORA_SCAFFOLD_DIRECTORY"]).endswith(f"-{route}")
+    assert "if" not in tests
+    assert table(tests["env"]) == {"KORA_SCAFFOLD_LANE": route}
+    assert str(table(upload["with"])["name"]).endswith(f"-{route}")
+    assert (
+        upload["if"]
+        == "${{ always() && steps.frontend_prepared.outcome != 'failure' }}"
+    )
+    assert all(
+        steps.index(lane_job_step(workflows, "scaffold-tests-macos", earlier))
+        < steps.index(lane_job_step(workflows, "scaffold-tests-macos", later))
+        for earlier, later in zip(ordered_ids[:-1], ordered_ids[1:], strict=True)
+    )
+    assert table(completion["env"])["TESTS_OUTCOME"] == "${{ steps.tests.outcome }}"
+    assert (
+        table(completion["env"])["UPLOAD_OUTCOME"]
+        == "${{ steps.evidence_upload.outcome }}"
+    )
+    assert table(step_list(evidence)[-1]["env"])["MACOS_LANES_RESULT"] == (
+        "${{ needs.scaffold-tests-macos.result }}"
+    )
+
+
+def test_linux_floor_static_checks_own_source_storage_evidence() -> None:
+    workflows = repository_workflows()
+    job = "scaffold-tests"
+    linux = job_of(workflows, "ci.yml", job)
+    route = LINUX_RECEIPT_LANE_EXPRESSION
+    steps = step_list(linux)
+    tests = lane_job_step(workflows, job, "tests")
+    upload = lane_job_step(workflows, job, "evidence_upload")
+    static = lane_job_step(workflows, job, "static_checks")
+    final_sync = lane_job_step(workflows, job, "final_sync")
+    completion = steps[-1]
+
+    assert table(linux["env"])["KORA_SCAFFOLD_LANE"] == "${{ matrix.lane }}"
+    assert str(table(linux["env"])["KORA_SCAFFOLD_DIRECTORY"]).endswith(f"-{route}")
+    assert tests["if"] == f"${{{{ {LINUX_STORAGE_TESTS_CONDITION} }}}}"
+    assert table(tests["env"]) == {"KORA_SCAFFOLD_LANE": route}
+    assert upload["if"] == f"${{{{ always() && ({LINUX_STORAGE_TESTS_CONDITION}) }}}}"
+    assert str(table(upload["with"])["name"]).endswith(f"-{route}")
+    assert steps.index(static) < steps.index(tests) < steps.index(upload)
+    assert steps.index(upload) < steps.index(final_sync) < steps.index(completion)
+    assert table(completion["env"])["TESTS_OUTCOME"] == "${{ steps.tests.outcome }}"
+    assert (
+        table(completion["env"])["UPLOAD_OUTCOME"]
+        == "${{ steps.evidence_upload.outcome }}"
+    )

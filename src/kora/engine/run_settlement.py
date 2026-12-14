@@ -6,7 +6,6 @@ from enum import StrEnum
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.db.connection import clear_snapshot_error
 from kora.db.identifiers import is_identifier
 from kora.db.reads import has_physical_attempt, has_unfinished_top_level_instance
 from kora.db.run_failure_summary import (
@@ -34,6 +33,7 @@ from kora.engine.expiry_reads import read_expiry_run, timeout_reached
 from kora.engine.locks import COMPONENT, Scope, ScopeKind
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -79,7 +79,7 @@ async def settlement_transition(context: ExpiryContext) -> AsyncGenerator[None]:
         yield
         return
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (
         SQLAlchemyError,

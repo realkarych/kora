@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 
 from kora.observability import ProcessDiagnostics
 from kora.plugins.harness.fake import CallScope, FakeHarness
@@ -44,7 +45,12 @@ class ScriptResolver:
             protected_paths=(),
             output_format=execution.output_format,
         )
-        adapter = FakeHarness(source, scope, self.ctx)
+        ctx = replace(
+            self.ctx,
+            attempt_id=workspace.attempt_id,
+            logger=self.ctx.logger.bind(attempt_id=workspace.attempt_id),
+        )
+        adapter = FakeHarness(source, scope, ctx)
         return HostedHarness(
             adapter,
             adapter.kill,

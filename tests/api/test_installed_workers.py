@@ -20,7 +20,9 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.client.errors import ApiError
 from kora.client.transport import KoraClient
 from kora.db.connection import Database, DatabaseSettings
+from kora.db.first_claim_catalog_v1 import RENDERER
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.migrations import upgrade_database
 from kora.db.tables import (
     api_token,
     attempt,
@@ -256,13 +258,26 @@ async def test_installed_worker_rejects_invalid_selection_before_open(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schema", ["predecessor", "missing-catalog", "changed-catalog"]
+)
 async def test_installed_worker_requires_current_schema_before_open(
-    serving_installation: Path, tmp_path: Path
+    serving_installation: Path, tmp_path: Path, schema: str
 ) -> None:
-    settings = sqlite_settings(tmp_path / "predecessor.sqlite")
+    settings = sqlite_settings(tmp_path / "metadata.sqlite")
+    if schema != "predecessor":
+        await upgrade_database(settings)
     database = Database(settings)
     try:
-        await upgrade_to_predecessor(database)
+        if schema == "predecessor":
+            await upgrade_to_predecessor(database)
+        else:
+            async with database.transaction() as writer:
+                await writer.exec_driver_sql(f"DROP TABLE {RENDERER}")
+                if schema == "changed-catalog":
+                    await writer.exec_driver_sql(
+                        f"CREATE TABLE {RENDERER} (descriptor_sha256 TEXT PRIMARY KEY)"
+                    )
     finally:
         await database.close()
     port = available_port()
@@ -271,7 +286,8 @@ async def test_installed_worker_requires_current_schema_before_open(
         subprocess.run,
         api_command(serving_installation, port),
         cwd=tmp_path,
-        env=api_environment(str(settings.url)) | ENABLED,
+        env=api_environment(str(settings.url))
+        | ({} if schema == "changed-catalog" else ENABLED),
         capture_output=True,
         check=False,
         timeout=SERVE_TIMEOUT,

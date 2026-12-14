@@ -1,9 +1,13 @@
 import asyncio
 import os
 import secrets
+import subprocess
+import sysconfig
 from collections.abc import AsyncGenerator, Generator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
 
 import pytest
 from sqlalchemy import Connection, NullPool, event, select, text
@@ -16,6 +20,7 @@ from kora.cel_eval.thread import Evaluator
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import MIGRATION_LOCK_ID, Database, DatabaseSettings, Dialect
 from kora.db.first_claim_basis import first_claim_basis_available
+from kora.db.first_claim_catalog import postgres_catalog_absent
 from kora.db.migrations import current_revision, upgrade_database
 from kora.db.migrations.environment import MigrationReport, upgrade_to_head
 from kora.db.run_event_maintenance_admission import (
@@ -34,11 +39,11 @@ from kora.engine.attempt_claims import ClaimOutcome
 from kora.engine.run_event_position_maintenance import prepare_run_event_positions
 from tests.api.deployment_cases import evaluator
 from tests.db.closing import ConnectionLedger, narrow_settings
-from tests.db.predecessor import PredecessorDbUpgrade
+from tests.db.predecessor import PredecessorDbUpgrade, PredecessorInstallation
 from tests.db.test_postgres_writer_settings import postgres_driver
 from tests.db.test_run_event_position_preparation import original_rows, positioned_rows
 from tests.db.test_run_event_reads import SYSTEM, seed_event, seed_run
-from tests.engine.claim_support import claim_case
+from tests.engine.claim_support import claim_case, state
 from tests.engine.test_run_event_positions import saved_positions
 from tests.support.databases import (
     EMPTY_TEMPLATE,
@@ -54,6 +59,9 @@ from tests.support.databases import (
 __all__ = ["evaluator"]
 
 TARGET = "position_managed_fixture"
+IMAGE = "position_frozen_fixture"
+RESTORED = "position_restored_fixture"
+READER = "position_restore_reader"
 UNRELATED_TARGET = "position_unrelated_fixture"
 FRESH_TARGET = "position_fresh_fixture"
 NONEMPTY_TARGET = "position_nonempty_fixture"
@@ -67,6 +75,7 @@ OPERATION = "1" * 32
 PROOF = "2" * 64
 EARLIER = "0" * 25 + "2"
 LATE = "0" * 25 + "1"
+ROLLED_BACK = "0" * 26
 CLAIM_READ_RELATIONS = (
     "public.alembic_version, public.attempt, public.attempt_claim_read_admission, "
     "public.attempt_dispatcher, public.attempt_first_claim_basis, public.event, "
@@ -195,6 +204,7 @@ async def managed_installation(
         assert result.code == 0, result.stderr.decode()
         assert result.stdout == f"{PREDECESSOR_REVISION}\n".encode()
         async with administration(server, TARGET) as admin:
+            assert await postgres_catalog_absent(admin)
             for statement in (
                 f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {OWNER}",
                 "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_checkpoint() "
@@ -325,6 +335,93 @@ async def assert_claim_role(database: Database, login: str) -> None:
             assert tuple(roles.one()) == (login, login, False, False)
 
 
+async def assert_empty_artifact_inventory(database: Database) -> None:
+    async with database.read_snapshot() as reader:
+        assert await reader.scalar(
+            text("""
+                SELECT NOT EXISTS (SELECT 1 FROM public.artifact_version)
+                   AND NOT EXISTS (SELECT 1 FROM public.artifact_lineage)
+                   AND NOT EXISTS (SELECT 1 FROM public.approval_request
+                                   WHERE context_artifact_version_id IS NOT NULL)
+                """)
+        )
+
+
+async def restore_before_release(
+    server: PostgresServer, installation: ManagedInstallation
+) -> None:
+    keeper = Database(installation.keeper)
+    try:
+        async with keeper.migration_connection() as connection:
+            await connection.run_sync(
+                require_postgresql_fence, installation.identity, inventory=True
+            )
+    finally:
+        await keeper.close()
+    await assert_backend_released(server, TARGET)
+    await server.create_database_in_loop(RESTORED, IMAGE)
+
+
+@asynccontextmanager
+async def isolated_reader(
+    server: PostgresServer, installation: ManagedInstallation
+) -> AsyncGenerator[Database]:
+    password = secrets.token_urlsafe(24)
+    async with AsyncExitStack() as cleanup:
+        async with administration(server) as admin:
+            (
+                await admin.exec_driver_sql(
+                    f"CREATE ROLE {READER} LOGIN PASSWORD '{password}'"
+                )
+            ).close()
+        cleanup.push_async_callback(drop_restore_reader, server)
+        await restore_before_release(server, installation)
+        cleanup.push_async_callback(server.drop_database_in_loop, RESTORED)
+        async with administration(server, RESTORED) as admin:
+            for statement in (
+                f"REVOKE ALL ON DATABASE {RESTORED} FROM PUBLIC",
+                f"GRANT CONNECT ON DATABASE {RESTORED} TO {READER}",
+                f"GRANT USAGE ON SCHEMA public TO {READER}",
+                f"GRANT SELECT ON {CLAIM_READ_RELATIONS}, public.artifact_version, "
+                f"public.artifact_lineage, public.approval_request TO {READER}",
+            ):
+                (await admin.exec_driver_sql(statement)).close()
+        restored = Database(
+            DatabaseSettings(
+                server.url_for(RESTORED).set(username=READER, password=password),
+                Dialect.POSTGRESQL,
+            )
+        )
+        try:
+            await assert_claim_role(restored, READER)
+            async with restored.read_transaction() as reader:
+                assert await reader.scalar(
+                    text("""
+                        SELECT current_database() = :restored
+                           AND NOT has_database_privilege(:target, 'CONNECT')
+                           AND NOT has_database_privilege(:image, 'CONNECT')
+                           AND NOT EXISTS (
+                               SELECT 1 FROM pg_catalog.pg_class
+                               WHERE relnamespace = 'public'::regnamespace
+                                 AND relkind = 'r'
+                                 AND has_table_privilege(
+                                       oid, 'INSERT,UPDATE,DELETE,TRUNCATE'
+                                   )
+                           )
+                        """),
+                    {"restored": RESTORED, "target": TARGET, "image": IMAGE},
+                )
+            yield restored
+        finally:
+            await restored.close()
+        await assert_backend_released(server, RESTORED)
+
+
+async def drop_restore_reader(server: PostgresServer) -> None:
+    async with administration(server) as admin:
+        (await admin.exec_driver_sql(f"DROP ROLE {READER}")).close()
+
+
 async def release_managed_successor(server: PostgresServer) -> None:
     async with administration(server, TARGET) as admin:
         for statement in (
@@ -375,11 +472,15 @@ async def prepare_schema(
 @pytest.mark.asyncio
 async def test_managed_postgres_waits_for_original_work_and_resumes_native_positions(
     prepared_postgres_server: PostgresServer,
-    predecessor_db_upgrade: PredecessorDbUpgrade,
+    catalog_predecessor_db_upgrade: PredecessorDbUpgrade,
+    catalog_predecessor_installation: PredecessorInstallation,
     evaluator: Evaluator,
 ) -> None:
     server = prepared_postgres_server
-    async with managed_installation(server, predecessor_db_upgrade) as installation:
+    async with (
+        managed_installation(server, catalog_predecessor_db_upgrade) as installation,
+        AsyncExitStack() as frozen,
+    ):
         database = Database(narrow_settings(installation.keeper, pool_size=1))
         ledger = ConnectionLedger(database)
         original = create_async_engine(installation.original.url, poolclass=NullPool)
@@ -405,9 +506,14 @@ async def test_managed_postgres_waits_for_original_work_and_resumes_native_posit
                 await seed_event(writer, scope, SYSTEM, 0, event_id=EARLIER)
             assert parent.run_id < scope.run_id
             async with original.connect() as old_writer:
-                await seed_event(old_writer, scope, SYSTEM, 0, event_id=LATE)
+                await seed_event(old_writer, scope, SYSTEM, 0, event_id=ROLLED_BACK)
                 async with administration(server) as admin:
                     (await admin.exec_driver_sql(f"ALTER ROLE {OLD} NOLOGIN")).close()
+                with pytest.raises(PositionMaintenanceRefused):
+                    await prepare_schema(database, installation.identity)
+                assert await target_state(server) == (PREDECESSOR_REVISION, False)
+                await old_writer.rollback()
+                await seed_event(old_writer, scope, SYSTEM, 0, event_id=LATE)
                 with pytest.raises(PositionMaintenanceRefused):
                     await prepare_schema(database, installation.identity)
                 assert await target_state(server) == (PREDECESSOR_REVISION, False)
@@ -444,6 +550,73 @@ async def test_managed_postgres_waits_for_original_work_and_resumes_native_posit
                         require_postgresql_fence, installation.identity, inventory=True
                     )
                 assert await target_state(server) == (PREDECESSOR_REVISION, False)
+            before = await original_rows(database)
+            assert [row["id"] for row in before if row["run_id"] == scope.run_id] == [
+                LATE,
+                EARLIER,
+            ]
+            assert all(row["id"] != ROLLED_BACK for row in before)
+            await assert_empty_artifact_inventory(database)
+            expected = await state(database)
+            await database.close()
+            assert ledger.opened == ledger.closed
+            assert ledger.outstanding == database.units_in_flight() == 0
+            await assert_backend_released(server, TARGET)
+            await server.create_database_in_loop(IMAGE, TARGET)
+            frozen.push_async_callback(server.drop_database_in_loop, IMAGE)
+            async with administration(server) as admin:
+                (
+                    await admin.exec_driver_sql(
+                        f"REVOKE ALL ON DATABASE {IMAGE} FROM PUBLIC"
+                    )
+                ).close()
+                (
+                    await admin.exec_driver_sql(
+                        f"ALTER DATABASE {IMAGE} ALLOW_CONNECTIONS FALSE"
+                    )
+                ).close()
+            async with isolated_reader(server, installation) as restored:
+                await assert_empty_artifact_inventory(restored)
+                assert await state(restored) == expected
+                prior = catalog_predecessor_installation
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        str(prior.python),
+                        "-I",
+                        str(Path(__file__).with_name("run_event_postgres_restore.py")),
+                        str(prior.source),
+                        sysconfig.get_path("purelib"),
+                    ],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "KORA_DATABASE_URL": restored.settings.url.render_as_string(
+                            hide_password=False
+                        ),
+                    },
+                    input=(
+                        case.query.model_dump_json()
+                        + "\n"
+                        + case.principal.model_dump_json()
+                        + "\n"
+                        + "\n".join(str(row["id"]) for row in before)
+                    ).encode(),
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+                assert result.returncode == 0, "The installed 0035 restore failed."
+                assert result.stdout == sha256(claim.delivery.encode()).digest()
+                assert await state(restored) == expected
+                assert (
+                    await claim_receipt_rows(restored, dispatcher_id)
+                    == original_receipt
+                )
+                await assert_empty_artifact_inventory(restored)
+            await assert_backend_released(server, IMAGE)
+            await assert_backend_released(server, TARGET)
+            database = Database(narrow_settings(installation.keeper, pool_size=1))
+            ledger = ConnectionLedger(database)
             async with unrelated_postgres_work(server, PREPARED_TRANSACTION_SLOTS):
                 report = await prepare_schema(database, installation.identity)
             assert (report.from_revision, report.to_revision, report.steps) == (
@@ -460,7 +633,7 @@ async def test_managed_postgres_waits_for_original_work_and_resumes_native_posit
                     require_postgresql_fence, installation.identity
                 )
 
-            before = await original_rows(database)
+            assert await original_rows(database) == before
             async with administration(server) as admin:
                 (await admin.exec_driver_sql(f"ALTER ROLE {OLD} LOGIN")).close()
             try:
@@ -496,6 +669,7 @@ async def test_managed_postgres_waits_for_original_work_and_resumes_native_posit
             assert repeated.steps == 0
             async with database.read_transaction() as reader:
                 assert await first_claim_basis_available(reader)
+                assert await postgres_catalog_absent(reader)
                 assert await read_position_transition(reader) == PositionTransition(
                     OPERATION, PROOF, scope.run_id, True
                 )
@@ -518,6 +692,9 @@ async def test_managed_postgres_waits_for_original_work_and_resumes_native_posit
             await successor_probe.dispose()
 
         await release_managed_successor(server)
+        with pytest.raises(DBAPIError, match="not permitted to log in"):
+            await restore_before_release(server, installation)
+        await assert_backend_released(server, RESTORED)
         successor = Database(narrow_settings(installation.successor, pool_size=1))
         reopened_ledger = ConnectionLedger(successor)
         try:

@@ -39,16 +39,24 @@ def project_run_events_schema(installed_schema: bytes) -> bytes:
     path_item = schema_object(paths[operation_path])
     operation = schema_object(path_item["get"])
     assert operation["operationId"] == "list_run_events"
-    responses = schema_object(operation["responses"])
-    validation_response = schema_object(responses["422"])
-    if validation_response.get("description") == "Unprocessable Content":
-        validation_response["description"] = "Unprocessable Entity"
+    session_path = RouteName.CURRENT_SESSION.value
+    session_get = schema_object(schema_object(paths[session_path])["get"])
+    assert session_get["operationId"] == "read_current_session"
+    for selected in (operation, session_get):
+        responses = schema_object(selected["responses"])
+        validation_response = schema_object(responses["422"])
+        if validation_response.get("description") == "Unprocessable Content":
+            validation_response["description"] = "Unprocessable Entity"
     path_metadata = {"parameters", "servers", "summary", "description"}
     selected_path = {key: path_item[key] for key in path_metadata & path_item.keys()}
     selected_path["get"] = operation
     schemas = schema_object(schema_object(document["components"])["schemas"])
     referenced: JsonObject = {}
-    pending = set(schema_references(selected_path))
+    selected_paths: JsonObject = {
+        operation_path: selected_path,
+        session_path: {"get": session_get},
+    }
+    pending = set(schema_references(selected_paths))
     while pending:
         name = pending.pop()
         schema = schemas[name]
@@ -59,7 +67,7 @@ def project_run_events_schema(installed_schema: bytes) -> bytes:
         for key, value in document.items()
         if key not in {"paths", "components"}
     }
-    selected_document["paths"] = {operation_path: selected_path}
+    selected_document["paths"] = selected_paths
     selected_document["components"] = {"schemas": referenced}
     return (json.dumps(selected_document, indent=2, sort_keys=True) + "\n").encode(
         "utf-8"

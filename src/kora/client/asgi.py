@@ -1,7 +1,10 @@
 import asyncio
 from collections.abc import Awaitable, Callable, MutableMapping
+from dataclasses import dataclass
 
 import httpx
+
+from kora.models.worker_claims import WorkerClaimRequest
 
 Message = MutableMapping[str, object]
 Scope = MutableMapping[str, object]
@@ -16,6 +19,64 @@ class AsgiResponseLimit(RuntimeError):
 
 class AsgiResponseIncomplete(RuntimeError):
     pass
+
+
+@dataclass(slots=True, repr=False)
+class EmbeddedClaimCall:
+    worker_id: str
+    body: WorkerClaimRequest
+    deadline: float
+    child: asyncio.Task[object] | None = None
+    entered: bool = False
+
+    def current(self) -> bool:
+        return (
+            self.child is not None
+            and self.child is asyncio.current_task()
+            and not self.child.cancelling()
+            and asyncio.get_running_loop().time() < self.deadline
+        )
+
+
+class EmbeddedClaimApplication:
+    def __init__(
+        self,
+        owner: asyncio.Task[object],
+        live: Callable[[], bool],
+        dispatch: Callable[[EmbeddedClaimCall, Scope, Receive, Send], Awaitable[None]],
+    ) -> None:
+        self._owner = owner
+        self._live = live
+        self._dispatch = dispatch
+        self._active: EmbeddedClaimCall | None = None
+
+    def prepare(
+        self, claim: tuple[str, WorkerClaimRequest] | None, deadline: float
+    ) -> EmbeddedClaimCall | None:
+        if (
+            claim is None
+            or self._active is not None
+            or asyncio.current_task() is not self._owner
+            or not self._live()
+        ):
+            return None
+        return EmbeddedClaimCall(*claim, deadline)
+
+    def start(self, call: EmbeddedClaimCall, child: asyncio.Task[object]) -> None:
+        call.child = child
+        self._active = call
+
+    def finish(self) -> None:
+        if self._active is not None:
+            self._active.child = None
+            self._active = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        call = self._active
+        if call is None or call.entered or not call.current() or not self._live():
+            raise AsgiResponseIncomplete("No active Worker exchange")
+        call.entered = True
+        await self._dispatch(call, scope, receive, send)
 
 
 class InProcessTransport:

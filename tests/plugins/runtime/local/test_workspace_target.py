@@ -8,6 +8,7 @@ import sys
 import unicodedata
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from kora.plugins.runtime.local.workspace_target import (
     PhysicalFileKey,
     TargetAccess,
     TargetRefusal,
+    WorkspaceNameBudget,
     WorkspaceTarget,
     WorkspaceTargetError,
     WorkspaceTargetProof,
@@ -53,6 +55,26 @@ def checkout_path(parent: Path) -> Path:
     return root
 
 
+class ObservedWorkspaceTarget(WorkspaceTarget):
+    def __init__(
+        self,
+        checkout: BoundCheckout,
+        cutoff: int,
+        clock: Clock,
+        charges: list[tuple[int, int]],
+        *,
+        check_live: Callable[[], None] | None,
+    ) -> None:
+        self._charges = charges
+        super().__init__(checkout, cutoff, clock, check_live=check_live)
+
+    def _exact(self, parent: int, name: str) -> bool:
+        before = self._name_budget.remaining
+        found = super()._exact(parent, name)
+        self._charges.append((before, self._name_budget.remaining))
+        return found
+
+
 @contextmanager
 def owned_target(
     root: Path,
@@ -60,16 +82,18 @@ def owned_target(
     clock: Clock | None = None,
     cutoff: int | None = None,
     check_live: Callable[[], None] | None = None,
+    name_charges: list[tuple[int, int]] | None = None,
 ) -> Generator[WorkspaceTarget]:
     clock = SystemClock() if clock is None else clock
     held = BoundCheckout.capture(root)
     try:
-        owner = WorkspaceTarget(
-            held,
-            clock.monotonic_ns() + 10_000_000_000 if cutoff is None else cutoff,
-            clock,
-            check_live=check_live,
-        )
+        cutoff = clock.monotonic_ns() + 10_000_000_000 if cutoff is None else cutoff
+        if name_charges is None:
+            owner = WorkspaceTarget(held, cutoff, clock, check_live=check_live)
+        else:
+            owner = ObservedWorkspaceTarget(
+                held, cutoff, clock, name_charges, check_live=check_live
+            )
         try:
             yield owner
         finally:
@@ -444,52 +468,93 @@ def test_workspace_target_bounds_exact_native_visit(tmp_path: Path) -> None:
     assert refused.value.reason is TargetRefusal.CAPACITY
 
 
-def count_ancestry_names(root: Path) -> int:
-    parent = Path("/")
-    total = 0
-    for name in root.parts[1:]:
-        total += native_names(parent).index(name) + 1
-        parent /= name
-    return total
+def test_workspace_name_budget_accepts_exact_and_refuses_next_name(
+    tmp_path: Path,
+) -> None:
+    names = fill_files(tmp_path, 4096)
+    assert len(names) == 4096
+    prefix = (names[4095], names[4095], names[4095], names[4094])
+    exact = WorkspaceNameBudget()
+    excess = WorkspaceNameBudget()
+    before = open_descriptors()
+
+    def check() -> None:
+        return None
+
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        anchored = open_descriptors()
+        for budget in (exact, excess):
+            assert all(budget.exact(directory, name, check) for name in prefix)
+            assert budget.remaining == 1
+            assert open_descriptors() == anchored
+
+        found = exact.exact(directory, names[0], check)
+        assert open_descriptors() == anchored
+        with pytest.raises(WorkspaceTargetError) as refused:
+            excess.exact(directory, names[1], check)
+        assert open_descriptors() == anchored
+    finally:
+        os.close(directory)
+
+    assert MAX_OPERATION_NAMES == 16384
+    assert found
+    assert exact.remaining == excess.remaining == 0
+    assert refused.value.reason is TargetRefusal.CAPACITY
+    assert open_descriptors() == before
+
+
+def aggregate_budget_target(root: Path) -> Path:
+    for index in range(4096):
+        (root / f"entry-{index:05}").mkdir()
+    directories = native_names(root)
+    assert len(directories) == 4096
+    directory = root / directories[-1]
+    files = fill_files(directory, 4096)
+    assert len(files) == 4096
+    return directory / files[-1]
 
 
 def test_workspace_target_bounds_two_walks_and_ancestry_together(
     tmp_path: Path,
 ) -> None:
     root = checkout_path(tmp_path.resolve())
-    remaining = 8192 - count_ancestry_names(root)
-    assert remaining > 0
-    checked = root
-    components: list[str] = []
-    while remaining >= 4096:
-        for index in range(4096):
-            (checked / f"entry-{index:05}").mkdir()
-        name = native_names(checked)[4094]
-        components.append(name)
-        checked /= name
-        remaining -= 4095
-    assert remaining > 0
-    names = fill_files(checked, remaining + 1)
-    exact, excess = names[-2:]
-    good = "/".join((*components, exact))
-    over = "/".join((*components, excess))
-    exact_cost = 2 * (count_ancestry_names(root) + 4095 * len(components) + remaining)
+    file = root / "file"
+    file.touch()
+    excess_root = checkout_path(tmp_path.resolve() / "excess")
+    excess = aggregate_budget_target(excess_root)
+    charges: list[tuple[int, int]] = []
+    before = open_descriptors()
 
-    with owned_target(root) as owner:
-        proof = owner.prepare(good)
-        confirmed = native_key(os.fstat(owner.revalidate()))
-    with owned_target(root) as owner:
-        before = open_descriptors()
-        submitted = owner.prepare(over)
+    with owned_target(root, name_charges=charges) as owner:
+        root_visits = len(charges)
+        proof = owner.prepare(file.name)
+        prepare_visits = len(charges)
+        descriptor = owner.revalidate()
+        confirmed = native_key(os.fstat(descriptor))
+    with owned_target(excess_root) as owner:
+        anchored = open_descriptors()
+        submitted = owner.prepare(excess.relative_to(excess_root).as_posix())
         with pytest.raises(WorkspaceTargetError) as refused:
             owner.revalidate()
 
-        assert open_descriptors() == before
+        assert open_descriptors() == anchored
 
-    assert MAX_OPERATION_NAMES == exact_cost == 16384
-    assert confirmed == proof.key == native_file_key(checked / exact)
-    assert submitted.key == native_file_key(checked / excess)
+    assert root_visits == len(root.parts) - 1
+    assert prepare_visits == root_visits + 1
+    assert len(charges) == 2 * prepare_visits
+    assert charges[0][0] == MAX_OPERATION_NAMES
+    costs = [start - end for start, end in charges]
+    assert all(cost > 0 for cost in costs)
+    assert all(end == start for (_, end), (start, _) in pairwise(charges))
+    assert costs[prepare_visits - 1] == costs[-1] == 1
+    assert confirmed == proof.key == native_file_key(file)
+    assert submitted.key == native_file_key(excess)
     assert refused.value.reason is TargetRefusal.CAPACITY
+    assert open_descriptors() == before
+    with pytest.raises(OSError, match=os.strerror(errno.EBADF)) as closed:
+        os.fstat(descriptor)
+    assert closed.value.errno == errno.EBADF
 
 
 def hdiutil(*args: str) -> bytes:

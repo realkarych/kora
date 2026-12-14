@@ -5,7 +5,6 @@ from typing import Never, Self
 
 from pydantic import MISSING, ValidationError
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, TextBudget
 from kora.engine.graph_execution_contract import check_detached_execution_contract
 from kora.engine.graph_parameter_evaluation import (
@@ -41,6 +40,7 @@ from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.document import GraphDocument
 from kora.ir.runtime import Retention
 from kora.ir.topology import Node
+from kora.observability.errors import raise_safe
 
 
 class StartRefusal(StrEnum):

@@ -26,10 +26,30 @@ run_service() (
   readonly ownership="$1"
   readonly unit="${ownership##*/}.service"
   shift
+  trap 'cleanup "$ownership" "$unit"' EXIT
+  local -a environment=()
+  if test "${1:-}" = --core-wheel-pnpm; then
+    shift
+    local pnpm_executable pnpm_store
+    pnpm_executable="$(command -v pnpm)"
+    if [[ -n ${KORA_SCAFFOLD_PNPM:-} || -n ${KORA_SCAFFOLD_PNPM_STORE:-} ]]; then
+      test "$pnpm_executable" = "${KORA_SCAFFOLD_PNPM:?}"
+    else
+      test "$pnpm_executable" = "${PNPM_HOME:?}/bin/pnpm"
+    fi
+    [[ $pnpm_executable = /* && -x $pnpm_executable ]]
+    pnpm_store="$("$pnpm_executable" --dir web store path --silent)"
+    if [[ -n ${KORA_SCAFFOLD_PNPM:-} ]]; then
+      test "$pnpm_store" = "${KORA_SCAFFOLD_PNPM_STORE:?}"
+    else
+      test "${pnpm_store%/*}" = "$PNPM_HOME/store"
+    fi
+    [[ $pnpm_store = /* && -d $pnpm_store && -O $pnpm_store ]]
+    environment+=("--setenv=KORA_CORE_WHEEL_PNPM_BIN=$pnpm_executable"
+      "--setenv=KORA_CORE_WHEEL_PNPM_STORE=$pnpm_store")
+  fi
   readonly executable="$(command -v "$1")"
   shift
-  trap 'cleanup "$ownership" "$unit"' EXIT
-  environment=()
   for name in KORA_MEASUREMENT_OUTPUT KORA_MEASUREMENT_REVISION KORA_PI_SDK_STAGE \
     KORA_PI_MCP_WITNESS_MANIFEST_SHA256 KORA_TEST_DATABASES UV_PYTHON; do
     if test -n "${!name:-}"; then

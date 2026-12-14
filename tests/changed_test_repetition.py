@@ -12,14 +12,18 @@ from statistics import median
 
 from scripts.ci.lane_plan import Durations, load_table
 from tests.scaffold_evidence import (
+    INSTALLED_PI_MODULES,
     LOCAL_RUNTIME_PATH,
     STORAGE_ARGUMENTS,
     environment_key,
     scheduled_modules,
 )
 from tests.support.run_event_predecessor import (
+    CATALOG_TESTS,
     PREDECESSOR_MODULES,
+    PREDECESSOR_TESTS,
     predecessor_environment,
+    predecessor_selection,
 )
 
 OPERATING_SYSTEM = "ubuntu-24.04"
@@ -137,9 +141,11 @@ def lane_of(path: str) -> str:
 def lane_command(path: str) -> Command:
     lane = lane_of(path)
     if lane == "local-runtime":
+        build_inputs = ("--core-wheel-pnpm",) if path in INSTALLED_PI_MODULES else ()
         return (
             "bash",
             "scripts/ci/run-local-runtime-tests.sh",
+            *build_inputs,
             "uv",
             "run",
             "--no-sync",
@@ -250,7 +256,7 @@ def process_execution(
     launcher: Launcher,
     directory: Path,
     logs: Path,
-    environment: Mapping[str, str] | None = None,
+    predecessor: Mapping[str, str] | None = None,
 ) -> Execute:
     def execute(module: Module) -> Outcome:
         log = logs / f"execution-{len(list(logs.iterdir())) + 1}.log"
@@ -258,7 +264,7 @@ def process_execution(
             completed = subprocess.run(
                 launcher(module.path),
                 cwd=directory,
-                env=environment,
+                env=predecessor if module.path in PREDECESSOR_MODULES else None,
                 check=False,
                 stdin=subprocess.DEVNULL,
                 stdout=stream,
@@ -320,12 +326,19 @@ def repeat(repository: Path) -> int:
     durations = load_table().environments[environment_key(OPERATING_SYSTEM, PYTHON)]
     collector = ("uv", "run", "--no-sync", "pytest")
     modules = selection(changes, durations, collector, repository)
-    needs_predecessor = any(module.path in PREDECESSOR_MODULES for module in modules)
+    paths = {module.path for module in modules}
+    selection_scope = predecessor_selection(
+        node
+        for node in PREDECESSOR_TESTS | CATALOG_TESTS
+        if node.partition("::")[0] in paths
+    )
     with (
-        predecessor_environment(needs_predecessor) as environment,
+        predecessor_environment(selection_scope) as environment,
         tempfile.TemporaryDirectory() as logs,
     ):
-        execute = process_execution(lane_command, repository, Path(logs), environment)
+        execute = process_execution(
+            lane_command, repository, Path(logs), predecessor=environment
+        )
         report = repetition(modules, execute, time.monotonic, Limits())
     unselected = sorted(changes.keys() - report.executions.keys())
     rendered = summary(report, unselected)

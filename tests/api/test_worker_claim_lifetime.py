@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 import pytest_asyncio
 from alembic import command
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.types import Message, Receive, Scope, Send
 
 from kora.api.exchange import ApiExchange
@@ -17,15 +17,21 @@ from kora.cel_eval.thread import Evaluator
 from kora.client import ClientError, KoraClient
 from kora.client.errors import ApiError, Failure, Outcome
 from kora.conformance.capture import captured
-from kora.db.connection import Database, DatabaseSettings
+from kora.db.connection import Database, DatabaseSettings, Dialect
+from kora.db.first_claim_catalog import postgres_catalog_absent
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations.environment import alembic_config, current_revision
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
-from kora.db.tables import attempt_dispatcher
+from kora.db.tables import attempt_dispatcher, first_claim_catalog_tables
 from kora.engine.locks import TransitionLocks
 from kora.engine.namespace_policy import (
     NamespacePolicyConfiguration,
     namespace_policy_scopes,
     write_namespace_policy,
+)
+from kora.engine.worker_claim_poll import (
+    ClaimReceiptLookupTiming,
+    observe_claim_receipt_lookup,
 )
 from kora.ir.json import JsonObject
 from kora.observability import LoggingSettings
@@ -41,7 +47,15 @@ from tests.api.claim_support import (
 from tests.api.deployment_cases import evaluator, skeleton_ir
 from tests.api.support import HttpCall, lifespan
 from tests.db.closing import ConnectionLedger
+from tests.db.conftest import (
+    catalog_predecessor_db_upgrade as catalog_predecessor_db_upgrade,
+)
+from tests.db.conftest import (
+    catalog_predecessor_installation as catalog_predecessor_installation,
+)
+from tests.db.predecessor import PredecessorDbUpgrade
 from tests.db.seed import START
+from tests.db.test_ordinary_sqlite_upgrade import expect_upgrade, prepare_revision
 from tests.engine.claim_support import ClaimCase, another_run, claim_case, state
 from tests.plugins.authentication.support import AuthorityClock
 
@@ -68,11 +82,39 @@ class HeldClaimResponse(HttpCall):
                 raise ConnectionResetError("claim response receiver disconnected")
 
 
+def receipt_phase(phase: str, at: float, deadline: float) -> str:
+    cutoff = "before_cutoff" if at < deadline else "at_or_after_cutoff"
+    return f"{phase}={round((deadline - at) * 1000):+d}[{cutoff}]"
+
+
+def claim_replay_timeout_note(
+    phases: dict[str, float],
+    receipt_lookup: ClaimReceiptLookupTiming | None,
+    deadline: float,
+) -> str:
+    rendered = [
+        (at, f"{phase}={round((deadline - at) * 1000):+d}")
+        for phase, at in phases.items()
+    ]
+    if receipt_lookup is not None:
+        if receipt_lookup.entered_at is not None:
+            at = receipt_lookup.entered_at
+            rendered.append((at, receipt_phase("receipt_lookup_entered", at, deadline)))
+        if receipt_lookup.settled is not None:
+            at, hit = receipt_lookup.settled
+            phase = "receipt_hit" if hit else "receipt_miss"
+            rendered.append((at, receipt_phase(phase, at, deadline)))
+    rendered.sort(key=lambda sample: sample[0])
+    marks = " ".join(mark for _, mark in rendered)
+    return f"Claim replay remaining milliseconds: {marks}"[:1024]
+
+
 class ClaimReplayTiming:
     def __init__(self, app: ApiExchange) -> None:
         self.app: ApiExchange = app
         self.loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
         self.phases: dict[str, float] = {}
+        self.receipt_lookup: ClaimReceiptLookupTiming | None = None
 
     def mark(self, phase: str) -> None:
         self.phases[phase] = self.loop.time()
@@ -95,7 +137,9 @@ class ClaimReplayTiming:
             ):
                 self.mark("asgi_body_sent")
 
-        await self.app(scope, receive, observed_send)
+        with observe_claim_receipt_lookup() as lookup:
+            self.receipt_lookup = lookup
+            await self.app(scope, receive, observed_send)
         self.mark("asgi_returned")
 
     @asynccontextmanager
@@ -112,12 +156,40 @@ class ClaimReplayTiming:
         except TimeoutError as error:
             deadline = timer.when()
             if not nested_timeout and timer.expired() and deadline is not None:
-                phases = " ".join(
-                    f"{phase}={round((deadline - at) * 1000):+d}"
-                    for phase, at in self.phases.items()
+                note = claim_replay_timeout_note(
+                    self.phases, self.receipt_lookup, deadline
                 )
-                error.add_note(f"Claim replay remaining milliseconds: {phases}"[:1024])
+                error.add_note(note)
             raise
+
+
+def test_claim_replay_timeout_note_classifies_receipt_marks_before_rounding() -> None:
+    deadline = 10.0
+    phases = {"asgi_entered": 9.0, "exchange_done_observed": 11.0}
+    prefix = "Claim replay remaining milliseconds: asgi_entered=+1000"
+    suffix = "exchange_done_observed=-1000"
+    hit = ClaimReceiptLookupTiming(entered_at=9.9999, settled=(10.0001, True))
+    miss = ClaimReceiptLookupTiming(entered_at=9.9999, settled=(deadline, False))
+    interrupted = ClaimReceiptLookupTiming(entered_at=9.9999)
+
+    hit_note = claim_replay_timeout_note(phases, hit, deadline)
+    miss_note = claim_replay_timeout_note(phases, miss, deadline)
+    interrupted_note = claim_replay_timeout_note(phases, interrupted, deadline)
+    absent_note = claim_replay_timeout_note(phases, None, deadline)
+
+    assert hit_note == (
+        f"{prefix} receipt_lookup_entered=+0[before_cutoff] "
+        f"receipt_hit=+0[at_or_after_cutoff] {suffix}"
+    )
+    assert miss_note == (
+        f"{prefix} receipt_lookup_entered=+0[before_cutoff] "
+        f"receipt_miss=+0[at_or_after_cutoff] {suffix}"
+    )
+    assert (
+        interrupted_note
+        == f"{prefix} receipt_lookup_entered=+0[before_cutoff] {suffix}"
+    )
+    assert absent_note == f"{prefix} {suffix}"
 
 
 @pytest_asyncio.fixture
@@ -208,6 +280,7 @@ async def test_claim_settles_before_response_delivery_and_replays_after_loss(
                 call.release.set()
                 await pending
             timing.mark("original_joined")
+            lookup_before_final = timing.receipt_lookup
             async with KoraClient(
                 "http://127.0.0.1", BEARER, asgi_app=timing
             ) as client:
@@ -220,6 +293,20 @@ async def test_claim_settles_before_response_delivery_and_replays_after_loss(
         if not pending.done():
             pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
+
+    assert lookup_before_final is None
+    lookup = timing.receipt_lookup
+    assert lookup is not None
+    assert lookup.entered_at is not None
+    assert lookup.settled is not None
+    returned_at, hit = lookup.settled
+    assert hit is True
+    assert (
+        timing.phases["asgi_entered"]
+        <= lookup.entered_at
+        <= returned_at
+        <= timing.phases["asgi_headers_sent"]
+    )
 
     assert call.status == 200
     assert held_units == held_connections == 0
@@ -312,6 +399,68 @@ async def test_lost_http_claim_recovers_original_grant_after_api_process_restart
 
 
 @pytest.mark.asyncio
+async def test_lost_http_claim_survives_direct_catalog_upgrade(
+    catalog_predecessor_db_upgrade: PredecessorDbUpgrade,
+    empty_database_settings: DatabaseSettings,
+    evaluator: Evaluator,
+) -> None:
+    settings = empty_database_settings
+    await prepare_revision(settings, RUN_EVENT_REVISION)
+    database = Database(settings)
+    try:
+        case = await claim_case(database, evaluator)
+        await authorize_claim_worker(database, case)
+        original_request = request(case)
+        worker = case.query.worker_id
+        async with claim_process(settings, START, timedelta(microseconds=19)) as first:
+            async with lose_claim_response(first.origin) as lost:
+                async with KoraClient(lost.origin, BEARER) as client:
+                    with pytest.raises(ClientError) as failure:
+                        await client.claim_worker(worker, original_request)
+                original = lost.original.result()
+        assert failure.value.reason is Failure.STREAM
+        assert failure.value.outcome is Outcome.UNKNOWN
+        assert original.claim is not None
+        assert original.claim.attempt_id == case.binding.attempt_id
+        assert original.claim.limits["stall_after_us"] == "19"
+        committed = await state(database)
+        [receipt] = committed["attempt_dispatcher"]
+        [basis] = committed["attempt_first_claim_basis"]
+        assert receipt["id"] == basis["dispatcher_id"] == original.claim.dispatcher_id
+        assert basis["configured_stall_us"] == "19"
+    finally:
+        await database.close()
+
+    await expect_upgrade(
+        settings, RUN_EVENT_REVISION, 1, catalog_predecessor_db_upgrade
+    )
+    reopened = Database(settings)
+    try:
+        assert await state(reopened) == committed
+        async with claim_process(
+            settings, START + timedelta(seconds=20), timedelta(seconds=4)
+        ) as second:
+            assert second.pid != first.pid
+            async with KoraClient(second.origin, BEARER) as client:
+                assert await client.claim_worker(worker, original_request) == original
+        assert await state(reopened) == committed
+        async with reopened.read_snapshot() as reader:
+            assert (
+                await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
+            )
+            if reopened.dialect is Dialect.SQLITE:
+                for table in first_claim_catalog_tables:
+                    assert (
+                        await reader.scalar(select(func.count()).select_from(table))
+                        == 0
+                    )
+            else:
+                assert await postgres_catalog_absent(reader)
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("successor", ["0033", RUN_EVENT_REVISION])
 async def test_predecessor_claim_route_keeps_legacy_replay_after_upgrade(
     empty_database_settings: DatabaseSettings,
@@ -327,6 +476,8 @@ async def test_predecessor_claim_route_keeps_legacy_replay_after_upgrade(
             await migration.run_sync(
                 lambda sync: command.upgrade(alembic_config(sync), "0032")
             )
+        await database.close()
+        database = Database(empty_database_settings)
         case = await claim_case(database, evaluator)
         await authorize_claim_worker(database, case)
         clock = AuthorityClock()
@@ -358,6 +509,8 @@ async def test_predecessor_claim_route_keeps_legacy_replay_after_upgrade(
                 lambda sync: command.upgrade(alembic_config(sync), successor)
             )
             head = await migration.run_sync(current_revision)
+        await database.close()
+        database = Database(empty_database_settings)
         clock.moment += timedelta(seconds=20)
         before_replay = await state(database)
         with captured("api", LoggingSettings(), "legacy-claim", clock.now) as capture:

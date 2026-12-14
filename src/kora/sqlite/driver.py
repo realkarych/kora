@@ -30,6 +30,12 @@ Authorizer: TypeAlias = Callable[
 RetiredAction: TypeAlias = Callable[[], None]
 
 
+class OrdinaryUpgradeAdmission(IntEnum):
+    REFUSED = 0
+    WRITER = 1
+    CURRENT = 2
+
+
 class IsolatedMarker(IntEnum):
     METADATA = 1
     JOURNAL = 2
@@ -100,6 +106,15 @@ class Connection:
             snapshot == "exclusive",
         )
         self._opened = True
+
+    def begin_ordinary_upgrade(
+        self, full: bool, fullfsync: bool, preview: bool, fresh: bool
+    ) -> OrdinaryUpgradeAdmission:
+        return OrdinaryUpgradeAdmission(
+            self.native.begin_ordinary_upgrade(
+                self.handle, full, fullfsync, preview, fresh
+            )
+        )
 
     def commit_isolated_marker(self) -> None:
         self.native.commit_marker(self.handle)

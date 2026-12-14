@@ -5,6 +5,7 @@ from alembic import context
 from alembic.autogenerate.api import AutogenContext
 from sqlalchemy import Connection
 
+from kora.db.connection import SQLITE_ORDINARY_UPGRADE_LEASE
 from kora.db.custody_schema import (
     ISOLATED_FRONTIER_REVISION,
     ISOLATED_PARTICIPANT_REVISION,
@@ -20,6 +21,8 @@ from kora.db.migrations.environment import (
 )
 from kora.db.run_event_maintenance_admission import (
     POSITION_AUTHORITY,
+    POSITION_TARGET,
+    PREDECESSOR_REVISION,
     PositionMaintenanceRefused,
     earlier_position_target,
     position_migration_authority,
@@ -27,6 +30,7 @@ from kora.db.run_event_maintenance_admission import (
 from kora.db.run_event_position_v1 import POSITION_REVISION
 from kora.db.tables import metadata
 from kora.db.types import (
+    SQLITE,
     CollatedText,
     JsonDocument,
     OutcomePayloadText,
@@ -75,6 +79,11 @@ def render_item(
 def run_migrations() -> None:
     connection: Connection = context.config.attributes[CONNECTION_ATTRIBUTE]
     proof: object = context.config.attributes.get(ISOLATED_ANCESTRY)
+    if (
+        connection.info.get(SQLITE_ORDINARY_UPGRADE_LEASE) is True
+        and not connection.in_transaction()
+    ):
+        connection.begin()
     context.configure(
         connection=connection,
         target_metadata=metadata,
@@ -99,6 +108,12 @@ def run_migrations() -> None:
         ):
             raise PositionMaintenanceRefused
         proof.require_checkout(connection)
+    elif connection.dialect.name == SQLITE and destination == PREDECESSOR_REVISION:
+        if (
+            connection.info.get(SQLITE_ORDINARY_UPGRADE_LEASE) is not True
+            or connection.info.get(POSITION_TARGET) != PREDECESSOR_REVISION
+        ):
+            raise PositionMaintenanceRefused
     elif destination is not None and not (
         isinstance(destination, str) and earlier_position_target(destination)
     ):

@@ -14,15 +14,16 @@ Each result binds namespace, identity, object and navigation generation; cancell
 
 | element | content | route |
 |---|---|---|
-| top bar | the kora mark at the left edge, in the stroke of the node-kind icons, linking to the console root; the namespace switcher (the token's namespace list; the last chosen namespace remembered in the browser; the first namespace on first entry); the sections Graphs · Targets · Approvals · Cost · System; the user and the theme switch; the document title "page · namespace · kora" | `GET /namespaces/{ns}` for each namespace of the token |
+| top bar | the kora mark at the left edge, in the stroke of the node-kind icons, linking to the console root; the namespace switcher (the token's namespace list; the last chosen namespace remembered in the browser; the first namespace on first entry); the sections Graphs · Targets · Approvals · Cost · System; the user and the theme switch; the document title "page · namespace · kora" | [Current session](../../specs/api-and-agent-surface.md#current-session-read-2334) for the user and names in grant order. Remembered choices require current membership. A separate `GET /namespaces/{ns}` reads the selected policy when available. |
 | page | full width below the bar; no side rail | |
 
 ## Addresses
 
-Every page has a browser address with the namespace in its path; the console root redirects to the last chosen namespace or, on first entry, to the token's first namespace. What a person would point a colleague at lives in the address; transient filters do not. These are the console's own addresses, not API routes; every page remains a composition of the API routes named in the tables below. Browser Back returns to the previous address with its selection.
+Except for the sign-in confirmation, each page has a browser address with the namespace in its path; the console root redirects to the last chosen namespace or, on first entry, to the token's first namespace. What a person would point a colleague at lives in the address; transient filters do not. These are the console's own addresses, not API routes; every page remains a composition of the API routes named in the tables below. Browser Back returns to the previous address with its selection.
 
 | page | address | carried in the address |
 |---|---|---|
+| sign-in confirmation | `/console/session` | no namespace or run |
 | known run history | `/console/runs/{ns}/{run}` | namespace and run ID |
 | Graphs | `/{ns}/graphs` | the search text as `?q=` |
 | graph page | `/{ns}/graphs/{graph}` for the newest run; `/{ns}/graphs/{graph}/runs/{run}` for a selected run | `?node={node_path}` for the open node panel (the path percent-encoded); each repeated `expand=` value is one percent-encoded JSON array containing the complete declared topology scope path, using the same IDs/path meaning as API `scope`. Reused subgraph bodies retain their distinct parent paths; runtime element indexes are excluded. Restore against the selected pinned version and apply the eight-scope expansion-limit state, including Back restoration. Before decoding, raw encoded expansion values use the 8 KiB selector bound and entries use the existing eight-scope admission; only flat string arrays are accepted. Invalid values show an inert restoration state without an invalid API call. The timeline filter stays out. |
@@ -34,9 +35,19 @@ Every page has a browser address with the namespace in its path; the console roo
 | logs | `/{ns}/runs/{run}/nodes/{node_path}/attempts/{att}/logs` | |
 | attempt comparison | `/{ns}/runs/{run}/nodes/{node_path}/attempts/{att}/compare` | `?against={att}` |
 
+## Installed session entry
+
+`kora open` signs in without a run. The confirmation document shows the account panel directly. On a run, the same panel opens from the user control in the top bar. Closing it restores the prior selection. Only one dialog is active at a time. System follows the device theme. Light and Dark override it for this document. The panel and the timeline share sign-out.
+
+The panel shows the owner, approval and platform permissions, observation time and one page of up to 100 namespace names with transcript rights in grant order. Next page replaces the list. First page restarts it. Empty initial access, exhausted continuation, stale continuation, denial, unavailable data and expired sign-in have distinct messages. No partial list establishes absence of a particular grant. Namespace navigation waits for Graphs. No run ID carries across namespaces.
+
 ## Installed known-run history
 
 The first installed view shows one finite page of committed run history for a known namespace and run ID. The title and identifiers frame an ordered list of the API's event kinds, timestamps, event IDs and saved attribution. Optional node and attempt identifiers remain metadata. It preserves server order and treats every returned value as text. Event and page observation timestamps display an absolute date, time and UTC offset in the browser's time zone. Each time element retains the exact API timestamp in its datetime attribute.
+
+The run page identifies the namespace and run above the timeline. It names the browser time zone, shows how many events the current page contains and keeps the original event order. An event with a node instance or attempt opens details alongside the timeline. The node view lists all events on this page with that exact node instance ID and links only to attempts recorded for it here. The attempt view lists only events with that exact attempt ID. An attempt without a recorded node opens directly. Both views keep the selected event and its attribution visible. A run-only event has no inspection control. These associations do not establish current node state, the node path, a result or the complete history of an attempt.
+
+The inspector occupies 400 px at widths of at least 1280 px. At 768–1279 px it opens as a modal sheet that also closes on a click outside. Below 768 px it fills the screen with a single column. Opening details moves focus to the heading. Escape or Close details returns to the invoking row. If that row disappears during revalidation, focus returns to the run heading. The selected row has a neutral inset border separate from keyboard focus. Inspection uses only the authorized event page and leaves the address and cursor unchanged. Changing pages or losing access clears the inspection. A focus refresh can retain a selection only under the same session with the selected records still present.
 
 Earlier events replaces the page when the server supplies a continuation. Reload latest makes a fresh first-page read. The address contains no credential or cursor. The view distinguishes a malformed link, loading, empty history, missing run, denied scope, expired or revoked session and unavailable service. Sign-out ends the browser session. A changed page identity, expired authority or sign-out discards obsolete protected data and settles pending reads. The address remains a scoped link when the graph view lands, with live follow, graph state and payload selection on their existing activation paths.
 

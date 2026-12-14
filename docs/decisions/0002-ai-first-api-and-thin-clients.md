@@ -1,22 +1,20 @@
 # ADR-0002: AI-first — the HTTP API is the single implementation, every surface is a thin client, agent nodes never operate kora
 
-HTTP HEAD amendment dated 2026-11-01: the project owner selected the method-refusal contract and shared HEAD rules under [issue #538](https://github.com/realkarych/kora/issues/538#issuecomment-6562969401); wording pending line-by-line owner review.
+HTTP HEAD amendment dated 2026-11-01: the project owner selected the method-refusal contract and shared HEAD rules under [issue #538](https://github.com/realkarych/kora/issues/538#issuecomment-6562969401).
 
-- Status: accepted, 2026-10-15; amended 2026-10-16 (compilation is client-side and never an API operation; [architecture critique of 2026-10-16, finding A02](../../knowledge/reviews/architecture-critique-2026-10-16.md#a02-compile-isolation), issue #15); amended 2026-10-19 (tools that start work return at once and waiting is a bounded option of the run read; MCP Tasks deferred; fifteen tools and client-side scenario runs after issue #46; [MCP Tasks probe record](../../knowledge/research/mcp-tasks-probe-2026-10-19.md), [issue #124](https://github.com/realkarych/kora/issues/124); direction and implementation plan approved by the project owner on 2026-10-19, wording pending line-by-line owner review)
-- Reviewed: by the project owner, 2026-10-16; the 2026-10-19 amendment is pending owner review
-- Clarified: 2026-10-17, the existing fourteen-tool count from ADR-0014 is preserved by ADR-0017; wording pending owner review
+- Status: accepted, 2026-10-15; amended 2026-10-16 (compilation is client-side and never an API operation; [architecture critique of 2026-10-16, finding A02](../../knowledge/reviews/architecture-critique-2026-10-16.md#a02-compile-isolation), issue #15); amended 2026-10-19 (tools that start work return at once and waiting is a bounded option of the run read; MCP Tasks deferred; fifteen tools and client-side scenario runs after issue #46; [MCP Tasks probe record](../../knowledge/research/mcp-tasks-probe-2026-10-19.md), [issue #124](https://github.com/realkarych/kora/issues/124))
+- Wording evidence: [First-graph API and credential decisions](../review-ledger.md#first-graph-api-and-credential-decisions)
+- Clarified: 2026-10-17, the existing fourteen-tool count from ADR-0014 is preserved by ADR-0017
 - Deciders: project owner, after the design review of 2026-10-15 (both cycles)
 - Absorbs: DD-5, DD-16, DD-18, DD-28, requirements decision 16, FR section 0 (FR-0.0 to FR-0.4)
 - Amends: [ADR-0020](0020-execution-capacity-and-bounded-run-acceptance.md), 2026-10-19 (start outcomes are immediate tool results)
 - Related: [0003-scheduler-and-workers-over-http.md](0003-scheduler-and-workers-over-http.md), [0011-namespaces-and-personal-tokens.md](0011-namespaces-and-personal-tokens.md), [0013-implementation-stack.md](0013-implementation-stack.md)
-- Diagnostic amendment dated 2026-10-23: shared source and document locations under [issue #207](https://github.com/realkarych/kora/issues/207); exact amendment wording reviewed and approved by the project owner on 2026-10-23.
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
+- Diagnostic amendment dated 2026-10-23: shared source and document locations under [issue #207](https://github.com/realkarych/kora/issues/207).
+- Navigation amendment dated 2026-10-17 under [issue #76](https://github.com/realkarych/kora/issues/76).
 
-- First-slice amendment dated 2026-10-23: scope and implementation plan approved under [issue #140](https://github.com/realkarych/kora/issues/140); wording reviewed line by line and [approved by the project owner](https://github.com/realkarych/kora/pull/220#issuecomment-6361959908) on 2026-10-23.
-
-- Token separation amendment dated 2026-10-23: reviewed and accepted by the project owner under [issue #141](https://github.com/realkarych/kora/issues/141) on 2026-10-23.
-
-- API error and authorization amendment dated 2026-10-23: reviewed and accepted by the project owner under [issue #135](https://github.com/realkarych/kora/issues/135) on 2026-10-23.
+- First-slice amendment dated 2026-10-23 under [issue #140](https://github.com/realkarych/kora/issues/140).
+- Token separation amendment dated 2026-10-23 under [issue #141](https://github.com/realkarych/kora/issues/141).
+- API error and authorization amendment dated 2026-10-23 under [issue #135](https://github.com/realkarych/kora/issues/135).
 
 ## Context
 
@@ -34,7 +32,7 @@ Exactly `GET /healthz`, `GET /readyz` and `GET /metrics` are excluded from CLI/M
 
 The project owner [approved the early compile pair](https://github.com/realkarych/kora/issues/1918#issuecomment-7202498699). `kora compile graph.py --format json` and the local authoring server's `kora_compile` use the same compiler to produce deploy-ready IR v1.0 JSON. Both parse a bounded subset of Python syntax in the author's environment. They send no request and execute no source. The HTTP-mounted tools and control plane acquire no compilation operation. The first-slice stdio inventory is eleven tools including this local operation. The complete future inventory is sixteen.
 
-The person who starts the stdio authoring server grants its paired peer selection of a source file under the process user's filesystem permissions. The stdio tool returns the compiled document with authored literal values. The namespace credential governs API calls. [The early DSL contract](../../knowledge/specs/dsl.md#early-sequential-json-mode-issue-1918) defines the source and resource limits. The project owner [reviewed and approved the wording line by line](https://github.com/realkarych/kora/pull/1923#issuecomment-7203293573) on 2026-11-27.
+The person who starts the stdio authoring server grants its paired peer selection of a source file under the process user's filesystem permissions. The stdio tool returns the compiled document with authored literal values. The namespace credential governs API calls. [The early DSL contract](../../knowledge/specs/dsl.md#early-sequential-json-mode-issue-1918) defines the source and resource limits.
 
 ## Decision
 

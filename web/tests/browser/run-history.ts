@@ -14,7 +14,7 @@ type Document = Record<string, unknown>
 type Theme = 'light' | 'dark'
 type HistoryTimeZone = 'UTC' | 'Europe/Moscow'
 type PageRead = { response: Response; body: Document }
-type RouteClass = 'timeline' | 'asset' | 'event' | 'canonical' | 'signIn' | 'signOut'
+type RouteClass = 'access' | 'session' | 'timeline' | 'asset' | 'event' | 'canonical' | 'signIn' | 'signOut'
 type SignInStep = 'start' | 'open-page' | 'navigate' | 'redemption' | 'redirect-headers'
   | 'fetch-metadata' | 'document-headers' | 'cookies' | 'cookie-visibility'
   | 'event-response' | 'event-headers' | 'event-selector' | 'latest-dom'
@@ -24,6 +24,24 @@ type PageSelection = 'earlier' | 'latest'
 type PaginationStep = 'start' | 'focus-reload' | 'tab-sign-out' | 'tab-earlier'
   | 'restored-focus' | 'append-event' | 'complete'
   | `${PageSelection}-${'enter' | 'response' | 'headers' | 'selector' | 'dom'}`
+type HeldReadDelivery = 'unobserved' | 'finished' | 'failed' | 'deadline'
+type BodyCaptureStep = 'response-pause' | 'response-metadata' | 'body-acquisition'
+  | 'response-continuation' | 'body-validation'
+type BodyCaptureRefusal = BodyCaptureStep | 'response-pause-deadline'
+type ReadRefusal = BodyCaptureRefusal
+  | 'observer-setup' | 'response-match' | 'response-match-deadline'
+  | 'response-agreement' | 'exercise' | 'request-settlement' | 'detach'
+type LatestReadEvidence = {
+  firstRequest: 'unobserved' | 'latest' | 'earlier' | 'other'
+  firstRequestStart: 'unobserved' | 'before-action' | 'after-action-start'
+  repetition: 'unobserved' | 'single-observed' | 'repeated'
+  playwrightResponse: 'unobserved' | 'matched-first-request' | 'deadline' | 'refused'
+  captureStep: 'unobserved' | BodyCaptureStep | 'complete'
+  captureRefusal: 'unobserved' | BodyCaptureRefusal
+  captureAgreement: 'unobserved' | 'same-url' | 'different-url'
+  firstRefusal: 'unobserved' | ReadRefusal
+  detach: 'unobserved' | 'started' | 'settled' | 'refused'
+}
 
 const browserTimeoutMs = 10000
 const pageByteLimit = 1024 * 1024
@@ -66,14 +84,16 @@ const origin = string(bootstrap.origin)
 const output = string(bootstrap.output)
 const root = string(bootstrap.root)
 const authority = string(bootstrap.authority)
-const namespace = string(bootstrap.namespace)
-const run = string(bootstrap.run_id)
-const empty = string(bootstrap.empty_run)
-const denied = string(bootstrap.denied_run)
-const timeline = `/console/runs/${namespace}/${run}`
-const eventPath = `/console/api/v1/namespaces/${namespace}/runs/${run}/events`
-const knownScopes = [
-  [namespace, run], [namespace, empty], ['installed_browser_denied', denied],
+const accessOnly = bootstrap.journey === 'access'
+const namespace = accessOnly ? undefined : string(bootstrap.namespace)
+const run = accessOnly ? undefined : string(bootstrap.run_id)
+const scheduled = bootstrap.journey === 'scheduled'
+const empty = scheduled || accessOnly ? undefined : string(bootstrap.empty_run)
+const denied = scheduled || accessOnly ? undefined : string(bootstrap.denied_run)
+const timeline = accessOnly ? '/console/session' : `/console/runs/${string(namespace)}/${string(run)}`
+const eventPath = accessOnly ? '' : `/console/api/v1/namespaces/${string(namespace)}/runs/${string(run)}/events`
+const knownScopes = namespace === undefined || run === undefined ? [] : scheduled ? [[namespace, run] as const] : [
+  [namespace, run], [namespace, string(empty)], ['installed_browser_denied', string(denied)],
   [namespace, 'run_00000000000000000000000000'],
 ] as const
 const knownEventPaths = new Set(knownScopes.map(([ns, run]) =>
@@ -81,15 +101,29 @@ const knownEventPaths = new Set(knownScopes.map(([ns, run]) =>
 const knownTimelinePaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/runs/${ns}/${run}`))
 
-const canonical = object(bootstrap.page)
-const canonicalCursor = string(canonical.next_cursor)
-let canonicalRows = pageItems(canonical)
-const canonicalEarlierRows = pageItems(object(bootstrap.earlier_page))
+const canonical = accessOnly ? undefined : object(bootstrap.page)
+const canonicalCursor = scheduled || !canonical ? null : string(canonical.next_cursor)
+let canonicalRows = canonical ? pageItems(canonical) : []
+const canonicalEarlierRows = scheduled || accessOnly ? [] : pageItems(object(bootstrap.earlier_page))
+
+const latestRead: LatestReadEvidence = {
+  firstRequest: 'unobserved',
+  firstRequestStart: 'unobserved',
+  repetition: 'unobserved',
+  playwrightResponse: 'unobserved',
+  captureStep: 'unobserved',
+  captureRefusal: 'unobserved',
+  captureAgreement: 'unobserved',
+  firstRefusal: 'unobserved',
+  detach: 'unobserved',
+}
 
 const evidence = {
   status: 'failed',
   stage: 'certificate',
   checks: [] as string[],
+  sessionReads: { started: 0, settled: 0, confirmed: 0 },
+  timers: { deadlines: 0, removed: 0, loading: 0, fired: 0, remaining: 0 },
   diagnostics: { pageError: 0, warning: 0, error: 0, validatedReadTerminations: 0 },
   nativeSignIn: {
     step: 'start' as SignInStep,
@@ -102,7 +136,10 @@ const evidence = {
     failedStep: null as PaginationStep | null,
     contextSettled: false,
     ownerSettled: false,
+    latestRead,
+    earlierRead: { ...latestRead },
   },
+  sharedSession: { delivery: 'unobserved' as HeldReadDelivery, staleCheckReached: false },
   routes: {} as Partial<Record<RouteClass, number[]>>,
 }
 const cancellation = new AbortController()
@@ -195,7 +232,9 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
   }
 }
 
-const expectedRefusals = [
+const expectedRefusals = accessOnly ? ['stale-grants:access:422'] : scheduled ? [
+  'grant-focus:event:403', 'grant-reload:event:403',
+] : [
   'native-sign-in:signIn:401',
   'native-sign-in:canonical:401',
   'denied-and-missing:event:403',
@@ -203,7 +242,9 @@ const expectedRefusals = [
   'expired-authority:event:401',
   'revoked-authority:event:401',
 ].sort()
-const expectedAborts = ['obsolete-read:event', 'sign-out:event']
+const accessPath = '/api/v1/auth/current-session'
+const expectedAborts = accessOnly ? ['no-run-sign-out:access', 'offline:access']
+  : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event']
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
 const requestAborts = new Set<string>()
@@ -212,6 +253,8 @@ const abortedRequests = new WeakSet<Request>()
 const responseStatuses = new WeakMap<Request, number>()
 const pendingReads = new WeakMap<Page, Map<Request, EventTarget>>()
 const validatedReads = new WeakSet<Request>()
+const accessReads = new WeakMap<Page, Request>()
+const pendingAccess = new Map<Page, Request>()
 type DiagnosticContext = { phase: string; route: RouteClass | 'other'; status: number }
 const postResponseAborts = new Map<Request, DiagnosticContext>()
 const unexpected = new Map<string, DiagnosticContext>()
@@ -229,6 +272,8 @@ function routeClass(url: string): RouteClass | undefined {
   if (!url.startsWith(`${origin}/`)) return undefined
   const path = new URL(url).pathname
   if (/^\/api\/v1\/auth\/session\/[0-9a-f]{64}$/u.test(path)) return 'signIn'
+  if (path === '/api/v1/auth/current-session') return 'access'
+  if (path === '/console/session') return 'session'
   if (path === '/api/v1/auth/session') return 'signOut'
   if (path === eventPath.replace('/console', '')) return 'canonical'
   if (knownEventPaths.has(path)) return 'event'
@@ -241,14 +286,28 @@ function watchSafeDiagnostics(page: Page): void {
   const pending = new Map<Request, EventTarget>()
   pendingReads.set(page, pending)
   const settle = (request: Request): void => {
+    if (pendingAccess.get(page) === request) {
+      pendingAccess.delete(page)
+      evidence.sessionReads.settled++
+    }
     const terminal = pending.get(request)
     pending.delete(request)
     terminal?.dispatchEvent(new Event('settled'))
   }
   page.on('request', request => {
+    if (routeClass(request.url()) === 'access') {
+      if (pendingAccess.has(page) || !isPageRead(request, accessPath)) rejectDiagnostic('parallel-read', 'access')
+      pendingAccess.set(page, request)
+      evidence.sessionReads.started++
+      pending.set(request, new EventTarget())
+      return
+    }
     if (!isPageRead(request, eventPath)) return
     if (pending.size < 128) pending.set(request, new EventTarget())
     else rejectDiagnostic('request-overflow', 'event')
+  })
+  page.on('close', () => {
+    if (pendingAccess.has(page)) rejectDiagnostic('unsettled-page', 'access')
   })
   page.on('pageerror', () => {
     evidence.diagnostics.pageError++
@@ -259,8 +318,13 @@ function watchSafeDiagnostics(page: Page): void {
     if (type !== 'warning' && type !== 'error') return
     evidence.diagnostics[type]++
     const route = routeClass(message.location().url)
-    const status = [401, 403, 404].find(value =>
+    const status = [401, 403, 404, 422].find(value =>
       message.text().startsWith(`Failed to load resource: the server responded with a status of ${String(value)} (`))
+    if (type === 'error' && evidence.stage === 'offline' && route === 'access'
+      && message.text() === 'Failed to load resource: net::ERR_INTERNET_DISCONNECTED') {
+      remember(consoleRefusals, 'offline:access')
+      return
+    }
     const receipt = `${evidence.stage}:${route ?? 'other'}:${String(status ?? 0)}`
     if (type === 'error' && expectedRefusals.includes(receipt)) remember(consoleRefusals, receipt)
     else rejectDiagnostic('console-diagnostic', route, status)
@@ -269,6 +333,7 @@ function watchSafeDiagnostics(page: Page): void {
     const route = routeClass(response.url())
     const status = response.status()
     responseStatuses.set(response.request(), status)
+    if (route === 'access') accessReads.set(page, response.request())
     if (route === undefined) {
       rejectDiagnostic('http-route', route, status)
       return
@@ -292,7 +357,10 @@ function watchSafeDiagnostics(page: Page): void {
     if (evidence.stage === 'native-sign-in' && route === 'event') evidence.nativeSignIn.eventFailed = true
     const receipt = expectedRequests.get(request)
     const status = responseStatuses.get(request)
-    if (route !== 'event' || request.failure()?.errorText !== 'net::ERR_ABORTED') {
+    if (evidence.stage === 'offline' && route === 'access' && status === undefined
+      && request.failure()?.errorText === 'net::ERR_INTERNET_DISCONNECTED') {
+      remember(requestAborts, 'offline:access')
+    } else if ((route !== 'event' && route !== 'access') || request.failure()?.errorText !== 'net::ERR_ABORTED') {
       rejectDiagnostic('request-failure', route, status)
     } else if (receipt !== undefined) {
       if (!abortedRequests.has(request)) {
@@ -310,10 +378,15 @@ function checkDiagnostics(): void {
     if (validatedReads.has(request)) evidence.diagnostics.validatedReadTerminations++
     else unexpected.set('unvalidated-read-termination', event)
   }
-  evidence.checks.push(...unexpected.keys())
+  for (const [kind, { phase, route, status }] of unexpected) {
+    evidence.checks.push(`${kind}:${phase}:${route}:${String(status)}`)
+  }
   assert.deepEqual([...unexpected.values()], [])
+  assert.equal(pendingAccess.size, 0)
+  assert.equal(evidence.sessionReads.started, evidence.sessionReads.settled)
+  assert.equal(evidence.sessionReads.confirmed + (accessOnly ? 2 : 0), evidence.sessionReads.started)
   assert.deepEqual([...httpRefusals].sort(), expectedRefusals)
-  assert.deepEqual([...consoleRefusals].sort(), expectedRefusals)
+  assert.deepEqual([...consoleRefusals].sort(), accessOnly ? ['offline:access', ...expectedRefusals] : expectedRefusals)
   assert.deepEqual([...requestAborts].sort(), expectedAborts)
   evidence.checks.push('expected-browser-diagnostics')
 }
@@ -327,67 +400,168 @@ function waitEventPage(page: Page, path = eventPath): Promise<Response> {
   return page.waitForResponse(response => isPageRead(response.request(), path))
 }
 
-async function observePageBody(devtools: CDPSession): Promise<{ url: string; body: Document }> {
+function recordReadRefusal(observation: LatestReadEvidence | undefined, refusal: ReadRefusal): void {
+  if (observation?.firstRefusal === 'unobserved') observation.firstRefusal = refusal
+}
+
+function observingRead(
+  observation: LatestReadEvidence | undefined,
+): observation is LatestReadEvidence & { detach: 'unobserved' } {
+  return observation?.detach === 'unobserved'
+}
+
+async function detachReadObserver(
+  devtools: CDPSession, observation: LatestReadEvidence | undefined, readFailed: boolean,
+): Promise<void> {
+  if (observation !== undefined) observation.detach = 'started'
+  try {
+    await devtools.detach()
+    if (observation !== undefined) observation.detach = 'settled'
+  } catch (error) {
+    if (observation === undefined) throw error
+    observation.detach = 'refused'
+    recordReadRefusal(observation, 'detach')
+    if (!readFailed) throw error
+  }
+}
+
+async function observePageBody(
+  devtools: CDPSession, observation: LatestReadEvidence | undefined,
+): Promise<{ url: string; body: Document }> {
+  let metadataRefusal: Error | undefined
+  let pauseDeadline: Error | undefined
   const paused = new Promise<{ requestId: string; url: string; length: number }>((resolve, reject) => {
     devtools.once('Fetch.requestPaused', event => {
       const length = Number(event.responseHeaders?.find(header => header.name.toLowerCase() === 'content-length')?.value)
       if (event.responseStatusCode !== 200 || !Number.isSafeInteger(length) || length < 1 || length > pageByteLimit) {
-        reject(new Error('Unexpected event response metadata'))
+        metadataRefusal = new Error('Unexpected event response metadata')
+        reject(metadataRefusal)
       } else resolve({ requestId: event.requestId, url: event.request.url, length })
     })
   })
   const timeout = AbortSignal.timeout(browserTimeoutMs)
-  const { requestId, url, length } = await Promise.race([paused, once(timeout, 'abort').then(() => {
-    throw new Error('Event response capture deadline')
-  })])
-  const wire = await devtools.send('Fetch.getResponseBody', { requestId })
-  await devtools.send('Fetch.continueResponse', { requestId })
-  const bytes = Buffer.from(wire.body, wire.base64Encoded ? 'base64' : 'utf8')
-  assert.equal(bytes.length, length)
-  const document: unknown = JSON.parse(bytes.toString('utf8'))
-  return { url, body: object(document) }
+  let step: BodyCaptureStep = 'response-pause'
+  const advance = (next: BodyCaptureStep) => {
+    step = next
+    if (observingRead(observation)) observation.captureStep = next
+  }
+  advance('response-pause')
+  try {
+    const { requestId, url, length } = await Promise.race([paused, once(timeout, 'abort').then(() => {
+      pauseDeadline = new Error('Event response capture deadline')
+      throw pauseDeadline
+    })])
+    advance('body-acquisition')
+    const wire = await devtools.send('Fetch.getResponseBody', { requestId })
+    advance('response-continuation')
+    await devtools.send('Fetch.continueResponse', { requestId })
+    advance('body-validation')
+    const bytes = Buffer.from(wire.body, wire.base64Encoded ? 'base64' : 'utf8')
+    assert.equal(bytes.length, length)
+    const document: unknown = JSON.parse(bytes.toString('utf8'))
+    const body = object(document)
+    if (observingRead(observation)) observation.captureStep = 'complete'
+    return { url, body }
+  } catch (error) {
+    if (error === metadataRefusal && metadataRefusal !== undefined) advance('response-metadata')
+    if (observingRead(observation)) {
+      const refusal = error === pauseDeadline && pauseDeadline !== undefined ? 'response-pause-deadline' : step
+      observation.captureRefusal = refusal
+      recordReadRefusal(observation, refusal)
+    }
+    throw error
+  }
 }
 
 async function checkPageRead(
   page: Page, exercise: (response: Promise<PageRead>, began: number) => Promise<Response>,
+  observation?: LatestReadEvidence,
 ): Promise<void> {
-  const devtools = await page.context().newCDPSession(page)
+  let devtools: CDPSession
+  try {
+    devtools = await page.context().newCDPSession(page)
+  } catch (error) {
+    recordReadRefusal(observation, 'observer-setup')
+    throw error
+  }
   const pending = pendingReads.get(page)
   const starts: { request: Request | null; repeated: boolean } = { request: null, repeated: false }
+  let actionStarted = false
   const record = (request: Request) => {
     if (!isPageRead(request, eventPath)) return
-    if (starts.request === null) starts.request = request
-    else starts.repeated = true
+    if (starts.request !== null) {
+      starts.repeated = true
+      if (observation !== undefined) observation.repetition = 'repeated'
+      return
+    }
+    starts.request = request
+    if (observation !== undefined) {
+      const selector = new URL(request.url()).searchParams
+      const limits = selector.getAll('limit')
+      const cursors = selector.getAll('cursor')
+      observation.firstRequest = 'other'
+      if (limits.length === 1 && limits[0] === '20') {
+        if (cursors.length === 0) observation.firstRequest = 'latest'
+        if (cursors.length === 1 && cursors[0] === canonicalCursor) observation.firstRequest = 'earlier'
+      }
+      observation.firstRequestStart = actionStarted ? 'after-action-start' : 'before-action'
+      observation.repetition = 'single-observed'
+    }
   }
   page.on('request', record)
+  let readStep: ReadRefusal = 'observer-setup'
+  let readFailed = false
   try {
     assert(pending !== undefined && pending.size === 0)
     await devtools.send('Fetch.enable', {
       patterns: [{ urlPattern: origin + eventPath + '*', requestStage: 'Response' }],
     })
-    const observed = Promise.all([
-      page.waitForResponse(response => response.request() === starts.request),
-      observePageBody(devtools),
-    ]).then(([response, captured]) => {
-      assert.equal(response.url(), captured.url)
+    const response = page.waitForResponse(response => {
+      const matched = response.request() === starts.request
+      if (matched && observingRead(observation)) observation.playwrightResponse = 'matched-first-request'
+      return matched
+    })
+    if (observation !== undefined) {
+      void response.catch((error: unknown) => {
+        if (observingRead(observation)) {
+          const deadline = error instanceof Error && error.name === 'TimeoutError'
+          observation.playwrightResponse = deadline ? 'deadline' : 'refused'
+          recordReadRefusal(observation, deadline ? 'response-match-deadline' : 'response-match')
+        }
+      })
+    }
+    const observed = Promise.all([response, observePageBody(devtools, observation)]).then(([response, captured]) => {
+      const responseUrl = response.url()
+      if (observingRead(observation)) {
+        observation.captureAgreement = responseUrl === captured.url ? 'same-url' : 'different-url'
+        if (observation.captureAgreement === 'different-url') recordReadRefusal(observation, 'response-agreement')
+      }
+      assert.equal(responseUrl, captured.url)
       return { response, body: captured.body }
     })
     void observed.catch(() => undefined)
-    const response = await exercise(observed, Date.now())
-    const request = response.request()
+    readStep = 'exercise'
+    actionStarted = true
+    const exercised = await exercise(observed, Date.now())
+    readStep = 'request-settlement'
+    const request = exercised.request()
     const terminal = pending.get(request)
     if (terminal !== undefined) {
       await once(terminal, 'settled', { signal: AbortSignal.timeout(browserTimeoutMs) })
     }
     assert(!starts.repeated && request === starts.request)
     validatedReads.add(request)
+  } catch (error) {
+    readFailed = true
+    recordReadRefusal(observation, readStep)
+    throw error
   } finally {
     page.off('request', record)
-    await devtools.detach()
+    await detachReadObserver(devtools, observation, readFailed)
   }
 }
 
-const rows = (page: Page) => page.locator('.run-timeline ol > li')
+const rows = (page: Page) => page.locator('.history-list ol > li')
 const refresh = (page: Page) => page.getByRole('button', { name: 'Reload latest' })
 const earlier = (page: Page) => page.getByRole('button', { name: 'Earlier events' })
 const signOut = (page: Page) => page.getByRole('button', { name: 'Sign out' })
@@ -420,8 +594,10 @@ async function assertPageRows(page: Page, expected: Document[], timeZone: Histor
   for (const [index, event] of expected.entries()) {
     const row = rows(page).nth(index)
     const actor = object(event.actor)
-    assert.equal(event.at, fixtureTime)
-    await assertTime(row.locator(':scope > time'), fixtureTime, eventLabels[timeZone])
+    const timestamp = string(event.at)
+    if (!scheduled) assert.equal(timestamp, fixtureTime)
+    await assertTime(row.locator(':scope > time'), timestamp,
+      scheduled ? observationLabel(Date.parse(timestamp), timeZone) : eventLabels[timeZone])
     const details = row.locator(':scope > div').first()
     assert.equal(await details.locator(':scope > strong').textContent(), event.kind)
     const identities = [event.id, event.node_instance_id, event.attempt_id]
@@ -452,8 +628,8 @@ async function assertRenderedPage(
   page: Page, body: Document, expected: Document[], began: number, timeZone: HistoryTimeZone = 'UTC',
 ): Promise<void> {
   const events = pageItems(body)
-  assert.deepEqual(events.map(event => event.at), expected.map(event => event.at))
-  await page.locator('.run-timeline ol[aria-busy=false]').waitFor({ state: 'visible' })
+  assert.deepEqual(events, expected)
+  await page.locator('.history-list ol[aria-busy=false]').waitFor({ state: 'visible' })
   await assertPageRows(page, expected, timeZone)
   const datetime = string(body.observed_at)
   const observed = Date.parse(datetime)
@@ -470,7 +646,7 @@ async function latest(
   signInStep('latest-dom')
   paginationStep('latest-dom')
   await assertRenderedPage(page, body, canonicalRows, began, timeZone)
-  assert(await earlier(page).isVisible())
+  assert.equal(await earlier(page).isVisible(), !scheduled)
 }
 
 async function signIn(
@@ -517,6 +693,7 @@ async function signIn(
     signInStep('event-response')
     const read = await observed
     await latest(page, read, began, timeZone)
+    await checkBar(page)
     signInStep('clean-page')
     const rendered = await page.locator('body').innerText()
     assert(![url, new URL(url).pathname, session.value, csrf.value].some(marker => rendered.includes(marker)))
@@ -524,8 +701,17 @@ async function signIn(
   })
 }
 
+async function captureHistory(page: Page, theme: Theme, width: number, fullPage = false): Promise<void> {
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  await page.screenshot({
+    path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000, fullPage,
+    mask: [page.locator('.event-actor:has(code), [data-personal], .run-brand code')],
+    maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
+  })
+}
+
 async function appearance(page: Page): Promise<void> {
-  assert.equal(await page.title(), `Run history · ${namespace} · kora`)
+  assert.equal(await page.title(), `Run history · ${string(namespace)} · kora`)
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
   assert.equal(await page.getByRole('main').count(), 1)
   await page.getByRole('heading', { name: 'Run history', level: 1 }).waitFor()
@@ -552,12 +738,18 @@ async function appearance(page: Page): Promise<void> {
       assert(visual.fits)
       assert.equal(visual.foreground, theme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
       assert.equal(visual.background, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(15, 17, 21)')
-      await page.screenshot({ path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000 })
+      await captureHistory(page, theme, width)
     }
   }
 }
 
 async function paginate(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const unsafe = string(bootstrap.inert_event)
+  await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
+  const inspector = page.getByRole('dialog')
+  assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
+  assert.equal(await inspector.locator('img').count(), 0)
   paginationStep('focus-reload')
   await refresh(page).focus()
   const signOutButton = signOut(page)
@@ -565,8 +757,13 @@ async function paginate(page: Page): Promise<void> {
   await page.keyboard.press('Tab')
   assert(await signOutButton.evaluate(element => element === document.activeElement))
   paginationStep('tab-earlier')
+  for (const control of await rows(page).getByRole('button').all()) {
+    await page.keyboard.press('Tab')
+    assert(await control.evaluate(element => element === document.activeElement))
+  }
   await page.keyboard.press('Tab')
   assert(await earlier(page).evaluate(element => element === document.activeElement))
+  assert(await inspector.isVisible())
   await checkPageRead(page, async (observed, began) => {
     paginationStep('earlier-enter')
     await page.keyboard.press('Enter')
@@ -576,10 +773,11 @@ async function paginate(page: Page): Promise<void> {
     paginationStep('earlier-dom')
     await assertRenderedPage(page, body, canonicalEarlierRows, began)
     assert.equal(await earlier(page).count(), 0)
+    assert.equal(await page.locator('#event-inspector').count(), 0)
     paginationStep('restored-focus')
     assert(await refresh(page).evaluate(element => element === document.activeElement))
     return response
-  })
+  }, evidence.pagination.earlierRead)
   paginationStep('append-event')
   send({ type: 'append-event' })
   const updated = pageItems(object((await receive()).page))
@@ -592,7 +790,7 @@ async function paginate(page: Page): Promise<void> {
     const read = await observed
     await latest(page, read, began)
     return read.response
-  })
+  }, latestRead)
   paginationStep('complete')
 }
 
@@ -602,19 +800,32 @@ async function withHeldRead(
   start: () => Promise<unknown>,
   check: string,
   use: (release: () => Promise<void>) => Promise<void>,
+  observation?: { delivery: HeldReadDelivery },
+  path = eventPath,
+  expectedStatus = 200,
 ): Promise<void> {
   const devtools = await context.newCDPSession(page)
   const deadline = new AbortController()
   const timer = setTimeout(() => { deadline.abort() }, 10000)
+  let observing = true
+  const recordDelivery = (outcome: HeldReadDelivery): void => {
+    if (observing && observation?.delivery === 'unobserved') observation.delivery = outcome
+  }
   try {
     await devtools.send('Fetch.enable', {
-      patterns: [{ urlPattern: origin + eventPath + '*', requestStage: 'Response' }],
+      patterns: [{ urlPattern: origin + path + '*', requestStage: 'Response' }],
     })
     await devtools.send('Network.enable')
     const paused = new Promise<{ requestId: string; networkId: string }>((resolve, reject) => {
       devtools.once('Fetch.requestPaused', event => {
-        if (event.responseStatusCode === 200 && event.networkId !== undefined) {
-          resolve({ requestId: event.requestId, networkId: event.networkId })
+        const networkId = event.networkId
+        if (event.responseStatusCode === expectedStatus && networkId !== undefined) {
+          if (observation !== undefined) {
+            devtools.on('Network.loadingFailed', failure => {
+              if (failure.requestId === networkId) recordDelivery('failed')
+            })
+          }
+          resolve({ requestId: event.requestId, networkId })
         } else reject(new Error('Unexpected paused status'))
       })
     })
@@ -627,21 +838,38 @@ async function withHeldRead(
     clearTimeout(timer)
     evidence.checks.push(`${check}-response-paused`)
     await use(async () => {
+      if (observation === undefined) {
+        const response = waitEventPage(page, path)
+        void response.catch(() => undefined)
+        await devtools.send('Fetch.continueResponse', { requestId })
+        assert.equal((await response).status(), expectedStatus)
+        return
+      }
       const finished = new Promise<void>(resolve => {
-        devtools.on('Network.loadingFinished', event => { if (event.requestId === networkId) resolve() })
+        devtools.on('Network.loadingFinished', event => {
+          if (event.requestId !== networkId) return
+          recordDelivery('finished')
+          resolve()
+        })
       })
       const timeout = AbortSignal.timeout(10000)
       await devtools.send('Fetch.continueResponse', { requestId })
       await Promise.race([finished, once(timeout, 'abort').then(() => {
+        recordDelivery('deadline')
         throw new Error('Delivery deadline')
       })])
     })
     await devtools.send('Fetch.disable')
   } finally {
+    observing = false
     clearTimeout(timer)
     deadline.abort()
     await devtools.detach()
   }
+}
+
+async function revalidate(page: Page): Promise<void> {
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
 }
 
 async function cancelHeldRead(
@@ -650,7 +878,13 @@ async function cancelHeldRead(
   const started = page.waitForRequest(request => request.method() === 'GET'
     && new URL(request.url()).pathname === eventPath)
   void started.catch(() => undefined)
-  await withHeldRead(page, context, () => refresh(page).click(), check, async () => {
+  const relation = page.getByRole('dialog').getByRole('button', { name: /Inspect attempt/u }).first()
+  await relation.focus()
+  await withHeldRead(page, context, () => revalidate(page), check, async () => {
+    await relation.and(page.locator('[aria-disabled=true]')).waitFor()
+    assert(await relation.evaluate(element => element === document.activeElement))
+    await page.keyboard.press('Enter')
+    assert(await page.getByRole('dialog', { name: 'Node instance' }).isVisible())
     const request = await started
     expectedRequests.set(request, `${evidence.stage}:event`)
     const aborted = page.waitForEvent('requestfailed', {
@@ -663,12 +897,14 @@ async function cancelHeldRead(
     evidence.checks.push(`${check}-request-aborted`)
   })
   assert.equal(await rows(page).count(), 0)
+  assert.equal(await page.locator('#event-inspector').count(), 0)
 }
 
 async function checkObsoleteRead(page: Page, context: BrowserContext): Promise<void> {
   await cancelHeldRead(page, context, async () => {
-    const emptyPage = `/console/runs/${namespace}/${empty}`
-    const emptyEventPath = `/console/api/v1/namespaces/${namespace}/runs/${empty}/events`
+    assert(empty)
+    const emptyPage = `/console/runs/${string(namespace)}/${empty}`
+    const emptyEventPath = `/console/api/v1/namespaces/${string(namespace)}/runs/${empty}/events`
     const newPage = waitEventPage(page, emptyEventPath)
     await page.evaluate(target => {
       const current = location.pathname
@@ -682,17 +918,28 @@ async function checkObsoleteRead(page: Page, context: BrowserContext): Promise<v
     assert.equal(response.status(), 200)
     await page.getByRole('status').filter({ hasText: 'No events yet.' }).waitFor()
     validatedReads.add(response.request())
+    await checkBar(page)
   }, 'obsolete')
 }
 
 async function checkRefusal(page: Page, ns: string, runId: string, status: number, message: string): Promise<void> {
-  const response = waitEventPage(page, `/console/api/v1/namespaces/${ns}/runs/${runId}/events`)
-  await page.goto(`${origin}/console/runs/${ns}/${runId}`, { waitUntil: 'domcontentloaded' })
+  const path = `/console/api/v1/namespaces/${ns}/runs/${runId}/events`
+  const response = waitEventPage(page, path)
+  void response.catch(() => undefined)
+  const open = () => page.goto(`${origin}/console/runs/${ns}/${runId}`, { waitUntil: 'domcontentloaded' })
+  if (status === 403) {
+    await withHeldRead(page, page.context(), open, 'denied', async release => {
+      await checkBar(page)
+      await release()
+    }, undefined, path, status)
+  } else await open()
   const refused = await response
   assert.equal(refused.status(), status)
   await page.getByRole('status').filter({ hasText: message }).waitFor()
+  assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(await rows(page).count(), 0)
   validatedReads.add(refused.request())
+  await checkBar(page)
 }
 
 async function navigateLatest(page: Page, navigate: () => Promise<Response | null>): Promise<void> {
@@ -700,6 +947,7 @@ async function navigateLatest(page: Page, navigate: () => Promise<Response | nul
     assert.equal((await navigate())?.status(), 200)
     const read = await observed
     await latest(page, read, began)
+    await checkBar(page)
     return read.response
   })
 }
@@ -714,12 +962,17 @@ function openCurrentRun(page: Page): Promise<void> {
 
 async function loseAuthority(page: Page): Promise<void> {
   const response = waitEventPage(page)
-  await refresh(page).click()
+  const relation = page.getByRole('dialog').getByRole('button', { name: /Inspect attempt/u }).first()
+  await relation.focus()
+  await revalidate(page)
   const refused = await response
   assert.equal(refused.status(), 401)
   await page.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
   assert.equal(await rows(page).count(), 0)
+  assert.equal(await page.locator('#event-inspector').count(), 0)
+  assert(await page.getByRole('heading', { level: 1 }).evaluate(element => element === document.activeElement))
   validatedReads.add(refused.request())
+  evidence.checks.push('inspector-cleared-on-authority-loss')
 }
 
 async function historyContext(browser: Browser, timezoneId: HistoryTimeZone): Promise<BrowserContext> {
@@ -727,6 +980,529 @@ async function historyContext(browser: Browser, timezoneId: HistoryTimeZone): Pr
   context.setDefaultTimeout(browserTimeoutMs)
   context.setDefaultNavigationTimeout(browserTimeoutMs)
   return context
+}
+
+async function inspectFirstRow(page: Page): Promise<void> {
+  const button = rows(page).first().getByRole('button')
+  await button.click()
+  await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
+  assert.equal(await button.getAttribute('aria-expanded'), 'true')
+}
+
+async function confirmAccess(page: Page, continued = false, status = 200): Promise<void> {
+  const request = accessReads.get(page)
+  assert(request && !validatedReads.has(request))
+  assert.equal(responseStatuses.get(request), status)
+  assert.equal(request.method(), 'GET')
+  assert.equal(request.postData(), null)
+  const { searchParams } = new URL(request.url())
+  assert.deepEqual([...searchParams.keys()], continued ? ['limit', 'cursor'] : ['limit'])
+  assert.equal(searchParams.get('limit'), '100')
+  if (continued) assert(string(searchParams.get('cursor')).length <= 8192)
+  assert.equal(await request.headerValue('sec-fetch-site'), 'same-origin')
+  assert.equal(await request.headerValue('authorization'), null)
+  const pending = pendingReads.get(page)?.get(request)
+  if (pending) await once(pending, 'settled', { signal: AbortSignal.timeout(browserTimeoutMs) })
+  evidence.sessionReads.confirmed++
+  validatedReads.add(request)
+}
+
+async function checkBar(page: Page): Promise<void> {
+  await page.locator('.account bdi').filter({ hasNotText: /^Account$/u }).waitFor()
+  await confirmAccess(page)
+}
+
+async function signInWithoutRun(context: BrowserContext, url: string, approve = true): Promise<Page> {
+  const page = await context.newPage()
+  watchSafeDiagnostics(page)
+  const exchange = page.waitForResponse(response => response.url() === url)
+  const access = page.waitForResponse(response => routeClass(response.url()) === 'access')
+  const document = await page.goto(url, { waitUntil: 'domcontentloaded' })
+  const redirect = await exchange
+  assert.equal(redirect.status(), 303)
+  assert.equal(await redirect.headerValue('location'), '/console/session')
+  assert.equal(document?.status(), 200)
+  assert.equal(page.url(), origin + '/console/session')
+  const cookies = await context.cookies(origin)
+  const values = ['__Host-kora_session', '__Host-kora_csrf'].map(name =>
+    string(cookies.find(cookie => cookie.name === name)?.value))
+  send({ type: 'markers', values })
+  const response = await access
+  assert.equal(response.status(), 200)
+  assert.equal(response.url(), origin + '/api/v1/auth/current-session?limit=100')
+  stage('session-document')
+  await page.getByRole('heading', { name: 'Your session' }).waitFor()
+  await page.locator('.access-list[aria-busy=false]').waitFor()
+  stage('session-identity')
+  assert.equal(await page.getByRole('status').count(), 0)
+  assert.equal(await page.locator('tbody tr').count(), 1)
+  stage('session-grant')
+  await page.getByRole('rowheader', { name: 'default' }).waitFor()
+  assert.equal(await page.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
+  assert.deepEqual(await page.locator('dd').allTextContents(), [approve ? 'Yes' : 'No', 'Yes'])
+  assert.equal(await page.locator('tbody td').textContent(), 'Yes')
+  assert.equal(response.request(), accessReads.get(page))
+  await confirmAccess(page)
+  return page
+}
+
+async function controlPositions(page: Page): Promise<number[]> {
+  return page.locator('.themes, .session-exit').evaluateAll(elements =>
+    elements.map(element => element.getBoundingClientRect().top + scrollY))
+}
+
+async function longIdentity(page: Page, context: BrowserContext): Promise<void> {
+  stage('initial-long-identity')
+  const entry = await context.newPage()
+  watchSafeDiagnostics(entry)
+  try {
+    await entry.setViewportSize({ width: 375, height: 900 })
+    await withHeldRead(entry, context, () => entry.goto(origin + '/console/session',
+      { waitUntil: 'domcontentloaded' }), 'initial-long-identity', async release => {
+      await entry.locator('.pending-grants').waitFor()
+      await entry.evaluate(async () => { await document.fonts.ready })
+      assert.equal(await entry.locator('[data-personal]').count(), 0)
+      const initialPositions = await controlPositions(entry)
+      assert.equal(initialPositions.length, 2)
+      await release()
+      const name = entry.locator('.account-summary bdi')
+      await name.waitFor()
+      assert(await name.evaluate(el => el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight)))
+      assert.deepEqual(await controlPositions(entry), initialPositions)
+      await confirmAccess(entry)
+      evidence.checks.push('initial-long-identity-stable')
+    }, undefined, accessPath)
+  } finally {
+    await entry.close()
+  }
+  stage('long-identity')
+  await page.setViewportSize({ width: 375, height: 900 })
+  await page.getByRole('button', { name: 'Account and access' }).click()
+  const owner = page.locator('.account-summary bdi')
+  assert(await owner.evaluate(el => el.getBoundingClientRect().height > parseFloat(getComputedStyle(el).lineHeight)))
+  const positions = await controlPositions(page)
+  const history = waitEventPage(page)
+  void history.catch(() => undefined)
+  await withHeldRead(page, context, () => revalidate(page), 'long-identity', async release => {
+    await page.locator('.pending-grants').waitFor()
+    assert.equal(await page.locator('.session-panel [data-personal]').count(), 0)
+    assert.deepEqual(await controlPositions(page), positions)
+    evidence.checks.push('long-identity-size-preserved')
+    await release()
+  }, undefined, accessPath)
+  await owner.waitFor()
+  assert.deepEqual(await controlPositions(page), positions)
+  await confirmAccess(page)
+  await page.keyboard.press('Escape')
+  const response = await history
+  assert.equal(response.status(), 200)
+  await assertPageRows(page, canonicalRows, 'UTC')
+  validatedReads.add(response.request())
+}
+
+async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Promise<void> {
+  const observer = await page.context().newCDPSession(page)
+  const active = new Map<number, number>()
+  const counters = evidence.timers
+  observer.on('Tracing.dataCollected', ({ value }) => {
+    for (const event of value) {
+      if (event.name !== 'TimerInstall' && event.name !== 'TimerRemove' && event.name !== 'TimerFire') continue
+      const data = object(object(event.args).data)
+      const id = data.timerId
+      if (typeof id !== 'number') continue
+      if (event.name === 'TimerInstall') {
+        if (data.timeout !== 15_000 && data.timeout !== 1000) continue
+        if (active.size >= 128 || active.has(id)) {
+          rejectDiagnostic('timer-overlap', 'access')
+          continue
+        }
+        active.set(id, data.timeout)
+        if (data.timeout === 15_000) counters.deadlines++
+        else counters.loading++
+      } else {
+        const duration = active.get(id)
+        if (duration === 15_000 && event.name === 'TimerRemove') counters.removed++
+        if (duration === 1000 && event.name === 'TimerFire') counters.fired++
+        active.delete(id)
+      }
+    }
+  })
+  try {
+    await observer.send('Tracing.start', {
+      traceConfig: { includedCategories: ['devtools.timeline'], excludedCategories: ['*'],
+        recordMode: 'recordUntilFull', traceBufferSizeInKb: 4096 },
+    })
+    await exercise()
+    const complete = new Promise<boolean>(resolve => {
+      observer.once('Tracing.tracingComplete', result => { resolve(!result.dataLossOccurred) })
+    })
+    await observer.send('Tracing.end')
+    assert(await Promise.race([complete, once(AbortSignal.timeout(browserTimeoutMs), 'abort').then(() => false)]))
+    counters.remaining = active.size
+    assert.equal(counters.deadlines, 9)
+    assert.equal(counters.removed, counters.deadlines)
+    assert(counters.loading > 0 && counters.fired > 0)
+    assert.equal(active.size, 0)
+    assert(!pendingAccess.has(page))
+    evidence.checks.push('session-timers-released')
+  } finally {
+    await observer.detach()
+  }
+}
+
+async function accessChanges(page: Page, context: BrowserContext): Promise<void> {
+  stage('offline')
+  await context.setOffline(true)
+  await revalidate(page)
+  await page.getByRole('status').filter({ hasText: 'CLT001' }).waitFor()
+  await page.getByText('Delivery unknown.').waitFor()
+  assert.equal(await page.locator('[data-personal]').count(), 0)
+  assert(await signOut(page).isEnabled())
+  await context.setOffline(false)
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await page.getByRole('rowheader', { name: 'default' }).waitFor()
+  await confirmAccess(page)
+  stage('many-grants')
+  send({ type: 'many' })
+  assert.equal((await receive()).changed, 'many')
+  await revalidate(page)
+  const next = page.getByRole('button', { name: 'Next page' })
+  await next.waitFor()
+  assert.deepEqual(await page.getByRole('rowheader').allTextContents(),
+    Array.from({ length: 100 }, (_, index) => `account_${String(101 - index)}`))
+  assert.deepEqual(await page.locator('dd').allTextContents(), ['No', 'Yes'])
+  await confirmAccess(page)
+  await next.press('Enter')
+  const first = page.getByRole('button', { name: 'First page' })
+  await first.waitFor()
+  assert.deepEqual(await page.getByRole('rowheader').allTextContents(), ['account_1', 'account_0'])
+  assert.deepEqual(await page.locator('tbody td').allTextContents(), ['Yes', 'No'])
+  assert(await page.getByRole('heading', { name: 'Namespaces' }).evaluate(el => el === document.activeElement))
+  await confirmAccess(page, true)
+  await first.click()
+  await next.waitFor()
+  await confirmAccess(page)
+  send({ type: 'empty' })
+  assert.equal((await receive()).changed, 'empty')
+  stage('stale-grants')
+  await next.click()
+  await page.getByText('The list has changed.', { exact: false }).waitFor()
+  assert.equal(await page.locator('[data-personal]').count(), 0)
+  await page.getByRole('status').filter({ hasText: 'API003' }).waitFor()
+  const stale = await accessReads.get(page)?.response()
+  assert(stale)
+  assert((await page.getByRole('status').innerText()).includes(string(await stale.headerValue('x-request-id'))))
+  await confirmAccess(page, true, 422)
+  await first.click()
+  await page.getByText('No namespaces available.').waitFor()
+  await confirmAccess(page)
+  assert.equal(await page.getByRole('rowheader').count(), 0)
+  stage('no-run-sign-out')
+  const readyPositions = await controlPositions(page)
+  const started = page.waitForRequest(request => isPageRead(request, accessPath))
+  void started.catch(() => undefined)
+  await withHeldRead(page, context, () => revalidate(page), 'session-sign-out', async () => {
+    const request = await started
+    await page.locator('.pending-grants').waitFor()
+    assert.equal(await page.locator('[data-personal]').count(), 0)
+    assert.deepEqual(await controlPositions(page), readyPositions)
+    await page.getByRole('status').filter({ hasText: 'Loading…' }).waitFor()
+    assert.deepEqual(await controlPositions(page), readyPositions)
+    expectedRequests.set(request, 'no-run-sign-out:access')
+    const cancelled = page.waitForEvent('requestfailed', { predicate: pending => pending === request })
+    void cancelled.catch(() => undefined)
+    await signOut(page).click()
+    await cancelled
+    await page.getByText('Sign in to view your account.').waitFor()
+  }, undefined, accessPath)
+  assert.equal(await page.locator('[data-personal]').count(), 0)
+  assert.equal(evidence.routes.event, undefined)
+  assert.deepEqual(evidence.routes.signOut, [204])
+}
+
+async function accessJourney(): Promise<void> {
+  stage('no-run-sign-in')
+  const owner = await profile('session-chromium', true)
+  try {
+    const browser = await owner.startBrowser()
+    const context = await historyContext(browser, 'UTC')
+    try {
+      const page = await signInWithoutRun(context, string(bootstrap.url))
+      assert.deepEqual(evidence.routes.signIn, [303])
+      assert.deepEqual(evidence.routes.access, [200])
+      await page.evaluate(async () => { await document.fonts.ready })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme === 'light' ? 'dark' : 'light' })
+        for (const width of [1280, 768, 375]) {
+          stage(`session-${theme}-${String(width)}`)
+          await page.setViewportSize({ width, height: 900 })
+          const radio = page.getByRole('radio', { name: theme, exact: false })
+          await radio.focus()
+          await page.keyboard.press('Space')
+          assert(await radio.isChecked())
+          assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).colorScheme), theme)
+          await captureHistory(page, theme, width, true)
+        }
+      }
+      await page.getByRole('radio', { name: 'System' }).check()
+      assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).colorScheme), 'light dark')
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).color),
+          colorScheme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
+      }
+      await checkSessionTimers(page, () => accessChanges(page, context))
+    } finally {
+      await context.close()
+    }
+    checkDiagnostics()
+    send({ type: 'finish' })
+  } finally {
+    checkCleanup(await owner.close())
+  }
+}
+
+async function bookmarkJourney(browser: Browser): Promise<void> {
+  stage('session-bookmark')
+  const context = await historyContext(browser, 'UTC')
+  try {
+    const previous = evidence.routes.event?.length
+    const page = await signInWithoutRun(context, string(bootstrap.entry))
+    assert.equal(evidence.routes.event?.length, previous)
+    const signedIn = evidence.routes.signIn?.length
+    await openCurrentRun(page)
+    const account = page.getByRole('button', { name: 'Account and access' })
+    assert(await page.getByRole('button', { name: `Account and access, ${string(bootstrap.owner)}` }).isVisible())
+    await inspectFirstRow(page)
+    await page.getByRole('button', { name: /Inspect attempt/u }).first().click()
+    const identity = await page.locator('.inspected-id').textContent()
+    assert(identity)
+    await account.press('Enter')
+    const panel = page.getByRole('dialog', { name: 'Account and access' })
+    await panel.getByRole('rowheader', { name: 'default' }).waitFor()
+    await panel.getByText('Time zone UTC').waitFor()
+    for (const theme of ['light', 'dark'] as const) {
+      await panel.getByRole('radio', { name: theme }).check()
+      for (const width of [1280, 375, 768]) {
+        await page.setViewportSize({ width, height: 900 })
+        assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.contains(document.activeElement)))
+        assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor),
+          theme === 'dark' ? 'rgb(15, 17, 21)' : 'rgb(255, 255, 255)')
+        await panel.screenshot({
+          path: join(output, `account-${theme}-${String(width)}.png`), timeout: 5000,
+          mask: [panel.locator('[data-personal]')], maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
+        })
+      }
+    }
+    assert.equal(await page.locator('dialog[open]').count(), 1)
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog', { name: 'Attempt' }).waitFor()
+    assert.equal(await page.locator('.inspected-id').textContent(), identity)
+    assert(await page.locator('#event-inspector').evaluate(el => el.contains(document.activeElement)))
+    await page.keyboard.press('Escape')
+    await account.press('Enter')
+    await page.keyboard.press('Escape')
+    assert(await account.evaluate(element => element === document.activeElement))
+    await account.press('Enter')
+    await panel.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByText('Sign in to view this run’s events.').waitFor()
+    assert.equal(await rows(page).count(), 0)
+    assert.equal(await page.locator('[data-personal]').count(), 0)
+    await page.goto(origin + timeline)
+    await page.getByText('Sign in to view this run’s events.').waitFor()
+    assert.equal(await rows(page).count(), 0)
+    assert.equal(evidence.routes.signIn?.length, signedIn)
+    assert.equal(page.url(), origin + timeline)
+    evidence.checks.push('session-bookmark-cleared')
+  } finally {
+    await context.close()
+  }
+}
+
+async function assertGrantRevoked(page: Page, observed: Promise<Response>): Promise<void> {
+  const response = await observed
+  assert.equal(response.status(), 403)
+  await page.getByRole('status').filter({ hasText: 'You don’t have access' }).waitFor()
+  assert.equal(await rows(page).count(), 0)
+  validatedReads.add(response.request())
+  await page.getByRole('button', { name: 'Account and access' }).click()
+  const panel = page.getByRole('dialog', { name: 'Account and access' })
+  await panel.getByText('No namespaces available.').waitFor()
+  assert.equal(await panel.getByRole('rowheader').count(), 0)
+  assert.equal(await panel.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
+  await confirmAccess(page)
+}
+
+async function changeGrants(context: BrowserContext, peer: Page): Promise<void> {
+  stage('grant-focus')
+  const manual = await context.newPage()
+  watchSafeDiagnostics(manual)
+  await openCurrentRun(manual)
+  await openCurrentRun(peer)
+  const started = peer.waitForRequest(request => isPageRead(request, eventPath))
+  void started.catch(() => undefined)
+  const denied = peer.waitForResponse(response => isPageRead(response.request(), eventPath) && response.status() === 403)
+  void denied.catch(() => undefined)
+  await withHeldRead(peer, context, () => refresh(peer).click(), 'grant-focus', async () => {
+    const request = await started
+    expectedRequests.set(request, 'grant-focus:event')
+    send({ type: 'remove' })
+    assert.equal((await receive()).removed, true)
+    const aborted = peer.waitForEvent('requestfailed', { predicate: pending => pending === request })
+    void aborted.catch(() => undefined)
+    await revalidate(peer)
+    await aborted
+  })
+  await assertGrantRevoked(peer, denied)
+  stage('grant-reload')
+  const refused = waitEventPage(manual)
+  void refused.catch(() => undefined)
+  await refresh(manual).click()
+  await assertGrantRevoked(manual, refused)
+  await manual.close()
+  stage('revoked-grant-sign-out')
+  const panel = peer.getByRole('dialog', { name: 'Account and access' })
+  await panel.getByRole('button', { name: 'Sign out' }).click()
+  await peer.getByText('Sign in to view this run’s events.').waitFor()
+}
+
+async function scheduledJourney(): Promise<void> {
+  stage('scheduled-profile')
+  const owner = await profile('scheduled-chromium', true)
+  try {
+    const browser = await owner.startBrowser()
+    const context = await historyContext(browser, 'UTC')
+    try {
+      const page = await context.newPage()
+      watchSafeDiagnostics(page)
+      stage('scheduled-sign-in')
+      await signIn(page, context, string(bootstrap.url), 'UTC')
+      await page.evaluate(async () => { await document.fonts.ready })
+      const queued = canonicalRows.find(item => item.kind === 'node.queued')
+      const ready = canonicalRows.find(item => item.kind === 'node.ready')
+      assert(queued && ready)
+      const node = string(queued.node_instance_id)
+      const attempt = string(queued.attempt_id)
+      assert.equal(ready.node_instance_id, node)
+      assert.equal(ready.attempt_id, null)
+      assert.equal(canonicalRows.length, 4)
+      assert.equal(await rows(page).getByRole('button').count(), 2)
+      const opener = page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` })
+      let requests = 0
+      page.on('request', () => { requests++ })
+      const panel = page.getByRole('dialog')
+      const related = panel.getByRole('list', { name: 'Related events' })
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        for (const width of [1280, 768, 375]) {
+          stage(`scheduled-${theme}-${String(width)}`)
+          await page.setViewportSize({ width, height: 900 })
+          assert.equal(await page.locator('.run-id').textContent(), run)
+          assert.equal(await page.locator('.run-brand code').textContent(), namespace)
+          if (theme === 'dark' && width !== 768) await captureHistory(page, theme, width, true)
+          await opener.focus()
+          await page.keyboard.press('Enter')
+          await panel.getByRole('heading', { name: 'Node instance' }).waitFor()
+          assert(await panel.evaluate(element => element.contains(document.activeElement)))
+          assert.equal(await panel.locator('.inspected-id').textContent(), node)
+          assert(await panel.evaluate(element => {
+            const box = element.getBoundingClientRect()
+            return box.width === Math.min(innerWidth, 400) && box.right <= innerWidth && box.left >= 0
+          }))
+          assert.deepEqual(await related.locator('code').allTextContents(),
+            canonicalRows.filter(item => item.node_instance_id === node).map(item => item.id))
+          assert.equal(await related.getByRole('listitem').count(), 2)
+          const selected = related.getByRole('listitem').filter({ hasText: 'Selected' })
+          assert.equal(await selected.locator('code').textContent(), queued.id)
+          assert.equal(await selected.locator('.event-actor').textContent(), 'scheduler (system)')
+          assert.equal(await rows(page).count(), 4)
+          assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
+          if ((theme === 'light' && width === 1280) || (theme === 'dark' && width === 768)) {
+            await captureHistory(page, theme, width)
+          }
+          await page.keyboard.press('Tab')
+          assert(await panel.getByRole('button', { name: 'Close details' })
+            .evaluate(element => element === document.activeElement))
+          await page.keyboard.press('Tab')
+          const next = panel.getByRole('button', { name: /Inspect attempt/u })
+          assert.equal(await next.locator('code').textContent(), attempt)
+          assert(await next.evaluate(element => element === document.activeElement))
+          await page.keyboard.press('Enter')
+          await panel.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
+          assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
+          assert.deepEqual(await related.locator('code').allTextContents(), [queued.id])
+          assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
+          if (theme === 'light' && width !== 1280) await captureHistory(page, theme, width)
+          await panel.getByRole('button', { name: /Node instance/u }).click()
+          await panel.getByRole('heading', { name: 'Node instance' }).waitFor()
+          if (width < 1280) {
+            assert(await panel.evaluate(element => element.matches(':modal')))
+            await page.keyboard.press('Tab')
+            assert(await panel.evaluate(element => element.contains(document.activeElement)))
+          }
+          if (width === 1280 && theme === 'dark') {
+            await refresh(page).focus()
+            assert(await refresh(page).evaluate(element => element === document.activeElement))
+          }
+          if (width === 768 && theme === 'dark') await page.mouse.click(12, 24)
+          else await page.keyboard.press('Escape')
+          await panel.waitFor({ state: 'detached' })
+          assert(await opener.evaluate(element => element === document.activeElement))
+          assert.equal(page.url(), origin + timeline)
+          await assertPageRows(page, canonicalRows, 'UTC')
+        }
+      }
+      assert.equal(requests, 0)
+      stage('scheduled-return')
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await opener.click()
+      const relation = panel.getByRole('button', { name: /Inspect attempt/u })
+      await relation.focus()
+      await checkPageRead(page, async (observed, began) => {
+        await revalidate(page)
+        const read = await observed
+        await latest(page, read, began)
+        return read.response
+      })
+      assert(await relation.evaluate(element => element === document.activeElement))
+      assert.equal(await panel.locator('.inspected-id').textContent(), node)
+      await page.keyboard.press('Enter')
+      assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
+      evidence.checks.push('inspector-revalidated')
+      await checkBar(page)
+      await bookmarkJourney(browser)
+      stage('session-replacement')
+      const pending = waitEventPage(page, accessPath)
+      void pending.catch(() => undefined)
+      await withHeldRead(page, context, () => checkPageRead(page, async (observed, began) => {
+        await revalidate(page)
+        const read = await observed
+        await latest(page, read, began)
+        return read.response
+      }), 'session-replacement', async release => {
+        await page.getByRole('button', { name: 'Account and access' }).click()
+        await page.getByText('Loading…', { exact: true }).waitFor()
+        send({ type: 'switch' })
+        const peer = await signInWithoutRun(context, string((await receive()).url), false)
+        stage('session-replacement')
+        await release()
+        const previous = await pending
+        assert.equal(previous.status(), 200)
+        await page.getByText('Sign in to view this run’s events.').waitFor()
+        assert.equal(await rows(page).count(), 0)
+        assert.equal(await page.locator('[data-personal], dialog').count(), 0)
+        await confirmAccess(page)
+        evidence.checks.push('same-owner-late-page-cleared')
+        await changeGrants(context, peer)
+      }, undefined, accessPath)
+    } finally {
+      await context.close()
+    }
+    checkDiagnostics()
+    send({ type: 'finish' })
+  } finally {
+    checkCleanup(await owner.close())
+  }
 }
 
 async function trustedJourney(): Promise<void> {
@@ -770,18 +1546,25 @@ async function trustedJourney(): Promise<void> {
       signInStep('complete')
       stage('responsive-appearance')
       await appearance(page)
+      await longIdentity(page, context)
       stage('pagination')
       await paginate(page)
       stage('reload')
       await reload(page)
       stage('obsolete-read')
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await inspectFirstRow(page)
       await checkObsoleteRead(page, context)
+      assert.equal(await page.locator('#event-inspector').count(), 0)
       stage('denied-and-missing')
-      await checkRefusal(page, 'installed_browser_denied', denied, 403, 'You don’t have access')
-      await checkRefusal(page, namespace, 'run_00000000000000000000000000', 404, 'Run not found.')
+      await openCurrentRun(page)
+      await inspectFirstRow(page)
+      await checkRefusal(page, 'installed_browser_denied', string(denied), 403, 'You don’t have access')
+      await checkRefusal(page, string(namespace), 'run_00000000000000000000000000', 404, 'Run not found.')
       stage('sign-out')
       await openCurrentRun(page)
       await reload(page)
+      await inspectFirstRow(page)
       const background = await context.newPage()
       try {
         watchSafeDiagnostics(background)
@@ -792,13 +1575,16 @@ async function trustedJourney(): Promise<void> {
           background, context, () => background.goto(origin + timeline, { waitUntil: 'domcontentloaded' }),
           'shared-session', async release => {
             assert.equal(await rows(background).count(), 0)
+            await checkBar(background)
             await page.bringToFront()
             await refresh(page).and(page.locator('[aria-disabled=false]')).waitFor()
+            await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
             await cancelHeldRead(page, context, async () => {
               assert.equal(await rows(page).count(), canonicalRows.length)
               const logout = page.waitForResponse(response => routeClass(response.url()) === 'signOut'
                 && response.request().method() === 'DELETE')
               await signOut(page).click()
+              assert.equal(await page.locator('#event-inspector').count(), 0)
               const signedOut = await logout
               assert.equal(signedOut.status(), 204)
               assert.equal(await signedOut.request().headerValue('origin'), origin)
@@ -809,11 +1595,13 @@ async function trustedJourney(): Promise<void> {
             await release()
             const response = await oldResponse
             assert.equal(response.status(), 200)
-                    await background.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
+            evidence.sharedSession.staleCheckReached = true
+            await background.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
             assert.equal(await rows(background).count(), 0)
             validatedReads.add(response.request())
             evidence.checks.push('shared-session-obsolete-response-refused')
           },
+          evidence.sharedSession,
         )
       } finally {
         await background.close()
@@ -827,6 +1615,7 @@ async function trustedJourney(): Promise<void> {
         send({ type: 'relogin' })
         await signIn(relogin, localContext, string((await receive()).url), 'Europe/Moscow')
         evidence.checks.push('moscow-timestamps')
+        await inspectFirstRow(relogin)
         send({ type: 'expire' })
         const successor = string((await receive()).url)
         await loseAuthority(relogin)
@@ -835,6 +1624,7 @@ async function trustedJourney(): Promise<void> {
         await relogin.close()
         watchSafeDiagnostics(another)
         await signIn(another, localContext, successor, 'Europe/Moscow')
+        await inspectFirstRow(another)
         send({ type: 'revoke' })
         assert.equal((await receive()).revoked, true)
         await loseAuthority(another)
@@ -858,9 +1648,15 @@ async function trustedJourney(): Promise<void> {
 }
 
 try {
-  await checkUntrustedCertificate()
-  stage('proxy-destination')
-  await trustedJourney()
+  if (accessOnly) {
+    await accessJourney()
+  } else if (scheduled) {
+    await scheduledJourney()
+  } else {
+    await checkUntrustedCertificate()
+    stage('proxy-destination')
+    await trustedJourney()
+  }
   stage('complete')
   evidence.status = 'passed'
 } catch (error) {

@@ -12,7 +12,6 @@ from kora.db.claim_sources import (
     ClaimSourceReadLimits,
     verify_claim_source_binding,
 )
-from kora.db.connection import clear_snapshot_error
 from kora.db.identifiers import is_identifier
 from kora.db.tables import node_instance, wait
 from kora.db.transactions import raise_private_metadata_error
@@ -24,6 +23,7 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.locks import COMPONENT
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -167,7 +167,7 @@ async def save_admission_wait(
             observed_at,
         )
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (
         SQLAlchemyError,

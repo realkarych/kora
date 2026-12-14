@@ -38,6 +38,17 @@ from tests.support.workflows import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+PI_SDK_STAGE_SCRIPT = "scripts/ci/setup_pi_sdk_witness.sh"
+PI_NATIVE_PATHS = tuple(
+    f"tests/plugins/runtime/local/{module}.py"
+    for module in (
+        "test_pi_native_launch",
+        "test_pi_native_tools",
+        "test_pi_installed_read",
+        "test_pi_installed_sequence",
+        "test_pi_installed_suite",
+    )
+)
 
 PASSING_TEST = "def test_passes() -> None:\n    assert True\n"
 MEASURED_TEST = (
@@ -266,7 +277,9 @@ def test_failed_migration_preflight_stops_changed_test_repetition(
     )
 
     assert result.returncode != 0
-    assert b"setup_run_event_predecessor.sh" in result.stderr, result.stderr
+    assert b"setup_run_event_predecessor.sh', 'historical'" in result.stderr, (
+        result.stderr
+    )
     assert not (repository / "test-started").exists()
     assert not list(scratch.iterdir())
 
@@ -283,6 +296,36 @@ def test_changed_test_modules_refuse_an_unusual_path(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("path", "requires_stage"),
+    [
+        *((path, True) for path in PI_NATIVE_PATHS),
+        ("tests/plugins/runtime/local/test_launcher.py", False),
+    ],
+)
+def test_changed_pi_sdk_stage_uses_exact_module_paths(
+    tmp_path: Path, path: str, requires_stage: bool
+) -> None:
+    repository = initialized(tmp_path).resolve()
+    write(repository, PI_SDK_STAGE_SCRIPT, (ROOT / PI_SDK_STAGE_SCRIPT).read_text())
+    commit(repository, "stage recipe")
+    write(repository, path, PASSING_TEST)
+    commit(repository, "test module")
+    runner = tmp_path / "runner"
+    runner.mkdir()
+
+    completed = subprocess.run(
+        ["/bin/bash", PI_SDK_STAGE_SCRIPT, "changed-test"],
+        cwd=repository,
+        env={**os.environ, "RUNNER_TEMP": str(runner)},
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert (completed.returncode != 0) is requires_stage
+
+
+@pytest.mark.parametrize(
     ("path", "lane", "command"),
     [
         (
@@ -290,6 +333,18 @@ def test_changed_test_modules_refuse_an_unusual_path(tmp_path: Path) -> None:
             "local-runtime",
             ("bash", "scripts/ci/run-local-runtime-tests.sh", "uv", "run", "--no-sync")
             + ("pytest", "-q", "tests/plugins/runtime/local/test_command.py"),
+        ),
+        *(
+            (
+                path,
+                "local-runtime",
+                ("bash", "scripts/ci/run-local-runtime-tests.sh")
+                + (("--core-wheel-pnpm",) if wheel else ())
+                + ("uv", "run", "--no-sync", "pytest", "-q", path),
+            )
+            for path, wheel in zip(
+                PI_NATIVE_PATHS, (False, False, True, True, True), strict=True
+            )
         ),
         (
             "tests/plugins/storage/test_layout.py",
@@ -496,6 +551,29 @@ def test_passing_modules_run_in_a_fresh_process_every_round(tmp_path: Path) -> N
 
     assert report == Report({module.path: 4}, None, "")
     assert len(list(logs.iterdir())) == 4
+
+
+def test_only_predecessor_modules_get_the_private_pnpm_store(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    key = "PNPM_CONFIG_STORE_DIR"
+    private = str(tmp_path / "predecessor-store")
+    historical = Module("tests/db/test_run_event_metadata_migration.py", False, 1.0)
+    pi = Module("tests/plugins/runtime/local/test_pi_native_launch.py", False, 1.0)
+
+    def observe_store(_: str) -> tuple[str, ...]:
+        return (sys.executable, "-c", f"import os; print(os.environ.get({key!r}, ''))")
+
+    execute = process_execution(
+        observe_store, tmp_path, logs, predecessor={**os.environ, key: private}
+    )
+
+    historical_result, pi_result = execute(historical), execute(pi)
+
+    assert historical_result.passed
+    assert pi_result.passed
+    assert (logs / "execution-1.log").read_text() == f"{private}\n"
+    assert (logs / "execution-2.log").read_text() == f"{os.environ.get(key, '')}\n"
 
 
 def test_the_collection_reader_refuses_a_listing_without_the_changed_modules(

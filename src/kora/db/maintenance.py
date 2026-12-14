@@ -178,6 +178,20 @@ def handle_native_read_error(context: ExceptionContext) -> None:
         guard.handle_error(context)
 
 
+def native_snapshot_read_failure(
+    connection: AsyncConnection, error: SQLAlchemyError
+) -> NativeReadExpired | NativeReadUnavailable | None:
+    native = connection.sync_connection
+    if native is None or native.closed or native.invalidated:
+        return None
+    guard = native.info.get(NATIVE_READ_GUARD)
+    if not isinstance(guard, NativeReadGuard) or guard.connection is not connection:
+        return None
+    if guard.expired_error(error):
+        return NativeReadExpired()
+    return NativeReadUnavailable()
+
+
 @dataclass(slots=True)
 class ReadCutoff:
     deadline: float

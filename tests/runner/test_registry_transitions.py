@@ -492,6 +492,18 @@ def test_procfs_mount_of_another_type_hides_processes() -> None:
     assert observed
 
 
+def test_procfs_visibility_crosses_read_blocks_and_keeps_the_input_limit() -> None:
+    prefix = b"22 1 0:5 / /proc rw "
+    details = b" - proc proc rw,hidepid=invisible\n"
+    padding = b"a" * (1023 - len(prefix))
+    assert mount_hides_processes(prefix + padding + details)
+
+    unrelated = b"23 1 8:1 / / rw " + b"a" * 20_000 + b" - ext4 /dev/sda1 rw\n"
+    visible = b"22 1 0:5 / /proc rw - proc proc rw,hidepid=off\n"
+    assert not mount_hides_processes(unrelated + visible)
+    assert mount_hides_processes(visible + b" " * (1_048_577 - len(visible)))
+
+
 @pytest.mark.parametrize(
     "change", ["runner", "submitter", "gate", "digest", "expired", "equal"]
 )

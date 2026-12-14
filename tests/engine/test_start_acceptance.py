@@ -1,13 +1,18 @@
 import asyncio
+import sys
+from collections.abc import Callable
+from types import FrameType
 from typing import cast
 
 import pytest
 from pydantic import MISSING
 from sqlalchemy import insert, select, update
 
+from kora.api.graph_deployment import PreparedDeployment
 from kora.api.run_trigger_limits import START_PREPARATION
-from kora.cel_eval.thread import Evaluator
-from kora.db.connection import Database, Dialect
+from kora.cel_eval.binding import load_binding
+from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import IdentifierGenerator
@@ -26,11 +31,13 @@ from kora.engine.run_promotion import (
 from kora.engine.run_promotion_read import INPUT_SENTINEL
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
+    ManualStartSelection,
     StartAcceptance,
     StartAcceptanceFailed,
     StartCandidate,
     accept_manual_start,
     acquire_manual_start,
+    commit_manual_start,
     select_manual_start,
 )
 from kora.engine.start_facts import (
@@ -58,11 +65,14 @@ from tests.api.deployment_cases import (
     AT,
     OWNER,
     SELECTION,
+    evaluation_clock,
     evaluator,
+    publish,
     skeleton_ir,
     with_agent_secret,
 )
-from tests.db.closing import ConnectionLedger, until
+from tests.cel_eval.pattern_validation_scenarios import assert_settled
+from tests.db.closing import ConnectionLedger, WriterCutoffLoop, until
 from tests.db.seed import FakeClock, Seeder, fixed_randomness
 from tests.engine.graph_output_cases import child
 from tests.engine.lock_support import (
@@ -79,11 +89,13 @@ from tests.engine.start_cases import (
     commit,
     deploy,
     facts_for,
+    prepared_once,
     publish_legacy_approval,
     publish_version,
     redeploy,
     request_for,
     start,
+    start_read_deadline,
     start_rows,
 )
 from tests.engine.test_graph_execution_contract import LIMITS
@@ -505,7 +517,9 @@ async def test_manual_start_refuses_unauthorized_principals(
     facts = await facts_for(database, case, request)
     assert isinstance(facts, ManualStartFacts)
 
-    selected = await select_manual_start(database, intruder, request, KEY)
+    selected = await select_manual_start(
+        database, intruder, request, KEY, deadline=start_read_deadline()
+    )
     committed = await commit(database, case, request, facts, principal=intruder)
     rows = await start_rows(database)
 
@@ -524,10 +538,13 @@ async def test_manual_start_facts_bind_their_request(
 
     newer = await redeploy(database, evaluator, case, "A newer prompt.")
     explicit = request_for(case, version=newer)
-    candidate = await select_manual_start(database, case.user, explicit, KEY)
+    deadline = start_read_deadline()
+    candidate = await select_manual_start(
+        database, case.user, explicit, KEY, deadline=deadline
+    )
     assert isinstance(candidate, StartCandidate)
     selected = await acquire_manual_start(
-        database, explicit, candidate, limits=START_PREPARATION
+        database, explicit, candidate, limits=START_PREPARATION, deadline=deadline
     )
     assert isinstance(selected, SelectedStartVersion)
 
@@ -537,7 +554,11 @@ async def test_manual_start_facts_bind_their_request(
         await commit(database, case, request_for(case), facts, key="another-key")
     with pytest.raises(StartRecordRejected):
         await acquire_manual_start(
-            database, request_for(case), candidate, limits=START_PREPARATION
+            database,
+            request_for(case),
+            candidate,
+            limits=START_PREPARATION,
+            deadline=deadline,
         )
     with pytest.raises(TypeError):
         StartCandidate(object(), explicit, candidate.original)
@@ -766,47 +787,131 @@ async def test_manual_start_refuses_an_unavailable_saved_binding(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changes", [1, 2])
-async def test_accept_manual_start_prepares_again_once(
+async def test_trigger_snapshot_budget_is_not_restarted(
     database: Database, evaluator: Evaluator, changes: int
+) -> None:
+    await check_trigger_snapshot_budget(database, evaluator, changes)
+
+
+async def check_trigger_snapshot_budget(
+    database: Database,
+    evaluator: Evaluator,
+    changes: int,
+    expire_after_stale: Callable[[float], None] | None = None,
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
+    prepared_versions: list[PreparedDeployment] = []
+    for index in range(changes):
+        ir = skeleton_ir()
+        agent_config(ir)["prompt"] = f"Change {index}."
+        prepared_versions.append(await prepared_once(evaluator, ir))
     published: list[str] = []
+    observed_reads: list[tuple[str, float]] = []
+    stale_checkouts: list[int] = []
+    ledger = ConnectionLedger(database)
+    deadline = start_read_deadline()
+
+    def observe(frame: FrameType, event: str, result: object) -> None:
+        if event != "return":
+            return
+        if (
+            expire_after_stale is not None
+            and frame.f_code is commit_manual_start.__code__
+            and isinstance(result, StartAcceptance)
+            and result.outcome is AcceptanceOutcome.STALE
+        ):
+            stale_checkouts.append(ledger.checkouts)
+            expire_after_stale(deadline)
+            return
+        if frame.f_code is select_manual_start.__code__:
+            if not isinstance(result, StartCandidate | StartAcceptance):
+                return
+        elif frame.f_code is acquire_manual_start.__code__:
+            if not isinstance(result, SelectedStartVersion):
+                return
+        else:
+            return
+        observed = frame.f_locals["deadline"]
+        assert type(observed) is float
+        observed_reads.append((frame.f_code.co_name, observed))
 
     async def prepare(
-        candidate: StartCandidate,
+        candidate: StartCandidate, deadline: float
     ) -> StartAcceptance | StartFactsResult | None:
         selected = await acquire_manual_start(
-            database, request, candidate, limits=START_PREPARATION
+            database, request, candidate, limits=START_PREPARATION, deadline=deadline
         )
         assert isinstance(selected, SelectedStartVersion)
         facts = read_manual_start_facts(
             selected, request, SELECTION, key=KEY, limits=START_PREPARATION
         )
         if len(published) < changes:
-            published.append(
-                await redeploy(database, evaluator, case, f"Change {len(published)}.")
+            version = await publish(
+                database,
+                prepared_versions[len(published)],
+                case.namespace_id,
+                case.user.token_id,
             )
+            published.append(version.graph_version_id)
         return facts
 
     clock = FakeClock(AT)
-    result = await accept_manual_start(
-        database,
-        case.user,
-        request,
-        KEY,
-        prepare,
-        identifiers=IdentifierGenerator(clock.now),
-        clock=clock.now,
-    )
+    original_profile = sys.getprofile()
+    sys.setprofile(observe)
+    try:
+        result = await accept_manual_start(
+            ManualStartSelection(database),
+            case.user,
+            request,
+            KEY,
+            prepare,
+            deadline=deadline,
+            identifiers=IdentifierGenerator(clock.now),
+            clock=clock.now,
+        )
+    finally:
+        sys.setprofile(original_profile)
+    final_checkouts = ledger.checkouts
     rows = await start_rows(database)
 
-    if changes == 1:
+    first_pass = [
+        ("select_manual_start", deadline),
+        ("acquire_manual_start", deadline),
+    ]
+    if expire_after_stale is not None:
+        assert observed_reads == [*first_pass, ("select_manual_start", deadline)]
+        assert result == StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
+        assert stale_checkouts == [final_checkouts]
+        assert all(not table for table in rows.values())
+    elif changes == 1:
         assert accepted(result).graph_version_id == published[0]
+        assert observed_reads == first_pass * 2
         assert len(rows["run"]) == 1
     else:
         assert result == StartAcceptance(AcceptanceOutcome.STALE)
+        assert observed_reads == first_pass * 2
         assert all(not table for table in rows.values())
+
+
+def test_trigger_stale_retry_expires_before_checkout(
+    database_settings: DatabaseSettings,
+) -> None:
+    loop = WriterCutoffLoop()
+
+    async def exercise() -> None:
+        database = Database(database_settings)
+        owner = EvaluationThread(load_binding())
+        evaluator = Evaluator(evaluation_clock, owner)
+        try:
+            await check_trigger_snapshot_budget(database, evaluator, 1, loop.advance_to)
+        finally:
+            await evaluator.close()
+            await database.close()
+        assert_settled(owner)
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        runner.run(exercise())
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.db.connection import clear_snapshot_error
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
 from kora.db.tables import event, run
 from kora.db.transactions import raise_private_metadata_error
@@ -23,6 +22,7 @@ from kora.engine.run_event_positions import append_run_event
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability.errors import clear_exception_details
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -162,7 +162,7 @@ async def expiry_transition(
             raise ValueError("expiry requires the original run scope")
         yield
     except asyncio.CancelledError as error:
-        clear_snapshot_error(error)
+        clear_exception_details(error)
         raise
     except (SQLAlchemyError, ValueError, TypeError, RecursionError, OverflowError):
         failed = True

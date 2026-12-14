@@ -41,8 +41,9 @@ type ErrorEnvelope = {
 type FailureCode = NonNullable<RunEventsFailure['code']>
 type FailureReason = Exclude<RunEventsFailure['reason'], 'cancelled'>
 
-type RunEventsResult =
-  | { kind: 'page'; page: ListRunEventsResponse; requestId: string | null }
+type RunEventsResult = { kind: 'page'; page: ListRunEventsResponse; requestId: string | null } | ReadFailure
+
+export type ReadFailure =
   | {
     kind: 'api-error'
     status: number
@@ -226,12 +227,35 @@ function destination(input: RequestInput, browser: boolean): Destination {
   return { url, token }
 }
 
-function localFailure(error: unknown, requestId: string | null): RunEventsResult {
+function localFailure(error: unknown, requestId: string | null): ReadFailure {
   const failure = error instanceof RunEventsFailure ? error : new RunEventsFailure('schema')
   const { code, reason } = failure
   if (reason === 'cancelled') return { kind: 'cancelled', requestId }
   if (code === null) throw new Error('The run events failure classification was invalid.')
   return { kind: 'client-error', code, reason, requestId }
+}
+
+type Exchange = { requestId: string | null; errorText: string | null }
+
+export function apiFailure(
+  status: number, error: unknown, exchange: Exchange, token?: string,
+): ReadFailure {
+  const { requestId, errorText } = exchange
+  if (errorText === null || !errorEnvelope(error, status) || !validJsonUnicode(error)) {
+    throw new RunEventsFailure('status_envelope')
+  }
+  const errorRequestId = safeCorrelation(error.error.request_id, token)
+  return { kind: 'api-error', status, error, responseText: errorText, requestId, errorRequestId }
+}
+
+export async function readResponse(
+  fetchPage: () => Promise<Response>, check: () => void, exchange: Exchange, token?: string,
+): Promise<Response> {
+  const response = await fetchPage().catch(() => { throw new RunEventsFailure('connection') })
+  exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token)
+  const detached = await detachRunEventsBody(response, check)
+  exchange.errorText = detached.errorText
+  return detached.response
 }
 
 function runBudget(caller: AbortSignal | undefined) {
@@ -251,7 +275,7 @@ function runBudget(caller: AbortSignal | undefined) {
 
 async function readPage(input: RequestInput, browser: boolean): Promise<RunEventsResult> {
   const budget = runBudget(input.signal)
-  const exchange: { requestId: string | null; errorText: string | null } = {
+  const exchange: Exchange = {
     requestId: null,
     errorText: null,
   }
@@ -271,11 +295,7 @@ async function readPage(input: RequestInput, browser: boolean): Promise<RunEvent
       const wire = browser
         ? new Request(new URL(`/console${url.pathname}${url.search}`, url), request)
         : request
-      const response = await requestFetch(wire).catch(() => { throw new RunEventsFailure('connection') })
-      exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token)
-      const detached = await detachRunEventsBody(response, budget.check)
-      exchange.errorText = detached.errorText
-      return detached.response
+      return readResponse(() => requestFetch(wire), budget.check, exchange, token)
     }
     const result = await listRunEvents({
       baseUrl: input.origin,
@@ -294,15 +314,12 @@ async function readPage(input: RequestInput, browser: boolean): Promise<RunEvent
     })
     budget.check()
     const status = result.response?.status
-    const { requestId, errorText } = exchange
+    const { requestId } = exchange
     if (status === undefined) return localFailure(result.error, requestId)
     if (status !== 200) {
-      if (errorText === null || !errorEnvelope(result.error, status) || !validJsonUnicode(result.error)) {
-        throw new RunEventsFailure('status_envelope')
-      }
-      const errorRequestId = safeCorrelation(result.error.error.request_id, token)
+      const failure = apiFailure(status, result.error, exchange, token)
       budget.check()
-      return { kind: 'api-error', status, error: result.error, responseText: errorText, requestId, errorRequestId }
+      return failure
     }
     if (result.error !== undefined) throw new RunEventsFailure('json')
     if (!eventPage(result.data, input.run, input.limit ?? 100) || !validJsonUnicode(result.data)) {
@@ -329,3 +346,5 @@ export function readRunEvents(input: RunEventsRequest): Promise<RunEventsResult>
 export function readBrowserRunEvents(input: BrowserSelection): Promise<RunEventsResult> {
   return readPage({ ...input, authorization: undefined, origin: window.location.origin, fetch: request => window.fetch(request) }, true)
 }
+
+export { browserOriginPattern, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern, runBudget }

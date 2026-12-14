@@ -72,6 +72,11 @@ from kora.db.completion import complete as complete
 from kora.db.completion import finish_releasing as finish_releasing
 from kora.db.completion import nothing as nothing
 from kora.db.completion import wait_releasing
+from kora.db.first_claim_catalog import (
+    SqliteCatalogAcquisition,
+    SqliteCatalogMain,
+    capture_sqlite_catalog,
+)
 from kora.db.maintenance import (
     NATIVE_READ_RETIRE,
     NativeReadExpired,
@@ -87,12 +92,12 @@ from kora.db.run_event_maintenance_admission import (
     POSITION_AUTHORITY,
     POSITION_TARGET,
     POSITION_VERIFYING,
-    SQLITE_FRESH_EMPTY,
+    PREDECESSOR_REVISION,
     Admission,
     PositionMaintenanceRefused,
     earlier_position_target,
     position_migration_authority,
-    sqlite_snapshot,
+    sqlite_sidecars,
 )
 from kora.db.transactions import (
     WriterTransactionError,
@@ -102,8 +107,14 @@ from kora.db.transactions import (
 )
 from kora.db.types import POSTGRESQL, SQLITE, SQLITE_SYNCHRONOUS_FULL
 from kora.observability import ComponentLogger, current_diagnostics
+from kora.observability.errors import clear_exception_details
 from kora.sqlite.driver import Connection as NativeConnection
-from kora.sqlite.driver import IsolatedMarker, NativeRetirement, driver_version
+from kora.sqlite.driver import (
+    IsolatedMarker,
+    NativeRetirement,
+    OrdinaryUpgradeAdmission,
+    driver_version,
+)
 
 if TYPE_CHECKING:
     from kora.db.bootstrap import BootstrapMarker, IssuedBootstrap
@@ -132,9 +143,13 @@ SQLITE_BUSY_TIMEOUT_SECONDS: float = 5.0
 SQLITE_PREPARATION: ContextVar[Path | None] = ContextVar(
     "sqlite_preparation", default=None
 )
+SQLITE_ORDINARY_UPGRADE_LEASE: str = "kora_sqlite_ordinary_upgrade_lease"
 SQLITE_MIGRATION_ADMISSION: ContextVar[
     tuple[Callable[[int, int], bool], bool] | None
 ] = ContextVar("sqlite_migration_admission", default=None)
+_SQLITE_ORDINARY_UPGRADE: ContextVar[AsyncEngine | None] = ContextVar(
+    "sqlite_ordinary_upgrade", default=None
+)
 SQLITE_READERS: int = 4
 AIOSQLITE_ITER_CHUNK_SIZE: int = 64
 DEFAULT_POOL_SIZE: int = 5
@@ -176,6 +191,14 @@ DriverArgs = ParamSpec("DriverArgs")
 
 
 class DatabaseClosedError(RuntimeError):
+    pass
+
+
+class SqliteOrdinaryUpgradeCurrent(RuntimeError):
+    pass
+
+
+class SqliteOrdinaryUpgradeRefused(RuntimeError):
     pass
 
 
@@ -472,6 +495,35 @@ class SqliteDriverConnection(_SQLiteWorker):
 
 
 class _GuardedSqliteDriverConnection(SqliteDriverConnection):
+    def __init__(
+        self, opened: NativeConnection, catalog_main: SqliteCatalogMain | None
+    ) -> None:
+        super().__init__(opened)
+        self.original = opened
+        self.catalog_main = catalog_main
+
+    async def begin_ordinary_upgrade(
+        self, full: bool, *, preview: bool = False
+    ) -> OrdinaryUpgradeAdmission:
+        try:
+            return await complete(
+                self._execute(
+                    self.original.begin_ordinary_upgrade,
+                    full,
+                    full and sys.platform == "darwin",
+                    preview,
+                    SQLITE_MIGRATION_ADMISSION.get() is not None,
+                )
+            )
+        except sqlite3.Error as error:
+            code: object = getattr(error, "sqlite_errorcode", None)
+            if isinstance(code, int) and code & 0xFF in (
+                sqlite3.SQLITE_BUSY,
+                sqlite3.SQLITE_LOCKED,
+            ):
+                raise
+            raise SqliteOrdinaryUpgradeRefused from None
+
     async def close(self) -> None:
         await complete(self._close_and_join())
 
@@ -815,6 +867,8 @@ def open_sqlite_file(
     slots: BoundedSemaphore,
     lifetime: _SqliteServingLifetime | None = None,
     *,
+    admit_catalog_main: Callable[[int], bool] | None = None,
+    ordinary_upgrade: bool = False,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
     sqlite_admit: Admission | None = None,
@@ -853,9 +907,14 @@ def open_sqlite_file(
         migration = SQLITE_MIGRATION_ADMISSION.get()
         if migration is not None:
             return migration[0](descriptor, empty)
-        if sqlite_admit is not None:
-            return sqlite_admit(descriptor, empty)
-        return not empty or sqlite_empty_admitted(path, descriptor)
+        accepted = (
+            sqlite_admit(descriptor, empty)
+            if sqlite_admit is not None
+            else not empty or sqlite_empty_admitted(path, descriptor)
+        )
+        return accepted and (
+            admit_catalog_main is None or admit_catalog_main(descriptor)
+        )
 
     try:
         connection = (
@@ -873,6 +932,12 @@ def open_sqlite_file(
         exclusive = migration is not None and migration[1]
         native_path = path.resolve(strict=True) if exclusive else path
         if prepare:
+            if ordinary_upgrade or migration is not None:
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    if sqlite_sidecars(path):
+                        raise PositionMaintenanceRefused from None
             path.parent.mkdir(parents=True, exist_ok=True)
         connection.open(
             native_path,
@@ -887,15 +952,6 @@ def open_sqlite_file(
             custody=custody is not None,
             snapshot="exclusive" if exclusive else None,
         )
-        if exclusive and not sqlite_snapshot(
-            path,
-            admit,
-            lambda native, _descriptor, _sidecars: bool(
-                native.scalar(SQLITE_FRESH_EMPTY)
-            ),
-            owner=connection,
-        ):
-            raise PositionMaintenanceRefused
         if reserved and connection.reused_main():
             reserved = False
             release()
@@ -910,6 +966,8 @@ def sqlite_connector(
     capacity: int,
     lifetime: _SqliteServingLifetime | None = None,
     *,
+    catalog: SqliteCatalogAcquisition | None,
+    ordinary_upgrade: Callable[[], bool],
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
     sqlite_admit: Admission | None = None,
@@ -920,17 +978,39 @@ def sqlite_connector(
 
     async def connect() -> aiosqlite.Connection:
         async def acquire() -> _GuardedSqliteDriverConnection:
+            upgrading = ordinary_upgrade()
+            main = None
+
+            def admit(descriptor: int) -> bool:
+                nonlocal main
+                info = os.fstat(descriptor)
+                main = SqliteCatalogMain(info.st_dev, info.st_ino, info.st_uid)
+                expected = None if catalog is None else catalog.shape
+                return expected is None or main == expected.main
+
             opened = await asyncio.to_thread(
                 open_sqlite_file,
                 path,
                 slots,
                 lifetime,
+                admit_catalog_main=admit
+                if catalog is not None
+                and SQLITE_PREPARATION.get() is None
+                and SQLITE_MIGRATION_ADMISSION.get() is None
+                else None,
+                ordinary_upgrade=upgrading,
                 guarded_reader=guarded_reader,
                 sqlite_admit=sqlite_admit,
             )
-            driver = _GuardedSqliteDriverConnection(opened)
+            driver = _GuardedSqliteDriverConnection(opened, main)
             try:
                 await driver
+                if upgrading:
+                    admission = await driver.begin_ordinary_upgrade(False, preview=True)
+                    if admission is OrdinaryUpgradeAdmission.CURRENT:
+                        raise SqliteOrdinaryUpgradeCurrent
+                    if admission is OrdinaryUpgradeAdmission.REFUSED:
+                        raise SqliteOrdinaryUpgradeRefused
                 if guarded_reader is not None:
                     guarded_reader.require_live()
             except BaseException:
@@ -960,6 +1040,7 @@ def sqlite_engine(
     serving_lifetime: _SqliteServingLifetime | None = None,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
+    catalog: SqliteCatalogAcquisition | None = None,
     sqlite_admit: Admission | None = None,
 ) -> AsyncEngine:
     capacity = 1 if writer or guarded_reader is not None else SQLITE_READERS
@@ -967,6 +1048,8 @@ def sqlite_engine(
         settings.sqlite_path.absolute(),
         capacity,
         serving_lifetime,
+        catalog=catalog,
+        ordinary_upgrade=lambda: _SQLITE_ORDINARY_UPGRADE.get() is engine,
         guarded_reader=guarded_reader,
         custody=custody,
         sqlite_admit=sqlite_admit,
@@ -990,13 +1073,55 @@ def sqlite_engine(
         event.listen(engine.pool, "checkin", custody.checkin)
     if require_full_sync:
         configure = configure_full_sync_writer if writer else configure_full_sync_reader
-        event.listen(engine.sync_engine, "connect", configure)
     else:
-        pragmas = WRITER_PRAGMAS if writer else READER_PRAGMAS
-        event.listen(engine.sync_engine, "connect", apply_pragmas(pragmas))
+        configure = apply_pragmas(WRITER_PRAGMAS if writer else READER_PRAGMAS)
+
+    def configure_connection(raw: DBAPIConnection, record: ConnectionPoolEntry) -> None:
+        if _SQLITE_ORDINARY_UPGRADE.get() is not engine:
+            configure(raw, record)
+
+    event.listen(engine.sync_engine, "connect", configure_connection)
+    if catalog is not None:
+
+        def observe_catalog(raw: DBAPIConnection, record: ConnectionPoolEntry) -> None:
+            driver = sqlite_record_worker(record)
+            if (
+                isinstance(driver, _GuardedSqliteDriverConnection)
+                and driver.catalog_main is not None
+            ):
+                capture_sqlite_catalog(
+                    raw,
+                    record,
+                    catalog,
+                    driver.catalog_main,
+                    None if guarded_reader is None else guarded_reader.require_live,
+                )
+
+        event.listen(engine.sync_engine, "connect", observe_catalog)
     if writer:
         begin = begin_verified_sqlite_write if require_full_sync else begin_immediately
-        event.listen(engine.sync_engine, "begin", begin)
+
+        def begin_writer(connection: Connection) -> None:
+            if _SQLITE_ORDINARY_UPGRADE.get() is not engine:
+                begin(connection)
+                return
+            require_sqlite_writer_dispatch(connection)
+            worker = sqlite_record_worker(connection.connection)
+            if type(worker) is not _GuardedSqliteDriverConnection:
+                raise SqliteOrdinaryUpgradeRefused
+            started = False
+            try:
+                admission = await_(worker.begin_ordinary_upgrade(require_full_sync))
+                started = admission is not OrdinaryUpgradeAdmission.CURRENT
+            finally:
+                if not started:
+                    connection.invalidate()
+            if admission is OrdinaryUpgradeAdmission.CURRENT:
+                raise SqliteOrdinaryUpgradeCurrent
+            if admission is OrdinaryUpgradeAdmission.REFUSED:
+                raise SqliteOrdinaryUpgradeRefused
+
+        event.listen(engine.sync_engine, "begin", begin_writer)
         if require_full_sync and sys.platform == "darwin":
             event.listen(engine.sync_engine, "commit", verify_macos_sqlite_commit)
         event.listen(
@@ -1103,12 +1228,6 @@ def require_snapshot_time(deadline: float | None) -> None:
         raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.DEADLINE)
 
 
-def clear_snapshot_error(error: BaseException) -> None:
-    error.__traceback__ = None
-    error.__cause__ = None
-    error.__context__ = None
-
-
 class _SnapshotAdmission:
     def __init__(self, engine: AsyncEngine, capacity: int) -> None:
         self._pool: ReferenceType[Pool] = ref(engine.pool)
@@ -1117,6 +1236,10 @@ class _SnapshotAdmission:
         self._closing: bool = False
         self._verified: bool = True
         self._waiters: OrderedDict[asyncio.Future[None], None] = OrderedDict()
+
+    @property
+    def capacity(self) -> int:
+        return self._capacity
 
     def _notify(self) -> None:
         if self._waiters and (
@@ -1389,9 +1512,11 @@ class Database:
                 writer=False,
                 serving_lifetime=self._sqlite_serving,
                 guarded_reader=_guarded_reader,
+                catalog=SqliteCatalogAcquisition(),
             )
             reader_capacity = 1
         elif settings.dialect is Dialect.SQLITE:
+            catalog = SqliteCatalogAcquisition()
             self._writer = sqlite_engine(
                 settings,
                 writer=True,
@@ -1401,6 +1526,7 @@ class Database:
                 custody=None
                 if _local_sqlite_writer is None
                 else _local_sqlite_writer.physical,
+                catalog=catalog if _local_sqlite_writer is None else None,
             )
             self._reader = sqlite_engine(
                 settings,
@@ -1408,6 +1534,7 @@ class Database:
                 require_full_sync=require_sqlite_full_sync,
                 serving_lifetime=self._sqlite_serving,
                 sqlite_admit=sqlite_admit,
+                catalog=catalog,
             )
             reader_capacity = SQLITE_READERS
         else:
@@ -1433,6 +1560,11 @@ class Database:
     def reader_engine(self) -> AsyncEngine:
         self._require_ordinary_database()
         return self._reader
+
+    @property
+    def snapshot_capacity(self) -> int:
+        self._require_ordinary_database()
+        return self._snapshot_admission.capacity
 
     def _require_ordinary_database(self) -> None:
         if self._local_sqlite_writer is not None or self._private is not None:
@@ -1819,7 +1951,7 @@ class Database:
         except asyncio.CancelledError as error:
             if admission.handed_off:
                 raise
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             del self, deadline, timer, connection
             raise
         except DatabaseSnapshotRejected as error:
@@ -1830,7 +1962,7 @@ class Database:
                 if error.reason is DatabaseSnapshotFailure.DEADLINE
                 else DatabaseWriterFailure.UNAVAILABLE
             )
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         except WRITER_ENTRY_NATIVE_ERRORS as error:
             if admission.handed_off:
                 raise
@@ -1839,7 +1971,7 @@ class Database:
                 if isinstance(error, TimeoutError) and timer.expired()
                 else DatabaseWriterFailure.UNAVAILABLE
             )
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         del self, deadline, timer, connection
         raise_private_metadata_error(DatabaseWriterRejected(reason))
 
@@ -1853,7 +1985,11 @@ class Database:
     ) -> AsyncGenerator[AsyncConnection, None]:
         if self.writer_engine.dialect.name == SQLITE:
             path = self.settings.sqlite_path.absolute()
-            positioned = not earlier_position_target(target)
+            self._require_ordinary_database()
+            guarded = not earlier_position_target(target)
+            ordinary = target == PREDECESSOR_REVISION or (
+                guarded and (sqlite_admit is None or sqlite_existing_empty)
+            )
             opened = False
 
             def admit(descriptor: int, empty: int) -> bool:
@@ -1865,7 +2001,7 @@ class Database:
                 )
                 return opened
 
-            if positioned and sqlite_admit is None:
+            if guarded and sqlite_admit is None:
                 try:
                     existing = path.lstat()
                 except FileNotFoundError:
@@ -1875,18 +2011,28 @@ class Database:
                         raise PositionMaintenanceRefused
             preparation = SQLITE_PREPARATION.set(path if sqlite_admit is None else None)
             admission = SQLITE_MIGRATION_ADMISSION.set(
-                (admit, sqlite_existing_empty) if positioned else None
+                (admit, sqlite_existing_empty) if guarded else None
+            )
+            scope = _SQLITE_ORDINARY_UPGRADE.set(
+                self.writer_engine if ordinary else None
             )
             try:
                 async with self.transaction() as connection:
-                    if positioned and not opened:
+                    if guarded and not opened:
                         raise PositionMaintenanceRefused
+                    if ordinary:
+                        if not connection.in_transaction():
+                            raise SqliteOrdinaryUpgradeRefused
+                        connection.info[SQLITE_ORDINARY_UPGRADE_LEASE] = True
                     connection.info[POSITION_TARGET] = target
                     try:
                         yield connection
                     finally:
-                        connection.info.pop(POSITION_TARGET, None)
+                        if not connection.invalidated:
+                            connection.info.pop(POSITION_TARGET, None)
+                            connection.info.pop(SQLITE_ORDINARY_UPGRADE_LEASE, None)
             finally:
+                _SQLITE_ORDINARY_UPGRADE.reset(scope)
                 SQLITE_MIGRATION_ADMISSION.reset(admission)
                 SQLITE_PREPARATION.reset(preparation)
             return
@@ -2097,7 +2243,7 @@ class Database:
                 async with self._read_snapshot(None) as connection:
                     yield connection
             except asyncio.CancelledError as error:
-                clear_snapshot_error(error)
+                clear_exception_details(error)
                 del self, connection
                 raise
             return
@@ -2112,26 +2258,26 @@ class Database:
                     async with self._read_snapshot(deadline, outcome) as connection:
                         yield connection
                 except TimeoutError as error:
-                    clear_snapshot_error(error)
+                    clear_exception_details(error)
                     raise DatabaseSnapshotRejected(
                         DatabaseSnapshotFailure.UNAVAILABLE
                     ) from None
             require_snapshot_time(deadline)
             return
         except asyncio.CancelledError as error:
-            clear_snapshot_error(error)
+            clear_exception_details(error)
             del self, deadline, timer, connection, outcome
             raise
         except DatabaseSnapshotRejected as error:
             reason = error.reason
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         except SNAPSHOT_NATIVE_ERRORS as error:
             reason = outcome.failure or (
                 DatabaseSnapshotFailure.DEADLINE
                 if isinstance(error, TimeoutError) and timer.expired()
                 else DatabaseSnapshotFailure.UNAVAILABLE
             )
-            clear_snapshot_error(error)
+            clear_exception_details(error)
         del self, deadline, timer, connection, outcome
         raise_private_metadata_error(DatabaseSnapshotRejected(reason))
 

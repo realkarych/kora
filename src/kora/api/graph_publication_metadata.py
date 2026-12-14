@@ -5,11 +5,11 @@ from kora.api.graph_publication_values import (
     DEPLOYED_BY_PARAMETER,
     RESOLVED_DIGESTS_PARAMETER,
 )
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import Dialect
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.types import NAME_LENGTH, JsonObject, canonical_json
 from kora.ir.text import utf8_length
+from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
 
 _OWNER: re.Pattern[str] = re.compile(r"[!-~]{1,256}")

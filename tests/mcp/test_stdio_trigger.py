@@ -55,6 +55,9 @@ async def test_mcp_trigger(
         first = await session.request(
             "tools/call", {"name": "kora_trigger", "arguments": arguments}
         )
+        replay = await session.request(
+            "tools/call", {"name": "kora_trigger", "arguments": arguments}
+        )
         changed = await session.request(
             "tools/call",
             {
@@ -77,6 +80,7 @@ async def test_mcp_trigger(
 
     tools = cast("list[JsonObject]", cast("JsonObject", listed["result"])["tools"])
     accepted = cast("JsonObject", first["result"])
+    saved = cast("JsonObject", replay["result"])
     mismatch = cast("JsonObject", changed["result"])
     refused = cast("JsonObject", unknown["result"])
     content = cast("JsonObject", accepted["structuredContent"])
@@ -91,6 +95,8 @@ async def test_mcp_trigger(
     assert deployed.code == 0
     assert [tool["name"] for tool in tools] == ["kora_trigger", "kora_runs"]
     assert accepted.get("isError") is not True
+    assert saved.get("isError") is not True
+    assert saved["structuredContent"] == accepted["structuredContent"]
     assert (content["outcome"], content["status"]) == ("accepted", "pending")
     assert cast("str", content["run_id"]).startswith("run_")
     assert mismatch["isError"] is True
@@ -107,6 +113,7 @@ async def test_mcp_trigger(
     finished = [event for event in events if event["event"] == "mcp.tool.finished"]
     assert code == 0
     assert [(event["tool"], event["outcome"]) for event in finished] == [
+        ("kora_trigger", "ok"),
         ("kora_trigger", "ok"),
         ("kora_trigger", "api_error"),
         ("kora_trigger", "ok"),

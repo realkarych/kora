@@ -29,6 +29,7 @@ from kora.db.custody_schema import (
     ISOLATED_FRONTIER_REVISION,
     ISOLATED_PARTICIPANT_REVISION,
 )
+from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.graph_publication_digest_v1 import INVALID_ID_INDEX
 from kora.db.graph_publication_ordinal_v1 import (
     ORDINAL_INVALID_INDEX,
@@ -81,11 +82,12 @@ class MigrationReport:
     steps: int
 
 
-def alembic_config(connection: Connection) -> Config:
+def alembic_config(connection: Connection | None = None) -> Config:
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIRECTORY))
     config.set_main_option("prepend_sys_path", "")
-    config.attributes[CONNECTION_ATTRIBUTE] = connection
+    if connection is not None:
+        config.attributes[CONNECTION_ATTRIBUTE] = connection
     return config
 
 
@@ -323,6 +325,14 @@ def include_schema_object(
     reflected: bool,
     compare_to: SchemaItem | None,
 ) -> bool:
+    if (
+        dialect == POSTGRESQL
+        and type_ == "table"
+        and name in CATALOG_TABLE_NAMES
+        and not reflected
+        and compare_to is None
+    ):
+        return False
     if (
         type_ == "index"
         and not reflected

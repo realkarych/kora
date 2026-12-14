@@ -7,7 +7,6 @@ from unicodedata import is_normalized
 
 from pydantic import MISSING, TypeAdapter, ValidationError
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
@@ -20,6 +19,7 @@ from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_json import encode_snapshot
 from kora.ir.topology import CommandNode
+from kora.observability.errors import raise_safe
 from kora.protocols.identity_records import Identifier
 from kora.protocols.storage_models import StorageIdentity
 

@@ -52,6 +52,15 @@ from tests.scheduler.test_first_claim_scheduler import BOUND, scheduler
 __all__ = ["api_capture", "preparer"]
 
 RecoveryPhase = Literal["candidate", "managed_parent", "wait_insert"]
+RecoveryObservation = Literal["before_dispatch", "driver_return"]
+RecoveryLoss = Literal[
+    "mark_limit",
+    "missing_writer_lease",
+    "invalid_parameters",
+    "unexpected_bind_count",
+    "invalid_identity",
+    "unmatched_driver_return",
+]
 MAX_RECOVERY_MARKS = 64
 CAPTURE_FIELDS = {
     "engine.admission_discovery.selected": "count",
@@ -103,10 +112,12 @@ class RecoveryMark:
 
 
 class SQLiteRecoveryEvidence:
-    def __init__(self, database: Database, observers: ExitStack) -> None:
+    def __init__(self) -> None:
         self.marks: list[RecoveryMark] = []
         self.pending: tuple[int, RecoveryMark] | None = None
-        self.incomplete = False
+        self.loss: RecoveryLoss | None = None
+
+    def attach(self, database: Database, observers: ExitStack) -> None:
         for engine in (database.reader_engine, database.writer_engine):
             target = engine.sync_engine
             sql_events.listen(target, "before_cursor_execute", self.before_dispatch)
@@ -118,11 +129,18 @@ class SQLiteRecoveryEvidence:
                 sql_events.remove, target, "after_cursor_execute", self.driver_return
             )
 
+    def record_loss(self, reason: RecoveryLoss) -> None:
+        if self.loss is None:
+            self.loss = reason
+            self.pending = None
+
     def append(self, mark: RecoveryMark) -> None:
-        if len(self.marks) < MAX_RECOVERY_MARKS:
-            self.marks.append(mark)
-        else:
-            self.incomplete = True
+        if self.loss is not None:
+            return
+        if len(self.marks) == MAX_RECOVERY_MARKS:
+            self.record_loss("mark_limit")
+            return
+        self.marks.append(mark)
 
     def before_dispatch(
         self,
@@ -133,6 +151,8 @@ class SQLiteRecoveryEvidence:
         context: ExecutionContext,
         executemany: bool,
     ) -> None:
+        if self.loss is not None:
+            return
         self.pending = None
         shape = recovery_statement(statement)
         if shape is None:
@@ -141,23 +161,23 @@ class SQLiteRecoveryEvidence:
         if phase == "managed_parent" and WRITER_LEASE not in connection.info:
             return
         if phase == "wait_insert" and WRITER_LEASE not in connection.info:
-            self.incomplete = True
+            self.record_loss("missing_writer_lease")
             return
         if executemany or not isinstance(parameters, tuple):
-            self.incomplete = True
+            self.record_loss("invalid_parameters")
             return
         values = cast("tuple[object, ...]", parameters)
         length = len(values)
         if length not in SQLITE_BIND_COUNTS[phase] or statement.count("?") != length:
-            self.incomplete = True
+            self.record_loss("unexpected_bind_count")
             return
         identity = values[position]
         if not isinstance(identity, str) or not is_identifier(identity):
-            self.incomplete = True
+            self.record_loss("invalid_identity")
             return
         mark = RecoveryMark(phase, identity, False)
-        self.append(mark)
         self.pending = (id(context), mark)
+        self.append(mark)
 
     def driver_return(
         self,
@@ -168,6 +188,8 @@ class SQLiteRecoveryEvidence:
         context: ExecutionContext,
         executemany: bool,
     ) -> None:
+        if self.loss is not None:
+            return
         pending = self.pending
         self.pending = None
         if pending is not None and pending[0] == id(context):
@@ -177,27 +199,39 @@ class SQLiteRecoveryEvidence:
             if shape is not None and (
                 shape[0] == "candidate" or WRITER_LEASE in connection.info
             ):
-                self.incomplete = True
+                self.record_loss("unmatched_driver_return")
 
     def summary(self, run_id: str, root: str | None, cutoff: int) -> str:
-        if self.incomplete:
-            return "native=unknown"
         targets = {"candidate": root, "managed_parent": run_id, "wait_insert": root}
-        before, joined = Counter[tuple[str, str]](), Counter[tuple[str, str]]()
+        before: list[tuple[str, RecoveryObservation]] = []
+        joined: list[tuple[str, RecoveryObservation]] = []
         for index, mark in enumerate(self.marks):
             if targets[mark.phase] == mark.identity:
-                label = "driver_return" if mark.returned else "before_dispatch"
-                (before if index < cutoff else joined)[mark.phase, label] += 1
+                label: RecoveryObservation = (
+                    "driver_return" if mark.returned else "before_dispatch"
+                )
+                phase = (
+                    "managed_run_parent"
+                    if self.loss is not None and mark.phase == "managed_parent"
+                    else mark.phase
+                )
+                (before if index < cutoff else joined).append((phase, label))
+        if self.loss is not None:
+            return (
+                f"native=unknown native_observation_loss={self.loss} "
+                f"native_prefix_before_stop={before!r} "
+                f"native_prefix_during_join={joined!r}"
+            )
         return (
-            f"native_through_watchdog={dict(before)!r} "
-            f"native_during_join={dict(joined)!r}"
+            f"native_through_watchdog={dict(Counter(before))!r} "
+            f"native_during_join={dict(Counter(joined))!r}"
         )
 
 
 def recovery_capture_note(
     capture: Capture, evidence: SQLiteRecoveryEvidence, root: str | None
 ) -> str:
-    if evidence.incomplete:
+    if evidence.loss is not None:
         return "root_lookup=unknown root_outcomes=unknown"
     native = [
         mark.identity
@@ -271,6 +305,41 @@ def recovery_capture_note(
         if identity == root
     ]
     return f"{prefix} root_acquired_prepared_outcome_through_join={outcomes!r}"
+
+
+def test_sqlite_recovery_report_retains_second_root_prefix_after_late_loss(
+    api_capture: Capture,
+) -> None:
+    run_id = "01M5CJZC30000000000000001C"
+    root = "01M5CJZC30000000000000001D"
+    other_root = "01M5CJZC30000000000000001E"
+    other_run = "01M5CJZC30000000000000001F"
+    evidence = SQLiteRecoveryEvidence()
+    evidence.append(RecoveryMark("candidate", root, False))
+    evidence.append(RecoveryMark("candidate", root, True))
+    evidence.append(RecoveryMark("candidate", other_root, False))
+    evidence.append(RecoveryMark("candidate", other_root, True))
+    evidence.append(RecoveryMark("managed_parent", other_run, False))
+    evidence.append(RecoveryMark("managed_parent", other_run, True))
+    cutoff = len(evidence.marks)
+
+    evidence.append(RecoveryMark("managed_parent", run_id, False))
+    evidence.append(RecoveryMark("managed_parent", run_id, True))
+    evidence.append(RecoveryMark("wait_insert", root, False))
+    evidence.record_loss("unmatched_driver_return")
+    evidence.append(RecoveryMark("wait_insert", root, True))
+    evidence.record_loss("mark_limit")
+
+    assert evidence.summary(run_id, root, cutoff) == (
+        "native=unknown native_observation_loss=unmatched_driver_return "
+        "native_prefix_before_stop=[('candidate', 'before_dispatch'), "
+        "('candidate', 'driver_return')] "
+        "native_prefix_during_join=[('managed_run_parent', 'before_dispatch'), "
+        "('managed_run_parent', 'driver_return'), ('wait_insert', 'before_dispatch')]"
+    )
+    assert recovery_capture_note(api_capture, evidence, root) == (
+        "root_lookup=unknown root_outcomes=unknown"
+    )
 
 
 async def recovery_timeout_note(
@@ -435,10 +504,10 @@ async def test_scheduler_rotates_past_future_wait_and_recovers_terminal_parent(
             sql_events.remove, writer_engine, "after_cursor_execute", observe
         )
         evidence = (
-            SQLiteRecoveryEvidence(database, observers)
-            if database.dialect is Dialect.SQLITE
-            else None
+            SQLiteRecoveryEvidence() if database.dialect is Dialect.SQLITE else None
         )
+        if evidence is not None:
+            evidence.attach(database, observers)
         task = asyncio.create_task(owner.run())
         try:
             await asyncio.wait_for(settled_waits.wait(), BOUND)

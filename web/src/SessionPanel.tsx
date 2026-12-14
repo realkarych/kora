@@ -1,0 +1,143 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import type { SessionResult } from './api/currentSession'
+import { HistoryTime } from './EventInspector'
+
+const themes = ['system', 'light', 'dark'] as const
+type Theme = typeof themes[number]
+type Props = {
+  access: SessionResult | null
+  dialog: boolean
+  close: () => void
+  signOut: () => void
+  load: (position: string | null) => void
+  theme: Theme
+  chooseTheme: (theme: Theme) => void
+}
+
+const localMessages = {
+  CLT001: 'The API connection could not be established.',
+  CLT002: 'The API request deadline expired.',
+  CLT003: 'The API response was invalid.',
+  CLT004: 'The API response stream ended unexpectedly.',
+}
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+function AccessError({ result }: { result: Exclude<SessionResult, { kind: 'ready' }> }) {
+  if (result.kind === 'cancelled') return null
+  const bodyId = result.kind === 'api-error' ? result.errorRequestId : null
+  return <div role="status">
+    {result.kind === 'api-error' ? <>
+      <p><code>{result.error.error.code}</code> <bdi>{result.error.error.message}</bdi></p>
+      {result.error.error.code === 'API003' && <p>The list has changed. Start again from the first page.</p>}
+    </> : <>
+      <p><code>{result.code}</code> {localMessages[result.code]}</p>
+      <p>{result.reason === 'destination_policy' ? 'Request not sent.' : 'Delivery unknown.'}</p>
+    </>}
+    {result.requestId && <p>Request <code>{result.requestId}</code></p>}
+    {bodyId && bodyId !== result.requestId && <p>Error request <code>{bodyId}</code></p>}
+  </div>
+}
+
+function LoadingAccess() {
+  const [delayed, setDelayed] = useState(false)
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => { setDelayed(true) }, 1000)
+    return () => { window.clearTimeout(timer) }
+  }, [])
+  return <div className="pending-grants">{delayed && <p role="status">Loading…</p>}</div>
+}
+
+export default function SessionPanel({ access, dialog, close, signOut, load, theme, chooseTheme }: Props) {
+  const panel = useRef<HTMLDialogElement>(null)
+  const summary = useRef<HTMLDivElement>(null)
+  const grants = useRef<HTMLHeadingElement>(null)
+  const turn = useRef(false)
+  const page = access?.kind === 'ready' ? access.page : null
+  const code = access?.kind === 'api-error' ? access.error.error.code : null
+
+  useLayoutEffect(() => {
+    const element = panel.current
+    if (!element) return
+    element.showModal()
+    return () => { element.close() }
+  }, [])
+
+  useLayoutEffect(() => {
+    const element = summary.current
+    if (!element || !page) return
+    const measure = () => {
+      element.style.setProperty('--ready-height', `${String(element.getBoundingClientRect().height)}px`)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    measure()
+    return () => { observer.disconnect() }
+  }, [page])
+
+  useLayoutEffect(() => {
+    if (access && turn.current) {
+      turn.current = false
+      grants.current?.focus()
+    }
+  }, [access])
+
+  const read = (position: string | null) => {
+    turn.current = true
+    load(position)
+  }
+  const content = <div className="session-panel">
+    <div className="session-toolbar">
+      <h2 id="account-title">Account and access</h2>
+      {dialog && <button type="button" aria-label="Close account" onClick={close}>×</button>}
+    </div>
+    <p>Time zone <bdi>{zone}</bdi></p>
+    <div className="session-preferences">
+      <fieldset className="themes">
+        <legend>Theme</legend>
+        {themes.map(option => <label key={option}>
+          <input type="radio" name="theme" checked={option === theme} onChange={() => { chooseTheme(option) }} />
+          {option[0]?.toUpperCase()}{option.slice(1)}
+        </label>)}
+      </fieldset>
+      <button className="session-exit" type="button" onClick={signOut}>Sign out</button>
+    </div>
+    <div className="account-summary" ref={summary} aria-hidden={!page}>
+      {page && <>
+        <p>Signed in as</p>
+        <bdi data-personal="">{page.owner}</bdi>
+        <dl>
+          <div><dt>Approve</dt><dd data-personal="">{page.approve ? 'Yes' : 'No'}</dd></div>
+          <div><dt>Publish platform settings</dt><dd data-personal="">{page.platform ? 'Yes' : 'No'}</dd></div>
+        </dl>
+      </>}
+    </div>
+    <div className="access-list" aria-busy={!access}>
+      <h3 ref={grants} tabIndex={-1}>Namespaces</h3>
+      {!access ? <LoadingAccess /> : access.kind === 'ready' ? <>
+        <p>Observed <HistoryTime timestamp={access.page.observed_at} /></p>
+        {access.page.items.length === 0
+          ? <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
+          : <table>
+            <thead><tr><th scope="col">Name</th><th scope="col">Transcripts</th></tr></thead>
+            <tbody>{access.page.items.map(item => <tr key={item.name}>
+              <th scope="row"><code data-personal="">{item.name}</code></th>
+              <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span></td>
+            </tr>)}</tbody>
+          </table>}
+        {access.page.next_cursor && <button type="button"
+          onClick={() => { read(access.page.next_cursor) }}>Next page</button>}
+        {access.continued && <button type="button" onClick={() => { read(null) }}>First page</button>}
+      </> : <>
+        <AccessError result={access} />
+        {code !== 'API005' && <button type="button" onClick={() => { read(null) }}>
+          {code === 'API003' ? 'First page' : 'Retry'}
+        </button>}
+      </>}
+    </div>
+  </div>
+
+  return dialog
+    ? <dialog className="account-dialog" ref={panel} aria-labelledby="account-title"
+      onCancel={close} onClick={event => { if (event.target === event.currentTarget) close() }}>{content}</dialog>
+    : content
+}

@@ -24,6 +24,7 @@ from tests.client.private_worker_unix_child import (
 WORKER_ENTRY = Path(__file__).with_name("private_registration_worker.py")
 LAUNCHER_ENTRY = Path(__file__).with_name("private_registration_launcher.py")
 API_ENTRY = Path(__file__).with_name("private_registration_api.py")
+API_PEER_VERIFIED = "api_peer_verified"
 OWNER = "private-authentication-owner-original-registration"
 PHASE_TIMEOUT = 20
 WORKER_STDERR = "worker.stderr"
@@ -55,6 +56,7 @@ class WorkerCall(BaseModel):
     change: Literal["group", "domain", "capacity"] | None = None
     site: SocketSite | None = None
     cancel: bool = False
+    report_peer_verification: bool = False
 
 
 def registration(process: ProcessIdentity) -> WorkerRegistration:

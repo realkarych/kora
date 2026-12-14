@@ -1,0 +1,98 @@
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from kora.db.graph_physical_queries import (
+    NODE_STATUSES,
+    OBSERVED_NODES,
+    OPEN_WAITS,
+    RunningRun,
+)
+from kora.db.graph_physical_work import (
+    PhysicalReadBudget,
+    PhysicalWorkRejected,
+    check_budget,
+    check_run_owners,
+    node_rows,
+    read_attempts,
+    read_batches,
+    read_encoding,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class GraphRunObservation:
+    run: RunningRun
+    version_number: int
+    top_level_counts: dict[str, int]
+    admission_waits: int
+    physical_work: bool
+
+
+async def _admission_waits(
+    connection: AsyncConnection,
+    waiting: dict[str, str],
+    counts: Counter[str],
+    budget: PhysicalReadBudget,
+    encoding: str,
+) -> None:
+    seen: set[str] = set()
+    async for rows in read_batches(
+        connection, OPEN_WAITS, list(waiting), budget, encoding
+    ):
+        for node, _, admission in rows:
+            if not isinstance(node, str) or node in seen or admission is None:
+                raise PhysicalWorkRejected()
+            seen.add(node)
+            if admission:
+                counts[waiting[node]] += 1
+        del rows
+
+
+async def read_graph_run_observations(
+    connection: AsyncConnection,
+    namespace_id: str,
+    runs: Sequence[RunningRun],
+    budget: PhysicalReadBudget,
+) -> dict[str, GraphRunObservation]:
+    selected, numbers = await check_run_owners(
+        connection, namespace_id, runs, budget, pinned=True
+    )
+    if not selected:
+        return {}
+    encoding = await read_encoding(connection)
+    physical = dict.fromkeys(numbers, False)
+    admissions: Counter[str] = Counter()
+    states = {key: dict.fromkeys(NODE_STATUSES, 0) for key in numbers}
+    async for rows in read_batches(
+        connection, OBSERVED_NODES, list(numbers), budget, encoding
+    ):
+        nodes: dict[str, str] = {}
+        waiting: dict[str, str] = {}
+        for run_id, node, (top, state) in node_rows(rows):
+            nodes[node] = run_id
+            if top is None:
+                raise PhysicalWorkRejected()
+            if top:
+                if not isinstance(state, str):
+                    raise PhysicalWorkRejected()
+                states[run_id][state] += 1
+                if state == "waiting":
+                    waiting[node] = run_id
+        del rows
+        await _admission_waits(connection, waiting, admissions, budget, encoding)
+        await read_attempts(connection, nodes, physical, budget, encoding)
+    result = {
+        run.run_id: GraphRunObservation(
+            run,
+            numbers[run.run_id],
+            states[run.run_id],
+            admissions[run.run_id],
+            physical[run.run_id],
+        )
+        for run in selected
+    }
+    check_budget(budget)
+    return result

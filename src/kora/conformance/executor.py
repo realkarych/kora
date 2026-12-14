@@ -313,6 +313,11 @@ def harness_cases(output_profile: HarnessOutputProfile | None) -> tuple[Case, ..
 
         return Case(name, exercise)
 
+    async def usage(i: PreparedInvocation, c: Capture, x: ProtocolContext) -> None:
+        reported = (await run(i, x, HarnessCase.USAGE)).usage_observation()
+        silent = (await run(i, x, HarnessCase.NO_USAGE)).usage_observation()
+        check_harness_usage_completeness(reported, silent)
+
     async def terminal_output(
         i: PreparedInvocation, c: Capture, x: ProtocolContext
     ) -> None:
@@ -331,12 +336,7 @@ def harness_cases(output_profile: HarnessOutputProfile | None) -> tuple[Case, ..
             HarnessCase.MAX_EVENTS,
             check_harness_max_events_denies_at_exact_count,
         ),
-        paired(
-            "usage",
-            HarnessCase.USAGE,
-            HarnessCase.NO_USAGE,
-            check_harness_usage_completeness,
-        ),
+        Case("usage", usage),
         Case("output", terminal_output)
         if output_profile == "terminal-text"
         else paired(

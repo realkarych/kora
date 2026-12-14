@@ -294,6 +294,52 @@ async def test_promotion_refuses_invalid_position_state_without_an_event(
 
 
 @pytest.mark.asyncio
+async def test_promotion_rolls_back_at_a_matching_maximum_tail(
+    database: Database,
+) -> None:
+    case = await promotion_case(database)
+    namespace = case.scope.namespace_id
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        existing = seed.new_id()
+        await append_run_event(
+            writer,
+            await case.locks(writer),
+            case.run_id,
+            insert(event).values(
+                id=existing,
+                namespace_id=namespace,
+                run_id=case.run_id,
+                kind="run.created",
+                actor={"kind": "system", "component": "scheduler"},
+                at=seed.clock.now(),
+                payload={},
+                **seed.stamps(),
+            ),
+        )
+        await writer.execute(
+            update(run_event_position)
+            .where(run_event_position.c.event_id == existing)
+            .values(position=MAX_POSITION)
+        )
+        await writer.execute(
+            update(run_event_position_state)
+            .where(run_event_position_state.c.run_id == case.run_id)
+            .values(high_water=MAX_POSITION)
+        )
+
+    original = await case.snapshot(database)
+    tail = PositionSnapshot(MAX_POSITION, ((MAX_POSITION, existing, "run.created"),))
+    assert await saved_positions(database, namespace, case.run_id) == tail
+    with pytest.raises(RunEventPositionRejected):
+        await case.promote(database)
+    assert await case.snapshot(database) == original
+    assert await saved_positions(database, namespace, case.run_id) == tail
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
 async def test_cancellation_position_survives_exact_replay(database: Database) -> None:
     case = await pending_cancellation(database)
 

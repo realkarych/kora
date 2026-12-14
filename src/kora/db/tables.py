@@ -34,6 +34,7 @@ from kora.db.claim_sources_v1 import TABLE_NAME as CLAIM_SOURCE_TABLE
 from kora.db.deadline_discovery_v1 import INDEXES as DEADLINE_INDEXES
 from kora.db.first_claim_basis_v1 import TABLE_NAME as FIRST_CLAIM_BASIS_TABLE
 from kora.db.first_claim_basis_v1 import first_claim_basis_elements
+from kora.db.first_claim_catalog_v1 import TABLES as FIRST_CLAIM_CATALOG_TABLES
 from kora.db.grant_history_v1 import (
     attempt_history_columns,
     dispatcher_history_columns,
@@ -665,6 +666,11 @@ attempt_dispatcher: Table = Table(
     *dispatcher_history_columns(),
     UniqueConstraint("attempt_id", "lease_epoch"),
     *dispatcher_history_indexes(),
+)
+
+first_claim_catalog_tables: tuple[Table, ...] = tuple(
+    Table(name, metadata, *elements(), sqlite_with_rowid=False)
+    for name, elements in FIRST_CLAIM_CATALOG_TABLES
 )
 
 attempt_first_claim_basis: Table = Table(

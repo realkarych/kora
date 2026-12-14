@@ -28,6 +28,7 @@ from kora.plugins.runtime.local.capture import (
     CaptureIO,
     CommandCapture,
     NativeCaptureIO,
+    UnsealedReason,
     read_log_frame,
 )
 from kora.plugins.runtime.local.channel import (
@@ -432,9 +433,26 @@ def cap_records(attempt: Path) -> list[object]:
     return found
 
 
-def facts_of(session: CaptureProbe, which: LogName) -> CaptureFacts:
-    facts = session.capture().facts(which)
-    assert facts is not None
+def note_missing_stdout(error: AssertionError, reason: UnsealedReason | None) -> None:
+    if reason is None or hasattr(error, "__notes__"):
+        return
+    try:
+        error.add_note(f"capture={reason.value}")
+    except (MemoryError, TypeError):
+        return
+
+
+def facts_of(
+    session: CaptureProbe, which: LogName, *, diagnose_stdout: bool = False
+) -> CaptureFacts:
+    capture = session.capture()
+    facts = capture.facts(which)
+    try:
+        assert facts is not None
+    except AssertionError as error:
+        if diagnose_stdout and which == "stdout":
+            note_missing_stdout(error, capture.unsealed_reason)
+        raise
     return facts
 
 
@@ -488,6 +506,59 @@ async def test_capture_diagnostics_preserve_failure_without_private_content(
     assert "post_teardown_events" in failure.__notes__[1]
 
 
+@pytest.mark.parametrize(
+    ("refused", "identified", "expected"),
+    [
+        (True, False, "writer_start_refused"),
+        (False, True, "sync_returned_false"),
+        (True, True, "unknown"),
+        (False, False, "unknown"),
+    ],
+)
+def test_negative_capture_result_requires_consistent_writer_evidence(
+    refused: bool, identified: bool, expected: str
+) -> None:
+    failure = AssertionError("private-marker")
+
+    reason = UnsealedReason.negative_result(
+        start_refused=refused, identified=identified
+    )
+    note_missing_stdout(failure, reason)
+    note_missing_stdout(failure, UnsealedReason.SYNC_WAIT_EXPIRED)
+
+    assert str(failure) == "private-marker"
+    assert failure.__notes__ == [f"capture={expected}"]
+    assert len(failure.__notes__[0].encode("ascii")) <= 48
+
+
+@pytest.mark.asyncio
+async def test_capture_close_before_sync_keeps_the_first_decision(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    io = HeldIO("sync")
+    async with capture_session(tmp_path, kora_capture, "print('ok')", io=io) as (
+        session,
+        _attempt,
+    ):
+        capture = session.capture()
+        await until(io.entered.is_set)
+
+        with pytest.raises(AssertionError) as pending:
+            facts_of(session, "stdout", diagnose_stdout=True)
+        capture.close()
+        io.release.set()
+        await session.settle_capture()
+        with pytest.raises(AssertionError) as ordinary:
+            facts_of(session, "stdout")
+        with pytest.raises(AssertionError) as other_stream:
+            facts_of(session, "stderr", diagnose_stdout=True)
+
+    assert capture.unsealed_reason is UnsealedReason.UNKNOWN
+    assert not hasattr(pending.value, "__notes__")
+    assert not hasattr(ordinary.value, "__notes__")
+    assert not hasattr(other_stream.value, "__notes__")
+
+
 @pytest.mark.asyncio
 async def test_command_captures_are_sanitized_and_bounded(
     tmp_path: Path, kora_capture: Capture
@@ -502,7 +573,7 @@ async def test_command_captures_are_sanitized_and_bounded(
         go = attempt / "candidate" / "go"
         await asyncio.to_thread(lambda: os.close(os.open(go, os.O_WRONLY)))
         await session.settle_capture()
-        stdout = facts_of(session, "stdout")
+        stdout = facts_of(session, "stdout", diagnose_stdout=True)
         stderr = facts_of(session, "stderr")
         retained = (attempt / "stdout.log").read_bytes()
         retained_errors = (attempt / "stderr.log").read_bytes()
@@ -663,6 +734,8 @@ async def test_command_capture_seal_is_bounded(
                 await closing
         writer_held = capture.writer.is_alive()
         facts = (capture.facts("stdout"), capture.facts("stderr"))
+        with pytest.raises(AssertionError) as missing:
+            facts_of(session, "stdout", diagnose_stdout=True)
         high_water = capture.high_water
         io.release.set()
         await until(lambda: not capture.writer.is_alive())
@@ -670,6 +743,8 @@ async def test_command_capture_seal_is_bounded(
 
     assert writer_held
     assert facts == (None, None)
+    assert missing.value.__notes__ == ["capture=sync_wait_expired"]
+    assert capture.unsealed_reason is UnsealedReason.SYNC_WAIT_EXPIRED
     assert high_water <= HIGH_WATER_BOUND
     assert [record[0] for record in records] == ["unsealed", "unsealed"]
 
@@ -1092,6 +1167,7 @@ async def test_command_capture_on_full_disk(kora_capture: Capture) -> None:
                 )
                 raise
             unsealed = sync_session.capture().facts("stdout")
+            reason = sync_session.capture().unsealed_reason
     except (AssertionError, TimeoutError) as error:
         if error is observed_failure:
             attach_event_diagnostics(error, kora_capture)
@@ -1108,6 +1184,7 @@ async def test_command_capture_on_full_disk(kora_capture: Capture) -> None:
     assert facts.tail == on_disk[-TAIL_BYTES:]
     assert b"".join(frames) == on_disk
     assert unsealed is None
+    assert reason is UnsealedReason.SYNC_RETURNED_FALSE
     assert [record[0] for record in records] == [
         "write_failed",
         "complete",
@@ -1151,8 +1228,9 @@ async def test_command_capture_releases_resources(
             await until(session.stopping)
             closing.cancel()
             io.release.set()
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError) as cancelled:
                 await closing
+            assert not hasattr(cancelled.value, "__notes__")
         else:
             await session.settle_capture()
     if leader is not None and case == "shutdown":
@@ -1167,6 +1245,7 @@ async def test_command_capture_releases_resources(
     if case == "shutdown":
         assert [record[0] for record in records] == ["unsealed", "unsealed"]
     else:
+        assert capture.unsealed_reason is None
         assert all(record[0] == "complete" for record in records)
 
 

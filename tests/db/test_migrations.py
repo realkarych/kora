@@ -16,6 +16,9 @@ from sqlalchemy import Column, Connection, MetaData, Table, inspect, select, tex
 from sqlalchemy.exc import DBAPIError
 
 from kora.db.connection import Database, DatabaseSettings, Dialect
+from kora.db.first_claim_catalog_v1 import (
+    CATALOG_TABLE_NAMES,
+)
 from kora.db.migrations import (
     current_revision,
     schema_differences,
@@ -70,7 +73,7 @@ async def test_migration_reaches_head_and_matches_the_tables(
     assert (report.from_revision, report.to_revision, report.steps) == (
         None,
         HEAD_REVISION,
-        35,
+        36,
     )
     assert (rerun.from_revision, rerun.to_revision, rerun.steps) == (
         HEAD_REVISION,
@@ -79,7 +82,11 @@ async def test_migration_reaches_head_and_matches_the_tables(
     )
     assert revision == HEAD_REVISION
     assert differences == []
-    assert set(metadata.tables) <= set(table_names)
+    expected_tables = set(metadata.tables)
+    if database.dialect is Dialect.POSTGRESQL:
+        assert not set(CATALOG_TABLE_NAMES).intersection(table_names)
+        expected_tables.difference_update(CATALOG_TABLE_NAMES)
+    assert expected_tables <= set(table_names)
 
 
 @pytest.mark.asyncio

@@ -4,17 +4,19 @@ Start every task with the [current architecture](architecture/current.md). It sa
 
 This is the section-by-section reference behind [human-facing documentation](../docs/README.md). For the designed core, read the [technical introduction](../docs/technical-introduction.md), then the component sections and cited ADRs below. ADRs govern when a specification disagrees. Research and review records supply evidence and disposition, not new decisions. Design requirements are not evidence that the corresponding implementation exists.
 
-<a id="which-file-to-load-for-which-task"></a>
-
 ## Proposed raw-crash storage
 
 The [separate raw-crash storage proposal](research/separate-raw-crash-storage-2026-11-06.md) records the diagnostic-only FSKit boundary, preserved state-root restrictions, qualification gaps and size/dependency blockers under #778. It is not an active storage contract or evidence of native support.
 
 The [installed VCS Git step timing record](research/installed-vcs-git-timing-2026-11-07.md) holds the source failures, timing format and reading rule for the hosted macOS preparation deadline under #887 and #895. It does not attribute the failure; the [Git selection record](research/installed-vcs-git-selection-2026-11-07.md) does. The [partial preparation record](research/installed-vcs-partial-preparation-2026-11-11.md) maps the failures cited in #1355 to their fixes and covers cleanup of a failed preparation's Git output.
 
+The [ordinary SQLite catalog admission record](research/ordinary-sqlite-catalog-admission-2026-12-06.md) gives the verified native ownership cases and remaining cold WAL and installed-path requirements for #1999 and #2211.
+
 The [aiosqlite failed-connect thread record](research/aiosqlite-failed-connect-thread-2026-11-07.md) holds the failed CI runs, the cause, the reproduction and the thread-count reading rule for the SQLite connection lifecycle under #918.
 
 The [macOS eject refusal record](research/storage-pressure-eject-refusal-2026-11-06.md) holds the failure table, Apple source citations, decision and reading rule for refused storage-pressure fixture releases under #302 and #886.
+
+<a id="which-file-to-load-for-which-task"></a>
 
 ## Current contracts by task
 
@@ -52,9 +54,12 @@ Use the entry section, follow its dependencies and read the governing decision b
 | Deadlines, timer conversion or expiry authority | [Write-once clocks](specs/data-model.md#15-inherited-execution-deadlines-adr-0022), [enforcement](specs/scheduler.md#17-inherited-deadline-enforcement-adr-0022), [conformance](specs/protocols.md#15-inherited-deadline-conformance-gates-adr-0022) |
 | Retention, historical inputs or payload availability | [Retention](specs/data-model.md#10-retention-dd-4), [immutable contracts](specs/data-model.md#11-immutable-contracts-and-execution-records-adr-0018), [history API](specs/api-and-agent-surface.md#historical-execution-records-adr-0018) |
 | Design durable execution-request and accepted-result ownership | [Execution content](specs/execution-content.md): proposed typed owners, request/seal handoff, CommandResult capture and AgentSession logical transport, cleanup, finite resources and implementation dependencies under #1557; publication activates no runtime consumer |
+| Seal a Codex request and publish the canonical SQL candidate | [Codex to Git handoff](specs/codex-git-sql-handoff.md): v3 request, saved retry source, exact checkout and comparison base, authorized Push and VcsRef replay for the December reference installation under #2098 |
+| Trace the December SQL winner to its original hypothesis | [SQL list limits and membership](specs/sql-aggregate-limits.md) and [worked examples](specs/examples/sql-aggregate-limits.md) cover the two saved list roles, collection order and selection under #2142 |
 | Reject isolated SQLite test stores in an ordinary installation | [Installed SQLite test-store refusal](specs/installed-sqlite-driver.md): native main classification, original close and trusted wheel release under #1908 |
 | Verify the installed selection from an original SQLite Worker Claim | [Installed execution selection provenance](specs/installed-execution-selection.md): API-owned catalog, original Worker and private HTTP exchange evidence, schema compatibility and pre-payload refusal under #1774 |
 | Prepare the first Linux renderer release for static comparison | [Renderer release provenance](specs/renderer-release-provenance.md): canonical deployment manifest, independent preparation pin, owner release authority and two held dm-verity roots under #1811 |
+| Bound independent template rendering on native macOS arm64 | [Standalone renderer budget](specs/macos-renderer.md) and [12 December observations](research/macos-renderer-2026-12-12.md) under #2260. The installed working bound remains unproved. |
 | Bind refused-upload cleanup to deletion evidence | [Upload retirement](specs/upload-retirement.md): original admission and consumption generations, actual creation closure, indexed protection/dependencies, complete address guards and future cases under #1581; cleanup remains pending implementation |
 | Qualify execution-content metadata authority and recovery | [Accepted custody mechanism](specs/execution-custody-authority.md), [accepted native records/recovery](specs/execution-custody-native.md), [v2 recovery priority and shared PostgreSQL checkout handoff](specs/execution-custody-recovery-priority.md) and [writer/delivery inventory](research/execution-custody-native-plan-2026-11-15.md): independent continuity, original COMMIT, issuer/provider closure and qualification under #1580 and #1640; #1575, #1586 and #1747 record design only |
 | Deliver command inputs to a runtime: preparation, sealing, source-read bounds, transfer and the input root | [Input preparation](specs/data-model.md#command-input-preparation-issue-106), [request-input rows](specs/data-model.md#10-retention-dd-4), [worker routes](specs/api-and-agent-surface.md#2-resources-and-operations), [runtime delivery](specs/protocols.md#2-runtime-fr-81), [contracts](specs/protocols.md#command-input-contracts-issue-106), [IR command inputs](specs/ir.md#4-node-kinds-and-their-config); issue #106 |

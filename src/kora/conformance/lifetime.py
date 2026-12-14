@@ -4,12 +4,12 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Coroutine, Generator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from contextlib import contextmanager, nullcontext
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
-from typing import TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from kora.conformance.controllers import (
     HELPER_ORIGIN_BYTES,
@@ -19,16 +19,35 @@ from kora.conformance.controllers import (
     MutationOwner,
     duration_ns,
 )
-from kora.conformance.diagnostics import LifetimeDiagnostics
+from kora.conformance.diagnostics import FinalRemovalObservation, LifetimeDiagnostics
 from kora.conformance.io_helper import (
     CreateTreeMutation,
+    FenceRuntimeMutation,
     HelperError,
     InstalledIOHelperLauncher,
     IOHelperLauncher,
     OpenTreeMutation,
     RemoveTreeMutation,
+    StagedRecoveryRefused,
 )
-from kora.conformance.journal import JournalEntry, JournalSnapshot
+from kora.conformance.journal import (
+    STAGED_EARLY_BYTES,
+    STAGED_OWNER,
+    JournalEntry,
+    JournalSnapshot,
+    StagedJournalScope,
+)
+from kora.plugins.runtime.local.pi_read_stage import (
+    PI_READ_ATTEMPT,
+    PI_READ_STAGE_ENV,
+    PI_SUITE_ATTEMPTS,
+    PI_SUITE_CONTROL_BYTES,
+    PI_TEXT_ATTEMPTS,
+    PiReadBootstrap,
+    PiReadInputs,
+    PiReadIntent,
+    PiReadRole,
+)
 from kora.protocols.common import BoundaryModel
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.lifetime import (
@@ -42,7 +61,9 @@ from kora.protocols.lifetime import (
     ClosureReport,
     LifetimeLimits,
     LifetimeReason,
+    LocalRuntimeBinding,
     LocalRuntimeLaunch,
+    LocalRuntimeRegistration,
     OperationId,
     OriginalOutcome,
     ProcessLaunch,
@@ -59,12 +80,13 @@ from kora.protocols.lifetime import (
     new_operation_id,
 )
 from kora.protocols.time import Clock, SystemClock
-from kora.runner.channels import ChannelError, cancel_task
+from kora.runner.channels import BoundedChannel, ChannelError, cancel_task, wait_future
 from kora.runner.child_wait import ChildWatch, DirectChildProbe
 from kora.runner.filesystem import DirectoryAnchor, DirectoryIdentity, FilesystemError
 from kora.runner.gate import ExecutionConfig
 from kora.runner.identity import IdentityReader, IdentityState, NativeIdentityReader
 from kora.runner.processes import (
+    ExitAnchor,
     GatedProcess,
     ProcessCondition,
     ProcessError,
@@ -74,12 +96,17 @@ from kora.runner.processes import (
     start_gated,
 )
 
+if TYPE_CHECKING:
+    from kora.conformance.local_runtime import LocalSupervisor
+
 Request: TypeAlias = (
     ProcessLaunch | LocalRuntimeLaunch | TemporaryTreeRequest | BorrowedServiceRequest
 )
 Result: TypeAlias = Reservation | Acquisition | ActivationAcknowledgement
 OPERATION_ID: TypeAdapter[OperationId] = TypeAdapter(OperationId)
 CLOSURE_REPORT_BYTES: int = 16384
+STAGED_PI_LEAF_REPORT_BYTES: int = 1024
+JOURNAL_PUBLISHER_IDENTITY_BYTES: int = 1652
 CLOSURE_CONTROL_BYTES: int = CLOSURE_REPORT_BYTES + 2048
 CLEANUP_DRIVER_BYTES: int = 4096
 MEMBER_CONTROL_BYTES: int = 2048
@@ -90,10 +117,11 @@ OwnedResult = TypeVar("OwnedResult")
 def request_size(request: BoundaryModel | None) -> tuple[bool, int]:
     if request is None:
         return False, 0
-    execution = isinstance(request, (ProcessLaunch, LocalRuntimeLaunch))
+    launch = request.launch if isinstance(request, LocalRuntimeLaunch) else request
+    execution = isinstance(launch, ProcessLaunch)
     size = (
-        len(ExecutionConfig.from_launch(request).encode()[1])
-        if isinstance(request, ProcessLaunch)
+        len(ExecutionConfig.from_launch(launch).encode()[1])
+        if isinstance(launch, ProcessLaunch)
         else len(request.model_dump_json().encode())
     )
     return execution, size
@@ -122,6 +150,7 @@ class CleanupControl:
     published: bool = False
     failed: bool = False
     removing_root: bool = False
+    final_removal: FinalRemovalObservation | None = None
     terminal_join: bool = False
 
 
@@ -130,6 +159,15 @@ class CleanupEffect:
     task: asyncio.Task[None]
     control: CleanupControl
     permit: CleanupPermit
+
+
+@dataclass(frozen=True)
+class PiSettlementPublication:
+    runtime_id: ResourceId
+    selected: frozenset[ResourceId]
+    task: asyncio.Task[object]
+    finished: asyncio.Future[None]
+    journal_bytes: int
 
 
 @dataclass(eq=False)
@@ -142,6 +180,10 @@ class LifetimeError(Exception):
     def __init__(self, reason: LifetimeReason) -> None:
         self.reason = reason
         super().__init__(reason.value)
+
+
+class _PiProgressStopped(LifetimeError):
+    pass
 
 
 async def owned_result(task: asyncio.Task[OwnedResult]) -> OwnedResult:
@@ -170,6 +212,15 @@ class ResourceRecord:
     cleanup: CleanupControl | None = None
     signalled: int = 0
     member_capacity: int = 0
+    runtime_binding: LocalRuntimeBinding | None = None
+    registry_identity: DirectoryIdentity | None = None
+    registry_fenced: bool = False
+    supervisor: "LocalSupervisor | None" = None
+    supervision: asyncio.Task[None] | None = None
+    collected: ExitAnchor | None = None
+    pi_sdk: ResourceId | None = None
+    pi_role: PiReadRole | None = None
+    pi_closed_revision: int | None = None
 
 
 @dataclass
@@ -210,6 +261,10 @@ class ParentLifetime:
         child_watch: Callable[[int], ChildWatch] | None = None,
         recovery: CleanupReference | None = None,
         await_command_outcome: bool = False,
+        pi_stage: PiReadInputs | None = None,
+        pi_text_sequence: bool = False,
+        staged_recovery: bool = False,
+        pi_suite: bool = False,
     ) -> None:
         self.limits = limits if limits is not None else LifetimeLimits()
         self.clock = clock if clock is not None else SystemClock()
@@ -236,6 +291,18 @@ class ParentLifetime:
         self.revision = 1
         self.original_outcome = OriginalOutcome.COMPLETE
         self._await_command_outcome = await_command_outcome
+        self.pi_stage = pi_stage
+        self._staged_recovery = staged_recovery
+        self._staged_scope: StagedJournalScope | None = None
+        self._pi_attempts = PI_TEXT_ATTEMPTS if pi_text_sequence else (PI_READ_ATTEMPT,)
+        if pi_suite:
+            self._pi_attempts = PI_SUITE_ATTEMPTS
+            self._staged_recovery = True
+        self._pi_leased: list[ResourceId] = []
+        self._pi_waiting: ResourceId | None = None
+        self._pi_stage_stopped = asyncio.Event()
+        self._pi_publication: PiSettlementPublication | None = None
+        self._unconfirmed_pi_journal_bytes = 0
         self._command_outcome_pending = await_command_outcome
         self.admission_open = True
         self.bootstrap_succeeded = False
@@ -250,8 +317,15 @@ class ParentLifetime:
         )
         if recovery is not None:
             self.control_bytes += RECOVERY_ATTEMPT_BYTES
+        if self._staged_recovery:
+            self.control_bytes += STAGED_EARLY_BYTES
+        if pi_suite:
+            self.control_bytes += PI_SUITE_CONTROL_BYTES
         if self.control_bytes > self.limits.max_control_recovery_bytes:
             raise LifetimeError(LifetimeReason.CAPACITY_EXCEEDED)
+        self._full_recovery_control = self.control_bytes
+        if recovery is not None:
+            self.control_bytes = RECOVERY_ATTEMPT_BYTES
         self.invocation_cleanup = CleanupControl()
         self.cleanup_changed = asyncio.Event()
         self.cleanup_effect: CleanupEffect | None = None
@@ -281,6 +355,7 @@ class ParentLifetime:
         self._cleanup_driver.add_done_callback(self._driver_complete)
 
     def _driver_complete(self, task: asyncio.Task[None]) -> None:
+        self._stop_cleanup_reap_waits(set())
         if task.cancelled():
             return
         error = task.exception()
@@ -308,6 +383,8 @@ class ParentLifetime:
         self.admission_open = False
         deadline = self.deadline()
         snapshot = await self.mutations.recover(reference, self.owner, deadline)
+        self.control_bytes = self._full_recovery_control
+        self._staged_scope = snapshot.staged
         self.generation = snapshot.generation
         self.revision = snapshot.revision
         self.original_outcome = snapshot.original_outcome
@@ -334,10 +411,14 @@ class ParentLifetime:
             entry = record.entry
             if entry.state is ResourceState.CLOSED:
                 continue
-            if isinstance(entry.registration, ProcessRegistration):
+            registration = entry.registration
+            if isinstance(registration, LocalRuntimeRegistration):
+                record.runtime_binding = registration.binding
+                registration = registration.runner
+            if isinstance(registration, ProcessRegistration):
                 record.member_capacity = self._reserve_process_members()
                 record.recovered = RecoveredProcess(
-                    entry.registration,
+                    registration,
                     self.clock,
                     self.identities,
                     max_members=record.member_capacity,
@@ -374,16 +455,19 @@ class ParentLifetime:
                     deadline,
                 )
                 record.directory = self.mutations.take_directory(result)
-            elif not isinstance(
-                entry.registration, (BorrowedServiceRegistration, ProcessRegistration)
-            ):
-                raise LifetimeError(LifetimeReason.IDENTITY_UNKNOWN)
         self.bootstrap_succeeded = True
         self.diagnostics.emit("recovery", LifetimeReason.COMPLETE, len(self.records))
 
     async def ready(self) -> None:
         try:
             await owned_result(self._bootstrap)
+        except StagedRecoveryRefused as refused:
+            if any(not helper.closed for helper in self.mutations.helpers):
+                await self.close(None)
+            else:
+                await cancel_task(self._cleanup_driver)
+            self.diagnostics.emit("refused", refused.reason, len(self.records))
+            raise
         except (
             HelperError,
             ChannelError,
@@ -429,6 +513,15 @@ class ParentLifetime:
         return self.transport_control_bytes + self.direct_control_bytes
 
     @property
+    def charged_journal_bytes(self) -> int:
+        publication = self._pi_publication
+        return max(
+            self.mutations.inventory().journal_bytes,
+            self._unconfirmed_pi_journal_bytes,
+            0 if publication is None else publication.journal_bytes,
+        )
+
+    @property
     def input_execution_bytes(self) -> int:
         return self.transport_execution_bytes + self.direct_execution_bytes
 
@@ -439,7 +532,7 @@ class ParentLifetime:
         if (
             self.control_bytes
             + self.input_control_bytes
-            + self.mutations.inventory().journal_bytes
+            + self.charged_journal_bytes
             + control
             > self.limits.max_control_recovery_bytes
             or self.execution_bytes + self.input_execution_bytes + execution_bytes
@@ -475,9 +568,13 @@ class ParentLifetime:
                 charge.transfer()
             self._release_slot(slot)
 
-    def snapshot(self) -> JournalSnapshot:
+    def snapshot(
+        self, settling: dict[ResourceId, JournalEntry] | None = None
+    ) -> JournalSnapshot:
         previous = self.mutations.snapshot
+        replacements = {} if settling is None else settling
         return JournalSnapshot(
+            format=1 if self._staged_scope is None else 2,
             invocation_id=self.invocation_id,
             owner=self.owner,
             generation=self.generation,
@@ -488,27 +585,62 @@ class ParentLifetime:
             root=None if previous is None else previous.root,
             directory=None if previous is None else previous.directory,
             ancestors=() if previous is None else previous.ancestors,
-            entries=tuple(record.entry for record in self.records.values()),
-            pending_effects=tuple(
-                record.entry.acquisition_id
-                for record in self.records.values()
-                if record.entry.acquisition_id is not None
-                and record.entry.registration is None
-                and record.entry.state is not ResourceState.CLOSED
+            entries=tuple(
+                replacements[key]
+                if key in replacements
+                else self._journal_entry(record)
+                for key, record in self.records.items()
             ),
+            pending_effects=self._pending_effects(),
+            staged=self._staged_scope,
         )
 
-    async def _persist(self, deadline: int) -> None:
-        self.revision += 1
-        snapshot = self.snapshot()
-        if (
-            len(snapshot.model_dump_json().encode())
-            + self.control_bytes
-            + self.input_control_bytes
-            > self.limits.max_control_recovery_bytes
-        ):
-            self.admission_open = False
+    @staticmethod
+    def _closed_pi_entry(record: ResourceRecord, revision: int) -> JournalEntry:
+        return JournalEntry.model_validate(
+            {
+                **record.entry.model_dump(),
+                "state": ResourceState.CLOSED,
+                "reason": LifetimeReason.COMPLETE,
+                "revision": revision,
+            }
+        )
+
+    def _journal_entry(self, record: ResourceRecord) -> JournalEntry:
+        revision = record.pi_closed_revision
+        if revision is None or record.entry.state is ResourceState.CLOSED:
+            return record.entry
+        return self._closed_pi_entry(record, revision)
+
+    def _pending_effects(self) -> tuple[OperationId, ...]:
+        return tuple(
+            entry.acquisition_id
+            for entry in (record.entry for record in self.records.values())
+            if entry.acquisition_id is not None
+            and entry.registration is None
+            and entry.state is not ResourceState.CLOSED
+        )
+
+    def _admit_effect(self) -> None:
+        if len(self._pending_effects()) >= self.limits.max_outstanding_operations:
             raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
+
+    async def _persist(self, deadline: int) -> None:
+        try:
+            while self._pi_publication is not None:
+                await wait_future(self._pi_publication.finished, deadline, self.clock)
+        except ChannelError as error:
+            self.admission_open = False
+            raise LifetimeError(LifetimeReason.JOURNAL_UNAVAILABLE) from error
+        if self._unconfirmed_pi_journal_bytes:
+            raise self._refuse(LifetimeReason.JOURNAL_UNAVAILABLE)
+        self.revision += 1
+        await self._publish_journal(self.snapshot(), deadline)
+
+    async def _publish_journal(
+        self, snapshot: JournalSnapshot, deadline: int, *, publisher_bytes: int = 0
+    ) -> None:
+        self._require_journal_capacity(self._journal_charge(snapshot, publisher_bytes))
         try:
             await self.mutations.publish(snapshot, deadline)
         except (
@@ -520,6 +652,20 @@ class ParentLifetime:
         ) as error:
             self.admission_open = False
             raise LifetimeError(LifetimeReason.JOURNAL_UNAVAILABLE) from error
+
+    @staticmethod
+    def _journal_charge(snapshot: JournalSnapshot, publisher_bytes: int) -> int:
+        if snapshot.staged is not None:
+            publisher_bytes = JOURNAL_PUBLISHER_IDENTITY_BYTES + STAGED_OWNER.size
+        return snapshot.encoded_size() + publisher_bytes
+
+    def _require_journal_capacity(self, journal_bytes: int) -> None:
+        if (
+            journal_bytes + self.control_bytes + self.input_control_bytes
+            > self.limits.max_control_recovery_bytes
+        ):
+            self.admission_open = False
+            raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
 
     def _refuse(self, reason: LifetimeReason) -> LifetimeError:
         self.diagnostics.emit("refused", reason, len(self.records))
@@ -565,7 +711,7 @@ class ParentLifetime:
             if execution
             else self.control_bytes
             + self.input_control_bytes
-            + self.mutations.inventory().journal_bytes
+            + self.charged_journal_bytes
             + size
             > self.limits.max_control_recovery_bytes
         ):
@@ -600,7 +746,7 @@ class ParentLifetime:
         if (
             self.control_bytes
             + self.input_control_bytes
-            + self.mutations.inventory().journal_bytes
+            + self.charged_journal_bytes
             + CLOSURE_CONTROL_BYTES
             > self.limits.max_control_recovery_bytes
         ):
@@ -612,7 +758,7 @@ class ParentLifetime:
             self.limits.max_control_recovery_bytes
             - self.control_bytes
             - self.input_control_bytes
-            - self.mutations.inventory().journal_bytes
+            - self.charged_journal_bytes
             - self.limits.max_control_frame_bytes
             - CLOSURE_CONTROL_BYTES
         )
@@ -663,8 +809,7 @@ class ParentLifetime:
 
     async def _reserve(self, request: ReservationRequest, deadline: int) -> Result:
         self._admit()
-        if request.kind is ResourceKind.LOCAL_RUNTIME_DOMAIN:
-            raise self._refuse(LifetimeReason.ACQUISITION_FAILED)
+        binding = request.runtime_binding
         if len(self.records) >= self.limits.max_resource_records:
             raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
         if request.parent_resource_id is not None:
@@ -672,6 +817,20 @@ class ParentLifetime:
             if parent is None:
                 raise self._refuse(LifetimeReason.IDENTITY_UNKNOWN)
             self._admit(parent)
+        if binding is not None and (
+            request.parent_resource_id != binding.state_root_resource_id
+            or self.records[binding.state_root_resource_id].directory is None
+            or self.records[binding.state_root_resource_id].entry.state
+            is not ResourceState.ACTIVE
+            or any(
+                record.runtime_binding is not None
+                and record.runtime_binding.state_root_resource_id
+                == binding.state_root_resource_id
+                and record.runtime_binding.attempt_id == binding.attempt_id
+                for record in self.records.values()
+            )
+        ):
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         resource_id = self.identity_source()
         if resource_id == self.invocation_id or resource_id in self.records:
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
@@ -689,7 +848,9 @@ class ParentLifetime:
             revision=self.revision + 1,
         )
         self._reserve_cleanup_control()
-        record = ResourceRecord(entry, token, cleanup=CleanupControl())
+        record = ResourceRecord(
+            entry, token, cleanup=CleanupControl(), runtime_binding=binding
+        )
         self.records[resource_id] = record
         await self._persist(deadline)
         return Reservation(
@@ -731,6 +892,319 @@ class ParentLifetime:
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         return cast(Acquisition, await owned_result(task))
 
+    def staged_pi_attempts_registered(self) -> bool:
+        return len(self._pi_leased) == len(self._pi_attempts) and all(
+            self.records[resource].pi_sdk is not None for resource in self._pi_leased
+        )
+
+    def enroll_staged_fixture(self, resource: ResourceId) -> None:
+        if self._staged_recovery:
+            if self.pi_stage is None or self._staged_scope is not None:
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._staged_scope = StagedJournalScope(fixture=resource, runtime=None)
+
+    def _require_pi_launch_route(self, attempt_id: str, *, staged: bool) -> None:
+        if self.pi_stage is not None and attempt_id in self._pi_attempts and not staged:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+
+    async def _lease_pi_stage(
+        self, record: ResourceRecord, binding: LocalRuntimeBinding, deadline: int
+    ) -> PiReadBootstrap:
+        inputs = self.pi_stage
+        index = len(self._pi_leased)
+        reservation = record.entry
+        if self._pi_stage_stopped.is_set():
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        if (
+            inputs is None
+            or self._pi_waiting is not None
+            or index >= len(self._pi_attempts)
+            or binding.attempt_id != self._pi_attempts[index]
+        ):
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+
+        if self._pi_leased:
+            previous = self.records[self._pi_leased[-1]]
+            previous_binding = previous.runtime_binding
+            if (
+                previous_binding is None
+                or binding.state_root_resource_id
+                == previous_binding.state_root_resource_id
+                or previous.supervision is None
+            ):
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._pi_waiting = record.entry.resource_id
+            try:
+                await self._settle_pi_predecessor(previous, deadline)
+            except _PiProgressStopped:
+                raise self._refuse(LifetimeReason.EFFECT_UNSETTLED) from None
+            except (
+                ChannelError,
+                FilesystemError,
+                HelperError,
+                LifetimeError,
+                OSError,
+                ProcessError,
+            ):
+                self._abandon_pi_progression()
+                raise self._refuse(LifetimeReason.EFFECT_UNSETTLED) from None
+            except asyncio.CancelledError:
+                self._abandon_pi_progression()
+                raise
+            finally:
+                self._pi_waiting = None
+        self._admit(record)
+        if record.entry is not reservation:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+        if self.clock.monotonic_ns() >= deadline:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        scope = self._staged_scope
+        fixture: ProcessIdentity | None = None
+        if self._pi_attempts == PI_SUITE_ATTEMPTS:
+            child = None if scope is None else self.records[scope.fixture]
+            if (
+                child is None
+                or child.fenced
+                or child.entry.state is not ResourceState.ACTIVE
+                or not isinstance(child.entry.registration, ProcessRegistration)
+            ):
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            fixture = child.entry.registration.process
+        if scope is not None:
+            self._staged_scope = StagedJournalScope(
+                fixture=scope.fixture, runtime=record.entry.resource_id
+            )
+        self._pi_leased.append(record.entry.resource_id)
+        return PiReadBootstrap(
+            inputs=inputs,
+            binding=binding,
+            invocation=self.invocation_id,
+            cutoff_ns=deadline,
+            fixture=fixture,
+        )
+
+    def _abandon_pi_progression(self) -> None:
+        self.retain_unverified_resources()
+        self.request_close(None)
+
+    def _require_pi_progress(self, deadline: int) -> None:
+        if self._pi_stage_stopped.is_set():
+            raise _PiProgressStopped(LifetimeReason.EFFECT_UNSETTLED)
+        self._admit()
+        if self.clock.monotonic_ns() >= deadline:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+
+    async def _wait_pi_progress(
+        self,
+        pending: set[asyncio.Future[None] | asyncio.Task[Result]],
+        deadline: int,
+    ) -> None:
+        self._require_pi_progress(deadline)
+        if not pending:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        stopped = asyncio.create_task(self._pi_stage_stopped.wait())
+        timeout = asyncio.create_task(self.clock.sleep_until(deadline))
+        try:
+            await asyncio.wait(
+                (*pending, stopped, timeout), return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            await cancel_task(stopped)
+            await cancel_task(timeout)
+        self._require_pi_progress(deadline)
+
+    async def _settle_pi_predecessor(
+        self, record: ResourceRecord, deadline: int
+    ) -> None:
+        binding = record.runtime_binding
+        registration = record.entry.registration
+        process = record.process
+        supervisor = record.supervisor
+        supervision = record.supervision
+        if (
+            binding is None
+            or not isinstance(registration, LocalRuntimeRegistration)
+            or process is None
+            or supervisor is None
+            or supervision is None
+        ):
+            raise self._refuse(LifetimeReason.IDENTITY_UNKNOWN)
+        if not supervision.done():
+            await self._wait_pi_progress({supervision}, deadline)
+        if not supervisor.confirmed or record.pi_sdk is None:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+
+        selected = self._selected(binding.state_root_resource_id)
+        records = [owned for key, owned in self.records.items() if key in selected]
+        self._fence(selected)
+        await self._fence_runtime_registry(record, registration, deadline)
+        reapable = asyncio.create_task(process.settle(deadline))
+        reapable.add_done_callback(consume_failure)
+        try:
+            await self._wait_pi_progress({reapable}, deadline)
+            reapable.result()
+        finally:
+            if not reapable.done():
+                await cancel_task(reapable)
+        while self.clock.monotonic_ns() < deadline:
+            self._require_pi_progress(deadline)
+            pending = self._cleanup_pending(selected)
+            settled = self._cleanup_processes(records, deadline, release=not pending)
+            if settled and not pending:
+                scope = self._settled_pi_domain(record)
+                if not scope:
+                    raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+                await self._persist_pi_settlement(record, scope, deadline)
+                self._require_pi_progress(deadline)
+                self._credit_pi_settlement(scope)
+                if self._pi_attempts == PI_SUITE_ATTEMPTS and process.returncode != 0:
+                    raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+                return
+            waiters: set[asyncio.Future[None] | asyncio.Task[Result]] = set(
+                self._process_waiters(selected)
+            )
+            waiters.update(
+                operation.task
+                for operation in self.operations.values()
+                if not operation.task.done()
+                and (operation.resource_id is None or operation.resource_id in selected)
+            )
+            await self._wait_pi_progress(waiters, deadline)
+        raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+
+    def _settled_pi_domain(self, runtime: ResourceRecord) -> tuple[ResourceRecord, ...]:
+        registration = runtime.entry.registration
+        supervisor = runtime.supervisor
+        process = runtime.process
+        if (
+            not isinstance(registration, LocalRuntimeRegistration)
+            or supervisor is None
+            or process is None
+            or not process.closed
+            or process.returncode is None
+            or not runtime.fenced
+            or not runtime.registry_fenced
+            or runtime.entry.state is ResourceState.UNKNOWN
+            or not supervisor.confirmed
+            or supervisor.channel is None
+            or not supervisor.channel.closed
+            or supervisor.channel.close_failed
+            or supervisor.stage is None
+            or supervisor.stage.invocation != self.invocation_id
+            or supervisor.stage.binding != registration.binding
+            or runtime.runtime_binding != registration.binding
+        ):
+            return ()
+        selected = self._selected(runtime.entry.resource_id)
+        if self._cleanup_pending(selected):
+            return ()
+        leaves = {
+            key: self.records[key]
+            for key in selected
+            if key != runtime.entry.resource_id
+        }
+        roles: set[PiReadRole] = set()
+        for key, leaf in leaves.items():
+            role = leaf.pi_role
+            if (
+                role is None
+                or role in roles
+                or (role == "sdk" and key != runtime.pi_sdk)
+                or leaf.entry.parent_resource_id != runtime.entry.resource_id
+                or not isinstance(leaf.entry.registration, ProcessRegistration)
+                or leaf.entry.state is ResourceState.UNKNOWN
+                or not leaf.fenced
+                or leaf.recovered is None
+                or not leaf.recovered.closed
+                or leaf.collected is None
+                or not leaf.collected.reaped
+            ):
+                return ()
+            roles.add(role)
+        return (
+            (runtime, *leaves.values()) if roles == set(supervisor.stage.roles) else ()
+        )
+
+    async def _persist_pi_settlement(
+        self, runtime: ResourceRecord, scope: tuple[ResourceRecord, ...], deadline: int
+    ) -> None:
+        task = asyncio.current_task()
+        if task is None or self._pi_publication is not None:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        if self._unconfirmed_pi_journal_bytes:
+            raise self._refuse(LifetimeReason.JOURNAL_UNAVAILABLE)
+        self.revision += 1
+        revision = self.revision
+        settled = {
+            record.entry.resource_id: (
+                record.entry
+                if record.entry.state is ResourceState.CLOSED
+                else self._closed_pi_entry(record, revision)
+            )
+            for record in scope
+        }
+        snapshot = self.snapshot(settled)
+        journal_bytes = self._journal_charge(snapshot, JOURNAL_PUBLISHER_IDENTITY_BYTES)
+        self._require_journal_capacity(journal_bytes)
+        publication = PiSettlementPublication(
+            runtime.entry.resource_id,
+            frozenset(settled),
+            task,
+            asyncio.get_running_loop().create_future(),
+            journal_bytes,
+        )
+        self._pi_publication = publication
+        acknowledged = False
+        try:
+            await self._publish_journal(
+                snapshot,
+                deadline,
+                publisher_bytes=JOURNAL_PUBLISHER_IDENTITY_BYTES,
+            )
+            saved = self.mutations.snapshot
+            if (
+                saved is None
+                or saved.revision != revision
+                or {
+                    entry.resource_id: entry
+                    for entry in saved.entries
+                    if entry.resource_id in settled
+                }
+                != settled
+            ):
+                self.admission_open = False
+                raise self._refuse(LifetimeReason.JOURNAL_UNAVAILABLE)
+            for record in scope:
+                record.pi_closed_revision = settled[record.entry.resource_id].revision
+            acknowledged = True
+        finally:
+            if not acknowledged:
+                self.admission_open = False
+                self._unconfirmed_pi_journal_bytes = journal_bytes
+            self._pi_publication = None
+            publication.finished.set_result(None)
+            self.cleanup_changed.set()
+
+    def _credit_pi_settlement(self, scope: tuple[ResourceRecord, ...]) -> None:
+        if any(record.entry.state is ResourceState.UNKNOWN for record in scope):
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        for record in scope:
+            members = record.member_capacity
+            if members == 0:
+                continue
+            record.member_capacity = 0
+            self.control_bytes -= members * MEMBER_CONTROL_BYTES
+            if record.pi_role is None:
+                continue
+            resource = record.entry.resource_id
+            control = record.cleanup
+            if (
+                self._selected(resource) == {resource}
+                and control is not None
+                and (control.start is None or control.selected == {resource})
+            ):
+                self.control_bytes -= CLOSURE_REPORT_BYTES - STAGED_PI_LEAF_REPORT_BYTES
+
     async def _acquire(
         self, record: ResourceRecord, operation_id: str, request: Request, deadline: int
     ) -> Result:
@@ -741,13 +1215,35 @@ class ParentLifetime:
         ):
             raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
         directory: DirectoryAnchor | None = None
-        if isinstance(request, ProcessLaunch):
-            working = self.records.get(request.working_directory_resource_id)
+        registry: DirectoryIdentity | None = None
+        stage: PiReadBootstrap | None = None
+        launch = request.launch if isinstance(request, LocalRuntimeLaunch) else request
+        if isinstance(launch, ProcessLaunch):
+            working = self.records.get(launch.working_directory_resource_id)
             if working is None or working.directory is None:
                 raise self._refuse(LifetimeReason.IDENTITY_UNKNOWN)
             self._admit(working)
             record.dependency = working.entry.resource_id
             directory = working.directory
+            if isinstance(request, LocalRuntimeLaunch):
+                from kora.conformance.local_runtime import verified_registry
+
+                staged = any(
+                    item.name == PI_READ_STAGE_ENV for item in launch.environment
+                )
+                self._require_pi_launch_route(request.binding.attempt_id, staged=staged)
+                registry = verified_registry(request, staged=staged)
+                if (
+                    request.binding != record.runtime_binding
+                    or registry is None
+                    or registry.device != directory.identity.device
+                    or registry.owner_uid != directory.identity.owner_uid
+                ):
+                    raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+                if staged:
+                    stage = await self._lease_pi_stage(
+                        record, request.binding, deadline
+                    )
         elif isinstance(request, TemporaryTreeRequest):
             if request.parent_resource_id != record.entry.parent_resource_id:
                 raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
@@ -770,6 +1266,7 @@ class ParentLifetime:
             record.dependency = scope
         else:
             raise self._refuse(LifetimeReason.ACQUISITION_FAILED)
+        self._admit_effect()
         record.entry = JournalEntry.model_validate(
             {
                 **record.entry.model_dump(),
@@ -789,22 +1286,48 @@ class ParentLifetime:
                 {**record.entry.model_dump(), **{"state": ResourceState.CLOSING}}
             )
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
-        if isinstance(request, ProcessLaunch) and directory is not None:
+        if isinstance(launch, ProcessLaunch) and directory is not None:
+            if registry is not None:
+                result = await self.mutations.perform(
+                    OpenTreeMutation(directory=directory.identity, target=registry),
+                    directory,
+                    deadline,
+                )
+                self.mutations.take_directory(result).close()
+                self._admit(record)
+                record.registry_identity = registry
             record.member_capacity = self._reserve_process_members()
-            record.process = start_gated(
-                request,
-                operation_id,
-                directory.descriptor,
-                deadline,
-                self.clock,
-                self.identities,
-                max_members=record.member_capacity,
-                child_probe=self._child_probe,
-                child_watch=self._child_watch,
-                native_reap_wait=self._child_probe is None
-                and self._child_watch is None,
+            if isinstance(request, LocalRuntimeLaunch):
+                from kora.conformance.local_runtime import LocalSupervisor
+
+                record.supervisor = LocalSupervisor(
+                    self.clock, request.binding.request_digest, stage
+                )
+            with (
+                nullcontext(None)
+                if record.supervisor is None
+                else record.supervisor.launch()
+            ) as fds:
+                record.process = start_gated(
+                    launch,
+                    operation_id,
+                    directory.descriptor,
+                    deadline,
+                    self.clock,
+                    self.identities,
+                    max_members=record.member_capacity,
+                    child_probe=self._child_probe,
+                    child_watch=self._child_watch,
+                    native_reap_wait=self._child_probe is None
+                    and self._child_watch is None,
+                    supervisor=fds,
+                )
+            process = await record.process.prepare()
+            registration = (
+                LocalRuntimeRegistration(binding=request.binding, runner=process)
+                if isinstance(request, LocalRuntimeLaunch)
+                else process
             )
-            registration = await record.process.prepare()
         elif isinstance(request, TemporaryTreeRequest) and directory is not None:
             result = await self.mutations.perform(
                 CreateTreeMutation(
@@ -853,6 +1376,13 @@ class ParentLifetime:
         await self._persist(deadline)
         if record.fenced or not self.admission_open:
             raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        if record.supervisor is not None and isinstance(
+            registration, LocalRuntimeRegistration
+        ):
+            record.supervision = asyncio.create_task(
+                self._managed_command(record, registration.runner), context=Context()
+            )
+            record.supervision.add_done_callback(self._cleanup_done)
         return acquisition
 
     async def acknowledge(
@@ -870,6 +1400,189 @@ class ParentLifetime:
         )
         with self._ordinary_call(deadline, request) as slot:
             return await self._acknowledge_call(request, deadline, slot)
+
+    async def _managed_command(
+        self, runtime: ResourceRecord, supervisor: ProcessRegistration
+    ) -> None:
+        controller = runtime.supervisor
+        if controller is None or controller.channel is None:
+            raise self._refuse(LifetimeReason.IDENTITY_UNKNOWN)
+        channel = controller.channel
+        try:
+            await channel.wait_readable()
+            deadline = self.deadline()
+            stage = controller.stage
+            payload = await channel.read_frame(deadline, 64 if stage is None else 256)
+            if stage is None:
+                if payload != b"closed":
+                    operation = OPERATION_ID.validate_json(payload)
+                    await self._register_managed(
+                        runtime, supervisor, channel, operation, deadline
+                    )
+                    await channel.wait_readable()
+                    deadline = self.deadline()
+                    payload = await channel.read_frame(deadline, 6)
+            else:
+                for role in stage.roles:
+                    if payload == b"closed":
+                        break
+                    await self._register_pi_role(
+                        runtime, supervisor, channel, role, payload, stage.cutoff_ns
+                    )
+                    await channel.wait_readable()
+                    deadline = self.deadline()
+                    payload = await channel.read_frame(deadline, 256)
+            if payload != b"closed":
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            await channel.expect_eof(deadline)
+            controller.confirmed = True
+        except (ChannelError, LifetimeError, OSError, ValidationError):
+            controller.close()
+
+    def _stage_admission(self, runtime: ResourceRecord) -> nullcontext[bool]:
+        return nullcontext(
+            self.admission_open
+            and not runtime.fenced
+            and runtime.entry.state is ResourceState.ACTIVE
+        )
+
+    async def _register_pi_role(
+        self,
+        runtime: ResourceRecord,
+        supervisor: ProcessRegistration,
+        channel: BoundedChannel,
+        role: PiReadRole,
+        payload: bytes,
+        deadline: int,
+    ) -> None:
+        intent = PiReadIntent.model_validate_json(payload)
+        if intent.role != role:
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+        await self._register_managed(
+            runtime, supervisor, channel, intent.operation, deadline, intent=intent
+        )
+
+    async def _register_managed(
+        self,
+        runtime: ResourceRecord,
+        supervisor: ProcessRegistration,
+        channel: BoundedChannel,
+        operation: OperationId,
+        deadline: int,
+        *,
+        intent: PiReadIntent | None = None,
+    ) -> None:
+        with self._ordinary_call(deadline):
+            self._admit(runtime)
+            if runtime.entry.state is not ResourceState.ACTIVE:
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            if len(self.records) >= self.limits.max_resource_records:
+                raise self._refuse(LifetimeReason.CAPACITY_EXCEEDED)
+            resource = self.identity_source()
+            if (
+                resource == self.invocation_id
+                or resource in self.records
+                or any(
+                    record.entry.acquisition_id == operation
+                    for record in self.records.values()
+                )
+            ):
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._admit_effect()
+            self._reserve_cleanup_control()
+            command = ResourceRecord(
+                JournalEntry(
+                    resource_id=resource,
+                    parent_resource_id=runtime.entry.resource_id,
+                    kind=ResourceKind.PROCESS_DOMAIN,
+                    state=ResourceState.ACQUIRING,
+                    revision=self.revision + 1,
+                    acquisition_id=operation,
+                ),
+                ReservationToken(
+                    invocation_id=self.invocation_id,
+                    resource_id=resource,
+                    owner=runtime.token.owner,
+                    generation=runtime.token.generation,
+                ),
+                cleanup=CleanupControl(),
+            )
+            self.records[resource] = command
+            guard = None if intent is None else lambda: self._stage_admission(runtime)
+            await self._persist(deadline)
+            self._admit(runtime)
+            await channel.write_frame(
+                b"owned" if intent is None else intent.acknowledgement("intent"),
+                deadline,
+                guard=guard,
+            )
+            registration = ProcessRegistration.model_validate_json(
+                await channel.read_frame(deadline, 4096)
+            )
+            if registration.acquisition_operation_id != operation:
+                raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+            self._watch_managed_command(command, supervisor, registration)
+            command.entry = JournalEntry.model_validate(
+                {
+                    **command.entry.model_dump(),
+                    "state": ResourceState.ACTIVE,
+                    "revision": self.revision + 1,
+                    "registration": registration,
+                }
+            )
+            await self._persist(deadline)
+            self._admit(runtime)
+            if intent is not None:
+                command.pi_role = intent.role
+                if intent.role == "sdk":
+                    runtime.pi_sdk = resource
+            await channel.write_frame(
+                b"owned" if intent is None else intent.acknowledgement("registration"),
+                deadline,
+                guard=guard,
+            )
+
+    def _watch_managed_command(
+        self,
+        command: ResourceRecord,
+        supervisor: ProcessRegistration,
+        registration: ProcessRegistration,
+    ) -> None:
+        leader = self.identities.read(supervisor.process.pid).process
+        pid = registration.process.pid
+        snapshot = self.identities.read(pid).process
+        if (
+            leader is None
+            or leader.dead
+            or leader.identity != supervisor.process
+            or snapshot is None
+            or snapshot.dead
+            or snapshot.identity != registration.process
+            or not complete_identity(registration.process)
+            or snapshot.parent_pid != supervisor.process.pid
+            or snapshot.process_group_id != pid
+            or snapshot.session_id != pid
+            or registration.process_group_id != pid
+            or registration.session_id != pid
+        ):
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+        watch = ExitAnchor(pid, direct_child=False)
+        if (
+            watch.unknown
+            or not watch.live_now()
+            or self.identities.read(pid).process != snapshot
+            or self.identities.read(supervisor.process.pid).process != leader
+        ):
+            watch.close()
+            raise self._refuse(LifetimeReason.IDENTITY_UNKNOWN)
+        command.collected = watch
+        command.member_capacity = self._reserve_process_members()
+        command.recovered = RecoveredProcess(
+            registration,
+            self.clock,
+            self.identities,
+            max_members=command.member_capacity,
+        )
 
     async def _acknowledge_call(
         self,
@@ -914,7 +1627,23 @@ class ParentLifetime:
                 {**request.model_dump(), **{"result": ActivationResult.CLOSING}}
             )
         if record.process is not None:
+            if record.supervisor is not None:
+                record.supervisor.activated = True
             await record.process.acknowledge()
+        if record.supervisor is not None:
+            try:
+                await record.supervisor.ready(deadline)
+                stage = record.supervisor.stage
+                channel = record.supervisor.channel
+                if stage is not None and channel is not None:
+                    await channel.write_frame(
+                        stage.model_dump_json().encode(),
+                        min(deadline, stage.cutoff_ns),
+                        guard=lambda: self._stage_admission(record),
+                    )
+            except (ChannelError, OSError):
+                self.request_close(record.entry.resource_id)
+                raise self._refuse(LifetimeReason.ACQUISITION_FAILED) from None
         self.diagnostics.emit("activated", LifetimeReason.COMPLETE, len(self.records))
         return request
 
@@ -1039,6 +1768,12 @@ class ParentLifetime:
         )
         control.final = control.killed + duration_ns(self.limits.drain_seconds)
         control.selected = self._selected(resource_id)
+        if (
+            resource_id is None
+            or self._pi_waiting in control.selected
+            or any(key in control.selected for key in self._pi_leased)
+        ):
+            self._pi_stage_stopped.set()
         if resource_id is None:
             self.admission_open = False
             self.closure_started.set()
@@ -1048,8 +1783,12 @@ class ParentLifetime:
             control.final = min(control.final, self.invocation_cleanup.final)
             self._finish_terminal_join(resource_id, control)
             return control.result
-        control.terminal_join = (
-            resource_id is not None and self.invocation_cleanup.removing_root
+        control.terminal_join = resource_id is not None and (
+            self.invocation_cleanup.removing_root
+            or any(
+                self.records[key].runtime_binding is not None
+                for key in control.selected
+            )
         )
         self._tighten_helper_constraints()
         self.cleanup_changed.set()
@@ -1075,6 +1814,8 @@ class ParentLifetime:
             record.fenced = True
             if record.process is not None:
                 record.process.close_gate()
+            if record.supervisor is not None:
+                record.supervisor.stop()
 
     async def close(self, resource_id: ResourceId | None) -> ClosureReport:
         return await asyncio.shield(self.request_close(resource_id))
@@ -1089,14 +1830,40 @@ class ParentLifetime:
             ),
         )
 
-    def _cleanup_pending(self, control: CleanupControl) -> bool:
-        return not self._bootstrap.done() or any(
-            not operation.task.done()
-            and (
-                operation.resource_id is None
-                or operation.resource_id in control.selected
+    def _cleanup_pending(self, selected: set[str]) -> bool:
+        publication = self._pi_publication
+        return (
+            not self._bootstrap.done()
+            or (
+                publication is not None
+                and not publication.selected.isdisjoint(selected)
             )
-            for operation in self.operations.values()
+            or any(
+                (record.supervision is not None and not record.supervision.done())
+                or (
+                    record.entry.acquisition_id is not None
+                    and record.entry.registration is None
+                    and record.process is None
+                    and (
+                        record.runtime_binding is not None
+                        or (
+                            record.entry.parent_resource_id is not None
+                            and self.records[
+                                record.entry.parent_resource_id
+                            ].runtime_binding
+                            is not None
+                        )
+                    )
+                    and record.entry.state is not ResourceState.CLOSED
+                )
+                for key, record in self.records.items()
+                if key in selected
+            )
+            or any(
+                not operation.task.done()
+                and (operation.resource_id is None or operation.resource_id in selected)
+                for operation in self.operations.values()
+            )
         )
 
     def _cleanup_done(self, task: asyncio.Task[None]) -> None:
@@ -1127,9 +1894,18 @@ class ParentLifetime:
             return True
         if origin.cleanup is not None:
             return origin.cleanup.resource_id in control.selected
+        publication = self._pi_publication
+        if (
+            publication is not None
+            and origin.task is publication.task
+            and publication.runtime_id in control.selected
+        ):
+            return True
         return any(
             operation.task is origin.task and operation.resource_id in control.selected
             for operation in self.operations.values()
+        ) or any(
+            self.records[key].supervision is origin.task for key in control.selected
         )
 
     def _tighten_helper_constraints(self) -> None:
@@ -1173,6 +1949,35 @@ class ParentLifetime:
                     "escalated", LifetimeReason.RESOURCE_LIVE, len(self.records)
                 )
 
+    async def _fence_runtime_registry(
+        self,
+        record: ResourceRecord,
+        registration: LocalRuntimeRegistration,
+        deadline: int,
+    ) -> None:
+        binding = registration.binding
+        root = self.records[binding.state_root_resource_id].directory
+        registry = record.registry_identity
+        if (
+            root is None
+            or root.closed
+            or binding != record.runtime_binding
+            or registry is None
+        ):
+            raise self._refuse(LifetimeReason.IDENTITY_MISMATCH)
+        await self.mutations.perform(
+            FenceRuntimeMutation(
+                directory=root.identity,
+                registry=registry,
+                binding=binding,
+                runner=registration.runner.process,
+                retirement_id=record.entry.resource_id,
+            ),
+            root,
+            deadline,
+        )
+        record.registry_fenced = True
+
     async def _remove_cleanup_tree(self, record: ResourceRecord, deadline: int) -> None:
         directory = record.directory
         parent_id = record.entry.parent_resource_id
@@ -1195,6 +2000,17 @@ class ParentLifetime:
         await self._persist(control.final)
         control.published = True
 
+    async def _settle_pi_for_cleanup(
+        self,
+        runtime: ResourceRecord,
+        scope: tuple[ResourceRecord, ...],
+        control: CleanupControl,
+    ) -> None:
+        await self._persist_pi_settlement(runtime, scope, control.final)
+        if self.clock.monotonic_ns() >= control.final:
+            raise self._refuse(LifetimeReason.EFFECT_UNSETTLED)
+        self._credit_pi_settlement(scope)
+
     async def _publish_command_outcome(self, control: CleanupControl) -> None:
         await self._persist(control.final)
         control.published = False
@@ -1208,53 +2024,91 @@ class ParentLifetime:
             RemoveTreeMutation(directory=root.identity, target=directory.identity),
             root,
             control.final,
+            final_removal=control.final_removal,
         )
         self.mutations.prune()
         self.mutations.release()
+        if control.final_removal is not None:
+            control.final_removal.record_release()
 
     def _cleanup_processes(
-        self, records: list[ResourceRecord], control: CleanupControl, *, release: bool
+        self,
+        records: list[ResourceRecord],
+        deadline: int,
+        *,
+        release: bool,
+        stop: CleanupControl | None = None,
     ) -> bool:
         settled = True
         now = self.clock.monotonic_ns()
-        requested = (
-            signal.SIGKILL
-            if now >= control.term
-            else signal.SIGTERM
-            if now >= control.cooperative
-            else None
-        )
+        requested: signal.Signals | None = None
+        if stop is not None:
+            if now >= stop.term:
+                requested = signal.SIGKILL
+            elif now >= stop.cooperative:
+                requested = signal.SIGTERM
         escalation = 2 if requested is signal.SIGKILL else 1
-        for record in records:
+        for record in reversed(records):
             process = record.process or record.recovered
+            supervisor = record.supervisor
+            retain_reaper = supervisor is not None and supervisor.activated
+            if supervisor is not None and supervisor.activated:
+                settled = settled and supervisor.confirmed
+            if record.runtime_binding is not None and record.recovered is not None:
+                settled = False
             if process is None or process.closed:
                 continue
-            if self.clock.monotonic_ns() >= control.final:
+            if self.clock.monotonic_ns() >= deadline:
                 return False
-            observed = process.observe(control.final)
+            closing_child = (
+                process
+                if stop is not None and isinstance(process, GatedProcess)
+                else None
+            )
+            if closing_child is None:
+                observed = process.observe(deadline)
+                reap_ready = True
+            else:
+                observed, reap_ready = closing_child.observe_for_cleanup(deadline)
             record.observed_live_processes = len(observed.live_members)
             captured = (
                 not isinstance(observed, ProcessObservation) or observed.capture_eof
             )
             if isinstance(observed, ProcessObservation):
                 record.observed_remaining_pipes = int(not observed.capture_eof)
-            if observed.settled and captured:
+            collected = record.collected
+            if (
+                observed.settled
+                and captured
+                and reap_ready
+                and (collected is None or collected.reaped)
+            ):
                 if release:
                     try:
-                        process.release(control.final)
+                        if closing_child is None:
+                            process.release(deadline)
+                        else:
+                            closing_child.release_for_cleanup(deadline)
                     except ProcessError:
                         settled = False
+                    else:
+                        if collected is not None:
+                            collected.close()
+                        if supervisor is not None:
+                            supervisor.close()
                 continue
             settled = False
             if (
-                requested is not None
+                stop is not None
+                and requested is not None
                 and record.signalled < escalation
                 and observed.condition is ProcessCondition.LIVE
+                and (not retain_reaper or now >= stop.killed)
             ):
                 self.diagnostics.emit(
                     "escalated", LifetimeReason.RESOURCE_LIVE, len(records)
                 )
-                process.signal(requested, control.final)
+                process.signal(requested, deadline)
                 record.signalled = escalation
         return settled
 
@@ -1270,6 +2124,10 @@ class ParentLifetime:
         records = [
             record for key, record in self.records.items() if key in control.selected
         ]
+        if resource_id is None:
+            for record in records:
+                if record.pi_closed_revision is not None:
+                    record.entry = self._journal_entry(record)
         if not safe:
             for record in records:
                 if record.entry.state is not ResourceState.CLOSED:
@@ -1311,6 +2169,10 @@ class ParentLifetime:
             LifetimeReason.COMPLETE if safe else LifetimeReason.EFFECT_UNSETTLED,
             len(records),
         )
+        if resource_id is None and not safe and self._await_command_outcome:
+            self.diagnostics.final_removal_unknown(
+                report.revision, control.removing_root, control.final_removal
+            )
         control.result.set_result(report)
         self.cleanup_changed.set()
 
@@ -1324,20 +2186,26 @@ class ParentLifetime:
         if now >= control.final:
             self._finish_cleanup(resource_id, control, safe=False)
             return
-        if resource_id is not None and control.terminal_join:
-            if self.invocation_cleanup.result.done():
-                self._finish_terminal_join(resource_id, control)
+        if (
+            resource_id is not None
+            and control.terminal_join
+            and self.invocation_cleanup.result.done()
+        ):
+            self._finish_terminal_join(resource_id, control)
             return
         records = [
             record for key, record in self.records.items() if key in control.selected
         ]
-        pending = self._cleanup_pending(control)
+        pending = self._cleanup_pending(control.selected)
         helpers_settled = self.mutations.pending == 0 and all(
             helper.closed and not helper.descriptors
             for helper in self.mutations.helpers
         )
         settled = self._cleanup_processes(
-            records, control, release=not pending and helpers_settled
+            records,
+            control.final,
+            release=not pending and helpers_settled,
+            stop=control,
         )
         if self.clock.monotonic_ns() >= control.final:
             self._finish_cleanup(resource_id, control, safe=False)
@@ -1359,7 +2227,45 @@ class ParentLifetime:
                     control, None, self._publish_command_outcome(control)
                 )
             return
-        if pending or not helpers_settled or not settled:
+        for record in records:
+            registration = record.entry.registration
+            if (
+                isinstance(registration, LocalRuntimeRegistration)
+                and record.entry.state is not ResourceState.CLOSED
+                and not record.registry_fenced
+            ):
+                if (
+                    self.cleanup_effect is None
+                    and not self.mutations.failed
+                    and not control.failed
+                ):
+                    self._start_cleanup_effect(
+                        control,
+                        record.entry.resource_id,
+                        self._fence_runtime_registry(
+                            record, registration, control.final
+                        ),
+                    )
+                elif (
+                    resource_id is None
+                    and control.failed
+                    and record.entry.state is ResourceState.ACTIVE
+                    and record.recovered is not None
+                    and record.registry_identity is None
+                    and self.bootstrap_succeeded
+                    and self.cleanup_effect is None
+                    and not self.mutations.failed
+                    and not pending
+                    and helpers_settled
+                    and all(
+                        item.process is None
+                        and (item.recovered is None or item.recovered.closed)
+                        for item in records
+                    )
+                ):
+                    self._finish_cleanup(resource_id, control, safe=False)
+                return
+        if control.terminal_join or pending or not helpers_settled or not settled:
             return
         inventory_ready = (
             self.bootstrap_succeeded
@@ -1382,6 +2288,19 @@ class ParentLifetime:
                     return
         if self.cleanup_effect is not None:
             return
+        if resource_id is None:
+            for runtime_id in self._pi_leased:
+                runtime = self.records[runtime_id]
+                if runtime.pi_closed_revision is not None:
+                    continue
+                scope = self._settled_pi_domain(runtime)
+                if scope:
+                    self._start_cleanup_effect(
+                        control,
+                        runtime_id,
+                        self._settle_pi_for_cleanup(runtime, scope, control),
+                    )
+                    return
         for record in reversed(records):
             if record.directory is not None and not record.directory.closed:
                 self._start_cleanup_effect(
@@ -1427,11 +2346,20 @@ class ParentLifetime:
                 return
             if not directory.closed:
                 control.removing_root = True
+                if self._await_command_outcome:
+                    control.final_removal = self.diagnostics.observe_final_removal(
+                        self.clock, control.final
+                    )
                 self._start_cleanup_effect(
                     control, None, self._remove_cleanup_root(control)
                 )
                 return
         self._finish_cleanup(resource_id, control, safe=True)
+
+    def _stop_cleanup_reap_waits(self, selected: set[ResourceId]) -> None:
+        for key, record in self.records.items():
+            if key not in selected and record.process is not None:
+                record.process.stop_cleanup_reap_wait()
 
     async def _drive_cleanup(self) -> None:
         while True:
@@ -1452,19 +2380,21 @@ class ParentLifetime:
                 for key, control in self._cleanup_controls()
                 if control.start is not None and not control.result.done()
             ]
+            now = self.clock.monotonic_ns()
             for key, control in active:
                 self._advance_cleanup(key, control)
-            if self.invocation_cleanup.result.done() and all(
-                control.result.done() for _, control in active
-            ):
-                return
-            active = [
+            remaining = [
                 (key, control) for key, control in active if not control.result.done()
             ]
+            selected = set[str]().union(*(control.selected for _, control in remaining))
+            if len(remaining) != len(active):
+                self._stop_cleanup_reap_waits(selected)
+            active = remaining
+            if self.invocation_cleanup.result.done() and not active:
+                return
             if not active:
                 await self.cleanup_changed.wait()
                 continue
-            now = self.clock.monotonic_ns()
             if any(control.final <= now for _, control in active):
                 continue
             control_deadline = min(
@@ -1493,11 +2423,7 @@ class ParentLifetime:
             changed = asyncio.create_task(self.cleanup_changed.wait())
             timeout = asyncio.create_task(self.clock.sleep_until(deadline))
             pending: set[asyncio.Future[None] | asyncio.Task[bool]] = {changed, timeout}
-            selected = set[str]().union(*(control.selected for _, control in active))
-            for key in selected:
-                process = self.records[key].process or self.records[key].recovered
-                if process is not None and not process.closed:
-                    pending.update(process.readiness())
+            pending.update(self._process_waiters(selected, include_cleanup_reap=True))
             pending.update(
                 helper.anchor.readiness
                 for helper in self.mutations.helpers
@@ -1515,6 +2441,24 @@ class ParentLifetime:
                     except asyncio.CancelledError:
                         if not waiter.cancelled():
                             raise
+
+    def _process_waiters(
+        self, selected: set[str], *, include_cleanup_reap: bool = False
+    ) -> set[asyncio.Future[None]]:
+        pending: set[asyncio.Future[None]] = set()
+        for key in selected:
+            record = self.records[key]
+            process = record.process or record.recovered
+            if process is not None and not process.closed:
+                pending.update(process.readiness())
+                if include_cleanup_reap and isinstance(process, GatedProcess):
+                    reap_change = process.cleanup_reap_change
+                    if reap_change is not None:
+                        pending.add(reap_change)
+                collected = record.collected
+                if collected is not None and not collected.next_change.done():
+                    pending.add(collected.next_change)
+        return pending
 
     def inventory(self) -> LifetimeInventory:
         return LifetimeInventory(
@@ -1547,6 +2491,11 @@ class ParentLifetime:
             ),
             pending_process_readiness=sum(
                 len(process.readiness())
+                + int(
+                    isinstance(process, GatedProcess)
+                    and (reap_change := process.cleanup_reap_change) is not None
+                    and not reap_change.done()
+                )
                 for record in self.records.values()
                 if (process := record.process or record.recovered) is not None
                 and not process.closed
@@ -1648,8 +2597,8 @@ def wire_admission(
 
 @dataclass(frozen=True)
 class RecoveryBinding:
-    home: str
-    state_home: str
+    home: bytes
+    state_home: bytes
     platform: str
     uid: int
     process: ProcessIdentity
@@ -1778,8 +2727,8 @@ class RecoveryAttempts:
         limits: LifetimeLimits,
         *,
         launcher: IOHelperLauncher,
-        home: str,
-        state_home: str,
+        home: str | bytes,
+        state_home: str | bytes,
         clock: Clock | None = None,
     ) -> ClosureReport:
         observed = NativeIdentityReader().read(os.getpid())
@@ -1790,8 +2739,8 @@ class RecoveryAttempts:
         ):
             raise LifetimeError(LifetimeReason.IDENTITY_UNKNOWN)
         binding = RecoveryBinding(
-            home,
-            state_home,
+            os.fsencode(home),
+            os.fsencode(state_home),
             sys.platform,
             os.geteuid(),
             observed.process.identity,
@@ -1866,6 +2815,8 @@ async def _resume_owned(owner: ParentLifetime) -> ClosureReport:
     try:
         try:
             await owner.ready()
+        except StagedRecoveryRefused as refused:
+            raise LifetimeError(refused.reason) from refused
         except LifetimeError:
             owner.admission_open = False
         return await owner.close(None)

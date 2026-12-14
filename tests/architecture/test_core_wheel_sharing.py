@@ -1,7 +1,11 @@
 import ast
 from pathlib import Path
 
-from tests.support.run_event_predecessor import PREDECESSOR_TESTS, requires_predecessor
+from tests.support.run_event_predecessor import (
+    CATALOG_TESTS,
+    PREDECESSOR_TESTS,
+    predecessor_selection,
+)
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 BUILD = "build_core_wheel"
@@ -64,7 +68,7 @@ def build_sites() -> list[tuple[str, str]]:
 
 def test_core_wheel_is_built_once_per_session_and_installed_per_module() -> None:
     root = functions("tests/conftest.py")
-    predecessor = functions("tests/db/conftest.py")["predecessor_installation"]
+    predecessors = functions("tests/db/conftest.py")
     wheelhouse = functions("tests/cli/conftest.py")["provider_tooling_wheelhouse"]
     installed = functions("tests/support/configured_conformance.py")[
         "installed_conformance"
@@ -74,10 +78,19 @@ def test_core_wheel_is_built_once_per_session_and_installed_per_module() -> None
 
     assert sites == [
         ("tests/conftest.py", "core_wheel"),
-        ("tests/db/conftest.py", "predecessor_installation"),
+        ("tests/db/conftest.py", "install_predecessor"),
     ]
     assert fixture_scope(root["core_wheel"]) == "session"
-    assert fixture_scope(predecessor) == "session"
+    for fixture, pin in (
+        ("predecessor_installation", "PREDECESSOR"),
+        ("catalog_predecessor_installation", "CATALOG_PREDECESSOR"),
+    ):
+        assert fixture_scope(predecessors[fixture]) == "session"
+        assert f"install_predecessor(tmp_path_factory, {pin})" in {
+            ast.unparse(node)
+            for node in ast.walk(predecessors[fixture])
+            if isinstance(node, ast.Call)
+        }
     assert fixture_scope(wheelhouse) == "session"
     assert fixture_scope(installed) == "module"
     for consumer in (wheelhouse, installed):
@@ -89,7 +102,7 @@ def test_core_wheel_is_built_once_per_session_and_installed_per_module() -> None
 def test_core_wheel_uses_the_private_archive_and_tooling_remains_direct() -> None:
     tooling = functions("tests/support/provider_tooling.py")
     fixture = functions("tests/conftest.py")["core_wheel"]
-    predecessor = functions("tests/db/conftest.py")["predecessor_installation"]
+    predecessor = functions("tests/db/conftest.py")["install_predecessor"]
     core = tooling["build_core_wheel"]
 
     builds = [
@@ -114,13 +127,28 @@ def test_core_wheel_uses_the_private_archive_and_tooling_remains_direct() -> Non
         ("[*arguments, '--sdist', str(source)]", *shared_inputs),
         ("[*arguments, '--wheel', str(archive)]", *shared_inputs),
     ]
-    assert [argument.arg for argument in core.args.kwonlyargs] == ["source"]
+    assert [argument.arg for argument in core.args.kwonlyargs] == ["phases", "source"]
     assert [ast.unparse(value) for value in core.args.kw_defaults if value] == [
         "REPOSITORY"
     ]
+    environment = next(
+        node
+        for node in ast.walk(core)
+        if isinstance(node, ast.Call) and call_name(node) == "core_wheel_environment"
+    )
+    assert ast.unparse(environment) == (
+        "core_wheel_environment(temporary, deadline, stop, "
+        "phases=phases, source=source)"
+    )
+    store_probe = next(
+        node
+        for node in ast.walk(tooling["core_wheel_environment"])
+        if isinstance(node, ast.Call) and call_name(node) == "execute"
+    )
+    assert ast.unparse(store_probe.args[1]) == "source"
     for owner, expected in (
-        (fixture, "build_core_wheel(output)"),
-        (predecessor, "build_core_wheel(root, source=source)"),
+        (fixture, "build_core_wheel(output, phases=phases)"),
+        (predecessor, "build_core_wheel(root, source=source, phases=phases)"),
     ):
         call = next(
             node
@@ -128,7 +156,7 @@ def test_core_wheel_uses_the_private_archive_and_tooling_remains_direct() -> Non
             if isinstance(node, ast.Call) and call_name(node) == BUILD
         )
         assert ast.unparse(call) == expected
-    assert "source = archive_predecessor(root)" in {
+    assert "source = archive_predecessor(root, revision_file)" in {
         ast.unparse(node)
         for node in ast.walk(predecessor)
         if isinstance(node, ast.Assign)
@@ -147,33 +175,56 @@ def test_core_wheel_uses_the_private_archive_and_tooling_remains_direct() -> Non
 
 
 def test_predecessor_frontend_preparation_tracks_the_exact_fixture_consumers() -> None:
-    fixtures = {
+    historical_fixtures = {
         "predecessor_installation",
         "predecessor_db_upgrade",
         "predecessor_write",
     }
+    catalog_fixtures = {
+        "catalog_predecessor_installation",
+        "catalog_predecessor_db_upgrade",
+    }
     database_fixtures = functions("tests/db/conftest.py")
-    consumers: set[str] = set()
+    historical: set[str] = set()
+    catalog: set[str] = set()
 
     for path in (REPOSITORY / "tests").rglob("*.py"):
         source = path.read_text()
-        if not any(fixture in source for fixture in fixtures):
+        if not any(
+            fixture in source for fixture in historical_fixtures | catalog_fixtures
+        ):
             continue
         relative = path.relative_to(REPOSITORY).as_posix()
-        consumers.update(
-            f"{relative}::{node.name}"
-            for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-            and node.name.startswith("test_")
-            and any(argument.arg in fixtures for argument in node.args.args)
-        )
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(
+                node, ast.FunctionDef | ast.AsyncFunctionDef
+            ) or not node.name.startswith("test_"):
+                continue
+            arguments = {argument.arg for argument in node.args.args}
+            if historical_fixtures & arguments:
+                historical.add(f"{relative}::{node.name}")
+            if catalog_fixtures & arguments:
+                catalog.add(f"{relative}::{node.name}")
 
-    assert consumers == PREDECESSOR_TESTS
-    for fixture in fixtures - {"predecessor_installation"}:
-        assert "predecessor_installation" in {
-            argument.arg for argument in database_fixtures[fixture].args.args
-        }
-    assert all(
-        requires_predecessor([f"{node}[sqlite-nested::case]"]) for node in consumers
-    )
-    assert not requires_predecessor([f"{node}_other[sqlite]" for node in consumers])
+    assert historical == PREDECESSOR_TESTS
+    assert catalog == CATALOG_TESTS | {
+        "tests/db/run_event_maintenance_installed_fixture.py"
+        "::test_installed_sqlite_managed_transition",
+        "tests/db/run_event_postgres_qualification_fixture.py"
+        "::test_managed_postgres_waits_for_original_work_and_resumes_native_positions",
+    }
+    assert historical.isdisjoint(catalog)
+    for fixtures, installation in (
+        (historical_fixtures, "predecessor_installation"),
+        (catalog_fixtures, "catalog_predecessor_installation"),
+    ):
+        for fixture in fixtures - {installation}:
+            assert installation in {
+                argument.arg for argument in database_fixtures[fixture].args.args
+            }
+    for members, scope in ((historical, "historical"), (CATALOG_TESTS, "catalog")):
+        for node in members:
+            assert predecessor_selection([f"{node}[sqlite-nested::case]"]) == scope
+            assert predecessor_selection([f"{node}_other[sqlite]"]) == "unused"
+    assert predecessor_selection(historical | catalog) == "both"
+    assert predecessor_selection(catalog - CATALOG_TESTS) == "unused"

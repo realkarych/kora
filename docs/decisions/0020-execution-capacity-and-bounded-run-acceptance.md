@@ -1,13 +1,12 @@
 # ADR-0020: Separate bounded run acceptance, execution capacity and target ownership
 
-- Status: direction and implementation plan accepted, 2026-10-17; document wording pending owner review
-- Reviewed: implementation plan by the project owner, 2026-10-17; document wording pending line-by-line review
+- Status: direction and implementation plan accepted, 2026-10-17
+- Wording review: [documentation review ledger](../review-ledger.md#priority-decision-records)
 - Deciders: project owner
 - Resolves: issue #55
 - Amends: [ADR-0014](0014-target-identity.md) (deferred-run occupancy and independent progress), [ADR-0006](0006-graph-definition-dsl-and-yaml-representation.md) (overlap before materialisation)
 - Related: ADR-0002, ADR-0003, ADR-0007, ADR-0017, ADR-0018, ADR-0019
-- Navigation amendment dated 2026-10-17: scope and implementation plan approved under [issue #76](https://github.com/realkarych/kora/issues/76); wording pending line-by-line owner review.
-- Amended by: [ADR-0002](0002-ai-first-api-and-thin-clients.md), 2026-10-19 (start outcomes are immediate tool results; [issue #124](https://github.com/realkarych/kora/issues/124)); wording pending owner review
+- Amended by: [ADR-0002](0002-ai-first-api-and-thin-clients.md), 2026-10-19 (start outcomes are immediate tool results; [issue #124](https://github.com/realkarych/kora/issues/124))
 
 ## Context
 

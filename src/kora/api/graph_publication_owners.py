@@ -6,7 +6,6 @@ from kora.api.graph_deployment_attachment import (
     AttachedGraphDeployment,
     is_checked_graph_attachment,
 )
-from kora.cel_eval.errors import raise_safe
 from kora.db.connection import Dialect
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.engine.graph_publication_owner_sql import (
@@ -15,6 +14,7 @@ from kora.engine.graph_publication_owner_sql import (
     OWNER_VERSION,
     graph_owner_statements,
 )
+from kora.observability.errors import raise_safe
 
 _OwnerScalar = str | int | None
 _OWNER_STATEMENT_ISSUER = object()

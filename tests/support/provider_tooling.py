@@ -16,9 +16,11 @@ import tomllib
 import zipfile
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import IntEnum
 from pathlib import Path
-from typing import Final
+from types import TracebackType
+from typing import Final, Self
 
 from packaging.requirements import Requirement
 from packaging.tags import parse_tag, sys_tags
@@ -26,7 +28,7 @@ from packaging.utils import canonicalize_name
 from pydantic import BaseModel, Field
 
 from kora.ir.json import JsonObject
-from scripts.ci.mutation_process import ClosureFailure, Stop, execute
+from scripts.ci.mutation_process import ClosureFailure, Execution, Stop, execute
 from tests.support.observability import ProcessResult
 
 REPOSITORY: Path = Path(__file__).resolve().parents[2]
@@ -245,11 +247,90 @@ def core_wheel_build_stop() -> Generator[Stop]:
             signal.signal(number, handler)
 
 
-def require_core_wheel_build_current(deadline: float, stop: Stop) -> None:
+class WheelPhase(IntEnum):
+    PREPARE = 1
+    SDIST = 2
+    WHEEL = 3
+
+
+@dataclass(slots=True)
+class CoreWheelPhases:
+    started: float = field(default=0.0, repr=False)
+    sdist_start: int | None = None
+    sdist_end: int | None = None
+    wheel_start: int | None = None
+    phase: WheelPhase = WheelPhase.PREPARE
+    result: int | None = None
+    code: int | None = None
+    pending: tuple[TimeoutError, str] | None = field(default=None, repr=False)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        error_type: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        pending, self.pending = self.pending, None
+        if pending is not None and error is pending[0]:
+            try:
+                pending[0].add_note(pending[1])
+            except TypeError:
+                return
+
+    def offset(self, now: float) -> int | None:
+        elapsed = (now - self.started) * 1000
+        return int(elapsed) if 0 <= elapsed < 1_000_000_000 else None
+
+    def sample(self) -> int | None:
+        try:
+            return self.offset(time.monotonic())
+        except (OSError, OverflowError, RuntimeError, ValueError):
+            return None
+
+    def returned(self, phase: WheelPhase, command: Execution) -> Self:
+        self.phase = phase
+        self.result = {"completed": 0, "timeout": 1}.get(command.reason)
+        self.code = command.code if -(2**31) <= command.code < 2**31 else None
+        return self
+
+    def refused(self, error: TimeoutError, now: float) -> None:
+        at = self.offset(now)
+        if at is None or self.result is None or self.code is None:
+            return
+        s0 = s1 = w0 = w1 = -1
+        if self.phase is not WheelPhase.PREPARE:
+            s0 = self.sdist_start
+            s1 = at if self.phase is WheelPhase.SDIST else self.sdist_end
+            if s0 is None or s1 is None or not 0 <= s0 <= s1 <= at:
+                return
+            if self.phase is WheelPhase.WHEEL:
+                w0, w1 = self.wheel_start, at
+                if w0 is None or not s1 <= w0 <= w1:
+                    return
+        note = (
+            f"wheelms phase={self.phase.value} at={at} s0={s0} s1={s1} w0={w0} w1={w1} "
+            f"result={self.result} rc={self.code}"
+        )
+        if note.isascii() and len(note) <= 256:
+            self.pending = error, note
+
+
+def require_core_wheel_build_current(
+    deadline: float, stop: Stop, *, command: CoreWheelPhases | None = None
+) -> None:
     if stop.requested:
         raise KeyboardInterrupt
-    if time.monotonic() >= deadline:
-        raise TimeoutError("core wheel build exceeded its deadline")
+    now = time.monotonic()
+    if now >= deadline:
+        error = TimeoutError("core wheel build exceeded its deadline")
+        if command is not None:
+            command.refused(error, now)
+        raise error
+    if command is not None and command.phase is WheelPhase.SDIST:
+        command.sdist_end = command.offset(now)
 
 
 def run_core_wheel_build(
@@ -258,7 +339,14 @@ def run_core_wheel_build(
     variables: dict[str, str],
     deadline: float,
     stop: Stop,
+    *,
+    phases: CoreWheelPhases,
+    phase: WheelPhase,
 ) -> None:
+    if phase is WheelPhase.SDIST:
+        phases.sdist_start = phases.sample()
+    else:
+        phases.wheel_start = phases.sample()
     result = execute(
         arguments,
         root,
@@ -268,7 +356,9 @@ def run_core_wheel_build(
         limit=None,
         stderr_only=True,
     )
-    require_core_wheel_build_current(deadline, stop)
+    require_core_wheel_build_current(
+        deadline, stop, command=phases.returned(phase, result)
+    )
     if result.reason != "completed" or result.code != 0:
         stderr = result.output.decode(errors="replace")
         raise ValueError(
@@ -283,12 +373,57 @@ def core_wheel_artifact(output: Path, pattern: str) -> Path:
     return artifacts[0]
 
 
-def build_core_wheel(output: Path, *, source: Path = REPOSITORY) -> Path:
-    deadline = time.monotonic() + CORE_WHEEL_BUILD_SECONDS
+def core_wheel_environment(
+    temporary: Path,
+    deadline: float,
+    stop: Stop,
+    *,
+    phases: CoreWheelPhases,
+    source: Path,
+) -> dict[str, str]:
+    variables = {**os.environ, "KORA_BUILD_OFFLINE": "1", "TMPDIR": str(temporary)}
+    executable = variables.pop("KORA_CORE_WHEEL_PNPM_BIN", None)
+    store = variables.pop("KORA_CORE_WHEEL_PNPM_STORE", None)
+    if executable is None and store is None:
+        return variables
+    if (
+        executable is None
+        or store is None
+        or shutil.which("pnpm", path=variables["PATH"]) != executable
+    ):
+        raise ValueError("core wheel build did not retain the prepared pnpm")
+    variables["PNPM_CONFIG_STORE_DIR"] = store
+    selected = execute(
+        [executable, "--dir", "web", "store", "path", "--silent"],
+        source,
+        deadline,
+        stop,
+        variables=variables,
+        limit=4096,
+    )
+    require_core_wheel_build_current(
+        deadline, stop, command=phases.returned(WheelPhase.PREPARE, selected)
+    )
+    if (
+        selected.reason != "completed"
+        or selected.code != 0
+        or selected.output != os.fsencode(store) + b"\n"
+    ):
+        raise ValueError("core wheel build did not retain the prepared pnpm store")
+    return variables
+
+
+def build_core_wheel(
+    output: Path, *, phases: CoreWheelPhases, source: Path = REPOSITORY
+) -> Path:
+    phases.started = time.monotonic()
+    deadline = phases.started + CORE_WHEEL_BUILD_SECONDS
     with core_wheel_build_stop() as stop:
         temporary = output / "temporary"
         temporary.mkdir()
-        variables = {**os.environ, "KORA_BUILD_OFFLINE": "1", "TMPDIR": str(temporary)}
+        variables = core_wheel_environment(
+            temporary, deadline, stop, phases=phases, source=source
+        )
         arguments = [
             "uv",
             "build",
@@ -300,11 +435,23 @@ def build_core_wheel(output: Path, *, source: Path = REPOSITORY) -> Path:
             str(output),
         ]
         run_core_wheel_build(
-            [*arguments, "--sdist", str(source)], output, variables, deadline, stop
+            [*arguments, "--sdist", str(source)],
+            output,
+            variables,
+            deadline,
+            stop,
+            phases=phases,
+            phase=WheelPhase.SDIST,
         )
         archive = core_wheel_artifact(output, "kora-*.tar.gz")
         run_core_wheel_build(
-            [*arguments, "--wheel", str(archive)], output, variables, deadline, stop
+            [*arguments, "--wheel", str(archive)],
+            output,
+            variables,
+            deadline,
+            stop,
+            phases=phases,
+            phase=WheelPhase.WHEEL,
         )
         wheel = core_wheel_artifact(output, "kora-*.whl")
         require_core_wheel_build_current(deadline, stop)

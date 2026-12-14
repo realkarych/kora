@@ -4,6 +4,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import NoReturn
 
+from kora.observability.errors import raise_safe
+
 Clock = Callable[[], datetime]
 
 
@@ -66,15 +68,6 @@ class EvaluatorUnavailable(RuntimeError):
     def __init__(self, reason: UnavailableReason) -> None:
         super().__init__(reason.value)
         self.reason = reason
-
-
-def raise_safe(error: BaseException) -> NoReturn:
-    try:
-        raise error
-    finally:
-        error.__cause__ = None
-        error.__context__ = None
-        del error
 
 
 def refuse(reason: UnavailableReason) -> NoReturn:

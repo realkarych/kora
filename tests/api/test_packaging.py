@@ -38,6 +38,7 @@ from kora.models.graphs import DeployResponse
 from kora.models.run_events import RunEvent, RunEventPage
 from kora.models.runs import AcceptedRun
 from kora.sqlite.driver import Connection as GuardedConnection
+from scripts.ci.mutation_process import ClosureFailure, Execution, Stop
 from tests.api.deployment_cases import GRAPH, NAMESPACE, skeleton_ir
 from tests.api.run_events_codegen import verify_run_events_codegen
 from tests.api.serving_lifecycle_child import SLOW_RESPONSE_BYTES, serving_event
@@ -61,11 +62,14 @@ from tests.plugins.authentication.support import seed_case
 from tests.support.databases import copy_sqlite_template, marker_only_sqlite
 from tests.support.observability import ProcessResult
 from tests.support.provider_tooling import (
+    CoreWheelPhases,
+    WheelPhase,
     copy_core_wheel,
     core_wheel_build_stop,
     core_wheel_workspace,
     create_virtual_environment,
     prepare_wheelhouse,
+    require_core_wheel_build_current,
     run_core_wheel_build,
     run_setup,
 )
@@ -350,10 +354,7 @@ async def read_bound_port(process: asyncio.subprocess.Process) -> tuple[int, byt
                             "The installed API reported an invalid port."
                         )
                     return port, bytes(received)
-    raise AssertionError(
-        "The installed API did not report its listener.\n"
-        f"Final startup diagnostics {bytes(received[-4096:])!r}"
-    )
+    raise AssertionError("The installed API did not report its listener.")
 
 
 async def terminate_installed_api(
@@ -542,7 +543,7 @@ async def test_run_events_client_wire_contract(run_events_bundle: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_run_events_codegen_matches_installed_schema(
-    serving_installation: Path, tmp_path: Path, sqlite_template: Path
+    console_installation: Path, tmp_path: Path, sqlite_template: Path
 ) -> None:
     settings = copy_sqlite_template(
         sqlite_template, tmp_path / "typescript-schema.sqlite"
@@ -555,18 +556,25 @@ async def test_run_events_codegen_matches_installed_schema(
     authorization = case.request.authorization
     assert authorization is not None
 
+    material = write_tls_material(tmp_path)
+    port = unused_loopback_port()
+    profile = https_environment(material, port)
     process = await asyncio.create_subprocess_exec(
-        *api_command(serving_installation, 0),
+        *api_command(console_installation, port),
         cwd=tmp_path,
-        env=api_environment(str(settings.url)),
+        env={**api_environment(str(settings.url)), **profile, "KORA_API_CONSOLE": "1"},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        port, early = await read_bound_port(process)
+        bound, early = await read_bound_port(process)
+        assert bound == port
         async with httpx.AsyncClient(
-            base_url=f"http://{LOOPBACK}:{port}", trust_env=False, timeout=10
+            base_url=profile[HTTPS_ORIGIN],
+            verify=ssl.create_default_context(cafile=str(material.authority)),
+            trust_env=False,
+            timeout=10,
         ) as client:
             response = await client.get(
                 SCHEMA, headers={"Authorization": authorization}
@@ -1137,6 +1145,7 @@ async def test_installed_sqlite_https_preserves_event_surface_parity(
             ) as client,
             installed_operating_mcp(https_installation, tmp_path, environment) as mcp,
         ):
+            assert (await client.get("/console/session")).status_code == 404
             remote = await observed_page(
                 raw_event_page(client, run_id, credential, None)
             )
@@ -2539,28 +2548,42 @@ def test_core_wheel_build_refuses_partial_artifacts_and_settles(
         signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)
     )
     arguments = [sys.executable, "-c", BUILD_TREE, str(ready), case]
-    try:
-        with (
-            core_wheel_workspace() as output,
-            core_wheel_build_stop() as stop,
-            ThreadPoolExecutor(max_workers=1) as executor,
-        ):
-            pending = executor.submit(
-                observe_build_tree, descriptor, output, interruption
+    originals: list[tuple[BaseException, bool]] = []
+    phases = CoreWheelPhases()
+
+    def run_and_observe(output: Path, stop: Stop, executor: ThreadPoolExecutor) -> None:
+        pending = executor.submit(observe_build_tree, descriptor, output, interruption)
+        phases.started = time.monotonic()
+        deadline = phases.started + (2 if case == "timeout" else 10)
+        try:
+            run_core_wheel_build(
+                arguments,
+                output,
+                dict(os.environ),
+                deadline,
+                stop,
+                phases=phases,
+                phase=WheelPhase.SDIST,
             )
-            deadline = time.monotonic() + (2 if case == "timeout" else 10)
-
-            with pytest.raises(error) as refusal:
-                run_core_wheel_build(
-                    arguments, output, dict(os.environ), deadline, stop
-                )
+        except (TimeoutError, ValueError, KeyboardInterrupt) as caught:
+            originals.append((caught, hasattr(caught, "__notes__")))
             pids = pending.result(timeout=6)
-
             assert (output / "kora-partial.whl").is_file()
             assert len(set(pids)) == 2
             for pid in pids:
                 with pytest.raises(ProcessLookupError):
                     os.kill(pid, 0)
+            raise
+
+    try:
+        with (
+            pytest.raises(error) as refusal,
+            phases,
+            core_wheel_workspace() as output,
+            core_wheel_build_stop() as stop,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            run_and_observe(output, stop, executor)
     finally:
         os.close(descriptor)
 
@@ -2569,8 +2592,213 @@ def test_core_wheel_build_refuses_partial_artifacts_and_settles(
         tuple(signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM))
         == handlers
     )
+    ((original, already_noted),) = originals
+    assert not already_noted
+    assert refusal.value is original
+    assert refusal.value.__cause__ is None
+    if case == "timeout":
+        assert str(refusal.value) == "core wheel build exceeded its deadline"
+        (note,) = refusal.value.__notes__
+        assert note.startswith("wheelms phase=2 ")
+        assert " result=1 " in note
+        assert len(note.encode("ascii")) <= 256
+    else:
+        assert not hasattr(refusal.value, "__notes__")
     if case == "failure":
         assert (
             str(refusal.value)
             == "core wheel build failed (completed, 23)\ncore build stderr\n"
         )
+
+
+@pytest.mark.parametrize(
+    ("phase", "reason", "code", "expected"),
+    [
+        (
+            WheelPhase.PREPARE,
+            "timeout",
+            -1,
+            "phase=1 at=120000 s0=-1 s1=-1 w0=-1 w1=-1 result=1 rc=-1",
+        ),
+        (
+            WheelPhase.SDIST,
+            "completed",
+            23,
+            "phase=2 at=120000 s0=0 s1=120000 w0=-1 w1=-1 result=0 rc=23",
+        ),
+        (
+            WheelPhase.WHEEL,
+            "completed",
+            0,
+            "phase=3 at=120000 s0=1000 s1=31500 w0=32000 w1=120000 result=0 rc=0",
+        ),
+        (
+            WheelPhase.WHEEL,
+            "timeout",
+            -15,
+            "phase=3 at=120000 s0=1000 s1=31500 w0=32000 w1=120000 result=1 rc=-15",
+        ),
+    ],
+)
+def test_core_wheel_deadline_records_only_the_returned_phase(
+    phase: WheelPhase, reason: str, code: int, expected: str
+) -> None:
+    cause = ValueError(PRIVATE_MARKER)
+    original = TimeoutError(PRIVATE_PARAMETER)
+    original.add_note(PRIVATE_MARKER)
+    phases = CoreWheelPhases()
+    phases.started = 10.0
+    if phase is WheelPhase.SDIST:
+        phases.sdist_start = 0
+    elif phase is WheelPhase.WHEEL:
+        phases.sdist_start = phases.offset(11.0)
+        phases.sdist_end = phases.offset(41.5)
+        phases.wheel_start = phases.offset(42.0)
+    phases.returned(phase, Execution(code, PRIVATE_MARKER.encode(), reason))
+    phases.refused(original, 130.0)
+    assert original.__notes__ == [PRIVATE_MARKER]
+    with pytest.raises(TimeoutError) as escaped, phases:
+        raise original from cause
+    assert escaped.value is original
+    assert escaped.value.__cause__ is cause
+    assert original.__notes__ == [PRIVATE_MARKER, f"wheelms {expected}"]
+    assert len(original.__notes__[-1].encode("ascii")) <= 256
+    assert phases.pending is None
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "backwards", "unknown", "code", "large", "note"]
+)
+def test_core_wheel_deadline_omits_invalid_observation(case: str) -> None:
+    original = TimeoutError()
+    phases = CoreWheelPhases()
+    phases.started = 10.0
+    phases.sdist_start = None if case == "missing" else 10
+    if case == "note":
+        vars(original)["__notes__"] = ()
+    phases.returned(
+        WheelPhase.SDIST,
+        Execution(
+            2**31 if case == "code" else 0,
+            b"",
+            PRIVATE_MARKER if case == "unknown" else "completed",
+        ),
+    )
+    phases.refused(original, {"backwards": 10.0, "large": 1000010.0}.get(case, 130.0))
+    with pytest.raises(TimeoutError) as escaped, phases:
+        raise original
+    assert escaped.value is original
+    assert not getattr(original, "__notes__", ())
+    assert phases.pending is None
+
+
+def test_core_wheel_reports_return_before_spawn_without_assuming_a_child(
+    tmp_path: Path,
+) -> None:
+    phases = CoreWheelPhases(started=time.monotonic(), sdist_start=0)
+    stop = Stop()
+    require_core_wheel_build_current(
+        phases.started + 10,
+        stop,
+        command=phases.returned(WheelPhase.SDIST, Execution(0, b"", "completed")),
+    )
+    assert phases.sdist_end is not None
+    assert phases.pending is None
+
+    with pytest.raises(TimeoutError) as escaped, phases:
+        run_core_wheel_build(
+            [str(tmp_path / "must-not-run")],
+            tmp_path,
+            dict(os.environ),
+            phases.started,
+            stop,
+            phases=phases,
+            phase=WheelPhase.WHEEL,
+        )
+
+    (note,) = escaped.value.__notes__
+    assert note.startswith("wheelms phase=3 ")
+    assert f"s1={phases.sdist_end} w0={phases.wheel_start} " in note
+    assert note.endswith(" result=1 rc=-1")
+
+
+def test_core_wheel_deadline_excludes_command_output_from_pytest_reports(
+    tmp_path: Path,
+) -> None:
+    probe = tmp_path / "test_deadline.py"
+    report = tmp_path / "junit.xml"
+    probe.write_text(
+        """
+import time
+
+from scripts.ci.mutation_process import Execution, Stop
+from tests.support.provider_tooling import (
+    CoreWheelPhases, WheelPhase, core_wheel_workspace, require_core_wheel_build_current,
+)
+
+OUTPUT = b"private-command-output"
+
+
+def test_after_return() -> None:
+    with CoreWheelPhases() as phases, core_wheel_workspace():
+        phases.started = time.monotonic()
+        returned = Execution(0, OUTPUT, "completed")
+        require_core_wheel_build_current(
+            0.0, Stop(), command=phases.returned(WheelPhase.PREPARE, returned)
+        )
+"""
+    )
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", f"--junitxml={report}", probe.name],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])},
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert run.returncode == 1
+    for data in (run.stdout, report.read_bytes()):
+        assert b"core wheel build exceeded its deadline" in data
+        assert b"wheelms phase=1" in data
+        assert b"private-command-output" not in data
+    assert b"private-command-output" not in run.stderr
+
+
+@pytest.mark.parametrize("case", ["unrelated", "cleanup", "closure", "final", "stop"])
+def test_core_wheel_deadline_does_not_replace_another_failure(case: str) -> None:
+    error = {
+        "cleanup": FileNotFoundError,
+        "closure": ClosureFailure,
+        "stop": KeyboardInterrupt,
+    }.get(case, TimeoutError)
+    phases = CoreWheelPhases()
+
+    def exit_build(output: Path) -> None:
+        if case == "final":
+            require_core_wheel_build_current(0.0, Stop())
+        stop = Stop(requested=case == "stop")
+        phases.started = time.monotonic()
+        with pytest.raises(TimeoutError) as first:
+            require_core_wheel_build_current(
+                0.0,
+                stop,
+                command=phases.returned(
+                    WheelPhase.PREPARE, Execution(-1, b"", "timeout")
+                ),
+            )
+        if case == "cleanup":
+            output.rmdir()
+            raise first.value
+        if case == "closure":
+            raise ClosureFailure(PRIVATE_PARAMETER)
+        raise TimeoutError(PRIVATE_PARAMETER)
+
+    with pytest.raises(error) as escaped, phases, core_wheel_workspace() as output:
+        exit_build(output)
+    try:
+        assert not hasattr(escaped.value, "__notes__")
+        assert phases.pending is None
+        assert output.exists() == (case == "closure")
+    finally:
+        if case == "closure":
+            output.rmdir()

@@ -37,7 +37,7 @@ from kora.runner.child_wait import (
     Readiness,
     native_direct_child_wait,
 )
-from kora.runner.gate import ExecutionConfig, encode_deadline
+from kora.runner.gate import ExecutionConfig, SupervisorDescriptors, encode_deadline
 from kora.runner.identity import (
     IdentityReader,
     IdentityState,
@@ -681,6 +681,7 @@ class GatedProcess:
         raw_stdio: bool = False,
         stdout_sink: Callable[[bytes], None] | None = None,
         wait_owner: DirectWaitOwner | None = None,
+        supervisor: SupervisorDescriptors | None = None,
     ) -> None:
         self._launch = launch
         self._operation_id = operation_id
@@ -692,6 +693,7 @@ class GatedProcess:
         self._leader_watch: ChildWatch | None = None
         self._watch_generation = 0
         self._reap_waiters = 0
+        self._cleanup_waits_for_reap = False
         self._child_ready = False
         self._release_wake: asyncio.Future[None] | None = None
         self._process: subprocess.Popen[bytes] | None = None
@@ -711,7 +713,7 @@ class GatedProcess:
         self._gate_close_failed = False
         self._unstarted_capture_close_failed = False
         self._wait_owner = wait_owner
-        self._start(cwd_descriptor, stdio_limit, raw_stdio, stdout_sink)
+        self._start(cwd_descriptor, stdio_limit, raw_stdio, stdout_sink, supervisor)
 
     @property
     def registration(self) -> ProcessRegistration | None:
@@ -738,6 +740,10 @@ class GatedProcess:
     def capture_bytes(self) -> int:
         return sum(capture.bytes_discarded for capture in self._captures)
 
+    @property
+    def capture_eofs(self) -> tuple[bool, ...]:
+        return tuple(capture.eof for capture in self._captures)
+
     def readiness(self) -> tuple[asyncio.Future[None], ...]:
         pending = self._watches.pending()
         if self._anchor is not None and not self._anchor.readiness.done():
@@ -747,6 +753,12 @@ class GatedProcess:
             for capture in self._captures
             if not capture.closed and not capture.readiness.done()
         )
+
+    @property
+    def cleanup_reap_change(self) -> asyncio.Future[None] | None:
+        if self._cleanup_waits_for_reap and self._leader_watch is not None:
+            return self._leader_watch.changed
+        return None
 
     def _output_descriptor(
         self,
@@ -774,6 +786,7 @@ class GatedProcess:
         stdio_limit: int | None,
         raw_stdio: bool,
         stdout_sink: Callable[[bytes], None] | None,
+        supervisor: SupervisorDescriptors | None,
     ) -> None:
         asyncio.get_running_loop()
         header = encode_deadline(mapped_deadline_ns(self._deadline, self._clock))
@@ -813,6 +826,14 @@ class GatedProcess:
                     )
                 )
                 errors = self._output_descriptor(self._launch.stderr, child_descriptors)
+                environment = {
+                    "KORA_GATE_CONTROL_FD": str(child.fileno()),
+                    "KORA_GATE_CWD_FD": str(directory),
+                }
+                descriptors = (child.fileno(), directory)
+                if supervisor is not None:
+                    environment.update(supervisor.environment())
+                    descriptors += (supervisor.readiness, supervisor.control)
                 with (
                     self._wait_owner.protect_spawn()
                     if self._wait_owner is not None
@@ -824,12 +845,9 @@ class GatedProcess:
                         shell=False,
                         stdout=output,
                         stderr=errors,
-                        env={
-                            "KORA_GATE_CONTROL_FD": str(child.fileno()),
-                            "KORA_GATE_CWD_FD": str(directory),
-                        },
+                        env=environment,
                         close_fds=True,
-                        pass_fds=(child.fileno(), directory),
+                        pass_fds=descriptors,
                         process_group=(
                             0
                             if self._launch.domain is ProcessDomain.INVOCATION
@@ -1284,6 +1302,46 @@ class GatedProcess:
             return Readiness.READY
         return self._read_probe()
 
+    def _observe_reapability(
+        self, deadline_ns: int
+    ) -> tuple[Readiness, ProcessObservation]:
+        if not self._child_ready:
+            self._retire_completed_watch()
+            self._arm_leader_watch()
+        readiness = self._readiness_now()
+        if readiness is Readiness.READY:
+            self._child_ready = True
+            self._close_leader_watch()
+        return readiness, self.observe(deadline_ns)
+
+    def observe_for_cleanup(self, deadline_ns: int) -> tuple[ProcessObservation, bool]:
+        if self._child_probe is None:
+            return self.observe(deadline_ns), True
+        anchor = self._anchor
+        if anchor is None or not anchor.exited or anchor.unknown:
+            self.stop_cleanup_reap_wait()
+            return self.observe(deadline_ns), False
+        self._cleanup_waits_for_reap = True
+        try:
+            readiness, observation = self._observe_reapability(deadline_ns)
+        except ProcessError:
+            self.stop_cleanup_reap_wait()
+            return self.observe(deadline_ns), False
+        if self._deadline_reached(deadline_ns):
+            return observation, False
+        if not (
+            readiness is Readiness.NOT_READY
+            and self._reap_wait_allowed(readiness, observation)
+        ):
+            self.stop_cleanup_reap_wait()
+        return observation, readiness is Readiness.READY
+
+    def stop_cleanup_reap_wait(self) -> None:
+        if self._cleanup_waits_for_reap:
+            self._cleanup_waits_for_reap = False
+            if not self._reap_waiters:
+                self._close_leader_watch()
+
     def _domain_can_wait(self) -> bool:
         anchors = [entry[1] for entry in self._watches.entries.values()]
         pending = list(self._watches.pending())
@@ -1367,14 +1425,7 @@ class GatedProcess:
                     return
                 if self._anchor is None or self._anchor.unknown:
                     raise ProcessError(ProcessCondition.UNKNOWN)
-                if not self._child_ready:
-                    self._retire_completed_watch()
-                    self._arm_leader_watch()
-                readiness = self._readiness_now()
-                if readiness is Readiness.READY:
-                    self._child_ready = True
-                    self._close_leader_watch()
-                observation = self.observe(deadline_ns)
+                readiness, observation = self._observe_reapability(deadline_ns)
                 if self._deadline_reached(deadline_ns):
                     raise ChannelError(ChannelFailure.DEADLINE)
                 if self._released:
@@ -1387,10 +1438,18 @@ class GatedProcess:
                 await self._wait_for_reap_hint(deadline_ns)
         finally:
             self._reap_waiters -= 1
-            if self._reap_waiters == 0 and not self._released:
+            if self._reap_waiters == 0 and not self._cleanup_waits_for_reap:
                 self._close_leader_watch()
 
     def release(self, deadline_ns: int | None = None) -> int:
+        return self._release(deadline_ns)
+
+    def release_for_cleanup(self, deadline_ns: int) -> int:
+        return self._release(deadline_ns, consume_before=deadline_ns)
+
+    def _release(
+        self, deadline_ns: int | None, *, consume_before: int | None = None
+    ) -> int:
         if self._released:
             if self.returncode is None:
                 raise ProcessError(ProcessCondition.START_FAILED)
@@ -1402,20 +1461,22 @@ class GatedProcess:
         observation = self.observe(deadline_ns)
         if not observation.settled or not observation.capture_eof:
             raise ProcessError(observation.condition)
-        return self._release_child()
+        return self._release_child(consume_before)
 
-    def _release_child(self) -> int:
-        result = self._try_release_child()
+    def _release_child(self, deadline_ns: int | None = None) -> int:
+        result = self._try_release_child(deadline_ns)
         if result is None:
             raise ProcessError(ProcessCondition.UNKNOWN)
         return result
 
-    def _try_release_child(self) -> int | None:
+    def _try_release_child(self, deadline_ns: int | None = None) -> int | None:
         process = self._process
         anchor = self._anchor
         if process is None or anchor is None:
             raise ProcessError(ProcessCondition.UNKNOWN)
         if process.returncode is None:
+            if deadline_ns is not None and self._deadline_reached(deadline_ns):
+                raise ProcessError(ProcessCondition.UNKNOWN)
             pid, status = os.waitpid(process.pid, os.WNOHANG)
             if pid == 0:
                 return None
@@ -1451,6 +1512,7 @@ def start_gated(
     raw_stdio: bool = False,
     stdout_sink: Callable[[bytes], None] | None = None,
     wait_owner: DirectWaitOwner | None = None,
+    supervisor: SupervisorDescriptors | None = None,
 ) -> GatedProcess:
     validated_operation = TypeAdapter(OperationId).validate_python(operation_id)
     if (
@@ -1483,5 +1545,6 @@ def start_gated(
         raw_stdio=raw_stdio,
         stdout_sink=stdout_sink,
         wait_owner=wait_owner,
+        supervisor=supervisor,
     )
     return owner

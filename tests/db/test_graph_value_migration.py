@@ -17,7 +17,11 @@ from tests.db.cancel_cause_support import (
     capture_cause_predecessor,
     migration_lock_count,
 )
-from tests.db.closing import ConnectionLedger, legacy_preparation
+from tests.db.closing import (
+    ConnectionLedger,
+    close_idle_sqlite_connections,
+    legacy_preparation,
+)
 from tests.db.predecessor import (
     historical_schema_differences,
     upgrade_to_run_event_metadata,
@@ -78,6 +82,7 @@ async def test_graph_version_value_encoding_migration(
                 lambda sync: inspect(sync).get_columns("graph_version")
             )
             differences = await connection.run_sync(historical_schema_differences)
+        await close_idle_sqlite_connections(database)
         repeated = await upgrade_to_run_event_metadata(empty_database_settings)
 
         assert (report.from_revision, report.to_revision, report.steps) == (
@@ -209,6 +214,7 @@ async def test_graph_value_migration_recovery_releases_resources(
         async with database.read_transaction() as connection:
             schema_before = await connection.run_sync(encoding_schema)
 
+        await close_idle_sqlite_connections(database)
         task = asyncio.create_task(
             upgrade_to_run_event_metadata(empty_database_settings, stage.open)
         )
@@ -237,6 +243,7 @@ async def test_graph_value_migration_recovery_releases_resources(
                 lambda sync: predecessor_snapshot(sync, before.history.columns)
             )
         locks = await migration_lock_count(database)
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_to_run_event_metadata(empty_database_settings)
         async with database.read_transaction() as connection:
             differences = await connection.run_sync(historical_schema_differences)
@@ -276,6 +283,7 @@ async def test_graph_value_migration_failure_preserves_history_and_recovers(
         async with database.read_transaction() as connection:
             schema_before = await connection.run_sync(encoding_schema)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises((RuntimeError, DBAPIError)):
             await upgrade_to_run_event_metadata(empty_database_settings, observed.open)
         async with database.read_transaction() as connection:
@@ -289,6 +297,7 @@ async def test_graph_value_migration_failure_preserves_history_and_recovers(
             await connection.exec_driver_sql(
                 "ALTER TABLE graph_version DROP COLUMN value_encoding_version"
             )
+        await close_idle_sqlite_connections(database)
         recovered = await upgrade_to_run_event_metadata(empty_database_settings)
 
         assert revision == "0006"

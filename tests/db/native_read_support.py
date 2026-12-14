@@ -62,19 +62,22 @@ class NativeQuery:
 
     async def run(self, deadline: float | None) -> None:
         async with self.database.read_snapshot(deadline=deadline) as connection:
-            driver = (await connection.get_raw_connection()).driver_connection
-            assert driver is not None
-            self.driver = driver
-            if isinstance(driver, aiosqlite.Connection):
-                await cast(SqliteTraceControl, driver).set_trace_callback(
-                    self.observe_sqlite
-                )
-                statement = SQLITE_LONG_QUERY
-            else:
-                statement = POSTGRESQL_LONG_QUERY
-            self.ready.set()
-            with await connection.exec_driver_sql(statement) as result:
-                result.scalar_one()
+            await self.execute(connection)
+
+    async def execute(self, connection: AsyncConnection) -> None:
+        driver = (await connection.get_raw_connection()).driver_connection
+        assert driver is not None
+        self.driver = driver
+        if isinstance(driver, aiosqlite.Connection):
+            await cast(SqliteTraceControl, driver).set_trace_callback(
+                self.observe_sqlite
+            )
+            statement = SQLITE_LONG_QUERY
+        else:
+            statement = POSTGRESQL_LONG_QUERY
+        self.ready.set()
+        with await connection.exec_driver_sql(statement) as result:
+            result.scalar_one()
 
     async def wait_started(self, observer: Database) -> None:
         async with asyncio.timeout(CONDITION_DEADLINE_SECONDS):

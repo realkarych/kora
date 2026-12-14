@@ -15,6 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import Connection, NullPool, bindparam, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from kora.db.first_claim_catalog import POSTGRES_ABSENCE, sqlite_catalog_schema_exact
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
+from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.run_event_position_schema import postgres_shape_fingerprint
 from kora.db.run_event_position_v1 import (
     RunEventPositionRejected as PositionMaintenanceRefused,
@@ -25,7 +28,7 @@ from kora.sqlite.driver import Connection as NativeConnection
 from kora.sqlite.driver import Error as NativeSQLiteError
 from kora.sqlite.driver import NativeRetirement
 
-PREDECESSOR_REVISION: str = "run_event_metadata_0034"
+PREDECESSOR_REVISION: str = FIRST_CLAIM_CATALOG_REVISION
 EARLIER_TARGETS = frozenset(f"{number:04d}" for number in range(1, 34))
 PROFILE_PATH: Path = Path(
     "/private/etc/kora/run-event-maintenance.json"
@@ -103,6 +106,8 @@ POSTGRESQL_MANAGED_OWNER = text("""
 SQLITE_FRESH_EMPTY = text("""
     SELECT NOT EXISTS (SELECT 1 FROM main.sqlite_schema)
        AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)
+       AND (SELECT application_id FROM pragma_application_id)=0
+       AND (SELECT user_version FROM pragma_user_version)=0
     """)
 POSTGRESQL_NO_POSITIONS = text("""
     SELECT pg_catalog.to_regclass('run_event_position') IS NULL
@@ -145,7 +150,11 @@ Timestamp = Annotated[str, StringConstraints(min_length=20, max_length=36)]
 
 
 def earlier_position_target(target: str) -> bool:
-    return target in EARLIER_TARGETS or target in ("base", PREDECESSOR_REVISION)
+    return target in EARLIER_TARGETS or target in (
+        "base",
+        RUN_EVENT_REVISION,
+        PREDECESSOR_REVISION,
+    )
 
 
 @dataclass(frozen=True)
@@ -268,8 +277,8 @@ class MaintenanceProof(Evidence):
     phase: Literal["held", "released"]
     installation: Operation
     fence_generation: Operation
-    predecessor: Literal["run_event_metadata_0034"]
-    successor: Literal["run_event_position_0035"]
+    predecessor: Literal["first_claim_catalog_0035"]
+    successor: Literal["run_event_position_0036"]
     predecessor_artifact: Digest
     successor_artifact: Digest
     original_cohort: Digest
@@ -317,7 +326,6 @@ def sqlite_snapshot(
     admit: Admission,
     inspect: Callable[[Connection, int, bool], Observation],
     *,
-    owner: NativeConnection | None = None,
     inspect_live: Callable[[Connection, int, bool], Observation] | None = None,
 ) -> Observation:
     resources: list[NativeConnection] = []
@@ -338,7 +346,7 @@ def sqlite_snapshot(
             if not capture(opened, empty):
                 return False
             sidecars = sqlite_sidecars(canonical)
-            return owner is None or not sidecars
+            return True
 
         with ExitStack() as stack:
             native = stack.enter_context(closing(NativeConnection()))
@@ -348,7 +356,7 @@ def sqlite_snapshot(
                 True,
                 0,
                 inventory,
-                snapshot="live" if owner is None else "immutable",
+                snapshot="live",
             )
             wal = sidecars.get("-wal") if len(sidecars) == 1 else None
             checkpointed = (
@@ -357,7 +365,7 @@ def sqlite_snapshot(
                 and (wal.st_mode, wal.st_uid, wal.st_nlink)
                 == (stat.S_IFREG | 0o600, os.geteuid(), 1)
             )
-            if owner is None and (not sidecars or checkpointed):
+            if not sidecars or checkpointed:
                 native.close()
                 if not native.settled():
                     raise PositionMaintenanceRefused
@@ -382,7 +390,7 @@ def sqlite_snapshot(
         unsettled = [resource for resource in resources if not resource.settled()]
         for resource in unsettled:
             NativeRetirement.retain(path, resource, lambda: None)
-        if unsettled and owner is None:
+        if unsettled:
             raise PositionMaintenanceRefused from None
 
 
@@ -393,10 +401,11 @@ def event_constraint_order(line: str) -> str:
 def predecessor_shape(connection: Connection, *, pristine: bool = False) -> bool:
     if connection.dialect.name == "postgresql":
         return (
-            not pristine or connection.scalar(POSTGRESQL_NO_POSITIONS) is True
-        ) and postgres_shape_fingerprint(
-            connection, PREDECESSOR_TABLES
-        ) == POSTGRESQL_PREDECESSOR_SIGNATURE
+            (not pristine or connection.scalar(POSTGRESQL_NO_POSITIONS) is True)
+            and connection.scalar(POSTGRES_ABSENCE) is True
+            and postgres_shape_fingerprint(connection, PREDECESSOR_TABLES)
+            == POSTGRESQL_PREDECESSOR_SIGNATURE
+        )
     vectors: list[tuple[object, ...]] = []
     with connection.execute(
         SQLITE_PREDECESSOR_SCHEMA, {"tables": PREDECESSOR_TABLES, "pristine": pristine}
@@ -406,7 +415,11 @@ def predecessor_shape(connection: Connection, *, pristine: bool = False) -> bool
                 ddl = "\n".join(sorted(ddl.splitlines(), key=event_constraint_order))
             vectors.append((kind, name, table, ddl))
     payload = json.dumps(vectors, ensure_ascii=True, separators=(",", ":")).encode()
-    return sha256(payload).hexdigest() == SQLITE_PREDECESSOR_SIGNATURE
+    return sha256(
+        payload
+    ).hexdigest() == SQLITE_PREDECESSOR_SIGNATURE and sqlite_catalog_schema_exact(
+        connection
+    )
 
 
 def parse_evidence(value: bytes, model: type[EvidenceType]) -> EvidenceType:

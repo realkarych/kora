@@ -34,7 +34,7 @@ from kora.db.tables import (
 )
 from kora.protocols.identity_records import MAX_COUNT
 from kora.protocols.storage_models import MAX_STORAGE_METADATA
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.predecessor import upgrade_to_run_event_metadata
 from tests.db.seed import Seeder
 from tests.db.test_graph_deployment_stage_migration import (
@@ -326,6 +326,7 @@ async def test_promotion_custody_migration_rolls_back_collision_and_preserves_hi
             await connection.execute(COLLISION)
             await connection.execute(COLLISION_INSERT)
 
+        await close_idle_sqlite_connections(database)
         with pytest.raises(DBAPIError, match="already exists"):
             await upgrade_to_run_event_metadata(empty_database_settings, open_observed)
         async with database.read_transaction() as connection:

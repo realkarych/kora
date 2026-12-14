@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from typing import Never, cast
 
-from kora.cel_eval.errors import raise_safe
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
@@ -21,6 +20,7 @@ from kora.ir.graph_projection_paths import (
     ProjectionRejected,
     compose_graph_projection_paths,
 )
+from kora.observability.errors import raise_safe
 
 INTERPRETATION = "kora.cel-projection-paths.v1"
 PREFIX = '{"interpretation":"' + INTERPRETATION + '","parameters":'

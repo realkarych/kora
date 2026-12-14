@@ -228,7 +228,8 @@ async def exercise_harness(captures: list[Capture]) -> ConfiguredHarness:
                 runs[checks.HarnessCase.MAX_EVENTS]
             )
             checks.check_harness_usage_completeness(
-                runs[checks.HarnessCase.USAGE], runs[checks.HarnessCase.NO_USAGE]
+                runs[checks.HarnessCase.USAGE].usage_observation(),
+                runs[checks.HarnessCase.NO_USAGE].usage_observation(),
             )
             checks.check_harness_structured_output_and_fallbacks(
                 runs[checks.HarnessCase.STRUCTURED_OUTPUT],

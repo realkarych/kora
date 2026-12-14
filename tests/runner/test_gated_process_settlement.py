@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -21,6 +22,7 @@ from kora.protocols.lifetime import (
     ProcessOutput,
     ProcessRegistration,
     ReservationRequest,
+    ResourceId,
     ResourceKind,
     TemporaryTreeRequest,
     new_operation_id,
@@ -43,6 +45,12 @@ from kora.runner.identity import (
     ProcessSnapshot,
 )
 from kora.runner.processes import ProcessCondition, ProcessError, start_gated
+from tests.conformance.lifetime_support import (
+    ControlledLifetimeClock,
+    dispose_test_owner,
+    installed_launcher,
+    stall_barrier,
+)
 from tests.support.event_loop import turn
 
 CHILD = "pass"
@@ -143,6 +151,7 @@ class LeaderIdentity:
         self.mode = "native"
         self._pid: int | None = None
         self._snapshot: ProcessSnapshot | None = None
+        self.after_native_group: Callable[[], None] | None = None
 
     def pin(self, registration: ProcessRegistration) -> None:
         self._pid = registration.process.pid
@@ -179,7 +188,10 @@ class LeaderIdentity:
         self, process_group_id: int, deadline_ns: int | None = None
     ) -> GroupObservation:
         if self.mode == "native" or self._pid is None or self._snapshot is None:
-            return self._native.group(process_group_id, deadline_ns)
+            observation = self._native.group(process_group_id, deadline_ns)
+            if self.after_native_group is not None:
+                self.after_native_group()
+            return observation
         if self.mode == "capacity":
             extra_identity = self._snapshot.identity.model_copy(
                 update={"pid": 2**31 - 1}
@@ -894,3 +906,216 @@ async def test_command_preserves_complete_during_child_reapability_transition(
     assert report.state is CleanupOutcome.CLOSED
     assert report.original_outcome is OriginalOutcome.COMPLETE
     assert report.cleanup_outcome is CleanupOutcome.CLOSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "timely",
+        "early_hint",
+        "overlap",
+        "pending_helper",
+        "cutoff",
+        "release_cutoff",
+        "mismatch",
+    ],
+)
+async def test_parent_cleanup_waits_for_owned_child_reapability(
+    tmp_path: Path, ending: str
+) -> None:
+    from kora.conformance.lifetime import ParentLifetime
+
+    class ReapWaitOwner(ParentLifetime):
+        def assert_reap_wait_scope(
+            self, resource_id: ResourceId, change: asyncio.Future[None]
+        ) -> None:
+            selected = {resource_id}
+            assert change not in self._process_waiters(selected)
+            assert change in self._process_waiters(selected, include_cleanup_reap=True)
+            assert self.inventory().pending_process_readiness == 1
+
+    clock = ControlledLifetimeClock()
+    identities = LeaderIdentity()
+    probe = ScriptedProbe()
+    watches = ScriptedWatches()
+    if ending == "early_hint":
+        watches.immediate = 1
+    resources = ExitStack()
+    barrier = stall_barrier(resources, tmp_path) if ending == "pending_helper" else None
+    probe_launcher = None if barrier is None else barrier.launcher(pause_at=())
+    owner = ReapWaitOwner(
+        clock=clock,
+        identities=identities,
+        launcher=probe_launcher
+        if probe_launcher is not None
+        else installed_launcher(tmp_path),
+        child_probe=probe,
+        child_watch=watches,
+        await_command_outcome=barrier is not None,
+    )
+    try:
+        async with asyncio.timeout(20):
+            tree = await owner.reserve(
+                ReservationRequest(
+                    operation_id=new_operation_id(), kind=ResourceKind.TEMPORARY_TREE
+                )
+            )
+            acquired_tree = await owner.acquire(
+                tree.token, new_operation_id(), TemporaryTreeRequest()
+            )
+            await owner.acknowledge(
+                tree.token, acquired_tree.operation_id, acquired_tree.revision
+            )
+            child = await owner.reserve(
+                ReservationRequest(
+                    operation_id=new_operation_id(),
+                    kind=ResourceKind.PROCESS_DOMAIN,
+                    parent_resource_id=tree.token.resource_id,
+                )
+            )
+            acquired = await owner.acquire(
+                child.token,
+                new_operation_id(),
+                launch(CHILD).model_copy(
+                    update={
+                        "working_directory_resource_id": tree.token.resource_id,
+                        "stdout": None,
+                        "stderr": None,
+                        "domain": ProcessDomain.DETACHED,
+                    }
+                ),
+            )
+            await owner.acknowledge(
+                child.token, acquired.operation_id, acquired.revision
+            )
+            child_record = owner.records[child.token.resource_id]
+            process = child_record.process
+            assert process is not None
+            registration = process.registration
+            assert registration is not None
+            pid = registration.process.pid
+            await process.wait_exit(owner.deadline())
+            if sys.platform == "darwin":
+                native_probe = DarwinDirectChildProbe()
+                await until(lambda: native_probe.read(registration) is Readiness.READY)
+            identities.pin(registration)
+            identities.mode = "live"
+            invocation_path = next(tmp_path.rglob(owner.invocation_id))
+            owner.set_original_outcome(OriginalOutcome.FAILED)
+
+            scoped = None
+            if ending == "overlap":
+                scoped = owner.request_close(child.token.resource_id)
+                clock.advance(1_000_000_000)
+            closing = owner.request_close(None)
+            final = owner.invocation_cleanup.final
+            clock.advance(owner.invocation_cleanup.killed - clock.monotonic_ns())
+            scoped_control = child_record.cleanup
+            assert scoped_control is not None
+            first_cutoff = final if scoped is None else scoped_control.final
+            await until(lambda: first_cutoff in clock.waiters.values())
+            assert watches.open_count() == 1
+            assert process.returncode is None
+            if ending == "early_hint":
+                await until(lambda: len(watches.created) == 2)
+                assert watches.created[0].closed
+                assert watches.open_count() == 1
+                assert not closing.done()
+            watch = watches.created[-1]
+            owner.assert_reap_wait_scope(child.token.resource_id, watch.changed)
+
+            if scoped is not None:
+                calls = probe.calls
+                settling = asyncio.create_task(process.settle(final))
+                try:
+                    await until(lambda: probe.calls > calls, settling)
+                    clock.advance(scoped_control.final - clock.monotonic_ns())
+                    assert (await scoped).state is CleanupOutcome.UNKNOWN
+                    await until(lambda: final in clock.waiters.values())
+                    assert watches.open_count() == 1
+                    assert watches.created[-1] is watch
+                finally:
+                    settling.cancel()
+                    await asyncio.gather(settling, return_exceptions=True)
+                assert watches.open_count() == 1
+                assert watches.created[-1] is watch
+
+            if barrier is not None and probe_launcher is not None:
+                probe_launcher.pause_at = probe_launcher.starts + 1
+                owner.finalize_command_outcome(OriginalOutcome.FAILED)
+                actual = SystemClock()
+                writer = resources.enter_context(
+                    await barrier.entered(actual.monotonic_ns() + 5_000_000_000, actual)
+                )
+                assert owner.mutations.pending == 1
+                watch.notify()
+                await until(lambda: watch.closed)
+                assert watches.open_count() == 1
+                watch = watches.created[-1]
+                calls = probe.calls
+                for _ in range(3):
+                    await turn()
+                assert probe.calls == calls
+                identities.mode = "native"
+                probe.result = Readiness.READY
+                watch.notify()
+                await until(lambda: watches.open_count() == 0)
+                assert owner.mutations.pending == 1
+                assert process.returncode is None
+                writer.close()
+
+            identities.mode = "native"
+            if ending == "cutoff":
+                probe.result = Readiness.READY
+                clock.advance(final - clock.monotonic_ns())
+                watch.notify()
+            elif ending == "release_cutoff":
+                group_reads = 0
+
+                def reach_cutoff_after_release_confirmation() -> None:
+                    nonlocal group_reads
+                    group_reads += 1
+                    if group_reads == 4:
+                        identities.after_native_group = None
+                        clock.advance(final - clock.monotonic_ns())
+
+                identities.after_native_group = reach_cutoff_after_release_confirmation
+                probe.result = Readiness.READY
+                watch.notify()
+            elif ending == "mismatch":
+                probe.result = Readiness.MISMATCH
+                watch.notify()
+                await until(lambda: watches.open_count() == 0)
+                assert not closing.done()
+                assert process.returncode is None
+                clock.advance(final - clock.monotonic_ns())
+            else:
+                probe.result = Readiness.READY
+                watch.notify()
+
+            report = await asyncio.shield(closing)
+            assert report.original_outcome is OriginalOutcome.FAILED
+            assert watches.open_count() == 0
+            if ending in {"timely", "early_hint", "overlap", "pending_helper"}:
+                assert report.state is CleanupOutcome.CLOSED
+                assert process.closed
+                assert process.returncode == 0
+                assert not invocation_path.exists()
+            else:
+                assert report.state is CleanupOutcome.UNKNOWN
+                assert not process.closed
+                assert process.returncode is None
+                assert report.cleanup_reference is not None
+                assert (invocation_path / tree.token.resource_id).is_dir()
+                assert process.release(None) == 0
+            with pytest.raises(ChildProcessError):
+                os.waitpid(pid, os.WNOHANG)
+    finally:
+        identities.mode = "native"
+        identities.after_native_group = None
+        probe.result = Readiness.READY
+        try:
+            await dispose_test_owner(owner, clock)
+        finally:
+            resources.close()
