@@ -88,11 +88,13 @@ const accessOnly = bootstrap.journey === 'access'
 const namespace = accessOnly ? undefined : string(bootstrap.namespace)
 const run = accessOnly ? undefined : string(bootstrap.run_id)
 const scheduled = bootstrap.journey === 'scheduled'
-const empty = scheduled || accessOnly ? undefined : string(bootstrap.empty_run)
-const denied = scheduled || accessOnly ? undefined : string(bootstrap.denied_run)
+const retryOnly = bootstrap.journey === 'retry'
+const singleRun = scheduled || retryOnly
+const empty = singleRun || accessOnly ? undefined : string(bootstrap.empty_run)
+const denied = singleRun || accessOnly ? undefined : string(bootstrap.denied_run)
 const timeline = accessOnly ? '/console/session' : `/console/runs/${string(namespace)}/${string(run)}`
 const eventPath = accessOnly ? '' : `/console/api/v1/namespaces/${string(namespace)}/runs/${string(run)}/events`
-const knownScopes = namespace === undefined || run === undefined ? [] : scheduled ? [[namespace, run] as const] : [
+const knownScopes = namespace === undefined || run === undefined ? [] : singleRun ? [[namespace, run] as const] : [
   [namespace, run], [namespace, string(empty)], ['installed_browser_denied', string(denied)],
   [namespace, 'run_00000000000000000000000000'],
 ] as const
@@ -232,7 +234,7 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
   }
 }
 
-const expectedRefusals = accessOnly ? ['stale-grants:access:422'] : scheduled ? [
+const expectedRefusals = retryOnly ? [] : accessOnly ? ['stale-grants:access:422'] : scheduled ? [
   'grant-focus:event:403', 'grant-reload:event:403',
 ] : [
   'native-sign-in:signIn:401',
@@ -244,8 +246,8 @@ const expectedRefusals = accessOnly ? ['stale-grants:access:422'] : scheduled ? 
 ].sort()
 const accessPath = '/api/v1/auth/current-session'
 const offlineReads = accessOnly ? ['offline:access']
-  : scheduled ? ['offline:event', 'offline-grant:event'] : ['offline:event']
-const expectedAborts = [...offlineReads, ...(accessOnly ? ['no-run-sign-out:access']
+  : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? ['offline:event'] : []
+const expectedAborts = [...offlineReads, ...(retryOnly ? [] : accessOnly ? ['no-run-sign-out:access']
   : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
@@ -1226,7 +1228,7 @@ async function longIdentity(page: Page, context: BrowserContext): Promise<void> 
   validatedReads.add(response.request())
 }
 
-async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Promise<void> {
+async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promise<void> {
   const observer = await page.context().newCDPSession(page)
   const active = new Map<number, number>()
   const counters = evidence.timers
@@ -1239,7 +1241,7 @@ async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Pr
       if (event.name === 'TimerInstall') {
         if (data.timeout !== 15_000 && data.timeout !== 1000) continue
         if (active.size >= 128 || active.has(id)) {
-          rejectDiagnostic('timer-overlap', 'access')
+          rejectDiagnostic('timer-overlap', retryOnly ? 'event' : 'access')
           continue
         }
         active.set(id, data.timeout)
@@ -1265,12 +1267,15 @@ async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Pr
     await observer.send('Tracing.end')
     assert(await Promise.race([complete, once(AbortSignal.timeout(browserTimeoutMs), 'abort').then(() => false)]))
     counters.remaining = active.size
-    assert.equal(counters.deadlines, 9)
+    assert.equal(counters.deadlines, retryOnly ? 3 : 9)
     assert.equal(counters.removed, counters.deadlines)
-    assert(counters.loading > 0 && counters.fired > 0)
+    if (retryOnly) {
+      assert.equal(counters.loading, 3)
+      assert.equal(pendingReads.get(page)?.size, 0)
+    } else assert(counters.loading > 0 && counters.fired > 0)
     assert.equal(active.size, 0)
     assert(!pendingAccess.has(page))
-    evidence.checks.push('session-timers-released')
+    evidence.checks.push(retryOnly ? 'retry-timers-released' : 'session-timers-released')
   } finally {
     await observer.detach()
   }
@@ -1377,7 +1382,7 @@ async function accessJourney(): Promise<void> {
         assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).color),
           colorScheme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
       }
-      await checkSessionTimers(page, () => accessChanges(page, context))
+      await checkReadTimers(page, () => accessChanges(page, context))
     } finally {
       await context.close()
     }
@@ -1636,6 +1641,44 @@ async function scheduledJourney(): Promise<void> {
   }
 }
 
+async function retryJourney(): Promise<void> {
+  const owner = await profile('retry-chromium', true)
+  try {
+    const browser = await owner.startBrowser()
+    const context = await historyContext(browser, 'UTC')
+    try {
+      stage('retry-sign-in')
+      const page = await context.newPage()
+      watchSafeDiagnostics(page)
+      await signIn(page, context, string(bootstrap.url), 'UTC')
+      assert.deepEqual(await receive(), { authorized: true })
+      await checkReadTimers(page, () => retryEarlier(page))
+      stage('retry-sign-out')
+      const logout = page.waitForResponse(response => response.url() === origin + '/api/v1/auth/session'
+        && response.request().method() === 'DELETE')
+      await signOut(page).click()
+      const response = await logout
+      assert.equal(response.status(), 204)
+      assert.equal(await response.request().headerValue('origin'), origin)
+      assert.match(string(await response.request().headerValue('x-csrf-token')), /^[0-9a-f]{64}$/u)
+      await page.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
+      assert.equal(await rows(page).count(), 0)
+      assert.equal(await retryPage(page).count(), 0)
+      assert.equal(await refresh(page).count(), 0)
+      assert(!(await context.cookies(origin)).some(cookie => cookie.name.startsWith('__Host-kora_')))
+      assert.deepEqual(evidence.routes.signIn, [303])
+      assert.deepEqual(evidence.routes.event, [200, 200, 200])
+      assert.deepEqual(evidence.routes.signOut, [204])
+    } finally {
+      await context.close()
+    }
+    checkDiagnostics()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+  send({ type: 'finish' })
+}
+
 async function trustedJourney(): Promise<void> {
   const owner = await profile('trusted-chromium', true)
   try {
@@ -1678,7 +1721,6 @@ async function trustedJourney(): Promise<void> {
       stage('responsive-appearance')
       await appearance(page)
       await longIdentity(page, context)
-      await retryEarlier(page)
       stage('pagination')
       await paginate(page)
       stage('reload')
@@ -1784,6 +1826,8 @@ try {
     await accessJourney()
   } else if (scheduled) {
     await scheduledJourney()
+  } else if (retryOnly) {
+    await retryJourney()
   } else {
     await checkUntrustedCertificate()
     stage('proxy-destination')
@@ -1805,7 +1849,7 @@ try {
     evidence.status = 'failed'
     process.exitCode = 1
   }
-  await writeFile(join(output, 'report.json'), JSON.stringify(evidence, null, 2))
+  await writeFile(join(output, retryOnly ? 'retry-report.json' : 'report.json'), JSON.stringify(evidence, null, 2))
   process.removeListener('SIGTERM', stop)
   process.removeListener('SIGINT', stop)
 }

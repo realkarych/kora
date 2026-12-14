@@ -31,6 +31,7 @@ from kora.db.tables import api_token
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.console import LOGIN_LINK_PATH, CurrentSessionPage, LoginLinkReceipt
+from kora.models.errors import ApiErrorEnvelope
 from kora.models.run_events import RunEventPage
 from kora.models.runs import AcceptedRun
 from tests.api.console_browser_children import (
@@ -86,7 +87,7 @@ TRUST_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 REDEMPTION = re.compile(r"/api/v1/auth/session/[0-9a-f]{64}")
 SECRET_PATH = re.compile(rb"/api/v1/auth/session/[0-9a-f]{64}")
 SAFE_CAPTURE = re.compile(
-    r"(?:report\.json|(?:timeline|account|interrupted|recovered)-"
+    r"(?:(?:retry-)?report\.json|(?:timeline|account|interrupted|recovered)-"
     r"(?:light|dark)-(?:1280|768|375)\.png)"
 )
 OWNED_HELPERS = (
@@ -497,6 +498,11 @@ async def installed_session_page(
     response = await client.get(
         "/api/v1/auth/current-session", headers={"sec-fetch-site": "same-origin"}
     )
+    check_session_grants(response)
+    return session
+
+
+def check_session_grants(response: httpx.Response) -> None:
     assert response.status_code == 200
     page = CurrentSessionPage.model_validate_json(response.content)
     assert page.owner == "private-authentication-owner-" + TLS_EVENTS_NAMESPACE
@@ -506,7 +512,6 @@ async def installed_session_page(
     assert [item.model_dump() for item in page.items] == [
         {"name": TLS_EVENTS_NAMESPACE, "transcripts": True}
     ]
-    return session
 
 
 async def canonical_page(
@@ -545,15 +550,47 @@ async def send_json(writer: asyncio.StreamWriter, value: JsonObject) -> None:
     await writer.drain()
 
 
-def accept_markers(message: JsonObject, channels: PrivateChannels) -> None:
-    assert message.get("type") == "markers"
+def accept_markers(message: JsonObject, channels: PrivateChannels) -> str:
+    assert set(message) == {"type", "values"}
+    assert message["type"] == "markers"
     markers = message.get("values")
     assert isinstance(markers, list)
     assert len(markers) == 2
-    for marker in markers:
-        assert isinstance(marker, str)
+    session, csrf = markers
+    assert isinstance(session, str)
+    assert isinstance(csrf, str)
+    assert session != csrf
+    for marker in (session, csrf):
         assert re.fullmatch(r"[0-9a-f]{64}", marker)
         channels.add_marker(marker)
+    return session
+
+
+async def retry_exchange(
+    process: asyncio.subprocess.Process,
+    launch: JsonObject,
+    client: httpx.AsyncClient,
+    channels: PrivateChannels,
+) -> None:
+    assert process.stdin is not None
+    assert process.stdout is not None
+    await send_json(process.stdin, launch)
+    message = parse_json_object(json.loads(await process.stdout.readline()))
+    session = accept_markers(message, channels)
+    headers = {"sec-fetch-site": "same-origin", "cookie": f"{SESSION}={session}"}
+    path = "/api/v1/auth/current-session"
+    check_session_grants(await client.get(path, headers=headers))
+    await send_json(process.stdin, {"authorized": True})
+    finished = await process.stdout.readline()
+    assert json.loads(finished) == {"type": "finish"}
+    channels.captured.append(finished)
+    assert await process.stdout.readline() == b""
+    stale = await client.get(path, headers=headers)
+    assert stale.status_code == 401
+    assert (
+        ApiErrorEnvelope.model_validate_json(stale.content).error.code.value == "API009"
+    )
+    channels.checks.append("retry-session-released")
 
 
 async def browser_exchange(
@@ -1095,6 +1132,72 @@ async def exercise_browser(
             await opener.check_unconfirmed(
                 python, root, environment, data.run_id, channels, preserve
             )
+            history: JsonObject = {
+                "authority": str(material.authority),
+                "root": str(root),
+                "output": str(capture),
+                "run_id": data.run_id,
+                "namespace": TLS_EVENTS_NAMESPACE,
+                "page": parse_json_object(canonical.model_dump(mode="json")),
+                "earlier_page": parse_json_object(earlier.model_dump(mode="json")),
+            }
+            channels.stage = "retry-listener"
+            retry_url = await opener.open(
+                python, root, environment, data.run_id, channels
+            )
+            assert retry_url is not None
+            retry_launch: JsonObject = {
+                **history,
+                "origin": origin,
+                "url": retry_url,
+                "journey": "retry",
+            }
+            deadline = asyncio.get_running_loop().time() + 125
+            async with (
+                asyncio.timeout_at(deadline),
+                httpx.AsyncClient(
+                    base_url=origin,
+                    verify=context,
+                    trust_env=False,
+                    timeout=SERVE_TIMEOUT,
+                ) as client,
+            ):
+
+                async def retry(
+                    process: asyncio.subprocess.Process, _descriptor: int | None
+                ) -> None:
+                    await retry_exchange(process, retry_launch, client, channels)
+
+                code, stderr = await run_node(
+                    node,
+                    WEB_ROOT / "tests/browser/run-history.ts",
+                    (),
+                    root,
+                    variables,
+                    retry,
+                    preserve=preserve,
+                )
+                assert not stderr
+                assert code == 0
+                assert {path.name for path in capture.iterdir()} == {
+                    "retry-report.json",
+                    *(
+                        f"{state}-{theme}-{width}.png"
+                        for state in ("interrupted", "recovered")
+                        for theme in ("light", "dark")
+                        for width in (1280, 768, 375)
+                    ),
+                }
+                for cursor, expected in (
+                    (None, canonical),
+                    (canonical.next_cursor, earlier),
+                ):
+                    observed = await raw_event_page(
+                        client, data.run_id, data.first_credential, cursor, PAGE_SIZE
+                    )
+                    assert observed.items == expected.items
+                    assert observed.next_cursor == expected.next_cursor
+                channels.checks.append("retry-history-preserved")
         channels.stage = "browser-listener"
         async with installed_listener(python, root, settings, material, channels) as (
             origin,
@@ -1113,18 +1216,12 @@ async def exercise_browser(
             assert url is not None
             channels.stage = "chromium"
             launch: JsonObject = {
+                **history,
                 "origin": origin,
                 "url": url,
-                "authority": str(material.authority),
-                "root": str(root),
-                "output": str(capture),
-                "run_id": data.run_id,
                 "empty_run": data.empty_run,
                 "denied_run": data.denied_run,
-                "namespace": TLS_EVENTS_NAMESPACE,
                 "inert_event": INERT_EVENT,
-                "page": parse_json_object(canonical.model_dump(mode="json")),
-                "earlier_page": parse_json_object(earlier.model_dump(mode="json")),
             }
 
             async def exchange(
@@ -1144,17 +1241,20 @@ async def exercise_browser(
                     channels,
                 )
 
-            code, stderr = await run_node(
-                node,
-                WEB_ROOT / "tests/browser/run-history.ts",
-                (),
-                root,
-                variables,
-                exchange,
-                preserve=preserve,
-            )
+            async with asyncio.timeout_at(deadline):
+                code, stderr = await run_node(
+                    node,
+                    WEB_ROOT / "tests/browser/run-history.ts",
+                    (),
+                    root,
+                    variables,
+                    exchange,
+                    preserve=preserve,
+                )
             channels.captured.append(stderr)
             assert code == 0
+            assert (capture / "report.json").is_file()
+            assert (capture / "retry-report.json").is_file()
             channels.stage = "shutdown"
     finally:
         await database.close()
