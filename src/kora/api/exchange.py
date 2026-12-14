@@ -2,6 +2,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import cast
+from weakref import ReferenceType, ref
 
 import structlog.contextvars
 from opentelemetry.context import Context, attach, detach
@@ -14,6 +15,7 @@ from kora.api.live_response import (
     LiveResponseRefusal,
     original_live_response,
 )
+from kora.models.worker_claims import WorkerClaimRequest
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -66,6 +68,35 @@ HTTP_SCOPE_FIELDS: tuple[str, ...] = (
 )
 
 
+@dataclass(slots=True, repr=False)
+class EmbeddedClaim:
+    matches: Callable[[Principal, str, WorkerClaimRequest], bool]
+    active: Callable[[], bool]
+    _origin: ReferenceType["Exchange"] | None = field(init=False, default=None)
+    _used: bool = field(init=False, default=False)
+
+    def bind(self, exchange: "Exchange") -> None:
+        if self._origin is None:
+            self._origin = ref(exchange)
+
+    def live(self) -> bool:
+        exchange = CURRENT.get()
+        return (
+            exchange is not None
+            and self._origin is not None
+            and self._origin() is exchange
+            and self.active()
+        )
+
+    def authorize(
+        self, principal: Principal, worker_id: str, body: WorkerClaimRequest
+    ) -> bool:
+        if self._used or not self.live():
+            return False
+        self._used = True
+        return self.matches(principal, worker_id, body)
+
+
 @dataclass
 class Exchange:
     request_id: str
@@ -75,6 +106,7 @@ class Exchange:
     code: str = "none"
     failed: bool = False
     principal: Principal | None = None
+    embedded_claim: EmbeddedClaim | None = None
     admit_claim: Callable[[], None] | None = None
     authorize_run_events: Callable[[], Awaitable[Response | None]] | None = None
     session_query: bytes | None = field(default=None, repr=False)
@@ -153,6 +185,11 @@ class ApiExchange:
         if scope["type"] != "http":
             await self.application(scope, receive, send)
             return
+        await self.http_exchange(scope, receive, send, None)
+
+    async def http_exchange(
+        self, scope: Scope, receive: Receive, send: Send, embedded: EmbeddedClaim | None
+    ) -> None:
         saved_context: dict[str, object] = structlog.contextvars.get_contextvars()
         telemetry = attach(Context())
         previous = CURRENT.set(None)
@@ -163,7 +200,10 @@ class ApiExchange:
                 exchange = Exchange(
                     identity,
                     self.diagnostics.logger(COMPONENT).bind(request_id=identity),
+                    embedded_claim=embedded,
                 )
+                if embedded is not None:
+                    embedded.bind(exchange)
                 CURRENT.set(exchange)
                 head = method_of(scope) == "HEAD"
                 owner = None if head else original_live_response(scope, send)
