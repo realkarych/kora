@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from threading import Event
-from typing import cast
+from typing import Literal, cast
 
 import aiosqlite
 import pytest
@@ -21,27 +21,29 @@ from kora.db.graph_physical_work import (
     read_graph_physical_work,
 )
 from kora.db.graph_run_observation import read_graph_run_observations
+from kora.db.known_run_observation import read_known_run_observation
 from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger, until
 from tests.db.native_read_support import SqliteTraceControl, owned_reader
 from tests.db.seed import Seeder
 from tests.db.test_graph_physical_work import Allowance, select_runs, snapshot
 
+BlockedTable = Literal["attempt", "wait", "run"]
+
 
 @asynccontextmanager
 async def block_postgres_read(
-    database: Database, observation: bool
+    database: Database, table: BlockedTable
 ) -> AsyncGenerator[None]:
     if database.dialect is Dialect.SQLITE:
         yield
     else:
         async with database.transaction() as writer:
-            (
-                await writer.execute(
-                    text("LOCK TABLE wait IN ACCESS EXCLUSIVE MODE")
-                    if observation
-                    else text("LOCK TABLE attempt IN ACCESS EXCLUSIVE MODE")
-                )
-            ).close()
+            locks = {
+                "run": text("LOCK TABLE run IN ACCESS EXCLUSIVE MODE"),
+                "wait": text("LOCK TABLE wait IN ACCESS EXCLUSIVE MODE"),
+                "attempt": text("LOCK TABLE attempt IN ACCESS EXCLUSIVE MODE"),
+            }
+            (await writer.execute(locks[table])).close()
             yield
 
 
@@ -67,7 +69,7 @@ async def test_graph_physical_work_releases_snapshot(
     database: Database,
     ending: str,
 ) -> None:
-    await exercise_release(database, ending, observation=False)
+    await exercise_release(database, ending, "attempt")
 
 
 @pytest.mark.asyncio
@@ -75,20 +77,19 @@ async def test_graph_physical_work_releases_snapshot(
 async def test_graph_run_observation_releases_snapshot(
     database: Database, ending: str
 ) -> None:
-    await exercise_release(database, ending, observation=True)
+    await exercise_release(database, ending, "wait")
 
 
 async def exercise_release(
-    database: Database, ending: str, *, observation: bool
+    database: Database, ending: str, table: BlockedTable
 ) -> None:
-    table = "wait" if observation else "attempt"
     async with database.transaction() as writer:
         seed = Seeder(writer)
         namespace = await seed.namespace()
         runs = await select_runs(seed, namespace, 1)
-        if observation:
+        if table == "wait":
             await seed.node(runs[0].run_id, "root", "waiting")
-        else:
+        elif table == "attempt":
             await seed.attempt(await seed.node(runs[0].run_id, "queued"))
     native_started = asyncio.Event()
     release_sqlite = Event()
@@ -97,8 +98,10 @@ async def exercise_release(
     loop = asyncio.get_running_loop()
     pid = 0
 
+    fragment = "FROM run AS r" if table == "run" else f"FROM main.{table} INDEXED BY"
+
     def hold_sqlite(statement: str) -> None:
-        if f"FROM main.{table} INDEXED BY" in statement:
+        if fragment in statement:
             loop.call_soon_threadsafe(native_started.set)
             release_sqlite.wait(CONDITION_DEADLINE_SECONDS)
 
@@ -125,18 +128,23 @@ async def exercise_release(
                     pid = stored_pid
                 admitted.set()
                 await read_gate.wait()
-                reader = (
-                    read_graph_run_observations
-                    if observation
-                    else read_graph_physical_work
-                )
-                await reader(connection, namespace, runs, Allowance(100_000, deadline))
+                budget = Allowance(100_000, deadline)
+                if table == "run":
+                    await read_known_run_observation(
+                        connection, namespace, runs[0].run_id, budget
+                    )
+                elif table == "wait":
+                    await read_graph_run_observations(
+                        connection, namespace, runs, budget
+                    )
+                else:
+                    await read_graph_physical_work(connection, namespace, runs, budget)
 
         reading = asyncio.create_task(read())
         close_task: asyncio.Task[None] | None = None
         try:
             await asyncio.wait_for(admitted.wait(), CONDITION_DEADLINE_SECONDS)
-            async with block_postgres_read(database, observation):
+            async with block_postgres_read(database, table):
                 read_gate.set()
                 if database.dialect is Dialect.SQLITE:
                     await asyncio.wait_for(
