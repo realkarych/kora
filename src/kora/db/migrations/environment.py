@@ -25,6 +25,7 @@ from kora.db.custody_schema import (
     ISOLATED_FRONTIER_REVISION,
     ISOLATED_PARTICIPANT_REVISION,
 )
+from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.graph_publication_digest_v1 import INVALID_ID_INDEX
 from kora.db.graph_publication_ordinal_v1 import (
     ORDINAL_INVALID_INDEX,
@@ -203,6 +204,14 @@ def include_schema_object(
     reflected: bool,
     compare_to: SchemaItem | None,
 ) -> bool:
+    if (
+        dialect == POSTGRESQL
+        and type_ == "table"
+        and name in CATALOG_TABLE_NAMES
+        and not reflected
+        and compare_to is None
+    ):
+        return False
     if (
         type_ == "index"
         and not reflected

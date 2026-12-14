@@ -13,6 +13,7 @@ from sqlalchemy import insert, text
 from sqlalchemy.exc import DBAPIError
 
 from kora.db.connection import Database, DatabaseSettings, Dialect, parse_database_url
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations import current_revision, upgrade_database
 from kora.db.tables import namespace, price_table
 from tests.db.closing import legacy_preparation
@@ -20,7 +21,7 @@ from tests.db.seed import START, Seeder, seed_predecessor
 from tests.db.test_pricing_migration import price_check, retained_index_progress
 from tests.observability.conftest import ProcessResult, run_kora
 
-HEAD_REVISION: str = "run_event_metadata_0034"
+HEAD_REVISION: str = FIRST_CLAIM_CATALOG_REVISION
 HIDDEN_MARKER: str = "PASSWORD-MARKER-4471"
 USER_MARKER: str = "usermarker4472"
 HOST_MARKER: str = "hostmarker4473.invalid"
@@ -69,7 +70,7 @@ def test_db_upgrade_succeeds_and_reruns_as_a_no_op(tmp_path: Path) -> None:
         for record in records(second)
         if record["event"] == "db.migration.finished"
     ]
-    assert first_finished[0]["steps"] == 34
+    assert first_finished[0]["steps"] == 35
     assert second_finished[0]["steps"] == 0
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     with closing(sqlite3.connect(path)) as connection:
@@ -245,7 +246,7 @@ async def test_db_upgrade_partial_failure_is_content_free(
         assert events(failed).count("db.transaction.failed") == 1
         assert events(failed).count("db.migration.failed") == 1
         assert recovered.code == 0
-        assert recovered.stdout == b"run_event_metadata_0034\n"
+        assert recovered.stdout == f"{HEAD_REVISION}\n".encode()
         assert events(recovered).count("db.migration.finished") == 1
     finally:
         await database.close()
@@ -388,8 +389,8 @@ async def test_db_upgrade_index_failure_is_content_free_and_recoverable(
         assert chain
         assert all(set(entry) <= {"type", "module", "frames"} for entry in chain)
         assert recovered.code == 0
-        assert recovered.stdout == b"run_event_metadata_0034\n"
-        assert recovered_revision == "run_event_metadata_0034"
+        assert recovered.stdout == f"{HEAD_REVISION}\n".encode()
+        assert recovered_revision == HEAD_REVISION
         assert events(recovered).count("db.migration.finished") == 1
     finally:
         await database.close()

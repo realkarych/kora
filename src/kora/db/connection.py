@@ -71,6 +71,11 @@ from kora.db.completion import complete as complete
 from kora.db.completion import finish_releasing as finish_releasing
 from kora.db.completion import nothing as nothing
 from kora.db.completion import wait_releasing
+from kora.db.first_claim_catalog import (
+    SqliteCatalogAcquisition,
+    SqliteCatalogMain,
+    capture_sqlite_catalog,
+)
 from kora.db.maintenance import (
     NATIVE_READ_RETIRE,
     NativeReadExpired,
@@ -475,9 +480,12 @@ class SqliteDriverConnection(_SQLiteWorker):
 
 
 class _GuardedSqliteDriverConnection(SqliteDriverConnection):
-    def __init__(self, opened: NativeConnection) -> None:
+    def __init__(
+        self, opened: NativeConnection, catalog_main: SqliteCatalogMain | None
+    ) -> None:
         super().__init__(opened)
         self.original = opened
+        self.catalog_main = catalog_main
 
     async def begin_ordinary_upgrade(
         self, full: bool, *, preview: bool = False
@@ -843,6 +851,7 @@ def open_sqlite_file(
     lifetime: _SqliteServingLifetime | None = None,
     *,
     ordinary_upgrade: bool = False,
+    admit_catalog_main: Callable[[int], bool] | None = None,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
 ) -> NativeConnection:
@@ -877,7 +886,10 @@ def open_sqlite_file(
             guarded_reader.require_live()
         if custody is not None:
             return custody.admit(descriptor, empty)
-        return not empty or sqlite_empty_admitted(path, descriptor)
+        accepted = not empty or sqlite_empty_admitted(path, descriptor)
+        return accepted and (
+            admit_catalog_main is None or admit_catalog_main(descriptor)
+        )
 
     try:
         connection = (
@@ -924,6 +936,7 @@ def sqlite_connector(
     lifetime: _SqliteServingLifetime | None = None,
     *,
     ordinary_upgrade: Callable[[], bool],
+    catalog: SqliteCatalogAcquisition | None,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
 ) -> Callable[[], Awaitable[aiosqlite.Connection]]:
@@ -934,15 +947,27 @@ def sqlite_connector(
     async def connect() -> aiosqlite.Connection:
         async def acquire() -> _GuardedSqliteDriverConnection:
             upgrade = ordinary_upgrade()
+            main = None
+
+            def admit(descriptor: int) -> bool:
+                nonlocal main
+                info = os.fstat(descriptor)
+                main = SqliteCatalogMain(info.st_dev, info.st_ino, info.st_uid)
+                expected = None if catalog is None else catalog.shape
+                return expected is None or main == expected.main
+
             opened = await asyncio.to_thread(
                 open_sqlite_file,
                 path,
                 slots,
                 lifetime,
                 ordinary_upgrade=upgrade,
+                admit_catalog_main=admit
+                if catalog is not None and SQLITE_PREPARATION.get() is None
+                else None,
                 guarded_reader=guarded_reader,
             )
-            driver = _GuardedSqliteDriverConnection(opened)
+            driver = _GuardedSqliteDriverConnection(opened, main)
             try:
                 await driver
                 if upgrade:
@@ -980,6 +1005,7 @@ def sqlite_engine(
     serving_lifetime: _SqliteServingLifetime | None = None,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
+    catalog: SqliteCatalogAcquisition | None = None,
 ) -> AsyncEngine:
     capacity = 1 if writer or guarded_reader is not None else SQLITE_READERS
     connector = sqlite_connector(
@@ -987,6 +1013,7 @@ def sqlite_engine(
         capacity,
         serving_lifetime,
         ordinary_upgrade=lambda: _SQLITE_ORDINARY_UPGRADE.get() is engine,
+        catalog=catalog,
         guarded_reader=guarded_reader,
         custody=custody,
     )
@@ -1017,6 +1044,23 @@ def sqlite_engine(
             configure(raw, record)
 
     event.listen(engine.sync_engine, "connect", configure_connection)
+    if catalog is not None:
+
+        def observe_catalog(raw: DBAPIConnection, record: ConnectionPoolEntry) -> None:
+            driver = sqlite_record_worker(record)
+            if (
+                isinstance(driver, _GuardedSqliteDriverConnection)
+                and driver.catalog_main is not None
+            ):
+                capture_sqlite_catalog(
+                    raw,
+                    record,
+                    catalog,
+                    driver.catalog_main,
+                    None if guarded_reader is None else guarded_reader.require_live,
+                )
+
+        event.listen(engine.sync_engine, "connect", observe_catalog)
     if writer:
         begin = begin_verified_sqlite_write if require_full_sync else begin_immediately
 
@@ -1430,9 +1474,11 @@ class Database:
                 writer=False,
                 serving_lifetime=self._sqlite_serving,
                 guarded_reader=_guarded_reader,
+                catalog=SqliteCatalogAcquisition(),
             )
             reader_capacity = 1
         elif settings.dialect is Dialect.SQLITE:
+            catalog = SqliteCatalogAcquisition()
             self._writer = sqlite_engine(
                 settings,
                 writer=True,
@@ -1441,12 +1487,14 @@ class Database:
                 custody=None
                 if _local_sqlite_writer is None
                 else _local_sqlite_writer.physical,
+                catalog=catalog if _local_sqlite_writer is None else None,
             )
             self._reader = sqlite_engine(
                 settings,
                 writer=False,
                 require_full_sync=require_sqlite_full_sync,
                 serving_lifetime=self._sqlite_serving,
+                catalog=catalog,
             )
             reader_capacity = SQLITE_READERS
         else:

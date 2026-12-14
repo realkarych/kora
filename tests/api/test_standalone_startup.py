@@ -9,12 +9,25 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import func, select
 
+from kora.client import ClientError, KoraClient
+from kora.client.errors import Failure, Outcome
+from kora.db.bootstrap import default_credential
 from kora.db.connection import Database
+from kora.db.first_claim_basis import FirstClaimBasis, read_first_claim_basis
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
+from kora.db.identifiers import encode
 from kora.db.migrations import current_revision
+from kora.db.tables import first_claim_catalog_tables
 from kora.models.graphs import DeployResponse
 from kora.models.run_events import RunEventPage
 from kora.models.runs import AcceptedRun
+from kora.models.worker_claims import WorkerClaimRequest
+from kora.runner.identity import NativeIdentityReader
+from kora.runner.peers import live_identity
+from tests.api.claim_restart_process import lose_claim_response
+from tests.api.scheduler_claim_support import service_identity
 from tests.api.serving_lifecycle_child import serving_event
 from tests.api.test_installed_workers import assert_port_closed, available_port
 from tests.api.test_packaging import (
@@ -27,10 +40,11 @@ from tests.api.test_packaging import (
     serving_installation,
     terminate_installed_api,
 )
+from tests.api.worker_support import registration
 from tests.cli.test_deploy_command import collect_cli
 from tests.db.test_bootstrap import digest, seed_namespace, snapshot
 from tests.db.test_first_claim_basis_migration import upgrade_to_predecessor
-from tests.engine.claim_support import state
+from tests.engine.claim_support import read_claim_state, state
 from tests.support.databases import (
     copy_sqlite_template,
     marker_only_sqlite,
@@ -158,6 +172,21 @@ async def deploy(python: Path, directory: Path, env: dict[str, str]) -> DeployRe
     return DeployResponse.model_validate_json(result.stdout)
 
 
+async def wait_for_admission(
+    child: asyncio.subprocess.Process, records: list[bytes]
+) -> None:
+    assert child.stderr is not None
+    observed: list[dict[object, object]] = []
+    async with asyncio.timeout(SERVE_TIMEOUT):
+        await serving_event(
+            child.stderr,
+            "scheduler.transition",
+            outcome="admitted",
+            observed=observed,
+        )
+    records.append(json.dumps(observed).encode())
+
+
 @pytest.mark.asyncio
 async def test_installed_standalone_startup_and_restart(
     serving_installation: Path, tmp_path: Path
@@ -185,16 +214,7 @@ async def test_installed_standalone_startup_and_restart(
         started = await installed_cli(python, tmp_path, env, trigger)
         assert started.code == 0, started.stderr
         run = AcceptedRun.model_validate_json(started.stdout)
-        assert child.stderr is not None
-        observed: list[dict[object, object]] = []
-        async with asyncio.timeout(SERVE_TIMEOUT):
-            await serving_event(
-                child.stderr,
-                "scheduler.transition",
-                outcome="admitted",
-                observed=observed,
-            )
-        records.append(json.dumps(observed).encode())
+        await wait_for_admission(child, records)
         events = ["events", run.run_id, "--json"]
         before = await installed_cli(python, tmp_path, env, events)
     registry, rows = await saved(tmp_path)
@@ -242,6 +262,133 @@ async def test_installed_standalone_startup_and_restart(
     assert attempt["worker_id"] is None
     assert not rows["attempt_dispatcher"]
     assert reopened_rows == rows
+
+
+async def ordinary_claim_state(directory: Path, dispatcher_id: str) -> dict[str, Rows]:
+    database = Database(sqlite_settings(directory / MAIN), observe_sqlite_serving=True)
+    try:
+        async with database.read_snapshot() as reader:
+            revision = await reader.run_sync(current_revision)
+            rows = await read_claim_state(reader)
+            basis = await read_first_claim_basis(reader, dispatcher_id)
+            for table in first_claim_catalog_tables:
+                assert await reader.scalar(select(func.count()).select_from(table)) == 0
+    finally:
+        await database.close_sqlite_serving()
+
+    assert revision == FIRST_CLAIM_CATALOG_REVISION
+    [source] = rows["attempt_claim_read_admission"]
+    [stored] = rows["attempt_first_claim_basis"]
+    assert stored["dispatcher_id"] == dispatcher_id
+    revision_number = source["source_revision"]
+    assert isinstance(revision_number, int)
+    assert basis == FirstClaimBasis(
+        source_revision=revision_number,
+        configured_stall_us=900_000_000,
+        renderer_behavior_sha256=None,
+        runtime_selection_id=None,
+        runtime_selection_revision=None,
+        vcs_selection_id=None,
+        vcs_selection_revision=None,
+        harness_selection_id=None,
+        harness_selection_revision=None,
+    )
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_standalone_replays_lost_ordinary_agent_claim_after_restart(
+    serving_installation: Path, tmp_path: Path
+) -> None:
+    python = serving_installation
+    records: list[bytes] = []
+    async with running(python, tmp_path, records) as (origin, child):
+        cli, mcp = await read_credentials(child)
+        env = {"KORA_URL": origin, "KORA_NAMESPACE": "default", "KORA_TOKEN": cli}
+        deployed = await deploy(python, tmp_path, env)
+        started = await installed_cli(
+            python, tmp_path, env, ["trigger", "skeleton", "--json"]
+        )
+        assert started.code == 0, started.stderr
+        run = AcceptedRun.model_validate_json(started.stdout)
+        await wait_for_admission(child, records)
+    registry, queued = await saved(tmp_path)
+    assert_grants(registry, cli, mcp)
+    namespace_id = registry[0][0]["id"]
+    assert isinstance(namespace_id, str)
+    credential = default_credential()
+    database = Database(sqlite_settings(tmp_path / MAIN), observe_sqlite_serving=True)
+    try:
+        service = await service_identity(database, namespace_id, credential=credential)
+    finally:
+        await database.close_sqlite_serving()
+    identity = registration(service).model_copy(
+        update={
+            "process": live_identity(NativeIdentityReader(), os.getpid()),
+            "execution_domain_id": encode(1),
+        }
+    )
+    request = WorkerClaimRequest(
+        runtime=identity.runtime,
+        incarnation_id=identity.incarnation_id,
+        execution_domain_id=identity.execution_domain_id,
+        max=1,
+        claim_id="standalone-first-claim",
+    )
+
+    async with running(python, tmp_path, records, restart=True) as (origin, first):
+        async with KoraClient(origin, credential) as client:
+            worker = await client.register_worker(identity)
+        async with lose_claim_response(origin) as lost:
+            async with KoraClient(lost.origin, credential) as client:
+                with pytest.raises(ClientError) as failure:
+                    await client.claim_worker(worker.worker_id, request)
+            original = lost.original.result()
+    claim = original.claim
+    assert claim is not None
+    committed = await ordinary_claim_state(tmp_path, claim.dispatcher_id)
+    async with running(python, tmp_path, records, restart=True) as (reopened, second):
+        async with KoraClient(reopened, credential) as client:
+            replay = await client.claim_worker(worker.worker_id, request)
+    recovered = await ordinary_claim_state(tmp_path, claim.dispatcher_id)
+
+    assert first.pid != second.pid
+    assert failure.value.reason is Failure.STREAM
+    assert failure.value.outcome is Outcome.UNKNOWN
+    assert original == replay
+    assert original.model_dump(mode="json") == replay.model_dump(mode="json")
+    assert committed == recovered
+    [pending] = queued["attempt"]
+    [attempt] = recovered["attempt"]
+    [receipt] = recovered["attempt_dispatcher"]
+    assert pending["status"] == "created"
+    assert attempt["status"] == "claimed"
+    assert claim.mode == "execute"
+    assert claim.execution_context.kind == "agent"
+    assert (
+        claim.execution_context.graph_version_id
+        == deployed.graph_version_id.removeprefix("gv_")
+    )
+    assert claim.run_id == run.run_id.removeprefix("run_")
+    assert claim.attempt_id == pending["id"] == attempt["id"] == receipt["attempt_id"]
+    assert claim.dispatcher_id == receipt["id"]
+    assert receipt["claim_id"] == request.claim_id
+    assert claim.current_grant.process is not None
+    assert claim.current_grant.process.model_dump() == identity.process.model_dump()
+    assert claim.current_grant.worker_id == worker.worker_id == attempt["worker_id"]
+    assert claim.current_grant.incarnation_id == identity.incarnation_id
+    assert claim.current_grant.execution_domain_id == identity.execution_domain_id
+    assert claim.lease_epoch == receipt["lease_epoch"] == attempt["lease_epoch"] == 1
+    assert claim.grant_history.count == 1
+    [claimed] = [row for row in recovered["event"] if row["kind"] == "attempt.claimed"]
+    assert claimed["run_id"] == claim.run_id
+    assert claimed["attempt_id"] == claim.attempt_id
+    if any(
+        secret.encode() in record
+        for secret in (cli, mcp, credential)
+        for record in records
+    ):
+        raise AssertionError("credential present in diagnostics")
 
 
 @pytest.mark.asyncio

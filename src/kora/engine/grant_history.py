@@ -14,6 +14,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     require_snapshot_time,
 )
+from kora.db.first_claim_basis import require_sqlite_claim_catalog
 from kora.db.grant_history import (
     GrantHistoryRejected,
     HistoryPosition,
@@ -118,6 +119,7 @@ async def _acquire(
             connection.sync_connection, "before_cursor_execute", before_statement
         )
         try:
+            await require_sqlite_claim_catalog(connection)
             if not await verify_history_scope(connection, scope, limits):
                 raise GrantHistoryRejected()
             prior = await read_history_rows(

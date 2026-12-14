@@ -94,7 +94,7 @@ async def test_price_schema_upgrade_preserves_history(
         await close_idle_sqlite_connections(database)
         retry = await upgrade_database(empty_database_settings)
 
-        assert report.to_revision == revision == "run_event_metadata_0034"
+        assert report.to_revision == revision == "first_claim_catalog_0035"
         assert after == before
         assert differences == []
         assert retry.steps == 0
@@ -222,8 +222,8 @@ async def test_pricing_migration_refuses_altered_column_defaults(
                 )
             ).one()
 
-        assert recovered.to_revision == "run_event_metadata_0034"
-        assert recovered.steps == 33
+        assert recovered.to_revision == "first_claim_catalog_0035"
+        assert recovered.steps == 34
         assert after == before
         assert tuple(amounts) == (None, None)
     finally:
@@ -303,8 +303,8 @@ async def test_pricing_migration_recovers_after_failure(
         recovered = await upgrade_database(empty_database_settings)
         again = await upgrade_database(empty_database_settings)
 
-        assert recovered.to_revision == "run_event_metadata_0034"
-        assert recovered.steps == 33
+        assert recovered.to_revision == "first_claim_catalog_0035"
+        assert recovered.steps == 34
         assert again.steps == 0
     finally:
         await database.close()
@@ -392,7 +392,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
                         await task
             await close_idle_sqlite_connections(database)
             recovered = await upgrade_database(empty_database_settings)
-            assert recovered.to_revision == "run_event_metadata_0034"
+            assert recovered.to_revision == "first_claim_catalog_0035"
         finally:
             await database.close()
         return
@@ -436,7 +436,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
         assert revision == "0001"
         assert old_index is False
         assert locks == 0
-        assert recovered.to_revision == "run_event_metadata_0034"
+        assert recovered.to_revision == "first_claim_catalog_0035"
         assert again.steps == 0
     finally:
         await database.close()
@@ -456,7 +456,7 @@ async def test_concurrent_pricing_upgrades_are_serialized(
             report for report in results if isinstance(report, MigrationReport)
         ]
         refused = [error for error in results if isinstance(error, BaseException)]
-        assert any(report.steps == 34 for report in completed)
+        assert any(report.steps == 35 for report in completed)
         assert all(
             isinstance(error, (DBAPIError, sqlite3.OperationalError))
             for error in refused
@@ -494,7 +494,7 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         finished = await second
         again = await upgrade_database(empty_database_settings)
 
-        assert finished.to_revision == "run_event_metadata_0034"
+        assert finished.to_revision == "first_claim_catalog_0035"
         assert again.steps == 0
     finally:
         await database.close()
@@ -676,7 +676,9 @@ async def test_competing_migration_lock_wait_is_bounded(database: Database) -> N
 
 
 async def close_before_migration(database: Database) -> None:
-    async with database.migration_connection() as connection:
+    async with database.migration_connection(
+        ordinary_upgrade=database.dialect is Dialect.SQLITE
+    ) as connection:
         assert database.units_in_flight() == 1
         await database.close(deadline_seconds=0)
         await connection.run_sync(upgrade_to_head)

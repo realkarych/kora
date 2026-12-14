@@ -123,7 +123,7 @@ async def test_claim_source_revision_refuses_downgrade(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 9), ("0026", 8)])
+@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 10), ("0026", 9)])
 async def test_claim_source_migration_preserves_legacy_without_admission(
     empty_database_settings: DatabaseSettings, predecessor: str, steps: int
 ) -> None:
@@ -167,7 +167,9 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
         async with database.migration_connection() as writer:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade event metadata$",
+                match=(
+                    "^restore a compatible backup to downgrade the first-Claim catalog$"
+                ),
             ):
                 await writer.run_sync(downgrade)
         async with database.read_transaction() as reader:
@@ -177,14 +179,14 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         predecessor,
-        "run_event_metadata_0034",
+        "first_claim_catalog_0035",
         steps,
     )
     assert after == before
     assert offset is None
     assert admitted == []
     assert differences == []
-    assert version == "run_event_metadata_0034"
+    assert version == "first_claim_catalog_0035"
     if predecessor == "0026":
         assert_attempt_schema_extension(
             schema_before, schema_after, database.dialect, worker_slots=True

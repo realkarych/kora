@@ -28,7 +28,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     require_snapshot_time,
 )
-from kora.db.first_claim_basis import FirstClaimBasis
+from kora.db.first_claim_basis import FirstClaimBasis, require_sqlite_claim_catalog
 from kora.db.graph_resource_owner_reads import AcquiredGraphResourceOwners
 from kora.db.graph_version_reads import AcquiredGraphVersion
 from kora.db.run_input_reads import (
@@ -174,6 +174,8 @@ async def acquire_claim_snapshot_sources(
             connection.sync_connection, "before_cursor_execute", before_statement
         )
         try:
+            if isinstance(owner, Database):
+                await require_sqlite_claim_catalog(connection)
             sources = await acquire_claim_sources(connection, binding, limits.sources)
             if sources is None:
                 raise ClaimSourcesRejected()

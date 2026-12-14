@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 import pytest_asyncio
 from alembic import command
-from sqlalchemy import select
+from sqlalchemy import func, select
 from starlette.types import Message, Receive, Scope, Send
 
 from kora.api.exchange import ApiExchange
@@ -17,10 +17,12 @@ from kora.cel_eval.thread import Evaluator
 from kora.client import ClientError, KoraClient
 from kora.client.errors import ApiError, Failure, Outcome
 from kora.conformance.capture import captured
-from kora.db.connection import Database, DatabaseSettings
+from kora.db.connection import Database, DatabaseSettings, Dialect
+from kora.db.first_claim_catalog import postgres_catalog_absent
+from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations.environment import alembic_config, current_revision
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
-from kora.db.tables import attempt_dispatcher
+from kora.db.tables import attempt_dispatcher, first_claim_catalog_tables
 from kora.engine.locks import TransitionLocks
 from kora.engine.namespace_policy import (
     NamespacePolicyConfiguration,
@@ -46,6 +48,7 @@ from tests.api.deployment_cases import evaluator, skeleton_ir
 from tests.api.support import HttpCall, lifespan
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import START
+from tests.db.test_ordinary_sqlite_upgrade import expect_upgrade, prepare_revision
 from tests.engine.claim_support import ClaimCase, another_run, claim_case, state
 from tests.plugins.authentication.support import AuthorityClock
 
@@ -389,6 +392,64 @@ async def test_lost_http_claim_recovers_original_grant_after_api_process_restart
 
 
 @pytest.mark.asyncio
+async def test_lost_http_claim_survives_direct_catalog_upgrade(
+    empty_database_settings: DatabaseSettings, evaluator: Evaluator
+) -> None:
+    settings = empty_database_settings
+    await prepare_revision(settings, RUN_EVENT_REVISION)
+    database = Database(settings)
+    try:
+        case = await claim_case(database, evaluator)
+        await authorize_claim_worker(database, case)
+        original_request = request(case)
+        worker = case.query.worker_id
+        async with claim_process(settings, START, timedelta(microseconds=19)) as first:
+            async with lose_claim_response(first.origin) as lost:
+                async with KoraClient(lost.origin, BEARER) as client:
+                    with pytest.raises(ClientError) as failure:
+                        await client.claim_worker(worker, original_request)
+                original = lost.original.result()
+        assert failure.value.reason is Failure.STREAM
+        assert failure.value.outcome is Outcome.UNKNOWN
+        assert original.claim is not None
+        assert original.claim.attempt_id == case.binding.attempt_id
+        assert original.claim.limits["stall_after_us"] == "19"
+        committed = await state(database)
+        [receipt] = committed["attempt_dispatcher"]
+        [basis] = committed["attempt_first_claim_basis"]
+        assert receipt["id"] == basis["dispatcher_id"] == original.claim.dispatcher_id
+        assert basis["configured_stall_us"] == "19"
+    finally:
+        await database.close()
+
+    await expect_upgrade(settings, RUN_EVENT_REVISION, 1)
+    reopened = Database(settings)
+    try:
+        assert await state(reopened) == committed
+        async with claim_process(
+            settings, START + timedelta(seconds=20), timedelta(seconds=4)
+        ) as second:
+            assert second.pid != first.pid
+            async with KoraClient(second.origin, BEARER) as client:
+                assert await client.claim_worker(worker, original_request) == original
+        assert await state(reopened) == committed
+        async with reopened.read_snapshot() as reader:
+            assert (
+                await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
+            )
+            if reopened.dialect is Dialect.SQLITE:
+                for table in first_claim_catalog_tables:
+                    assert (
+                        await reader.scalar(select(func.count()).select_from(table))
+                        == 0
+                    )
+            else:
+                assert await postgres_catalog_absent(reader)
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("successor", ["0033", RUN_EVENT_REVISION])
 async def test_predecessor_claim_route_keeps_legacy_replay_after_upgrade(
     empty_database_settings: DatabaseSettings,
@@ -404,6 +465,8 @@ async def test_predecessor_claim_route_keeps_legacy_replay_after_upgrade(
             await migration.run_sync(
                 lambda sync: command.upgrade(alembic_config(sync), "0032")
             )
+        await database.close()
+        database = Database(empty_database_settings)
         case = await claim_case(database, evaluator)
         await authorize_claim_worker(database, case)
         clock = AuthorityClock()
@@ -435,6 +498,8 @@ async def test_predecessor_claim_route_keeps_legacy_replay_after_upgrade(
                 lambda sync: command.upgrade(alembic_config(sync), successor)
             )
             head = await migration.run_sync(current_revision)
+        await database.close()
+        database = Database(empty_database_settings)
         clock.moment += timedelta(seconds=20)
         before_replay = await state(database)
         with captured("api", LoggingSettings(), "legacy-claim", clock.now) as capture:

@@ -306,7 +306,7 @@ async def test_migration_dispatches_exact_native_lease_operations(
 
     async with owned_database(empty_database_settings, guarded=False) as database:
         if database.dialect is Dialect.SQLITE:
-            async with database.migration_connection() as writer:
+            async with database.migration_connection(ordinary_upgrade=True) as writer:
                 report = await writer.run_sync(upgrade_with_diagnostics)
             assert report.from_revision is None
             assert report.steps > 0
