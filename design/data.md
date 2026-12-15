@@ -5,6 +5,8 @@
 | Question | Identity | Lifetime |
 | --- | --- | --- |
 | Have we already accepted this delivery? | Idempotency key within its request scope | One receipt per accepted request |
+| Who or what started the run? | Authenticated caller or configured trigger | Recorded at submission |
+| Which account ran the graph? | Graph service account | Retained with the run history |
 | Which procedure did we use? | Graph version and frozen contracts | Fixed for the run |
 | Which item is the run about? | Target key within the graph's scope | At most one binding per run |
 | Which invocation is this? | Run ID | All work for one accepted invocation |

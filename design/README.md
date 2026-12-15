@@ -4,7 +4,7 @@ The [root README](../README.md) defines the product and the MVP. This directory 
 
 ## How one job travels
 
-A team versions its graph in Git. A caller starts a run with inputs for one graph version. The API records the run. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. The graph determines when the work is complete.
+A team versions its graph in Git. The API authorizes the start of a specific graph version and records what triggered the run. The graph uses its own [service account](trust.md#graph-service-accounts) for execution. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. The graph determines when the work is complete.
 
 In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), an agent groups messages and a command counts customers. The report is the final output. In the [SQL example](../README.md#from-an-issue-to-a-pull-request), two agents propose patches. A command compares query results and counts scanned bytes. Graph rules choose the qualifying patch. If the comparison is missing, neither agent can declare itself the winner.
 
@@ -40,7 +40,6 @@ A successful private Mac run proves that installation only. The controlled Linux
 
 | Question | Current evidence | Proposed reading for the MVP |
 | --- | --- | --- |
-| Whose permissions govern a run? | [Namespace roles](trust.md#namespace-roles) govern who may start work. Each step has its own tool and secret limits. | Open for user, agent, schedule and webhook triggers. |
 | Which harnesses must qualify? | ADR-0004 and ADR-0030 included Pi. The README names Claude Code and Codex. | Prove the two named agents first. Retain the Pi adapter and all its checks. Decide separately whether Pi must pass release qualification before declaring the MVP. |
 | How does a Python task run? | ADR-0012 excludes a separate transform node. Python already authors the graph. | Use a command to run a Python function in the worker environment. A new first-class function node would require its own execution contract. |
 

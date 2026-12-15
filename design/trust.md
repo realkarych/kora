@@ -21,9 +21,17 @@ Check the caller's access within the namespace on every lookup, even with an exa
 
 The four roles and team OIDC extend ADR-0011 for the MVP. Both remain to be implemented. The current [static token provider](../src/kora/plugins/authentication/) uses [namespace grants and individual flags](../src/kora/protocols/authentication.py). [Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
 
+### Graph service accounts
+
+Each graph has its own service account. A user, agent, schedule or webhook needs permission to start that graph. All four use the same account for execution. Starting a run grants the caller no direct access to the account or its secrets.
+
+On a personal Mac, Kora sets up the account automatically. In a team namespace, an admin controls its permissions. A graph author can narrow those permissions for each step. The account cannot approve work on a person's behalf.
+
+Graph accounts are an MVP design target. The current [service principal](../src/kora/protocols/authentication.py) identifies a worker. Its grant authorizes work on a specific attempt.
+
 ### Tools and isolation
 
-Administrators choose which tools and resources a workload can use. The graph, preset and node can each restrict them further. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
+Apply restrictions from the graph, preset and node together. A denial at any level takes precedence. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
 
 Treat repository files, prompts, model output and tool requests as untrusted. Leave configuration from the target repository disabled unless explicitly reviewed and authorized (ADR-0009).
 

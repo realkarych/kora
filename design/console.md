@@ -16,7 +16,7 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 | --- | --- | --- |
 | Graphs | What can our team run? | Namespace, graph, release and latest activity. Select a graph and inspect its required inputs |
 | Graph | Where is work blocked? | Stable left-to-right layout, selected version and run. Open a node for inputs, checks, attempts, artifacts and spend |
-| Runs | Which invocation matters? | Filter by graph, target, state and time. Keep the selection when returning from a run |
+| Runs | Which invocation matters? | Filter by graph, target, state and time. Show the initiator and graph service account separately. Keep the selection when returning from a run |
 | Target | What has happened to this target? | Runs across releases for one target. Retain separate attempts and links to any external changes |
 | Review | Exactly what would I approve? | Result, proposed action, evidence, costs and missing facts first. Include a diff and commit for code changes. Generated explanation second. Approve or reject with feedback |
 | Approvals | Who needs a decision? | Pending requests visible to the current principal, remaining time and a link to the review |

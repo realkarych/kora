@@ -24,7 +24,7 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 
 A request key identifies a delivery. A target key identifies the thing being worked on. A release identifies the graph to use. These values have different lifetimes.
 
-Authorize the principal and namespace before returning a receipt. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
+Before starting work or returning a receipt, check the caller or configured trigger against the namespace and graph permissions. Resolve the [execution account](trust.md#graph-service-accounts) from the graph. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
 
 Apply overlap and backlog limits to interactive submissions, schedules and webhooks. Each target has its own run.
 
