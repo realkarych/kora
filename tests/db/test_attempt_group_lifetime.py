@@ -320,7 +320,7 @@ async def test_attempt_group_settles_blocked_native_query(
         closing: asyncio.Task[None] | None = None
         try:
             native = await asyncio.wait_for(ready, CONDITION_DEADLINE_SECONDS)
-            async with block_postgres_read(database, False):
+            async with block_postgres_read(database, "attempt"):
                 begin.set()
                 pid = 0
                 if isinstance(native, aiosqlite.Connection):
