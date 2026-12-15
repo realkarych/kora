@@ -104,8 +104,8 @@ const knownEventPaths = new Set(knownScopes.map(([ns, run]) =>
 const knownTimelinePaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/runs/${ns}/${run}`))
 
-if (navigating || retryOnly) {
-  const target = navigating ? string(pageItems(object(bootstrap.other_page))[0]?.run_id) : string(bootstrap.empty_run)
+if (scheduled || retryOnly) {
+  const target = scheduled ? string(pageItems(object(bootstrap.other_page))[0]?.run_id) : string(bootstrap.empty_run)
   knownEventPaths.add(`/console/api/v1/namespaces/${string(namespace)}/runs/${target}/events`)
   knownTimelinePaths.add(`/console/runs/${string(namespace)}/${target}`)
 }
@@ -969,7 +969,9 @@ async function withHeldRead(
     evidence.checks.push(`${check}-response-paused`)
     await use(async () => {
       if (observation === undefined) {
-        const response = waitEventPage(page, path)
+        const response = path === '/api/v1/auth/session'
+          ? page.waitForResponse(item => item.url() === origin + path && item.request().method() === 'DELETE')
+          : waitEventPage(page, path)
         void response.catch(() => undefined)
         await devtools.send('Fetch.continueResponse', { requestId })
         assert.equal((await response).status(), expectedStatus)
@@ -1632,6 +1634,14 @@ async function scheduledJourney(): Promise<void> {
       assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
       evidence.checks.push('inspector-revalidated')
       await checkBar(page)
+      stage('session-return-position')
+      const waitingRows = pageItems(object(bootstrap.other_page))
+      const other = string(waitingRows[0]?.run_id)
+      await enterRun(page, other)
+      await navigationRead(page, () => page.keyboard.press('Enter'), other, waitingRows)
+      await inspectFirstRow(page)
+      await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalRows)
+      assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
       await bookmarkJourney(browser)
       stage('session-replacement')
       const pending = waitEventPage(page, accessPath)
@@ -1655,6 +1665,13 @@ async function scheduledJourney(): Promise<void> {
         assert.equal(await page.locator('[data-personal], dialog').count(), 0)
         await confirmAccess(page)
         evidence.checks.push('same-owner-late-page-cleared')
+        const reads = evidence.routes.event?.length
+        await page.evaluate(() => { history.forward() })
+        await page.waitForURL(`${origin}/console/runs/${string(namespace)}/${other}`)
+        await page.getByText('Sign in to view this run’s events.').waitFor()
+        assert.equal(await page.locator('.history-list, [data-personal], dialog').count(), 0)
+        assert.equal(evidence.routes.event?.length, reads)
+        evidence.checks.push('replacement-position-cleared')
         await changeGrants(context, peer)
       }, undefined, accessPath)
     } finally {
@@ -1813,10 +1830,12 @@ async function navigationJourney(): Promise<void> {
         assert.equal(await page.locator('#event-inspector').count(), 0)
         assert(await page.locator('h1').evaluate(el => el === document.activeElement))
         assert.equal(await page.locator('main').getAttribute('data-theme'), 'light')
+        await page.evaluate(() => { window.scrollTo(0, 112) })
         await page.getByRole('button', { name: `Inspect node for ${string(waiting.id)}` }).press('Enter')
         const panel = page.locator('#event-inspector')
         await panel.waitFor()
         const offset = await page.evaluate(() => scrollY)
+        assert(offset > 0)
         stage('return-to-attempt')
         await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalRows)
         assert.equal(await panel.locator('.inspected-id').textContent(), queued.attempt_id)
@@ -1871,7 +1890,14 @@ async function retryJourney(): Promise<void> {
       stage('retry-sign-out')
       const logout = page.waitForResponse(response => response.url() === origin + '/api/v1/auth/session'
         && response.request().method() === 'DELETE')
-      await signOut(page).click()
+      await withHeldRead(page, context, () => signOut(page).click(), 'logout-traversal', async release => {
+        await page.getByText('Signing out…').waitFor()
+        await page.evaluate(() => { history.forward() })
+        await page.waitForURL(`${origin}/console/runs/${string(namespace)}/${string(bootstrap.empty_run)}`)
+        await page.getByText('Signing out…').waitFor()
+        assert.equal(await page.locator('.history-list, [data-personal], dialog').count(), 0)
+        await release()
+      }, undefined, '/api/v1/auth/session', 204)
       const response = await logout
       assert.equal(response.status(), 204)
       assert.equal(await response.request().headerValue('origin'), origin)

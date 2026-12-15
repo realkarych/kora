@@ -16,7 +16,16 @@ export default function RunDestination({ namespace, run, busy, visit }: Props) {
   const offset = useRef(0)
 
   useLayoutEffect(() => {
-    if (editing) input.current?.focus()
+    if (!editing) return
+    input.current?.focus()
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      cancel()
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => { window.removeEventListener('keydown', escape, true) }
   }, [editing])
 
   function cancel() {
@@ -48,13 +57,7 @@ export default function RunDestination({ namespace, run, busy, visit }: Props) {
     }}>Open run by ID</button>
 
   return <form className="run-destination" autoComplete="off" aria-label="Open run by ID"
-    onSubmit={event => { event.preventDefault(); submit() }}
-    onKeyDown={event => {
-      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
-      event.preventDefault()
-      event.stopPropagation()
-      cancel()
-    }}>
+    onSubmit={event => { event.preventDefault(); submit() }}>
     <label htmlFor="destination-id">Run ID in <code>{namespace}</code></label>
     <textarea id="destination-id" ref={input} rows={1} wrap="off" spellCheck={false}
       autoCapitalize="none" autoComplete="off" enterKeyHint="go" aria-invalid={!!error}

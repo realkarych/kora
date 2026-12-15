@@ -1159,6 +1159,9 @@ async def inspect_scheduled_run(
                     process.stdin,
                     {
                         "journey": "scheduled",
+                        "other_page": parse_json_object(
+                            waiting.model_dump(mode="json")
+                        ),
                         "owner": owner,
                         "entry": entry,
                         "origin": origin,
