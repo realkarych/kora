@@ -231,19 +231,26 @@ def test_both_document_blobs_must_qualify(tmp_path: Path, content: bytes) -> Non
 
 def test_unverified_git_inputs_cannot_reduce_ci(tmp_path: Path) -> None:
     root = tmp_path / "repository"
-    path, base = document(root, "First line\nsecond line.\n")
+    path, _ = document(root, "Initial.\n")
+    path.write_text("First line\nsecond line.\n")
+    base = commit(root)
     path.write_text("First line second line.\n")
     head = commit(root)
     tree = git(root, "rev-parse", "HEAD^{tree}").decode().strip()
-    git(root, "clone", "--no-local", "--depth=1", ".", str(tmp_path / "shallow"))
+    shallow = tmp_path / "shallow"
+    git(root, "clone", "--no-local", "--depth=2", ".", str(shallow))
 
+    complete = scope_output(root, base, head, "pull_request")
+    shallow_base = git(shallow, "merge-base", base, head).decode().strip()
     results = [
         scope_output(root, revision, head, "pull_request")
         for revision in ("", "f" * 40, head, tree)
     ]
     results.append(scope_output(root, head, base, "pull_request"))
-    results.append(scope_output(tmp_path / "shallow", base, head, "pull_request"))
+    results.append(scope_output(shallow, base, head, "pull_request"))
 
+    assert complete == "full=false\n"
+    assert shallow_base == base
     assert set(results) == {"full=true\n"}
 
 
