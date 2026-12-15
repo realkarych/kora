@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from contextlib import closing
 
 import pytest
 from sqlalchemy import CheckConstraint, Connection, event, inspect, select, text, update
@@ -11,6 +12,8 @@ from kora.db.connection import (
     DatabaseClosedError,
     DatabaseSettings,
     Dialect,
+    SqliteOrdinaryUpgradeCurrent,
+    SqliteOrdinaryUpgradeRefused,
 )
 from kora.db.migrations import (
     MigrationReport,
@@ -442,6 +445,64 @@ async def test_pricing_migration_recovers_after_index_interruption(
         await database.close()
 
 
+def _revision_tag(revision: str) -> str:
+    if type(revision) is str:
+        if revision == "run_event_metadata_0034":
+            return "0034"
+        if revision == "first_claim_catalog_0035":
+            return "0035"
+    return "other"
+
+
+def _sqlite_code(code: object) -> str:
+    if code is None:
+        return "absent"
+    if type(code) is not int or not 1 <= code <= 65535 or code & 255 == 0:
+        return "invalid"
+    if code > 255:
+        return f"{code & 255} extended={code}"
+    return str(code)
+
+
+def _driver_error(error: object) -> str:
+    if not isinstance(error, sqlite3.Error):
+        return "other code=na"
+    kind = "operational" if isinstance(error, sqlite3.OperationalError) else "other"
+    code = _sqlite_code(getattr(error, "sqlite_errorcode", None))
+    return f"sqlite_{kind} code={code}"
+
+
+def _upgrade_outcome(result: object) -> str:
+    if isinstance(result, MigrationReport):
+        source = (
+            "base"
+            if result.from_revision is None
+            else _revision_tag(result.from_revision)
+        )
+        target = _revision_tag(result.to_revision)
+        steps = result.steps
+        count = str(steps) if type(steps) is int and 0 <= steps <= 35 else "other"
+        return f"report from={source} to={target} steps={count}"
+    if isinstance(result, DBAPIError):
+        original: object = getattr(result, "orig", None)
+        return f"exception dbapi orig={_driver_error(original)}"
+    if isinstance(result, sqlite3.Error):
+        return f"exception {_driver_error(result)}"
+    if isinstance(result, SqliteOrdinaryUpgradeRefused):
+        return "exception admission_refused"
+    if isinstance(result, SqliteOrdinaryUpgradeCurrent):
+        return "exception current_head"
+    if isinstance(result, asyncio.CancelledError):
+        return "exception cancelled"
+    if isinstance(result, BaseException):
+        return "exception other"
+    return "unexpected"
+
+
+def _upgrade_outcomes(first: object, second: object) -> str:
+    return f"call_1={_upgrade_outcome(first)} call_2={_upgrade_outcome(second)}"
+
+
 @pytest.mark.asyncio
 async def test_concurrent_pricing_upgrades_are_serialized(
     empty_database_settings: DatabaseSettings,
@@ -456,7 +517,9 @@ async def test_concurrent_pricing_upgrades_are_serialized(
             report for report in results if isinstance(report, MigrationReport)
         ]
         refused = [error for error in results if isinstance(error, BaseException)]
-        assert any(report.steps == 35 for report in completed)
+        assert any(report.steps == 35 for report in completed), _upgrade_outcomes(
+            results[0], results[1]
+        )
         assert all(
             isinstance(error, (DBAPIError, sqlite3.OperationalError))
             for error in refused
@@ -498,6 +561,49 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         assert again.steps == 0
     finally:
         await database.close()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_outcomes_preserve_call_order_and_omit_error_content(
+    empty_database_settings: DatabaseSettings,
+) -> None:
+    initial = await upgrade_database(empty_database_settings)
+    repeat = await upgrade_database(empty_database_settings)
+    database = Database(empty_database_settings)
+    try:
+        with pytest.raises(DBAPIError) as wrapped:
+            async with database.transaction() as connection:
+                await connection.exec_driver_sql("SELECT * FROM private_missing_table")
+    finally:
+        await database.close()
+
+    assert _upgrade_outcomes(initial, repeat) == (
+        "call_1=report from=base to=0035 steps=35 "
+        "call_2=report from=0035 to=0035 steps=0"
+    )
+    if empty_database_settings.dialect is Dialect.SQLITE:
+        driver = "sqlite_operational code=1"
+    else:
+        assert getattr(wrapped.value.orig, "sqlstate", None) == "42P01"
+        driver = "other code=na"
+    assert _upgrade_outcomes(wrapped.value, repeat) == (
+        f"call_1=exception dbapi orig={driver} call_2=report from=0035 to=0035 steps=0"
+    )
+    assert _upgrade_outcomes(repeat, wrapped.value) == (
+        f"call_1=report from=0035 to=0035 steps=0 call_2=exception dbapi orig={driver}"
+    )
+    if empty_database_settings.dialect is Dialect.SQLITE:
+        with closing(sqlite3.connect(":memory:")) as direct:
+            direct.execute("CREATE TABLE private_values (value INTEGER UNIQUE)")
+            with pytest.raises(sqlite3.IntegrityError) as duplicate:
+                direct.execute("INSERT INTO private_values VALUES (1), (1)")
+        assert _upgrade_outcomes(duplicate.value, wrapped.value) == (
+            "call_1=exception sqlite_other code=19 extended=2067 "
+            "call_2=exception dbapi orig=sqlite_operational code=1"
+        )
+        assert _sqlite_code(None) == "absent"
+        for invalid in (True, "1", -1, 0, 256, 65537):
+            assert _sqlite_code(invalid) == "invalid"
 
 
 @pytest.mark.asyncio
