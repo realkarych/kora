@@ -4,9 +4,23 @@ import shutil
 import subprocess
 from pathlib import Path
 
-EDITORIAL_PATHS = frozenset({"README.md", "docs/positioning.md"})
+INSTRUCTION_PATHS = frozenset({"AGENTS.md", ".claude/skills/kora-verify/SKILL.md"})
+TEST_INPUTS = frozenset(
+    {
+        "docs/decisions/0026-package-layers.md",
+        "knowledge/architecture/current.md",
+        "knowledge/architecture/detailed.md",
+        "knowledge/specs/ir.md",
+        "knowledge/specs/protocols.md",
+    }
+)
+SCHEMA_TREES = ("knowledge/specs/artifacts/", "knowledge/specs/examples/")
+DOCUMENT = re.compile(
+    r"(?:docs|knowledge)/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.md"
+)
 MAX_DOCUMENT_BYTES = 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
+TEXT_EDIT = re.compile(r":100644 100644 ([0-9a-f]{40}) ([0-9a-f]{40}) M")
 MARKUP = re.compile(r"[`\[\]<>#*_~\\|{}!]|^(?:\s|[-+>] |[0-9]+[.)] )")
 
 
@@ -15,17 +29,24 @@ def git(repository: Path, *arguments: str) -> bytes:
     if executable is None:
         raise FileNotFoundError("git is required")
     return subprocess.run(
-        [executable, "-C", str(repository), *arguments],
+        [executable, "--no-replace-objects", "-C", str(repository), *arguments],
         check=True,
         capture_output=True,
         timeout=30,
     ).stdout
 
 
-def fingerprint(content: bytes) -> tuple[str, ...]:
-    if len(content) > MAX_DOCUMENT_BYTES or b"\0" in content:
-        raise ValueError("document is not bounded UTF-8 text")
-    text = content.decode("utf-8")
+def document_text(repository: Path, oid: str) -> str:
+    size = int(git(repository, "cat-file", "-s", oid))
+    if size > MAX_DOCUMENT_BYTES:
+        raise ValueError("document is too large")
+    content = git(repository, "cat-file", "blob", oid)
+    if len(content) != size or b"\0" in content:
+        raise ValueError("invalid document content")
+    return content.decode("utf-8")
+
+
+def fingerprint(text: str) -> tuple[str, ...]:
     normalized = text.replace("\r\n", "\n")
     if (
         any(marker in text for marker in ("```", "~~~", "<", ">"))
@@ -49,41 +70,62 @@ def fingerprint(content: bytes) -> tuple[str, ...]:
     )
 
 
+def document_edit(repository: Path, header: str, path: str) -> bool:
+    change = TEXT_EDIT.fullmatch(header)
+    if change is None or change[1] == change[2]:
+        return False
+    if path not in INSTRUCTION_PATHS and path != "README.md":
+        if not DOCUMENT.fullmatch(path):
+            return False
+        if path in TEST_INPUTS or path.startswith(SCHEMA_TREES):
+            return False
+    before = document_text(repository, change[1])
+    after = document_text(repository, change[2])
+    if path == "README.md":
+        return fingerprint(before) == fingerprint(after)
+    return all("ir.schema.json#/$defs/" not in text for text in (before, after))
+
+
 def editorial(repository: Path, base: str, head: str) -> bool:
-    if SHA.fullmatch(base) is None or SHA.fullmatch(head) is None:
+    for revision in (base, head):
+        if SHA.fullmatch(revision) is None:
+            return False
+        if git(repository, "cat-file", "-t", revision) != b"commit\n":
+            return False
+    if git(repository, "rev-parse", "--is-shallow-repository") != b"false\n":
         return False
-    if git(repository, "rev-parse", "--is-shallow-repository").strip() != b"false":
+    if git(repository, "merge-base", "--all", base, head) != f"{base}\n".encode():
         return False
-    ancestor = git(repository, "merge-base", base, head).decode().strip()
-    changes = (
-        git(repository, "diff", "--name-status", "--no-renames", "-z", ancestor, head)
-        .decode()
-        .split("\0")
+    delta = git(
+        repository,
+        "diff",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+        "-z",
+        base,
+        head,
+        "--",
     )
-    if changes[-1] != "" or len(changes) < 3 or len(changes) % 2 != 1:
+    changes = delta.decode().split("\0")
+    if changes.pop() or not changes or len(changes) % 2:
         return False
-    for index in range(0, len(changes) - 1, 2):
-        status, path = changes[index : index + 2]
-        if status != "M" or path not in EDITORIAL_PATHS:
-            return False
-        for revision in (ancestor, head):
-            entry = git(repository, "ls-tree", revision, "--", path)
-            if not entry.startswith(b"100644 blob "):
-                return False
-        before = git(repository, "show", f"{ancestor}:{path}")
-        after = git(repository, "show", f"{head}:{path}")
-        if fingerprint(before) != fingerprint(after):
-            return False
-    return True
+    return all(
+        document_edit(repository, changes[index], changes[index + 1])
+        for index in range(0, len(changes), 2)
+    )
 
 
 def main() -> None:
     full = True
     try:
-        full = not editorial(
+        full = os.environ.get("KORA_EVENT_NAME") != "pull_request" or not editorial(
             Path.cwd(),
-            os.environ["KORA_BASE_REVISION"],
-            os.environ["KORA_HEAD_REVISION"],
+            os.environ.get("KORA_BASE_REVISION", ""),
+            os.environ.get("KORA_HEAD_REVISION", ""),
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         full = True

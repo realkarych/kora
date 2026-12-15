@@ -23,6 +23,7 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PI_TEXT_FIXTURES,
     PiReadInputs,
 )
+from kora.protocols.identity_records import ProcessIdentity
 from kora.protocols.lifetime import (
     CleanupOutcome,
     OriginalOutcome,
@@ -160,6 +161,57 @@ async def pi_sequence_report(
     return endpoint, decoded
 
 
+@dataclass(slots=True)
+class SecondSession:
+    fixture_pid: int
+    root: Path
+    previous_runner: ProcessIdentity
+    previous_sdk: ProcessRegistration
+    fixture: socket.socket | None = None
+    sdk: ProcessRegistration | None = None
+    completed: bool = False
+
+    async def receive(
+        self,
+        endpoint: socket.socket,
+        payload: bytes,
+        timer: asyncio.Timeout,
+        deadline: HandoffDeadline,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        if payload == b"complete\n":
+            assert not self.completed
+            deadline.complete(timer)
+            await loop.sock_sendall(endpoint, b"a")
+            self.completed = True
+        else:
+            report = decode_strict_json(payload, 8192, 12)
+            assert isinstance(report, dict)
+            if "fixture" in report:
+                assert self.fixture is None
+                assert set(report) == {"fixture", "attempt", "root", "runner"}
+                assert report["fixture"] == self.fixture_pid
+                assert report["attempt"] == PI_TEXT_ATTEMPTS[1]
+                assert report["root"] == str(self.root)
+                assert isinstance(report["runner"], int)
+                assert report["runner"] != self.previous_runner.pid
+                assert_gone(self.previous_runner)
+                self.fixture = endpoint
+            else:
+                assert self.sdk is None
+                assert set(report) == {"confirmed", "sdk"}
+                assert report["confirmed"] == PI_TEXT_ATTEMPTS[1]
+                sdk = ProcessRegistration.model_validate(report["sdk"])
+                assert sdk.process != self.previous_sdk.process
+                assert (
+                    sdk.acquisition_operation_id
+                    != self.previous_sdk.acquisition_operation_id
+                )
+                self.sdk = sdk
+        if self.fixture is not None and self.completed and self.sdk is not None:
+            await loop.sock_sendall(self.fixture, b"a")
+
+
 async def observe_pi_sequence(
     reports: socket.socket,
     process: asyncio.subprocess.Process,
@@ -247,33 +299,19 @@ async def observe_pi_sequence(
             response.set()
 
         if mode == "success":
-            started = False
-            completed = False
-            while not started or not completed or len(originals) != 2:
-                endpoint, report = await pi_sequence_report(reports, finished)
-                with endpoint:
-                    if "fixture" in report:
-                        assert report["attempt"] == PI_TEXT_ATTEMPTS[1]
-                        assert report["root"] == str(next_root)
-                        assert report["runner"] != runner
-                        assert_gone(original.identity)
-                        await loop.sock_sendall(endpoint, b"a")
-                        started = True
-                    elif "confirmed" in report:
-                        assert report["confirmed"] == PI_TEXT_ATTEMPTS[1]
-                        sdk = ProcessRegistration.model_validate(report["sdk"])
-                        assert sdk.process != originals[0].process
-                        assert (
-                            sdk.acquisition_operation_id
-                            != originals[0].acquisition_operation_id
-                        )
-                        originals.append(sdk)
-                    else:
-                        assert report == {"complete": True}
-                        if not completed:
-                            deadline.complete(timer)
-                        await loop.sock_sendall(endpoint, b"a")
-                        completed = True
+            fixture_pid = first["fixture"]
+            assert isinstance(fixture_pid, int)
+            second = SecondSession(
+                fixture_pid, next_root, original.identity, originals[0]
+            )
+            for _ in range(3):
+                endpoint, payload = await receive_staged_pi_report(reports, finished)
+                resources.enter_context(endpoint)
+                await second.receive(endpoint, payload, timer, deadline)
+            assert second.fixture is not None
+            assert second.completed
+            assert second.sdk is not None
+            originals.append(second.sdk)
     return root, next_root, tuple(originals)
 
 

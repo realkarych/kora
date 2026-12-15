@@ -1,9 +1,13 @@
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from scripts.ci.editorial_scope import editorial, git
+from scripts.ci.editorial_scope import MAX_DOCUMENT_BYTES, editorial, git
+
+CLASSIFIER = Path(__file__).resolve().parents[2] / "scripts/ci/editorial_scope.py"
 
 
 def commit(root: Path) -> str:
@@ -109,3 +113,160 @@ def test_missing_base_defaults_to_full_ci(tmp_path: Path) -> None:
 
     with pytest.raises(subprocess.CalledProcessError):
         editorial(root, "f" * 40, head)
+
+
+def scope_output(root: Path, base: str, head: str, event: str) -> str:
+    output = root.parent / "scope"
+    output.write_bytes(b"")
+    subprocess.run(
+        [sys.executable, "-I", str(CLASSIFIER)],
+        cwd=root,
+        env={
+            **os.environ,
+            "KORA_EVENT_NAME": event,
+            "KORA_BASE_REVISION": base,
+            "KORA_HEAD_REVISION": head,
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    return output.read_text()
+
+
+def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repository"
+    document(root, "Read me.\n")
+    paths = [
+        root / "AGENTS.md",
+        root / ".claude/skills/kora-verify/SKILL.md",
+        root / "docs/decisions/0015-web-console-design.md",
+        root / "knowledge/specs/scheduler.md",
+    ]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("Original.\n")
+    base = commit(root)
+    for path in paths:
+        path.write_text("# New heading\n\n[Guide](guide.md)\n")
+    head = commit(root)
+    paths[0].write_bytes(b"dirty\0checkout")
+
+    outputs = {
+        event: scope_output(root, base, head, event)
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch", "")
+    }
+
+    assert outputs.pop("pull_request") == "full=false\n"
+    assert set(outputs.values()) == {"full=true\n"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "docs/decisions/0026-package-layers.md",
+        "knowledge/architecture/current.md",
+        "knowledge/architecture/detailed.md",
+        "knowledge/specs/ir.md",
+        "knowledge/specs/protocols.md",
+        "knowledge/specs/artifacts/Example.md",
+        "knowledge/specs/examples/Example.md",
+        "src/kora/input.md",
+        "tests/cel/conformance/README.md",
+        ".github/pull_request_template.md",
+        ".github/workflows/ci.yml",
+        "scripts/ci/editorial_scope.py",
+        "docs/script.py",
+        "docs/strange\nname.md",
+    ],
+)
+def test_one_ineligible_edit_requires_full_ci(tmp_path: Path, name: str) -> None:
+    root = tmp_path / "repository"
+    document(root, "Read me.\n")
+    allowed = root / "AGENTS.md"
+    other = root / name
+    other.parent.mkdir(parents=True, exist_ok=True)
+    allowed.write_text("Before\n")
+    other.write_text("Before\n")
+    base = commit(root)
+    allowed.write_text("After\n")
+    other.write_text("After\n")
+    head = commit(root)
+
+    result = editorial(root, base, head)
+
+    assert result is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"see ir.schema.json#/$defs/Example",
+        b"text\0data",
+        b"\xff",
+        b"x" * (MAX_DOCUMENT_BYTES + 1),
+    ],
+    ids=["schema", "binary", "encoding", "size"],
+)
+def test_both_document_blobs_must_qualify(tmp_path: Path, content: bytes) -> None:
+    root = tmp_path / "repository"
+    document(root, "Read me.\n")
+    path = root / "docs/guide.md"
+    path.parent.mkdir()
+    path.write_text("Guide\n")
+    base = commit(root)
+    path.write_bytes(content)
+    changed = commit(root)
+    path.write_text("Revised\n")
+    revised = commit(root)
+
+    introduced = scope_output(root, base, changed, "pull_request")
+    removed = scope_output(root, changed, revised, "pull_request")
+
+    assert introduced == removed == "full=true\n"
+
+
+def test_unverified_git_inputs_cannot_reduce_ci(tmp_path: Path) -> None:
+    root = tmp_path / "repository"
+    path, _ = document(root, "Initial.\n")
+    path.write_text("First line\nsecond line.\n")
+    base = commit(root)
+    path.write_text("First line second line.\n")
+    head = commit(root)
+    tree = git(root, "rev-parse", "HEAD^{tree}").decode().strip()
+    shallow = tmp_path / "shallow"
+    git(root, "clone", "--no-local", "--depth=2", ".", str(shallow))
+
+    complete = scope_output(root, base, head, "pull_request")
+    shallow_base = git(shallow, "merge-base", base, head).decode().strip()
+    results = [
+        scope_output(root, revision, head, "pull_request")
+        for revision in ("", "f" * 40, head, tree)
+    ]
+    results.append(scope_output(root, head, base, "pull_request"))
+    results.append(scope_output(shallow, base, head, "pull_request"))
+
+    assert complete == "full=false\n"
+    assert shallow_base == base
+    assert set(results) == {"full=true\n"}
+
+
+def test_gitlink_change_cannot_hide_behind_a_document_edit(tmp_path: Path) -> None:
+    root = tmp_path / "repository"
+    path, initial = document(root, "Two\nwords\n")
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{initial},docs/ref.md")
+    git(root, "commit", "-m", "record gitlink")
+    base = git(root, "rev-parse", "HEAD").decode().strip()
+    git(root, "config", "diff.ignoreSubmodules", "all")
+    path.write_text("Two words\n")
+    git(root, "add", "README.md")
+    git(root, "update-index", "--cacheinfo", f"160000,{base},docs/ref.md")
+    git(root, "commit", "-m", "update both")
+    head = git(root, "rev-parse", "HEAD").decode().strip()
+
+    result = editorial(root, base, head)
+
+    assert result is False

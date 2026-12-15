@@ -1,4 +1,6 @@
 import asyncio
+import json
+import os
 import re
 import signal
 import socket
@@ -10,9 +12,13 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from kora.plugins.runtime.local.pi_read_stage import PI_TEXT_ATTEMPTS
+from kora.protocols.lifetime import ProcessRegistration, new_operation_id
+from kora.runner.identity import NativeIdentityReader
 from tests.plugins.runtime.local.pi_fixture_observation import FixtureObservation
 from tests.plugins.runtime.local.test_pi_installed_sequence import (
     HandoffDeadline,
+    SecondSession,
     eof_state,
     exit_state,
     remaining_ms,
@@ -225,3 +231,76 @@ async def test_handoff_success_uses_no_note_and_bounded_observations() -> None:
         "nonzero",
         "signal",
     ]
+
+
+def registration(pid: int) -> ProcessRegistration:
+    current = NativeIdentityReader().read(pid).process
+    assert current is not None
+    return ProcessRegistration(
+        process=current.identity,
+        acquisition_operation_id=new_operation_id(),
+        process_group_id=current.process_group_id,
+        session_id=current.session_id,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "order", ["fixture-first", "confirmation-first", "completion-first", "mismatch"]
+)
+async def test_second_fixture_waits_for_both_independent_signals(
+    tmp_path: Path, order: str
+) -> None:
+    async with pending_command() as (process, _):
+        previous = registration(process.pid)
+    current = registration(os.getpid())
+    session = SecondSession(os.getpid(), tmp_path, previous.process, previous)
+    fixture, peer = socket.socketpair()
+    runner, reply = socket.socketpair()
+    controller, receiver = socket.socketpair()
+    with (
+        fixture,
+        peer,
+        runner,
+        reply,
+        controller,
+        receiver,
+        HandoffDeadline("success") as deadline,
+    ):
+        for channel in (fixture, peer, runner, reply, controller, receiver):
+            channel.setblocking(False)
+        start = json.dumps(
+            {
+                "fixture": os.getpid(),
+                "root": str(tmp_path),
+                "runner": os.getpid(),
+                "attempt": PI_TEXT_ATTEMPTS[1],
+            }
+        ).encode()
+        confirmed = json.dumps(
+            {
+                "confirmed": PI_TEXT_ATTEMPTS[0 if order == "mismatch" else 1],
+                "sdk": current.model_dump(mode="json"),
+            }
+        ).encode()
+        events = [(fixture, start), (runner, b"complete\n"), (controller, confirmed)]
+        if order == "confirmation-first":
+            events[1], events[2] = events[2], events[1]
+        elif order == "completion-first":
+            events = events[1:] + events[:1]
+        async with asyncio.timeout(5) as timer:
+            for endpoint, payload in events:
+                with pytest.raises(BlockingIOError):
+                    peer.recv(1)
+                if order == "mismatch" and endpoint is controller:
+                    with pytest.raises(AssertionError):
+                        await session.receive(endpoint, payload, timer, deadline)
+                    with pytest.raises(BlockingIOError):
+                        peer.recv(1)
+                    return
+                await session.receive(endpoint, payload, timer, deadline)
+                if endpoint is runner:
+                    assert reply.recv(1) == b"a"
+            assert peer.recv(1) == b"a"
+            assert session.sdk == current
+            assert deadline.done_ms is not None

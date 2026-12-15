@@ -1,14 +1,13 @@
 import asyncio
 import json
 import os
-import shutil
 import signal
 import socket
 import sys
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass
 from pathlib import Path
-from tempfile import mkdtemp
 from typing import TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict
@@ -28,6 +27,14 @@ from kora.protocols.lifetime import (
     new_operation_id,
 )
 from kora.protocols.vcs import WorkspaceTarget
+from kora.runner.filesystem import (
+    DirectoryAnchor,
+    DirectoryIdentity,
+    FilesystemError,
+    create_directory,
+    open_private_directory,
+    remove_directory,
+)
 
 from .local_runtime_case import local_runtime_case
 
@@ -149,18 +156,46 @@ class FixtureLaunch:
         self.ready.set()
 
 
+@dataclass(frozen=True)
+class CaseTree:
+    path: Path
+    identity: DirectoryIdentity
+
+    def open(self) -> DirectoryAnchor:
+        parent = DirectoryAnchor.open_path(self.path)
+        if parent.identity != self.identity:
+            parent.close()
+            raise FilesystemError("identity_mismatch")
+        return parent
+
+    def require_empty(self) -> None:
+        with closing(self.open()) as parent, os.scandir(parent.descriptor) as entries:
+            if next(entries, None) is not None:
+                raise FilesystemError("unsettled_case")
+
+
 class CaseLaunches:
-    def __init__(self, root: Path, mode: str, startup_pause: asyncio.Event) -> None:
-        self.root = root
+    def __init__(
+        self,
+        tree: CaseTree,
+        scope: DirectoryAnchor,
+        mode: str,
+        startup_pause: asyncio.Event,
+    ) -> None:
+        self.tree = tree
+        self.identity = scope.identity
+        self.root = tree.path / scope.identity.name
         self.mode = mode
         self.startup_pause = startup_pause
-        self.workspace = root / "workspace"
-        self.workspace.mkdir(mode=0o700)
+        self.workspace = self.root / "workspace"
         self.placements: Mapping[Placement, Path] = {
-            name: root / name for name in get_args(Placement)
+            name: self.root / name for name in get_args(Placement)
         }
-        for path in self.placements.values():
-            path.mkdir(mode=0o700)
+        self.directories: dict[str, DirectoryIdentity] = {}
+        for path in (self.workspace, *self.placements.values()):
+            os.mkdir(path.name, mode=0o700, dir_fd=scope.descriptor)
+            with closing(open_private_directory(scope, path.name)) as child:
+                self.directories[path.name] = child.identity
         self.launch: FixtureLaunch | None = None
         self.closed = False
         self.loop = asyncio.get_running_loop()
@@ -171,13 +206,28 @@ class CaseLaunches:
         assert not self.closed
         assert inputs.cwd == self.workspace
         executable = self.placements["harness_input"] / "child"
-        executable.write_text(
-            "#!"
-            + sys.executable
-            + "\n"
-            + Path(__file__).with_name("launching_child.py").read_text()
-        )
-        executable.chmod(0o700)
+        with (
+            closing(self.tree.open()) as parent,
+            closing(parent.open_child(self.identity)) as scope,
+        ):
+            for expected in self.directories.values():
+                with closing(scope.open_child(expected)) as child:
+                    if expected.name == "harness_input":
+                        descriptor = os.open(
+                            "child",
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                            0o700,
+                            dir_fd=child.descriptor,
+                        )
+                        with os.fdopen(descriptor, "w") as target:
+                            target.write(
+                                "#!"
+                                + sys.executable
+                                + "\n"
+                                + Path(__file__)
+                                .with_name("launching_child.py")
+                                .read_text()
+                            )
         self.launch = FixtureLaunch(
             executable, self.startup_pause if self.mode == "startup_cancel" else None
         )
@@ -203,6 +253,10 @@ class ContextOwner:
         self.reported = False
         self.cases: list[CaseLaunches] = []
         self.active: CaseLaunches | None = None
+        self.tree: CaseTree | None = None
+        self.resource_id: str | None = None
+        self.busy = False
+        self.finished = False
         self.entered = asyncio.Event()
         self.startup_pause = asyncio.Event()
         self.cleanup_entered = asyncio.Event()
@@ -212,8 +266,10 @@ class ContextOwner:
     async def context(
         self, case: HarnessCase, protocol: ProtocolContext
     ) -> AsyncGenerator[HarnessCaseContext]:
-        resource_id: str | None = None
-        root: Path | None = None
+        if self.busy or self.finished:
+            raise RuntimeError("case owner unavailable")
+        self.busy = True
+        scope: DirectoryAnchor | None = None
         current: CaseLaunches | None = None
         try:
             if (
@@ -240,19 +296,18 @@ class ContextOwner:
                     self.feedback,
                     exit_fixture=self.mode == "runtime_fixture_exit",
                 )
-            if self.lifetime is None:
-                assert self.root is not None
-                root = Path(mkdtemp(dir=self.root))
-            else:
-                reservation = await self.lifetime.reserve(
-                    ReservationRequest(
-                        operation_id=new_operation_id(),
-                        kind=ResourceKind.TEMPORARY_TREE,
-                    )
-                )
-                resource_id = reservation.token.resource_id
-                root, _ = await self.acquire_tree(self.lifetime, reservation.token)
-            current = CaseLaunches(root, self.mode, self.startup_pause)
+            if self.tree is None:
+                self.tree = await self.acquire_cases()
+            if self.lifetime is not None:
+                self.tree.require_empty()
+            with closing(self.tree.open()) as parent:
+                scope = create_directory(parent, f"case-{len(self.cases) + 1}")
+            if self.mode == "partial_cancel":
+                self.entered.set()
+                await asyncio.get_running_loop().create_future()
+            if self.mode == "partial_pytest_exit":
+                await self.report(os.getpid(), self.tree.path / scope.identity.name)
+            current = CaseLaunches(self.tree, scope, self.mode, self.startup_pause)
             self.cases.append(current)
             self.active = current
             self.entered.set()
@@ -267,16 +322,31 @@ class ContextOwner:
                 current,
             )
         finally:
-            cleanup = asyncio.create_task(self.close(current, root, resource_id))
-            try:
-                await settled(cleanup)
-            finally:
-                if (
-                    cleanup.done()
-                    and not cleanup.cancelled()
-                    and cleanup.exception() is None
-                ):
-                    self.active = None
+            await settled(asyncio.create_task(self.close(current, scope)))
+
+    async def acquire_cases(self) -> CaseTree:
+        if self.lifetime is None:
+            assert self.root is not None
+            with closing(DirectoryAnchor.open_path(self.root)) as parent:
+                return CaseTree(self.root, parent.identity)
+        reservation = await self.lifetime.reserve(
+            ReservationRequest(
+                operation_id=new_operation_id(),
+                kind=ResourceKind.TEMPORARY_TREE,
+            )
+        )
+        self.resource_id = reservation.token.resource_id
+        path, registration = await self.acquire_tree(self.lifetime, reservation.token)
+        assert registration.resource_id == self.resource_id
+        return CaseTree(
+            path,
+            DirectoryIdentity(
+                name=registration.name,
+                device=registration.device,
+                inode=registration.inode,
+                owner_uid=registration.owner_uid,
+            ),
+        )
 
     async def acquire_tree(
         self, lifetime: ConformanceLifetime, token: ReservationToken
@@ -287,7 +357,7 @@ class ContextOwner:
         registration = acquisition.registration
         assert isinstance(registration, TemporaryTreeRegistration)
         root = Path.cwd().parent / registration.name
-        metadata = root.stat()
+        metadata = root.lstat()
         assert (metadata.st_dev, metadata.st_ino, metadata.st_uid) == (
             registration.device,
             registration.inode,
@@ -300,39 +370,78 @@ class ContextOwner:
         return root, registration
 
     async def close(
-        self, current: CaseLaunches | None, root: Path | None, resource_id: str | None
+        self, current: CaseLaunches | None, scope: DirectoryAnchor | None
     ) -> None:
         self.cleanup_entered.set()
         if self.mode == "cleanup_cancel":
             await self.cleanup_release.wait()
+        if scope is None:
+            if self.tree is None and self.resource_id is not None:
+                await self.release_tree()
+            return
+        with closing(scope):
+            async with asyncio.timeout(5) as timeout:
+                if current is not None:
+                    await current.close()
+                    for expected in current.directories.values():
+                        scope.open_child(expected).close()
+                assert self.tree is not None
+                with closing(self.tree.open()) as parent:
+                    remove_directory(parent, scope.identity)
+                if self.lifetime is not None:
+                    self.tree.require_empty()
+                deadline = timeout.when()
+                if deadline is None or asyncio.get_running_loop().time() >= deadline:
+                    raise TimeoutError
+        self.active = None
+        if current is not None:
+            self.busy = False
+
+    async def release_tree(self) -> None:
+        assert self.lifetime is not None
+        assert self.resource_id is not None
         async with asyncio.timeout(5):
-            if current is not None:
-                await current.close()
-            if self.lifetime is not None and resource_id is not None:
-                report = await self.lifetime.close(resource_id)
-                assert report.state is CleanupOutcome.CLOSED
-            elif root is not None:
-                shutil.rmtree(root)
+            report = await self.lifetime.close(self.resource_id)
+            assert report.state is CleanupOutcome.CLOSED
+            if self.tree is not None:
+                try:
+                    self.tree.path.lstat()
+                except FileNotFoundError:
+                    return
+                raise FilesystemError("unsettled_tree")
+
+    async def finish(self) -> None:
+        if self.busy or self.finished:
+            raise RuntimeError("case owner unavailable")
+        self.finished = True
+        if self.resource_id is not None:
+            assert self.tree is not None
+            self.tree.require_empty()
+            await settled(asyncio.create_task(self.release_tree()))
 
     async def report_started(self, current: CaseLaunches) -> None:
         if self.feedback is None or self.reported:
             return
-        self.reported = True
+        if self.mode == "second_pytest_exit" and len(self.cases) < 2:
+            return
         launch = current.launch
         assert launch is not None
         assert launch.process is not None
-        if self.mode in {"installed_cancel", "pytest_exit"}:
+        if self.mode in {"installed_cancel", "pytest_exit", "second_pytest_exit"}:
             await launch.command("hold")
+        await self.report(launch.process.pid, current.root)
+
+    async def report(self, pid: int, root: Path) -> None:
+        assert self.feedback is not None
+        self.reported = True
         loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
             endpoint.setblocking(False)
             await loop.sock_connect(endpoint, self.feedback)
-            payload = json.dumps(
-                {"pid": launch.process.pid, "root": str(current.root)}
-            ).encode()
+            payload = json.dumps({"pid": pid, "root": str(root)}).encode()
             await loop.sock_sendall(endpoint, payload + b"\n")
             assert await loop.sock_recv(endpoint, 1) == b"a"
-        if self.mode == "pytest_exit":
+        if self.mode in {"pytest_exit", "partial_pytest_exit", "second_pytest_exit"}:
             os.kill(os.getpid(), signal.SIGKILL)
         if self.mode == "installed_cancel":
             await loop.create_future()

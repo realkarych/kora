@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple, TypeAlias
 
 from sqlalchemy import (
@@ -185,7 +185,12 @@ def _codes(
     return literal_column(value, Integer()).label(field)
 
 
-def _attempt_fields(sqlite: bool) -> Sequence[Field]:
+SQLITE_ID = canonical_locator_key("id")
+
+
+def _attempt_fields(
+    sqlite: bool, *, include_recovery_id: bool = False
+) -> Sequence[Field]:
     number = "number"
     recovery = "recovery_required::integer"
     if sqlite:
@@ -197,7 +202,8 @@ def _attempt_fields(sqlite: bool) -> Sequence[Field]:
             CASE WHEN typeof(recovery_required) = 'integer'
             AND recovery_required IN (0,1) THEN recovery_required END
         """
-    return (
+    flag = literal_column(recovery, Integer()).label("recovery")
+    fields = (
         literal_column(number, Integer()).label("ordinal"),
         _codes(
             "status",
@@ -208,11 +214,14 @@ def _attempt_fields(sqlite: bool) -> Sequence[Field]:
         _codes(
             "execution_state", ("unknown", "live"), ("stopped", "not_started"), sqlite
         ),
-        literal_column(recovery, Integer()).label("recovery"),
+        flag,
     )
-
-
-SQLITE_ID = canonical_locator_key("id")
+    if not include_recovery_id:
+        return fields
+    identity: ColumnElement[str] = column("id", String())
+    if sqlite:
+        identity = case((literal_column(SQLITE_ID), identity))
+    return (*fields, case((flag == 1, identity)).label("recovery_id"))
 
 
 def _node_fields(sqlite: bool) -> Sequence[Field]:
@@ -284,6 +293,10 @@ class Source:
     sqlite_fields: Sequence[Field]
     postgres_fields: Sequence[Field]
 
+    @property
+    def numeric_key(self) -> bool:
+        return self.key == "number"
+
 
 NODES = Source(
     text("main.node_instance INDEXED BY sqlite_autoindex_node_instance_2"),
@@ -317,13 +330,23 @@ ATTEMPTS = Source(
     _attempt_fields(True),
     _attempt_fields(False),
 )
+RECOVERY_ATTEMPTS = replace(
+    ATTEMPTS,
+    sqlite_fields=_attempt_fields(True, include_recovery_id=True),
+    postgres_fields=_attempt_fields(False, include_recovery_id=True),
+)
+RESERVATIONS = replace(
+    ATTEMPTS,
+    sqlite_fields=ATTEMPTS.sqlite_fields[:2],
+    postgres_fields=ATTEMPTS.postgres_fields[:2],
+)
 
 
 def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
     parent = column(source.parent, String())
     key = (
         column(source.key, Integer())
-        if source is ATTEMPTS
+        if source.numeric_key
         else column(source.key, String())
     )
     branches: list[Select[object]] = []
@@ -346,17 +369,17 @@ def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
 def _postgres_batch(source: Source, continued: bool) -> Executable:
     key = (
         column(source.key, Integer())
-        if source is ATTEMPTS
+        if source.numeric_key
         else column(source.key, String())
     )
     boundary = (
         column("boundary", Integer())
-        if source is ATTEMPTS
+        if source.numeric_key
         else column("boundary", String())
     )
     boundaries = (
         bindparam("boundaries", type_=ARRAY(Integer()))
-        if source is ATTEMPTS
+        if source.numeric_key
         else bindparam("boundaries", type_=ARRAY(String()))
     )
     selection = (

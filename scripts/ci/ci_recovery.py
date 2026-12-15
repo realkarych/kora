@@ -30,6 +30,7 @@ GATE_INPUTS = (
     "scripts/ci/require_outcomes.sh",
     "tests/scaffold_evidence.py",
     "scripts/ci/lane_plan.py",
+    "scripts/ci/mermaid_inputs.py",
     "scripts/ci/macos_storage_frontend.py",
     "scripts/ci/macos_storage_frontend.sh",
 )
