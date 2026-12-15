@@ -967,44 +967,69 @@ def public_docstrings(source: SourceFile, tree: ast.Module) -> set[ast.stmt]:
 
 def mock_violations(source: SourceFile, tree: ast.Module) -> Iterator[Violation]:
     clients: set[str] = set()
-    for statement in tree.body:
-        for name, alias in imported_names(statement):
-            if name in {
-                "httpx.Client",
-                "httpx.AsyncClient",
-                "claude_agent_sdk.ClaudeSDKClient",
-            }:
-                clients.add(alias or name.split(".")[-1])
+    shadowed: set[str] = set()
+    factories: set[ast.Name] = set()
+    calls: list[ast.Call] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             for name, alias in imported_names(node):
-                if name != "unittest.mock" and not name.startswith("unittest.mock."):
-                    continue
-                if not (
-                    source.relative.startswith("tests/")
-                    and name == "unittest.mock.create_autospec"
-                    and alias is None
-                ):
-                    yield Violation(
-                        source.relative,
-                        node.lineno,
-                        "only external client autospecs are allowed",
-                    )
-        if isinstance(node, ast.Call) and call_name(node) == "create_autospec":
-            if (
-                not node.args
-                or not isinstance(node.args[0], ast.Name)
-                or node.args[0].id not in clients
-            ):
-                yield Violation(
-                    source.relative, node.lineno, "mock requires an external client"
-                )
+                local = alias or name.split(".")[-1]
+                if node in tree.body and name in {
+                    "httpx.Client",
+                    "httpx.AsyncClient",
+                    "claude_agent_sdk.ClaudeSDKClient",
+                }:
+                    clients.add(local)
+                else:
+                    shadowed.add(local)
+                if name == "unittest.mock" or name.startswith("unittest.mock."):
+                    if not (
+                        source.relative.startswith("tests/")
+                        and name == "unittest.mock.create_autospec"
+                        and alias is None
+                        and node in tree.body
+                    ):
+                        yield Violation(
+                            source.relative,
+                            node.lineno,
+                            "only external client autospecs are allowed",
+                        )
+        elif isinstance(node, ast.arg):
+            shadowed.add(node.arg)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            shadowed.add(node.name)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            shadowed.add(node.name)
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Store):
+                shadowed.add(node.id)
+            elif node.id == "create_autospec":
+                factories.add(node)
+        elif isinstance(node, ast.Call) and call_name(node) == "create_autospec":
+            calls.append(node)
+        elif binding := expression_bound_name(node):
+            shadowed.add(binding)
+    for call in calls:
+        if isinstance(call.func, ast.Name):
+            factories.discard(call.func)
+        if (
+            not isinstance(call.func, ast.Name)
+            or not call.args
+            or not isinstance(call.args[0], ast.Name)
+            or call.args[0].id not in clients - shadowed
+        ):
+            yield Violation(
+                source.relative, call.lineno, "mock requires an external client"
+            )
+    for factory in factories:
+        yield Violation(source.relative, factory.lineno, "use create_autospec directly")
 
 
 def python_violations(source: SourceFile, text: str) -> Iterator[Violation]:
     tree = ast.parse(text, filename=source.relative)
     yield from python_comment_violations(source, text)
-    yield from mock_violations(source, tree)
+    if "mock" in text or "create_autospec" in text:
+        yield from mock_violations(source, tree)
     docstrings = public_docstrings(source, tree)
     for node in ast.walk(tree):
         if is_string_statement(node) and node not in docstrings:
@@ -1506,6 +1531,25 @@ def test_public_documentation_and_injected_external_clients(tmp_path: Path) -> N
         "src/kora/_private.py:2: string statement",
         "tests/test_internal.py:2: only external client autospecs are allowed",
         "tests/test_internal.py:3: mock requires an external client",
+    ]
+
+
+def test_mock_factory_and_external_client_must_be_unambiguous(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        "tests/test_external.py",
+        "from httpx import Client\n"
+        "from unittest.mock import create_autospec\n"
+        "factory = create_autospec\n"
+        "def substitute(Client):\n"
+        "    return create_autospec(Client)\n",
+    )
+
+    violations = source_violations(tmp_path)
+
+    assert violations == [
+        "tests/test_external.py:3: use create_autospec directly",
+        "tests/test_external.py:5: mock requires an external client",
     ]
 
 

@@ -11,6 +11,7 @@ from typing import cast
 import pytest
 
 from scripts.ci import ci_recovery
+from scripts.ci.editorial_scope import COMMAND_FILES
 from scripts.ci.lane_plan import MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
 from tests.scaffold_evidence import (
     ENVIRONMENTS,
@@ -2359,6 +2360,12 @@ def test_focused_pr_keeps_static_and_component_checks() -> None:
 
     commands = str(step["run"]).splitlines()
     checks = str(step["run"]).split('case "$COMPONENT" in')[-1]
+    command_checks, console_checks = checks.split("console)")
+    selected = {
+        line.strip()
+        for line in command_checks.splitlines()
+        if line.strip().startswith("tests/")
+    }
 
     assert focused_step("ci.yml:scaffold-evidence", job, step)
     assert set(STATIC_CHECK_COMMANDS[:-1]) <= set(commands)
@@ -2367,17 +2374,15 @@ def test_focused_pr_keeps_static_and_component_checks() -> None:
     assert "tests/architecture/test_import_layers.py" in str(step["run"])
     assert "*) exit 1" in checks
     assert "needs.change-scope.outputs.browser != 'false'" in str(browser["if"])
-    assert "test_console_tls_profile_serves_packaged_run_history" in checks
-    for path in (
-        "tests/cli/test_open_console.py",
-        "tests/cli/test_trigger_command.py",
-        "tests/cli/test_trigger_parameters.py",
+    assert "test_console_tls_profile_serves_packaged_run_history" in console_checks
+    assert "tests/cli/test_open_console.py" in console_checks
+    assert "uv run --no-sync pytest -q -m '' \"$target\"" in checks
+    assert selected == COMMAND_FILES | {
         "tests/api/test_trigger_parameters.py",
         "tests/api/test_parity.py",
         "tests/mcp/test_stdio_trigger.py",
-    ):
-        assert path in checks
-        assert (ROOT / path).is_file()
+    }
+    assert all((ROOT / path).is_file() for path in selected)
 
 
 def test_change_scope_runs_the_classifier_of_the_base_revision(tmp_path: Path) -> None:

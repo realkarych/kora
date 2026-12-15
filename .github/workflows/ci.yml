@@ -695,19 +695,29 @@ jobs:
           pnpm --dir web run lint
           uv run --no-sync pytest -q tests/architecture/test_no_suppression.py tests/architecture/test_import_layers.py
           case "$COMPONENT" in
-            docs) ;;
+            docs) targets=() ;;
             commands)
-              uv run --no-sync pytest -q \
-                tests/cli/test_open_console.py tests/cli/test_trigger_parameters.py \
-                tests/cli/test_trigger_command.py tests/api/test_trigger_parameters.py \
-                tests/mcp/test_stdio_trigger.py tests/api/test_parity.py
+              targets=(
+                tests/cli/test_open_console.py
+                tests/cli/test_trigger_parameters.py
+                tests/cli/test_trigger_command.py
+                tests/api/test_trigger_parameters.py
+                tests/mcp/test_stdio_trigger.py
+                tests/api/test_parity.py
+              )
               ;;
             console)
               pnpm --dir web run build
-              uv run --no-sync pytest -q tests/api/test_packaging.py::test_console_tls_profile_serves_packaged_run_history
+              targets=(
+                tests/cli/test_open_console.py
+                tests/api/test_packaging.py::test_console_tls_profile_serves_packaged_run_history
+              )
               ;;
             *) exit 1 ;;
           esac
+          for target in "${targets[@]}"; do
+            uv run --no-sync pytest -q -m '' "$target"
+          done
       - name: Install locked evidence dependencies
         id: dependencies
         if: ${{ needs.change-scope.outputs.full != 'false' }}

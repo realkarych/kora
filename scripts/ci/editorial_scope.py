@@ -6,16 +6,12 @@ from pathlib import Path
 
 COMMAND_FILES = frozenset(
     {
-        "src/kora/cli/open_console.py",
-        "src/kora/cli/parameters.py",
         "tests/cli/test_open_console.py",
         "tests/cli/test_trigger_command.py",
         "tests/cli/test_trigger_parameters.py",
     }
 )
-CONSOLE_FILE = re.compile(
-    r"web/(?:src/[A-Za-z0-9_-]+\.(?:ts|tsx|css)|tests/browser/[A-Za-z0-9_-]+\.ts)"
-)
+CONSOLE_FILE = re.compile(r"web/src/[A-Za-z0-9_-]+\.(?:ts|tsx|css)")
 TEST_INPUTS = frozenset(
     {
         "design/architecture.md",
@@ -85,7 +81,7 @@ def component(repository: Path, header: str, path: str) -> str:
         return "full"
     if path in COMMAND_FILES:
         return "commands"
-    if CONSOLE_FILE.fullmatch(path):
+    if path == "src/kora/cli/open_console.py" or CONSOLE_FILE.fullmatch(path):
         return "console"
     if path not in {"AGENTS.md", "README.md"} and (
         not DOCUMENT.fullmatch(path) or path in TEST_INPUTS

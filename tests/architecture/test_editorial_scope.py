@@ -282,12 +282,23 @@ def test_gitlink_change_cannot_hide_behind_a_document_edit(tmp_path: Path) -> No
     ("files", "expected"),
     [
         (["web/src/App.tsx", "web/src/index.css"], "console"),
-        (["web/tests/browser/run.ts"], "console"),
+        (["web/tests/browser/run.ts"], "full"),
+        (["web/tests/browser/resource-probe.ts"], "full"),
+        (["web/tests/browser/ownership-probe.ts"], "full"),
+        (["web/tests/browser/ownership.ts"], "full"),
+        (["web/tests/browser/run-events-api.ts"], "full"),
         (
-            ["src/kora/cli/parameters.py", "tests/cli/test_trigger_parameters.py"],
+            [
+                "tests/cli/test_trigger_command.py",
+                "tests/cli/test_trigger_parameters.py",
+            ],
             "commands",
         ),
-        (["src/kora/cli/open_console.py"], "commands"),
+        (
+            ["src/kora/cli/parameters.py", "tests/cli/test_trigger_parameters.py"],
+            "full",
+        ),
+        (["src/kora/cli/open_console.py"], "console"),
         (["web/src/main.tsx", "src/kora/cli/parameters.py"], "full"),
         (["web/src/main.tsx", "scripts/ci/editorial_scope.py"], "full"),
         (["web/src/main.tsx", "web/src/api/client.ts"], "full"),
