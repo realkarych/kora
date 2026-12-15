@@ -14,6 +14,7 @@ from kora.db.graph_physical_queries import (
     NODES,
     OPEN_WAITS,
     RECOVERY_ATTEMPTS,
+    RESERVATIONS,
     RunningRun,
     Seek,
     Source,
@@ -217,6 +218,28 @@ def node_rows(
         ):
             raise PhysicalWorkRejected()
         yield run_id, node_id, fields
+
+
+async def reserved_runs(
+    connection: AsyncConnection,
+    run_ids: Sequence[str],
+    budget: PhysicalReadBudget,
+    encoding: str,
+) -> set[str]:
+    reserved: set[str] = set()
+    async for rows in read_batches(connection, NODES, run_ids, budget, encoding):
+        nodes = {node: run for run, node, _ in node_rows(rows)}
+        del rows
+        async for attempts in read_batches(
+            connection, RESERVATIONS, list(nodes), budget, encoding
+        ):
+            for node, _, active in attempts:
+                if not isinstance(node, str) or active is None:
+                    raise PhysicalWorkRejected()
+                if active:
+                    reserved.add(nodes[node])
+            del attempts
+    return reserved
 
 
 async def read_graph_physical_work(

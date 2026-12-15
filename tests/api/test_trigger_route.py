@@ -10,6 +10,7 @@ from kora.cel_eval.thread import Evaluator
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.known_run_observation import read_known_run_usage
 from kora.db.tables import api_token, graph_version, namespace
 from kora.ir.agent_secrets import NamespaceSecretPolicy
 from kora.ir.json import JsonObject
@@ -32,6 +33,7 @@ from tests.api.deployment_cases import (
 from tests.api.support import api_capture, application, client_for, deployment_services
 from tests.client.support import running_app
 from tests.db.seed import Seeder
+from tests.db.test_graph_physical_work import snapshot
 from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import prepare_legacy_approval, prepared_once, start_rows
 from tests.plugins.authentication.support import AuthorityClock, seed_case
@@ -268,8 +270,13 @@ async def test_trigger_route_refuses_a_full_backlog(
 
     async with client_for(app) as client:
         await deployed(database, evaluator, namespace_id)
+        accepted: list[AcceptedRun] = []
         for key in ("k1", "k2"):
-            await client.post(RUNS, json={"params": {}}, headers=keyed(headers, key))
+            response = await client.post(
+                RUNS, json={"params": {}}, headers=keyed(headers, key)
+            )
+            assert response.status_code == 201
+            accepted.append(AcceptedRun.model_validate(response.json()))
         async with database.transaction() as writer:
             await writer.execute(
                 update(namespace)
@@ -294,6 +301,16 @@ async def test_trigger_route_refuses_a_full_backlog(
         "used": 2,
         "next_action": "retry_start",
     }
+    async with snapshot(database) as (reader, budget):
+        usage = await read_known_run_usage(
+            reader, namespace_id, accepted[1].run_id.removeprefix("run_"), budget
+        )
+    assert usage is not None
+    assert (
+        usage.namespace_outstanding_used
+        == envelope.model_dump(mode="json")["error"]["details"]["used"]
+    )
+    assert usage.graph_execution_runs_used == 0
 
 
 @pytest.mark.asyncio
