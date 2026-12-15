@@ -16,9 +16,15 @@ from kora.conformance.harness import (
     test_harness_structured_output_and_fallbacks,
     test_harness_usage_completeness,
 )
-from kora.runner.filesystem import DirectoryAnchor, create_directory, remove_directory
+from kora.runner.filesystem import (
+    DirectoryAnchor,
+    FilesystemError,
+    create_directory,
+    remove_directory,
+)
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.launching_context import (
     CaseLaunches,
+    CaseTree,
     ContextOwner,
 )
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.launching_harness import (
@@ -47,7 +53,9 @@ async def test_launching_case_tree_supports_parent_cleanup(tmp_path: Path) -> No
     try:
         tree = create_directory(parent, "case")
         try:
-            case = CaseLaunches(tmp_path / "case", "success", asyncio.Event())
+            case = CaseLaunches(
+                CaseTree(tmp_path, parent.identity), tree, "success", asyncio.Event()
+            )
             for directory in (case.workspace, *case.placements.values()):
                 (directory / "effect").write_text("owned")
 
@@ -248,3 +256,73 @@ def test_launching_harness_preserves_configured_provider(
     )
     assert provider.owner is exercise.owner
     assert_released(exercise.owner)
+
+
+@pytest.mark.asyncio
+async def test_unfinished_launching_entry_excludes_overlap_and_reuse(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    owner = ContextOwner(tmp_path, "partial_cancel")
+    protocol = context_for(kora_capture)
+
+    async def enter() -> None:
+        async with owner.context(checks.HarnessCase.NO_USAGE, protocol):
+            pytest.fail("unexpected session")
+
+    pending = asyncio.create_task(enter())
+    try:
+        async with asyncio.timeout(5):
+            await owner.entered.wait()
+            assert owner.active is None
+            assert (tmp_path / "case-1").is_dir()
+            with pytest.raises(RuntimeError, match="case owner unavailable"):
+                await enter()
+    finally:
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert not list(tmp_path.iterdir())
+    with pytest.raises(RuntimeError, match="case owner unavailable"):
+        await enter()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("substitution", ["outer", "scope", "placement", "link"])
+async def test_launching_refuses_substitution_before_removal(
+    tmp_path: Path, kora_capture: Capture, substitution: str
+) -> None:
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    owner = ContextOwner(root)
+    protocol = context_for(kora_capture)
+    foreign = tmp_path / "foreign"
+    retained = tmp_path / "retained"
+
+    scope = owner.context(checks.HarnessCase.NO_USAGE, protocol)
+    await scope.__aenter__()
+    current = owner.active
+    assert current is not None
+    target = {
+        "outer": root,
+        "scope": current.root,
+        "placement": current.placements["harness_input"],
+        "link": current.root,
+    }[substitution]
+    target.rename(retained)
+    if substitution == "link":
+        foreign.mkdir(mode=0o700)
+        target.symlink_to(foreign, target_is_directory=True)
+    else:
+        target.mkdir(mode=0o700)
+    marker = target / "marker"
+    marker.write_text("unowned")
+
+    with pytest.raises((FilesystemError, OSError)):
+        await scope.__aexit__(None, None, None)
+    with pytest.raises(RuntimeError, match="case owner unavailable"):
+        async with owner.context(checks.HarnessCase.NO_USAGE, protocol):
+            pytest.fail("session after uncertain cleanup")
+    with pytest.raises(RuntimeError, match="case owner unavailable"):
+        await owner.finish()
+    assert marker.read_text() == "unowned"
+    assert retained.is_dir()
