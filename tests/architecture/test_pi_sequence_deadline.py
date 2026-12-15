@@ -129,6 +129,75 @@ async def test_handoff_timeout_preserves_first_readings_before_termination(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model_first", [False, True])
+async def test_handoff_progress_keeps_independent_first_observations(
+    model_first: bool,
+) -> None:
+    async with pending_command() as (process, finished):
+        observation = HandoffDeadline("success")
+
+        async def run() -> None:
+            with observation:
+                async with asyncio.timeout(55) as timer:
+                    if model_first:
+                        observation.model_request(timer, 0)
+                    observation.first_fixture(timer)
+                    if not model_first:
+                        observation.model_request(timer, 0)
+                    first = observation.first_model_ms
+                    assert first is not None
+                    observation.model_request(asyncio.Timeout(None), 1)
+                    assert observation.first_model_ms == first
+                    observation.waiting(timer)
+                    observation.complete(timer)
+                    timer.reschedule(asyncio.get_running_loop().time())
+                    with observation.join(timer, process, finished):
+                        await asyncio.shield(finished)
+
+        with pytest.raises(TimeoutError) as escaped:
+            await run()
+
+        (note,) = escaped.value.__notes__
+        assert observation.first_fixture_ms is not None
+        assert observation.first_model_ms is not None
+        assert note.endswith(
+            f" f={observation.first_fixture_ms // 100}"
+            f" m={observation.first_model_ms // 100}"
+        )
+        assert len(note.encode("ascii")) <= 96
+
+
+def test_handoff_progress_preserves_existing_note_and_marks() -> None:
+    original = (
+        "pi55ms wait=15733 done=1524 join=1509 "
+        "exit=unseen task=pending out=0 err=0 fx=AC"
+    )
+    for fixture, model in ((31_299, 19_699), (19_699, 31_299)):
+        observation = HandoffDeadline(
+            "success", first_fixture_ms=fixture, first_model_ms=model
+        )
+        suffix = f" f={fixture // 100} m={model // 100}"
+        assert observation.with_progress(original) == original + suffix
+        exact = original.rjust(96 - len(suffix))
+        assert observation.with_progress(exact) == exact + suffix
+        full = " " + exact
+        assert observation.with_progress(full) == full
+    for invalid in (None, -1, 55_001, 10**5000):
+        assert (
+            HandoffDeadline(
+                "success", first_fixture_ms=invalid, first_model_ms=0
+            ).with_progress(original)
+            == original
+        )
+        assert (
+            HandoffDeadline(
+                "success", first_fixture_ms=0, first_model_ms=invalid
+            ).with_progress(original)
+            == original
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
     [
