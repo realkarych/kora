@@ -1,20 +1,24 @@
 # kora
 
-**Your team defines the workflow. Coding agents handle the parts that need judgment.**
+**Your team defines the workflow. Agents handle the parts that need judgment.**
 
-Imagine your team has 300 slow SQL queries. A coding agent can help fix the first one. By the tenth, you're explaining the same constraints, setting up the same benchmarks and checking for the same mistakes.
+Kora is an open-source orchestrator for recurring work your team delegates to agents. Write the workflow as a Python graph, review it in Git and release it for the team. Each agent decides how to carry out its task using the tools you allow. The graph connects the steps and defines what counts as a useful result.
 
-Kora is an open-source orchestrator for coding agents. Write the workflow as a Python graph, review it in Git and release it for the team. Agents propose changes. The graph runs the checks and uses their results to decide which patch to show a reviewer. A maintainer decides whether to publish it.
+## From customer feedback to a weekly report
 
-Suppose a reviewer spots a query that drops orders with no customer ID. They add that case to the graph's test data. After the next release, the graph checks for the same mistake on every remaining query. **One review becomes a check the whole team can reuse.**
+Every Friday your team reads hundreds of support messages to find out which problems affect the most customers. An agent groups related complaints and links them to the original messages. A script checks those links and ranks the problems by message count.
+
+A reviewer spots 30 messages from a single customer about one late delivery. The team changes the script to count distinct customers per problem, adds the case to the tests and releases the new graph. **One review becomes a check the whole team can reuse.**
+
+Each Friday the graph now turns a file of messages into a report. Git holds the workflow definition. The agent needs only the input file and a place to write its results.
 
 ## Which work belongs in a graph?
 
-Look for engineering toil where the procedure repeats, the solution varies and the result can be tested. Query tuning, dependency upgrades and migrations across repositories are good candidates. Keep using a local agent for exploration. If a script can do the whole job reliably, use the script.
+Look for toil where the procedure repeats, the solution varies and the result can be checked. A graph might classify incoming requests, reconcile invoices or tune SQL queries. Keep using a local agent for exploration. If a script can do the whole job reliably, use the script.
 
 ## Try the compiler
 
-**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The workflows below describe the intended MVP. The complete issue-to-PR path still needs to be demonstrated.
+**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The report and SQL workflows illustrate the intended MVP. Both still need an end-to-end demonstration.
 
 From the repository root on macOS or Linux with `uv` installed, compile the [example graph](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 
@@ -24,7 +28,7 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
   examples/walking-skeleton/graph.py --format json
 ```
 
-Expect JSON with three nodes named `agent`, `gate` and `approve`. No agent runs.
+Expect JSON with three nodes named `agent`, `gate` and `approve`. No agent runs. The [current compiler](design/graph.md#author-compile-release) accepts only this narrow graph shape.
 
 [Engineering design](design/README.md) · [Apache License 2.0](LICENSE)
 
@@ -70,7 +74,7 @@ A maintainer reviews the diff, benchmark and cost of both attempts, then approve
 
 ## Where Kora fits
 
-**Why adopt another orchestrator?** Consider what happens when a generated change breaks a build two weeks later. Can you find the exact graph version, the checks the reviewer saw and the cost of every attempt from a single run record?
+**Why adopt another orchestrator?** When a teammate questions a result two weeks later, can you trace it to the exact graph version, inputs, checks and cost of every attempt from a single run record?
 
 Several tools already solve parts of this problem. Start with the one closest to your work.
 
@@ -86,13 +90,13 @@ Several tools already solve parts of this problem. Start with the one closest to
 
 ### The case for Kora
 
-In the SQL example, an agent can decide how to rewrite a join. Checking row equality and comparing bytes scanned take no model calls. The team can change the agent without changing those rules.
+Agents can group complaints or rewrite a join. Counting distinct customers and comparing query results take no model calls. The team can change the agent without changing those rules.
 
-Use Kora when those rules need to hold across hundreds of runs. Release the graph, checks and approval policy together in Git. Run the whole system on your own infrastructure and inspect the evidence behind each decision. If your existing pipeline already does that well, keep it.
+Use Kora when those rules need to hold across hundreds of runs. Release the graph and its checks together in Git. Run the whole system on your own infrastructure and inspect the evidence behind each decision. If your existing pipeline already does that well, keep it.
 
 ## How a team runs a graph
 
-### 1. Use the coding agents you already have
+### 1. Use the agents you already have
 
 Run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
 
@@ -110,7 +114,7 @@ Write the graph in Python, review it in Git and publish a versioned YAML or JSON
 
 ### 5. Keep people in control
 
-Restrict who can publish, run and approve graphs in each namespace. Graph authors can further restrict the tools available to an agent. Reject a run if its restrictions cannot be enforced. Bind each approval to the revision and evidence shown.
+Control who can publish graph versions, start runs and approve results in each namespace. Graph authors can further restrict the tools available to an agent. Reject a run if its restrictions cannot be enforced. Add a human decision wherever the workflow needs one. Each approval covers the specific result and evidence shown.
 
 ### 6. Choose where work runs
 
@@ -118,11 +122,13 @@ Start on macOS or Linux with SQLite and local files. A small team can use Docker
 
 ## What the MVP must prove
 
-**Measure engineer hours per accepted change.** Include the work of building the graph, keeping it current and fixing bad results.
+**Measure human time per accepted result.** Include the work of building the graph, keeping it current and fixing bad results.
 
-### One developer can finish a real task
+### One person can finish a real task
 
-From a fresh laptop, run the issue-to-PR example with a real agent. Inspect the saved result, review the checks and publish one approved draft PR.
+A graph can finish with a result its caller can use directly. In the feedback example, open the saved report and trace a count back to its source messages. This task needs no target repository, code change or manual approval.
+
+The Git integration has a separate demonstration. From a fresh laptop, run the SQL graph with a real agent, inspect the saved patch, review the checks and publish one approved draft PR.
 
 ### A second engineer can operate it
 
@@ -138,4 +144,4 @@ A test harness can exercise scheduling at this scale without paying for 1,000 li
 
 For a pilot, split 20 to 30 comparable SQL tuning tasks between Kora and the team's current process. Use the same correctness checks and performance targets.
 
-Compare hours per accepted change, acceptance rate, regressions and agent spend. The pilot succeeds if human effort falls, acceptance and quality hold up, and spend stays within the team's budget.
+Compare hours per accepted SQL change, acceptance rate, regressions and agent spend. The pilot succeeds if human effort falls, acceptance and quality hold up, and spend stays within the team's budget.

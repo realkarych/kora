@@ -4,9 +4,9 @@ The [root README](../README.md) defines the product and the MVP. This directory 
 
 ## How one job travels
 
-An engineer publishes a graph from Git. A caller submits one target to one graph version. The API records the run. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. A human can approve a specific result for publication.
+A team versions its graph in Git. A caller starts a run with inputs for one graph version. The API records the run. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. The graph determines when the work is complete.
 
-In the [SQL example](../README.md#from-an-issue-to-a-pull-request), two agents propose patches. A command compares query results and counts scanned bytes. Graph rules choose the qualifying patch. If the comparison is missing, neither agent can declare itself the winner.
+In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), an agent groups messages and a command counts customers. The report is the final output. In the [SQL example](../README.md#from-an-issue-to-a-pull-request), two agents propose patches. A command compares query results and counts scanned bytes. Graph rules choose the qualifying patch. If the comparison is missing, neither agent can declare itself the winner.
 
 ## Find the decision
 
@@ -18,7 +18,7 @@ In the [SQL example](../README.md#from-an-issue-to-a-pull-request), two agents p
 | How do clients start, find and follow work? | [Interfaces](interfaces.md) | [Routes](../src/kora/api/routes.py) |
 | How does a node run? | [Graph execution](execution.md) | [Engine](../src/kora/engine/) |
 | What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
-| Who may use a tool, see a result or approve a patch? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
+| Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |
 | How do I verify a change? | [Development and verification](verification.md) | [Verification skill](../.claude/skills/kora-verify/SKILL.md) |
 
@@ -26,22 +26,22 @@ For issue plans, labels, CI failure handling and narrowly approved exceptions, s
 
 ## What exists
 
-The [compiler example](../README.md#try-the-compiler) produces a three-node document. The repository has graph deployment, manual submission, event history, scheduling, worker and provider components. The console can inspect a known run. These pieces have different levels of integration. The complete installed issue-to-PR workflow, the 1,000-input exercise and a measured team pilot remain [release criteria](../README.md#what-the-mvp-must-prove).
+The [compiler example](../README.md#try-the-compiler) produces a three-node document. The [current Python syntax](graph.md#author-compile-release) still assumes Git and an approval step. The repository has graph deployment, manual submission, event history, scheduling, worker and provider components. The console can inspect a known run. These pieces have different levels of integration. The complete installed issue-to-PR workflow, the 1,000-input exercise and a measured team pilot remain [release criteria](../README.md#what-the-mvp-must-prove).
 
 A section describing the design states intended behavior. A link to code locates a component. A passing example proves only the path it executes. Use the selected release, its tests and its installed configuration to decide what a user can run.
 
 ## Where to resume development
 
-Prove one complete local path on the current code before extending the provider matrix. Start the [small graph](../examples/walking-skeleton/graph.py) and inspect the saved result from a real worker. Then prove the command, approval and draft PR path on Git. Reject a result that changed after approval.
+Use the feedback example to check that a graph can run on data alone. For the installed Git example, inspect the saved result from a real worker, then prove the command, approval and draft PR path. Reject a result that changed after approval.
 
-A successful private Mac run proves that installation only. The controlled Linux Git and Codex exercise separately requires SQL equivalence, a rejected candidate, a subgraph retry with lineage and content-bound approval. It cannot qualify a different harness or the team deployment. The MVP targets Git. An adapter for a specific organization's job system or a different code host requires separate integration evidence.
+A successful private Mac run proves that installation only. The controlled Linux Git and Codex exercise separately requires SQL equivalence, a rejected candidate, a subgraph retry with lineage and content-bound approval. It cannot qualify a different harness or the team deployment. Git is the MVP version control provider. An adapter for a specific organization's job system or a different code host requires separate integration evidence.
 
 ## Decisions to confirm
 
 | Question | Current evidence | Proposed reading for the MVP |
 | --- | --- | --- |
 | When does team sign-in ship? | ADR-0011 deferred OIDC. The installed provider uses static tokens. | Keep OIDC in the team milestone as the README specifies. Keep the local sign-in path. |
-| Which coding agents must qualify? | ADR-0004 and ADR-0030 included Pi. The README names Claude Code and Codex. | Prove the two named agents first. Retain the Pi adapter and all its checks. Decide separately whether Pi must pass release qualification before declaring the MVP. |
+| Which harnesses must qualify? | ADR-0004 and ADR-0030 included Pi. The README names Claude Code and Codex. | Prove the two named agents first. Retain the Pi adapter and all its checks. Decide separately whether Pi must pass release qualification before declaring the MVP. |
 | How does a Python task run? | ADR-0012 excludes a separate transform node. Python already authors the graph. | Use a command to run a Python function in the worker environment. A new first-class function node would require its own execution contract. |
 
 ## Reading older decisions

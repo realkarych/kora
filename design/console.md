@@ -2,7 +2,7 @@
 
 ## The operator's question
 
-A maintainer opens a run because one query dropped rows. They should be able to locate the failed check, see both proposed patches, identify the exact dataset and compare the results. The path back to the same query and run must survive a reload.
+What did the run produce, and why? Open a feedback report and trace a count to the messages behind it. For a query that dropped rows, find the failed check, identify the dataset and compare both patches. Keep the selected run and target across reloads.
 
 ADR-0015 makes the graph the primary inspection view. Authors edit the graph in Git. The console is for finding work, following it, understanding a decision and intervening when required. Preserve that distinction when adding controls.
 
@@ -17,8 +17,8 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 | Graphs | What can our team run? | Namespace, graph, release and latest activity. Select a graph and inspect its required inputs |
 | Graph | Where is work blocked? | Stable left-to-right layout, selected version and run. Open a node for inputs, checks, attempts, artifacts and spend |
 | Runs | Which invocation matters? | Filter by graph, target, state and time. Keep the selection when returning from a run |
-| Target | What has happened to this query? | Runs across releases for one target. Retain separate attempts and links to external changes |
-| Review | Exactly what would I approve? | Diff, commit, evidence, costs and missing facts first. Generated explanation second. Approve or reject with feedback |
+| Target | What has happened to this target? | Runs across releases for one target. Retain separate attempts and links to any external changes |
+| Review | Exactly what would I approve? | Result, proposed action, evidence, costs and missing facts first. Include a diff and commit for code changes. Generated explanation second. Approve or reject with feedback |
 | Approvals | Who needs a decision? | Pending requests visible to the current principal, remaining time and a link to the review |
 | Cost | Where did the budget go? | Totals by run and attempt, failed branches, model, cache coverage and unknown amounts |
 | System | Why is eligible work waiting? | Worker availability, limits, queue and recovery state at the permitted scope |
@@ -39,14 +39,14 @@ Always pair color with a shape and a state word. Preserve the underlying reason.
 
 Use IBM Plex Sans for interface facts, Mono for commands, IDs and revisions, and Serif for model prose. Retain a textual distinction between evidence and narrative even when fonts fail. Support light and dark appearances, keyboard navigation, visible focus and readable contrast. Consult the [stylesheet](../web/src/index.css) for active tokens and the [browser suite](../web/tests/browser/) for current behavior.
 
-## Reviewing a change
+## Reviewing a result
 
-1. A reviewer opens the exact immutable patch and the measurements that support it. Show failed alternatives as well as the selected one. The SQL example must make the missing 13 rows discoverable even though the winning patch passed.
-2. If the patch or evidence changes, mark the old review stale and require the [matching approval](trust.md#approving-the-actual-result). Never silently switch a decision to the new revision.
+1. A reviewer opens the exact saved result and the measurements that support it. Show failed alternatives as well as the selected one. The SQL example must make the missing 13 rows discoverable even though the winning patch passed.
+2. If the result or evidence changes, mark the old review stale and require the [matching approval](trust.md#approving-the-actual-result). Never silently switch a decision to the new revision.
 3. Distinguish a cancellation request from confirmed resource release.
 4. Mark stale data while reconnecting. Distinguish access loss, a failed read and a missing artifact.
 
-## Operator scenarios
+## Git operator scenarios
 
 - An engineer with console access and no database access explains why a change was ready, where it waited and why a later push invalidated its approval. Verify the displayed revision and protected checks, not just the final state label.
 - An operator uses public operations to inspect a stopped run, identify its last confirmed result and check the status of its draft PR.

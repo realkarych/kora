@@ -2,13 +2,15 @@
 
 ## Author, compile, release
 
-Keep the workflow next to its inputs, test cases and checks in Git. Review them as one change. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
+Version the graph, test cases and checks together in Git. Supply task data at run time. A graph can work entirely on data or services without checking out a target repository. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
-The authoring tool lowers supported Python syntax into intermediate representation (IR). A YAML or JSON serialization is data. The control plane validates an incoming document independently and never imports a submitted graph as Python. The current compiler accepts a subset of the design. A kind appearing in the [IR schema](../knowledge/specs/ir.schema.json) is insufficient evidence that the installed worker can execute it.
+The authoring tool lowers supported Python syntax into intermediate representation (IR). A YAML or JSON serialization is data. The control plane validates an incoming document independently and never imports a submitted graph as Python. The [Python parser](../src/kora/dsl/syntax.py) currently requires `repo` and `rev` fields, local execution, Git and an agent → command → approval sequence. These prototype constraints prevent expressing the feedback graph as designed. A kind appearing in the [IR schema](../knowledge/specs/ir.schema.json) is insufficient evidence that the installed worker can execute it.
 
 ## Choosing a step
+
+An agent step specifies the task, available tools and expected outputs. The agent chooses how to do the work through its harness. A run can end with an answer, a saved artifact or an action in another system. A checkout, patch, approval or pull request belongs only to a graph that calls for it.
 
 | When the workflow needs | Intended IR construct |
 | --- | --- |
@@ -27,6 +29,8 @@ Two parallel candidates belong to one run when they compete for one decision. A 
 ## Data flow
 
 Declare the producing node and type of each input. Reject unknown references, cycles, incompatible types and paths that require unavailable outputs. Validate configuration after inheritance, including the selected provider capabilities. A node may narrow the enclosing tool policy. A graph cannot turn an unsupported restriction into an advisory setting.
+
+In the feedback graph the agent returns topics and message IDs. The command checks each ID against the input file and counts distinct customer IDs per topic. It saves the report as the result.
 
 For the SQL example preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
 

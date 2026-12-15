@@ -1,8 +1,8 @@
 # Trust and permissions
 
-## Who can run a graph and publish a change?
+## Who can act on a result?
 
-In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), an engineer starts a run, agents propose patches, a command measures the results and a maintainer approves opening a draft PR. Each step needs different permissions.
+Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent reads messages from a file. It needs no access to the live support system. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
 
 ### Starting the run
 
@@ -12,27 +12,29 @@ Check the caller's access within the namespace on every lookup, even with an exa
 
 Local installations use the [static token provider](../src/kora/plugins/authentication/) and [console sessions](../src/kora/api/console_routes.py). Login links expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes. The team design adds [OpenID Connect](README.md#decisions-to-confirm).
 
-### Letting agents edit the query
+### Using tools
 
-The deployment sets the maximum permissions. The graph, preset and node can each restrict them further. For example, if the deployment forbids pushing to Git, a graph cannot grant that right. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
+The deployment sets the maximum permissions. The graph, preset and node can each restrict them further. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
 
 Treat repository files, prompts, model output and tool requests as untrusted. Leave configuration from the target repository disabled unless explicitly reviewed and authorized (ADR-0009).
 
-### Checking the patch
+### Checking results
 
-An agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
+Keep the check independent of the output it judges. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
 
 The trusted supervisor controls process lifetime (ADR-0016). Run code and checks within the selected execution environment. Check the process group and storage owners before releasing authority. A separate local process alone cannot isolate hostile code.
 
 ## Approving the actual result
 
-When the graph includes an approval step, show the reviewer the exact patch and check results. In the SQL graph, the maintainer authorizes opening a draft PR for the patch that scanned 72 GB and preserved every row. The repository's usual merge process still applies.
+When a graph requests approval, show the exact result, supporting checks and action the person would authorize. In the SQL graph the maintainer approves opening a draft PR for the patch that scanned 72 GB and preserved every row. The usual merge process still applies.
 
-Bind the approval to the commit, bundle version and digests of the reviewed facts (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. An agent's explanation cannot certify its own patch.
+Bind the approval to the bundle version, digests of the reviewed facts and, for a version-controlled change, the exact commit (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. An agent's explanation cannot certify its own patch.
 
-If the patch or evidence changes, require a new review. Reject a response for different facts and keep the matching request pending. If the branch advances, invalidate the old request, fail the approval node and regenerate the evidence for the new commit. Check the approved commit again before starting downstream work. Ignore duplicate responses.
+If the result or evidence changes, require a new review. Reject a response for different facts and keep the matching request pending. Ignore duplicate responses.
 
-### Opening the draft PR
+### Publishing a Git change
+
+If the branch advances, invalidate the old request, fail the approval node and regenerate the evidence for the new commit. Check the approved commit again before starting downstream work.
 
 Give the publication step the credentials it needs for the approved repository and destination. Keep publication credentials and signing keys away from the code under review (ADR-0023). Resolve credentials through the configured provider only for the authorized operation and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
 

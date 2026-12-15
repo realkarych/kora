@@ -73,7 +73,7 @@ Keep numerical checks in their approved categories. A bounded queue, byte cap, p
 
 ### Browser benchmark exclusion
 
-The experimental browser loading and memory comparison and its calibration are retired. Preserve production and development smoke, readiness deadlines, the six failure cases, cancellation including forced and report-collision cases, exact process, descriptor, proxy and temporary storage cleanup, network restrictions and safe bounded artifacts. The affected [console journeys](console.md#reviewing-a-change) require real browser evidence. Complete both operator scenarios before claiming console readiness.
+The experimental browser loading and memory comparison and its calibration are retired. Preserve production and development smoke, readiness deadlines, the six failure cases, cancellation including forced and report-collision cases, exact process, descriptor, proxy and temporary storage cleanup, network restrictions and safe bounded artifacts. The affected [console journeys](console.md#reviewing-a-result) require real browser evidence. Complete both operator scenarios before claiming console readiness.
 
 ### Prompt-cache lifetime
 

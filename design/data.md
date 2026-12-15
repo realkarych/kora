@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Have we already accepted this delivery? | Idempotency key within its request scope | One receipt per accepted request |
 | Which procedure did we use? | Graph version and frozen contracts | Fixed for the run |
-| Which query or repository are we working on? | Target key within the graph's scope | At most one binding per run |
+| Which item is the run about? | Target key within the graph's scope | At most one binding per run |
 | Which invocation is this? | Run ID | All work for one accepted invocation |
 | Which branch or item? | Node instance within the run | Includes expansion and subgraph context |
 | Which execution consumed resources? | Attempt ID | One submission, including its failed or uncertain outcome |
@@ -28,7 +28,7 @@ The [artifact documents](../knowledge/specs/artifacts/) include machine-readable
 | Value | Use |
 | --- | --- |
 | `VcsRef` | Identify the repository and concrete revision. Preserve the original push result separately from later PR observations |
-| `CommandResult` | Record the executed check and its exit status. Report the revision and protected inputs it verified |
+| `CommandResult` | Record the executed check and its exit status. Report the protected inputs and any revision it verified |
 | `StructuredOutput` | Check the value against the saved effective schema before a downstream expression can consume it |
 | `AgentSession` | Retain provider and session evidence subject to content permissions and capture limits |
 | `PreviousAttempt` | Identify prior evidence for a retry without changing or taking ownership of the original |
@@ -41,7 +41,7 @@ A client following one run needs a stable event order across restarts. Store dom
 
 ADR-0031 reserves one controlled maintenance window for the ordinary migration from `first_claim_catalog_0035` to `run_event_position_0036`. The [migration tree](../src/kora/db/migrations/versions/) contains the former at this baseline. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
 
-## Cost of one useful change
+## Cost of one useful result
 
 ADR-0010 records usage per attempt and model. Include discarded alternatives, failures, retries and superseded work. Preserve fresh input, cache reads, cache writes and output separately when supplied. Normalize counters that already include cache reads before adding them. For resumed sessions report the delta of whole-session counters. Record complete, partial or unavailable coverage. A missing observation remains unknown. Retain the known subtotal and label incomplete coverage. Keep subscription consumption distinct from token counts and API price estimates.
 
@@ -49,4 +49,4 @@ A dollar estimate is a soft limit. Account for reporting delay and the configure
 
 Snapshot the usage that was available at approval time and show its coverage. Later reports can improve totals without silently rewriting what the reviewer saw. Preserve the distinction between an empty history, a known zero, an unsettled execution and a provider that supplies no monetary rate. See [approval cost tests](../tests/engine/test_approval_cost.py).
 
-For a pilot, divide total engineer time including maintenance, review and recovery by the number of accepted changes. If none qualify, report the count and total effort without a ratio. Compare acceptance, regressions and spend under the same checks. The [pilot](../README.md#a-real-team-saves-time) is an experiment. No automated ROI dashboard is assumed.
+Divide total human time including maintenance, review and recovery by the number of accepted results. The SQL pilot counts accepted changes. If none qualify, report the count and total effort without a ratio. Compare acceptance, regressions and spend under the same checks. The [pilot](../README.md#a-real-team-saves-time) is an experiment. No automated ROI dashboard is assumed.
