@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import insert, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.admission_reasons import check_reason_shape
 from kora.db.connection import Database, Dialect
 from kora.db.graph_physical_work import PhysicalWorkLimit, PhysicalWorkRejected
 from kora.db.migrations import upgrade_database
@@ -268,6 +269,22 @@ async def test_reason_storage_extremes(database: Database) -> None:
             assert len(fields) in (750, 736)
 
 
+def test_sqlite_reason_shape_refuses_before_tree_construction() -> None:
+    for value in (
+        "[" + ",".join(["1"] * 2000) + "]",
+        "[" + ",".join(["{}"] * 171) + "]",
+        '{"blockers":{"ids":[' + ",".join(["1"] * 300) + "]}}",
+        "{" + ",".join(f'"k{i}":1' for i in range(9)) + "}",
+        "[" + ",".join(["1"] * 21) + "]",
+        '"' + "x" * 256 + '"',
+        "[" + ",".join(['"' + "x" * 255 + '"'] * 6) + "]",
+        '[[[["x"]]]]',
+    ):
+        with pytest.raises(ValueError, match="^$"):
+            check_reason_shape(value)
+    check_reason_shape('{"id":"' + r"\u005c" * 255 + '"}')
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("encoding", ["UTF-8", "UTF-16le", "UTF-16be"])
 async def test_reason_text_bound(tmp_path: Path, encoding: str) -> None:
@@ -279,10 +296,12 @@ async def test_reason_text_bound(tmp_path: Path, encoding: str) -> None:
             ns = await seed.namespace()
             (item,) = await select_runs(seed, ns, 1)
             await insert_reason(seed, item.run_id, "node", reason_for(ns, item, 4))
+            await insert_reason(seed, item.run_id, "other", reason_for(ns, item, 5))
         async with snapshot(database) as (reader, budget):
             saved = await inspect_reasons(reader, ns, item.run_id, budget)
             assert saved.waits.admission_reasons == EMPTY | {
-                "runtime.max_concurrent": 1
+                "runtime.max_concurrent": 1,
+                RECOVERY: 1,
             }
         for change in (
             """UPDATE wait SET reason=replace(reason,

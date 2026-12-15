@@ -3,7 +3,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Never, cast
 
-from kora.db.admission_reason_v1 import LIMIT_NAMES, MAX_OBSERVED_COUNT
+from kora.db.admission_reason_v1 import (
+    LIMIT_NAMES,
+    MAX_OBSERVED_COUNT,
+    MAX_REASON_NATIVE_UNITS,
+)
 from kora.db.graph_physical_work import PhysicalWorkRejected
 from kora.db.identifiers import is_identifier
 from kora.db.known_run_queries import run_time
@@ -32,28 +36,49 @@ def _fields(value: object, names: set[str]) -> dict[str, object]:
     return cast(dict[str, object], value)
 
 
-def _check_depth(data: str) -> None:
-    depth = 0
-    quoted = escaped = False
-    for char in data:
-        if escaped:
-            escaped = False
-        elif quoted and char == "\\":
-            escaped = True
-        elif char == '"':
+JSON_SYMBOL = re.compile(r"\\u[0-9a-fA-F]{4}|\\.|.", re.DOTALL)
+VALUE_UNITS = 32 + 64 + 2 * len(str(MAX_OBSERVED_COUNT))
+
+
+def check_reason_shape(data: str) -> None:
+    if not data.isascii():
+        raise ValueError
+    remaining: list[int] = []
+    units = VALUE_UNITS
+    quoted = False
+    width = 0
+    for match in JSON_SYMBOL.finditer(data):
+        symbol = match[0]
+        if symbol == '"':
             quoted = not quoted
-        elif not quoted and char in "[{":
-            depth += 1
-            if depth > 3:
+            width = 0
+        elif quoted:
+            width += 1
+            if width > 255 or (len(symbol) == 6 and int(symbol[2:], 16) > 127):
                 raise ValueError
-        elif not quoted and char in "]}":
-            depth -= 1
+            units += 12
+        elif symbol in ("]", "}"):
+            if not remaining:
+                raise ValueError
+            remaining.pop()
+        elif symbol in ("{", "[", ":", ","):
+            units += VALUE_UNITS
+            if symbol == ",":
+                if not remaining or remaining[-1] <= 1:
+                    raise ValueError
+                remaining[-1] -= 1
+            elif symbol in ("{", "["):
+                if len(remaining) == 3:
+                    raise ValueError
+                remaining.append(8 if symbol == "{" else 20)
+        if units > MAX_REASON_NATIVE_UNITS:
+            raise ValueError
 
 
 def _decode(raw: bytes, encoding: str) -> object:
     try:
         data = raw.decode(encoding)
-        _check_depth(data)
+        check_reason_shape(data)
         return json.loads(
             data,
             parse_int=_positive,
