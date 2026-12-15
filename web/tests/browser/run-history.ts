@@ -253,7 +253,9 @@ const expectedRefusals = retryOnly || navigating ? [] : accessOnly ? ['stale-gra
 ].sort()
 const accessPath = '/api/v1/auth/current-session'
 const offlineReads = navigating ? [] : accessOnly ? ['offline:access']
-  : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? ['offline:event'] : []
+  : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? [
+    'offline:event', 'offline-editor:event', 'offline-editor:access', 'offline-opener:event', 'offline-opener:access',
+  ] : []
 const expectedAborts = [...offlineReads, ...(retryOnly ? ['paged-navigation:event'] : navigating ? [] : accessOnly ? ['no-run-sign-out:access']
   : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
@@ -395,7 +397,9 @@ function checkDiagnostics(): void {
   assert.deepEqual([...unexpected.values()], [])
   assert.equal(pendingAccess.size, 0)
   assert.equal(evidence.sessionReads.started, evidence.sessionReads.settled)
-  assert.equal(evidence.sessionReads.confirmed + (accessOnly ? 2 : 0), evidence.sessionReads.started)
+  const failedAccess = retryOnly ? ['offline-editor:access', 'offline-opener:access'] : []
+  for (const receipt of failedAccess) assert(requestAborts.has(receipt))
+  assert.equal(evidence.sessionReads.confirmed + (accessOnly ? 2 : 0) + failedAccess.length, evidence.sessionReads.started)
   assert.deepEqual([...httpRefusals].sort(), expectedRefusals)
   assert.deepEqual([...consoleRefusals].sort(), [...offlineReads, ...expectedRefusals].sort())
   assert.deepEqual([...requestAborts].sort(), expectedAborts)
@@ -1724,6 +1728,33 @@ async function navigationRead(
   }, undefined, path)
 }
 
+async function interruptDestination(page: Page): Promise<void> {
+  for (const surface of ['opener', 'editor']) {
+    stage(`offline-${surface}`)
+    if (surface === 'editor') await enterRun(page, string(bootstrap.empty_run))
+    else await openById(page).focus()
+    const failed = page.waitForEvent('requestfailed', { predicate: request => isPageRead(request, accessPath) })
+    void failed.catch(() => undefined)
+    await page.context().setOffline(true)
+    try {
+      await revalidate(page)
+      await page.locator('.history-notice').getByText('CLT001').waitFor()
+      assert.equal((await failed).failure()?.errorText, 'net::ERR_INTERNET_DISCONNECTED')
+      assert(await retryPage(page).evaluate(element => element === document.activeElement))
+      assert.equal(await page.locator('.open-run, .run-destination').count(), 0)
+    } finally {
+      await page.context().setOffline(false)
+    }
+    await checkPageRead(page, async (observed, began) => {
+      await revalidate(page)
+      const read = await observed
+      await latest(page, read, began)
+      await checkBar(page)
+      return read.response
+    })
+  }
+}
+
 async function returnToEarlierPage(page: Page): Promise<void> {
   stage('paged-navigation')
   await checkPageRead(page, async (observed, began) => {
@@ -1807,6 +1838,16 @@ async function checkDestination(page: Page, other: string): Promise<void> {
   }
 }
 
+async function checkNestedEditor(page: Page, target: string): Promise<void> {
+  const panel = page.locator('#event-inspector')
+  await enterRun(page, target)
+  assert(await destination(page).evaluate(el => el.scrollWidth <= el.clientWidth))
+  assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await page.keyboard.press('Escape')
+  assert(await panel.isVisible())
+  assert(await openById(page).evaluate(el => el === document.activeElement))
+}
+
 async function navigationJourney(): Promise<void> {
   stage('navigation-sign-in')
   const owner = await profile('navigation-chromium', true)
@@ -1832,10 +1873,9 @@ async function navigationJourney(): Promise<void> {
       stage('inspect-first-run')
       await page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` }).press('Enter')
       await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
-      await enterRun(page, other)
-      await page.keyboard.press('Escape')
+      await checkNestedEditor(page, other)
       assert(await page.getByRole('dialog', { name: 'Attempt' }).isVisible())
-      assert(await openById(page).evaluate(el => el === document.activeElement))
+      await page.evaluate(() => { window.scrollTo(0, 112) })
       await enterRun(page, other)
       await checkReadTimers(page, async () => {
         stage('open-second-run')
@@ -1859,6 +1899,32 @@ async function navigationJourney(): Promise<void> {
         assert.equal(await panel.locator('li:has(.source-marker) code').textContent(), waiting.id)
         assert.equal(await page.evaluate(() => scrollY), offset)
       })
+      let back = true
+      for (const theme of ['light', 'dark'] as const) {
+        await page.setViewportSize({ width: 1280, height: 540 })
+        if (theme === 'dark') {
+          await page.getByRole('button', { name: 'Account and access' }).press('Enter')
+          await page.getByRole('radio', { name: 'Dark' }).check()
+          await page.keyboard.press('Escape')
+        }
+        for (const width of [1280, 768, 375]) {
+          stage(`return-${theme}-${String(width)}`)
+          await page.setViewportSize({ width, height: 540 })
+          await page.evaluate(() => { window.scrollTo(0, 112) })
+          await navigationRead(page, () => page.evaluate(reverse => {
+            if (reverse) history.back()
+            else history.forward()
+          }, back), back ? string(run) : other, back ? canonicalRows : otherRows)
+          const panel = page.locator('#event-inspector')
+          assert.equal(await panel.locator('.inspected-id').textContent(),
+            back ? queued.attempt_id : waiting.node_instance_id)
+          assert(await panel.locator('h2').evaluate(el => el === document.activeElement))
+          assert.equal(await page.evaluate(() => scrollY), 112)
+          assert.equal(await page.locator('main').getAttribute('data-theme'), theme)
+          await checkNestedEditor(page, back ? other : string(run))
+          back = !back
+        }
+      }
       stage('fresh-same-address')
       await enterRun(page, string(run))
       await navigationRead(page, () => page.keyboard.press('Enter'), string(run), canonicalRows)
@@ -1899,6 +1965,7 @@ async function retryJourney(): Promise<void> {
       assert.deepEqual(await receive(), { authorized: true })
       await checkReadTimers(page, () => retryEarlier(page))
       assert.deepEqual(evidence.routes.event, [200, 200, 200])
+      await interruptDestination(page)
       await returnToEarlierPage(page)
       stage('retry-sign-out')
       const logout = page.waitForResponse(response => response.url() === origin + '/api/v1/auth/session'
@@ -1921,7 +1988,7 @@ async function retryJourney(): Promise<void> {
       assert.equal(await refresh(page).count(), 0)
       assert(!(await context.cookies(origin)).some(cookie => cookie.name.startsWith('__Host-kora_')))
       assert.deepEqual(evidence.routes.signIn, [303])
-      assert.deepEqual(evidence.routes.event, [200, 200, 200, 200, 200, 200, 200, 200])
+      assert.deepEqual(evidence.routes.event, [200, 200, 200, 200, 200, 200, 200, 200, 200, 200])
       assert.deepEqual(evidence.routes.signOut, [204])
     } finally {
       await context.close()

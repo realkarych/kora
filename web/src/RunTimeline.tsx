@@ -154,7 +154,7 @@ export default function RunTimeline({
       if (failure.code === 'API005') navigation.clear()
       if (failure.code === 'API009') { expire(); return }
       if (!failure.retry) requested.current = null
-      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout'))) {
+      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination'))) {
         restore.current = true
       }
       setView(failure)
