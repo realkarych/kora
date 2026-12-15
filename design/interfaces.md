@@ -15,18 +15,18 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Probe the service | `/healthz` | Report service health without exposing protected data |
 | Inspect the schema | `/api/v1/openapi.json` | Respect the installation's access policy |
 | Register a graph version | `/api/v1/namespaces/{ns}/graphs/{graph}/versions` | Validate, freeze and identify the accepted version |
-| Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record a replayable start |
+| Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
 
-### Start and replay
+### Run identity
 
 A request key identifies a delivery. A target key identifies the thing being worked on. A release identifies the graph to use. These values have different lifetimes.
 
-Authorize the principal and namespace before returning a receipt. Persist the chosen version, identity and result of an accepted operation. If the client loses the response, resubmitting with the original key and equivalent input returns the original run. A changed request cannot silently borrow that receipt. Check for a valid replay before resolving a newer default graph. Apply overlap and backlog rules to new work.
+Authorize the principal and namespace before returning a receipt. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
 
-For the MVP, interactive submissions, schedules and webhooks all need explicit delivery identity and bounded admission. One thousand different targets require independently addressable runs. Losing a response for one target must not create a duplicate or restart the other 999.
+Apply overlap and backlog limits to interactive submissions, schedules and webhooks. Each target has its own run.
 
 ### Errors and read projections
 

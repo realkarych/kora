@@ -4,7 +4,7 @@
 
 The API, scheduler and worker describe roles. In the current checkout there is no standalone `src/kora/worker` package. Follow the [embedded worker](../src/kora/standalone/_embedded_worker.py), [claim endpoint](../src/kora/api/worker_claims_route.py) and [engine](../src/kora/engine/) to inspect the existing boundary.
 
-Kora owns scheduling because an agent can leave behind a running process, an unreported bill, a partially published change or all three. The scheduler must decide what is safe to repeat from durable state. An HTTP request, an open browser and an agent conversation can all end before that decision.
+Kora schedules work from the stored graph and run state. A run can continue after the client that started it disconnects.
 
 | Owner | Owns | Does not decide |
 | --- | --- | --- |

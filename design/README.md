@@ -16,8 +16,8 @@ In the [SQL example](../README.md#from-an-issue-to-a-pull-request), two agents p
 | Can one package import another? | [Package layers](packages.md) | [Import checks](../tests/architecture/test_import_layers.py) |
 | How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/dsl/) and [IR](../src/kora/ir/) |
 | How do clients start, find and follow work? | [Interfaces](interfaces.md) | [Routes](../src/kora/api/routes.py) |
-| Can the scheduler safely retry this work? | [Execution and recovery](execution.md) | [Engine](../src/kora/engine/) |
-| What survives a restart? How much did it cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
+| How does a node run? | [Graph execution](execution.md) | [Engine](../src/kora/engine/) |
+| What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
 | Who may use a tool, see a result or approve a patch? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |
 | How do I verify a change? | [Development and verification](verification.md) | [Verification skill](../.claude/skills/kora-verify/SKILL.md) |
@@ -32,7 +32,7 @@ A section describing the design states intended behavior. A link to code locates
 
 ## Where to resume development
 
-Prove one complete local path on the current code before extending the provider matrix. Start the [small graph](../examples/walking-skeleton/graph.py), capture one real worker result, restart the service and read the same artifact with the same identifiers. Then prove the command, approval and draft PR path on Git. Reject a changed result and check that a lost response does not create a duplicate.
+Prove one complete local path on the current code before extending the provider matrix. Start the [small graph](../examples/walking-skeleton/graph.py) and inspect the saved result from a real worker. Then prove the command, approval and draft PR path on Git. Reject a result that changed after approval.
 
 A successful private Mac run proves that installation only. The controlled Linux Git and Codex exercise separately requires SQL equivalence, a rejected candidate, a subgraph retry with lineage and content-bound approval. It cannot qualify a different harness or the team deployment. The MVP targets Git. An adapter for a specific organization's job system or a different code host requires separate integration evidence.
 

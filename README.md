@@ -62,7 +62,7 @@ A command tests each patch. The graph rejects changed results and savings below 
 | New join | 54 GB | 13 rows missing | Reject |
 | Earlier filter | 72 GB | Exact match | Send for review |
 
-The new join drops 13 orders with missing customer IDs. The filter saves 28% and preserves every row in the snapshot. If both patches fail, the graph allows one more attempt before reporting the failures.
+The new join drops 13 orders with missing customer IDs. The filter saves 28% and preserves every row in the snapshot.
 
 ### Review the exact patch
 
@@ -86,39 +86,33 @@ Several tools already solve parts of this problem. Start with the one closest to
 
 ### The case for Kora
 
-In the SQL example, an agent can decide how to rewrite a join. Checking that every row survived, comparing bytes scanned and enforcing the retry limit take no model calls. The team can change the agent without changing those rules.
+In the SQL example, an agent can decide how to rewrite a join. Checking row equality and comparing bytes scanned take no model calls. The team can change the agent without changing those rules.
 
-Use Kora when those rules need to hold across hundreds of runs. Release the checks, approval policy and recovery procedure together in Git. Run the whole system on your own infrastructure and inspect the evidence behind each decision. If your existing pipeline already does that well, keep it.
+Use Kora when those rules need to hold across hundreds of runs. Release the graph, checks and approval policy together in Git. Run the whole system on your own infrastructure and inspect the evidence behind each decision. If your existing pipeline already does that well, keep it.
 
 ## How a team runs a graph
 
-Seven capabilities shape the first release, in priority order.
-
 ### 1. Use the coding agents you already have
 
-Run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph. Put a limit on every retry loop.
+Run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
 
-### 2. Recover interrupted work
-
-Save completed steps and their outputs. After a restart, resume from the last known outcome. If a worker may have opened a pull request before it lost contact, check the code host before trying again. Surface any unresolved outcome for a person to inspect.
-
-### 3. See the cost of a useful result
+### 2. See the cost of a useful result
 
 Count failed attempts and discarded branches. Separate fresh input, cached input and output tokens. Show price estimates only when rates are known. Keep subscription usage separate and mark unavailable figures as unknown.
 
-### 4. Inspect any attempt
+### 3. Inspect any attempt
 
-Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped and which steps a retry would repeat. Keep the evidence after temporary workspaces are removed.
+Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. The evidence remains available after temporary workspaces are removed.
 
-### 5. Release workflows like code
+### 4. Release workflows like code
 
 Write the graph in Python, review it in Git and publish a versioned YAML or JSON definition. Pin each run to one release. Rolling back changes the default for future runs while work in progress keeps its version.
 
-### 6. Keep people in control
+### 5. Keep people in control
 
 Restrict who can publish, run and approve graphs in each namespace. Graph authors can further restrict the tools available to an agent. Reject a run if its restrictions cannot be enforced. Bind each approval to the revision and evidence shown.
 
-### 7. Choose where work runs
+### 6. Choose where work runs
 
 Start on macOS or Linux with SQLite and local files. A small team can use Docker Compose, PostgreSQL, S3-compatible storage and Docker workers. An organization can submit work to its existing execution service over an API. Keep credentials in the execution environment or a secrets provider.
 
@@ -128,7 +122,7 @@ Start on macOS or Linux with SQLite and local files. A small team can use Docker
 
 ### One developer can finish a real task
 
-From a fresh laptop, run the issue-to-PR example with a real agent. Restart Kora after a step finishes. Recover the saved result under the same run and attempt IDs, inspect it and publish one approved draft PR.
+From a fresh laptop, run the issue-to-PR example with a real agent. Inspect the saved result, review the checks and publish one approved draft PR.
 
 ### A second engineer can operate it
 
@@ -136,9 +130,9 @@ Publish the graph from Git. Have a teammate find the release in the console, run
 
 ### One graph can handle 1,000 inputs
 
-Submit 1,000 independent runs of one version, one per target. Accept runs on demand, on a schedule or by webhook. Limit concurrency to available workers. Resubmit a request with the same key after a lost response and get the original run back.
+Submit 1,000 independent runs of one version, one per target. Accept runs on demand, on a schedule or by webhook. Limit concurrency to available workers. A failure in one run leaves the others and their results intact.
 
-Interrupt a worker, cancel one run and retry a failed target. Preserve the results of unaffected runs. A test harness can exercise scheduling and recovery at this scale without paying for 1,000 live sessions.
+A test harness can exercise scheduling at this scale without paying for 1,000 live sessions.
 
 ### A real team saves time
 

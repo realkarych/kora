@@ -2,7 +2,7 @@
 
 ## The operator's question
 
-A maintainer opens a run because one query dropped rows. They should be able to locate the failed check, see both proposed patches, identify the exact dataset and decide whether to retry. The path back to the same query and run must survive a reload.
+A maintainer opens a run because one query dropped rows. They should be able to locate the failed check, see both proposed patches, identify the exact dataset and compare the results. The path back to the same query and run must survive a reload.
 
 ADR-0015 makes the graph the primary inspection view. Authors edit the graph in Git. The console is for finding work, following it, understanding a decision and intervening when required. Preserve that distinction when adding controls.
 
@@ -39,14 +39,14 @@ Always pair color with a shape and a state word. Preserve the underlying reason.
 
 Use IBM Plex Sans for interface facts, Mono for commands, IDs and revisions, and Serif for model prose. Retain a textual distinction between evidence and narrative even when fonts fail. Support light and dark appearances, keyboard navigation, visible focus and readable contrast. Consult the [stylesheet](../web/src/index.css) for active tokens and the [browser suite](../web/tests/browser/) for current behavior.
 
-## Review and recovery
+## Reviewing a change
 
 1. A reviewer opens the exact immutable patch and the measurements that support it. Show failed alternatives as well as the selected one. The SQL example must make the missing 13 rows discoverable even though the winning patch passed.
 2. If the patch or evidence changes, mark the old review stale and require the [matching approval](trust.md#approving-the-actual-result). Never silently switch a decision to the new revision.
-3. Before a retry, show which attempts will run, which dependent outputs are affected and which results survive. Before cancellation, distinguish requested cancellation from confirmed resource release.
-4. After a lost connection, recover the saved position. Preserve visible history and label it stale while reconnecting. Show access loss, a failed read and a missing retained artifact separately. Never infer success from an empty response.
+3. Distinguish a cancellation request from confirmed resource release.
+4. Mark stale data while reconnecting. Distinguish access loss, a failed read and a missing artifact.
 
 ## Operator scenarios
 
 - An engineer with console access and no database access explains why a change was ready, where it waited and why a later push invalidated its approval. Verify the displayed revision and protected checks, not just the final state label.
-- An operator investigates a missing worker and an ambiguous publication through public operations. Show which execution still owns resources and which external observations are conclusive. Retry or cancel only when authorized. Verify the original external effect before releasing the hold.
+- An operator uses public operations to inspect a stopped run, identify its last confirmed result and check the status of its draft PR.

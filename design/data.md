@@ -4,7 +4,7 @@
 
 | Question | Identity | Lifetime |
 | --- | --- | --- |
-| Have we already accepted this delivery? | Idempotency key within its request scope | The receipt survives a lost response |
+| Have we already accepted this delivery? | Idempotency key within its request scope | One receipt per accepted request |
 | Which procedure did we use? | Graph version and frozen contracts | Fixed for the run |
 | Which query or repository are we working on? | Target key within the graph's scope | At most one binding per run |
 | Which invocation is this? | Run ID | All work for one accepted invocation |
@@ -15,9 +15,9 @@
 
 ADR-0014 and ADR-0019 allow multiple runs for one target. A run can bind its key at start or from a designated output. Validate a present value, distinguish an absent optional key and never reassign a bound key. For output binding, accept the complete output set and target together. A failed validation cannot leave a half-published result. The key supports navigation and grouping. It does not authorize reads or deduplicate starts.
 
-## What survives a restart
+## Stored records
 
-The metadata database holds graph versions, runs, instances, attempts, bindings, transitions, receipts, approvals and accounting. The artifact store holds retained content. The execution registry and supervisor journal describe physical work that may still be running. Recover each from its owning source. Diagnostic logs are insufficient to reconstruct any of them.
+The metadata database holds graph versions, runs, instances, attempts, bindings, transitions, receipts, approvals and accounting. The artifact store holds retained content. The execution registry and supervisor journal describe physical work that may still be running. Diagnostic logs are insufficient to reconstruct any of them.
 
 ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
 
@@ -33,7 +33,7 @@ The [artifact documents](../knowledge/specs/artifacts/) include machine-readable
 | `AgentSession` | Retain provider and session evidence subject to content permissions and capture limits |
 | `PreviousAttempt` | Identify prior evidence for a retry without changing or taking ownership of the original |
 
-Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. Losing a response after sealing requires recovering the original reference. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
+Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
 
 ### Ordering and migration
 

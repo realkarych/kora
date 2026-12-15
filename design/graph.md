@@ -2,7 +2,7 @@
 
 ## Author, compile, release
 
-Keep the workflow next to its inputs, test cases and checks in Git. Review them as one change. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release, including during retries and recovery.
+Keep the workflow next to its inputs, test cases and checks in Git. Review them as one change. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
