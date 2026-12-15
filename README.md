@@ -18,7 +18,7 @@ Look for toil where the procedure repeats, the solution varies and the result ca
 
 ## Try the compiler
 
-**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The report and SQL workflows illustrate the intended MVP. Both still need an end-to-end demonstration.
+**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The report and SQL workflows illustrate the intended MVP. The end-to-end demonstrations below are still pending.
 
 From the repository root on macOS or Linux with `uv` installed, compile the [example graph](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 
@@ -98,7 +98,7 @@ Use Kora when those rules need to hold across hundreds of runs. Release the grap
 
 ### 1. Use the agents you already have
 
-Ask an agent to build the weekly report graph, test it on last week's messages and schedule it for Fridays. The agent can [operate Kora](design/interfaces.md#operating-kora-through-an-agent) through the CLI or MCP with the permissions you grant it.
+Ask an agent to build the weekly report graph, test it on last week's messages and schedule it for Fridays. In the MVP, authorized agents can [operate Kora](design/interfaces.md#operating-kora-through-an-agent) through the HTTP API, CLI or MCP. All three cover every public operation, including administration.
 
 Within a graph, run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
 
@@ -106,9 +106,9 @@ Within a graph, run Claude Code and Codex sessions alongside Python functions, s
 
 Count failed attempts and discarded branches. Separate fresh input, cached input and output tokens. Show price estimates only when rates are known. Keep subscription usage separate and mark unavailable figures as unknown.
 
-### 3. Inspect any attempt
+### 3. Start runs and inspect attempts
 
-Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. The evidence remains available after temporary workspaces are removed.
+Start runs on demand, on a schedule or by webhook. Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. The evidence remains available after temporary workspaces are removed.
 
 ### 4. Release workflows like code
 
@@ -124,30 +124,24 @@ Use the [Inbox](design/console.md#inbox) to answer questions, choose an option, 
 
 ### 6. Choose where work runs
 
-Start on macOS or Linux with SQLite and local files. A small team can use Docker Compose, PostgreSQL, S3-compatible storage and Docker workers. An organization can submit work to its existing execution service over an API. Keep credentials in the execution environment or a secrets provider.
+Start on macOS or Linux with SQLite and local files. On a personal Mac, Kora signs the owner in automatically. Teams can use Docker Compose, PostgreSQL, S3-compatible storage and Docker workers. Team members sign in through OpenID Connect. An organization can submit work to its existing execution service over an API. Keep credentials in the execution environment or a secrets provider.
 
 ## What the MVP must prove
 
-**Measure human time per accepted result.** Include the work of building the graph, keeping it current and fixing bad results.
+### Personal use
 
-### One person can finish a real task
+On a clean MacBook, install Kora and ask an agent to create a graph for a real task. Run it with a real agent, open the saved result and check it against the task's success criteria.
 
-Run the feedback graph on a file of support messages. Open the saved report and trace a customer count back to the messages behind it.
+### Team use
 
-From a fresh laptop, run the SQL graph with a real agent, inspect the saved patch, review the checks and publish one approved draft PR.
+Publish a version of the graph from Git. A teammate finds that release in the console, runs it with a new input and inspects the result without help from the author.
 
-### A second engineer can operate it
+### Scale
 
-Publish the graph from Git. Have a teammate find the release in the console, run it with a new input and inspect the result without help from the author. On a personal Mac, Kora signs the owner in automatically. Teams sign in through OpenID Connect. Expose every public operation, including administration, through the HTTP API, CLI and MCP.
+Submit 1,000 independent runs of one graph version, one per target. Verify that concurrent work stays within the configured limits and available worker capacity. A failure in one run leaves the others and their results intact. A test harness can supply the agent responses for this exercise.
 
-### One graph can handle 1,000 inputs
+## Does Kora save the team time?
 
-Submit 1,000 independent runs of one version, one per target. Accept runs on demand, on a schedule or by webhook. Limit concurrency to available workers. A failure in one run leaves the others and their results intact.
+After technical acceptance, run a pilot with 20 to 30 comparable tasks from the team's backlog. Split them between Kora and the current process. Apply the same quality checks and performance targets to both groups.
 
-A test harness can exercise scheduling at this scale without paying for 1,000 live sessions.
-
-### A real team saves time
-
-For a pilot, split 20 to 30 comparable SQL tuning tasks between Kora and the team's current process. Use the same correctness checks and performance targets.
-
-Compare hours per accepted SQL change, acceptance rate, regressions and agent spend. The pilot succeeds if human effort falls, acceptance and quality hold up, and spend stays within the team's budget.
+Measure human time per accepted result, including time spent building and maintaining the graph, reviewing outputs and fixing mistakes. Compare acceptance rates, regressions and agent spend. The pilot succeeds if human effort falls, quality and acceptance hold up, and spend stays within the team's budget.

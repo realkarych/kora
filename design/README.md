@@ -26,15 +26,17 @@ For issue plans, labels, CI failure handling and narrowly approved exceptions, s
 
 ## What exists
 
-The [compiler example](../README.md#try-the-compiler) produces a three-node document. The [current Python syntax](graph.md#author-compile-release) still assumes Git and an approval step. The repository has graph deployment, manual submission, event history, scheduling, worker and provider components. The console can inspect a known run. These pieces have different levels of integration. The complete installed issue-to-PR workflow, the 1,000-input exercise and a measured team pilot remain [release criteria](../README.md#what-the-mvp-must-prove).
+The [compiler example](../README.md#try-the-compiler) produces a three-node document. The [current Python syntax](graph.md#author-compile-release) still assumes Git and an approval step. The repository has graph deployment, manual submission, event history, scheduling, worker and provider components. The console can inspect a known run. These pieces have different levels of integration. The [three technical demonstrations](../README.md#what-the-mvp-must-prove) still need end-to-end evidence. The [team pilot](../README.md#does-kora-save-the-team-time) measures product value after technical acceptance.
 
 A section describing the design states intended behavior. A link to code locates a component. A passing example proves only the path it executes. Use the selected release, its tests and its installed configuration to decide what a user can run.
 
-## Where to resume development
+## Technical acceptance
 
-For the feedback graph, trace the customer counts in the saved report to the input file. For the SQL graph, inspect the saved result from a real worker, then prove the command, approval and draft PR path. Reject a result that changed after approval.
+Choose a task with a checkable outcome. Demonstrate agent-assisted graph creation and a real result on a clean MacBook, independent use of a published graph by a teammate, and 1,000 independent runs with bounded concurrency. A test harness is allowed for the scale exercise. The feedback report and SQL workflow are examples.
 
-A successful private Mac run proves that installation only. The controlled Linux Git and Codex exercise separately requires SQL equivalence, a rejected candidate, a subgraph retry with lineage and content-bound approval. It cannot qualify a different harness or the team deployment. Git is the MVP version control provider. An adapter for a specific organization's job system or a different code host requires separate integration evidence.
+## Integration evidence
+
+Each demonstration covers the installation and providers it uses. For the Linux Git and Codex example, verify SQL equivalence, a rejected candidate, a subgraph retry with lineage and approval tied to the reviewed patch. Reject a changed patch after approval. Git is the MVP version control provider. Each additional job system or code host needs its own integration evidence.
 
 ## Decisions to confirm
 

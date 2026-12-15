@@ -48,7 +48,9 @@ For approvals, show the proposed action, saved result, measurements, costs and m
 
 If the result or evidence changes, mark the request stale and require a [matching approval](trust.md#approving-the-actual-result). Keep the earlier decision attached to the original inputs.
 
-## Git operator scenarios
+## Operator scenarios
 
-- An engineer with console access and no database access explains why a change was ready, where it waited and why a later push invalidated its approval. Verify the displayed revision and protected checks, not just the final state label.
-- An operator uses public operations to inspect a stopped run, identify its last confirmed result and check the status of its draft PR.
+- Using the console alone, explain which checks passed, where a run waited and why a decision became stale when the result changed.
+- Use public operations to inspect a stopped run, identify its last confirmed result and check the status of any external action.
+
+For the Git integration, verify the displayed revision and protected checks, show why a later push invalidated approval, and check the draft PR status.
