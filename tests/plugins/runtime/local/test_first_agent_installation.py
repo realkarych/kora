@@ -50,6 +50,7 @@ ROLE_FILES = (
     "kora/plugins/runtime/local/spawn.py",
     "kora/plugins/runtime/local/supervisor.py",
     "kora/plugins/vcs/git/provider.py",
+    "kora/plugins/vcs/git/seed_objects.py",
     "kora/runner/gate.py",
     "kora/runner/registry.py",
     "kora/testing/first_agent.py",

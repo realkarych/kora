@@ -1,11 +1,11 @@
 import asyncio
-import hashlib
+import fcntl
 import os
 import re
 import signal
 import stat
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Final, NoReturn
@@ -13,6 +13,19 @@ from typing import Final, NoReturn
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout, BoundCheckoutError
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.vcs.git.environment import git_environment, trusted_options
+from kora.plugins.vcs.git.seed_objects import (
+    DECOY_SCRIPT,
+    HEADER_LIMIT,
+    OBJECT_TYPES,
+    SEED_TEXT,
+    TRANSFER_LIMIT,
+    OpenSource,
+    SeedPins,
+    check_ids,
+    check_seed,
+    directory_id,
+    read_file,
+)
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import (
     EnvironmentVariable,
@@ -30,16 +43,19 @@ from kora.runner.filesystem import (
 )
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
 
+__all__ = [
+    "DECOY_SCRIPT",
+    "FIXTURE_TIMEOUT_NS",
+    "SEED_TEXT",
+    "SeedCheckout",
+    "SeedCheckoutFailure",
+    "SeedCheckoutPhase",
+    "SeedSourceObserver",
+]
+
 FIXTURE_TIMEOUT_NS: Final[int] = 30_000_000_000
 _CLEANUP_NS: Final[int] = 5_000_000_000
-_TRANSFER_LIMIT: Final[int] = 65_536
-_HEADER_LIMIT: Final[int] = 128
 _CANDIDATE_ENTRIES: Final[int] = 256
-_OBJECT_TYPES: Final[tuple[str, ...]] = ("commit", "tree", "blob", "blob")
-SEED_TEXT: Final = b"testing composition\n"
-DECOY_SCRIPT: Final = (
-    b'{"end":"cli_exit_without_result","on_interrupt":"ignore","steps":[]}'
-)
 _SEED_FILES: Final[tuple[str, ...]] = ("seed.txt", "script.json")
 
 
@@ -123,6 +139,10 @@ def _require_regular_object(
         if required:
             raise
         return ()
+    return _object_stamp(metadata)
+
+
+def _object_stamp(metadata: os.stat_result) -> tuple[int, ...]:
     _require_file(metadata)
     return (
         metadata.st_dev,
@@ -136,9 +156,9 @@ def _require_regular_object(
 async def _read_objects(
     reader: asyncio.StreamReader, object_ids: tuple[str, ...]
 ) -> tuple[bytes, ...]:
-    remaining = _TRANSFER_LIMIT
+    remaining = TRANSFER_LIMIT
     objects: list[bytes] = []
-    for object_id, kind in zip(object_ids, _OBJECT_TYPES, strict=True):
+    for object_id, kind in zip(object_ids, OBJECT_TYPES, strict=True):
         header = await reader.readuntil(b"\n")
         prefix = f"{object_id} {kind} ".encode("ascii")
         if not header.startswith(prefix):
@@ -176,16 +196,9 @@ class SeedCheckout:
         object_ids: tuple[str, ...],
         clock: Clock,
     ) -> None:
-        width = {"sha1": 40, "sha256": 64}.get(object_format)
-        if (
-            width is None
-            or len(object_ids) != len(_OBJECT_TYPES)
-            or len(set(object_ids)) != len(_OBJECT_TYPES)
-            or any(
-                len(oid) != width or re.fullmatch(r"[0-9a-f]+", oid) is None
-                for oid in object_ids
-            )
-        ):
+        try:
+            check_ids(object_format, object_ids)
+        except ValueError:
             _refuse(SeedCheckoutFailure.BINDING)
         self.root = root
         self.source = source
@@ -198,8 +211,10 @@ class SeedCheckout:
             descriptor = source.anchor.descriptor
             with _directory(descriptor, "objects") as objects:
                 self._objects = identity_of(objects, "objects")
-                for oid in object_ids:
+                self._original = tuple(
                     _require_regular_object(objects, oid, required=True)
+                    for oid in object_ids
+                )
             self._config = _read_file(descriptor, "config", 4096)
         except (FilesystemError, OSError):
             _refuse(SeedCheckoutFailure.BINDING)
@@ -279,36 +294,57 @@ class SeedCheckout:
         if self._verify_source(current, deadline_ns, required=True) != original:
             _refuse(SeedCheckoutFailure.BINDING)
 
-    def _check_seed(self, objects: tuple[bytes, ...]) -> None:
-        for oid, kind, body in zip(
-            self.object_ids, _OBJECT_TYPES, objects, strict=True
-        ):
-            header = f"{kind} {len(body)}\0".encode("ascii")
-            observed = hashlib.new(
-                self.object_format, header + body, usedforsecurity=False
+    def retain(self, held: ExitStack) -> tuple[SeedPins, OpenSource]:
+        ancestry = tuple(
+            directory_id(item.device, item.inode, item.owner_uid)
+            for item in self.source.anchor.ancestors
+        )
+        try:
+            opened = OpenSource(held, self.source.path, self.object_ids, ancestry)
+            opened.verify()
+            if (
+                identity_of(opened.objects, "objects") != self._objects
+                or tuple(_object_stamp(os.fstat(fd)) for fd in opened.files)
+                != self._original
+                or read_file(opened.config, 4096) != self._config
+            ):
+                _refuse(SeedCheckoutFailure.BINDING)
+            fcntl.flock(opened.config, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            pins = SeedPins(
+                self.source.path, self.object_format, self.object_ids, opened.stamps()
             )
-            if observed.hexdigest() != oid:
-                _refuse(SeedCheckoutFailure.TRANSFER)
-        commit, tree, text, script = objects
-        _, tree_id, text_id, script_id = self.object_ids
-        headers, _, message = commit.partition(b"\n\n")
-        lines = headers.split(b"\n")
+            pins.encode()
+            return pins, opened
+        except (FilesystemError, ValueError, OSError):
+            _refuse(SeedCheckoutFailure.BINDING)
+
+    def require_plan_source(
+        self, pins: SeedPins, opened: OpenSource, current: Callable[[], bool]
+    ) -> None:
+        _require_current(current)
         if (
-            text != SEED_TEXT
-            or script != DECOY_SCRIPT
-            or tree
-            != (
-                b"100644 script.json\0"
-                + bytes.fromhex(script_id)
-                + b"100644 seed.txt\0"
-                + bytes.fromhex(text_id)
-            )
-            or len(lines) != 3
-            or lines[0] != f"tree {tree_id}".encode("ascii")
-            or not lines[1].startswith(b"author kora <kora@example.invalid> ")
-            or not lines[2].startswith(b"committer kora <kora@example.invalid> ")
-            or message != b"Seed testing repository\n"
+            self._closing
+            or self.object_format != pins.object_format
+            or self.object_ids != pins.ids
         ):
+            _refuse(SeedCheckoutFailure.BINDING)
+        try:
+            opened.verify()
+            if read_file(opened.config, 4096) != self._config:
+                _refuse(SeedCheckoutFailure.BINDING)
+            cutoff = self._clock.monotonic_ns() + FIXTURE_TIMEOUT_NS
+            self.source.verify(pins.source, cutoff, self._clock)
+            self.root.verify(pins.source.parent, cutoff, self._clock)
+            _require_file(
+                os.stat("HEAD", dir_fd=opened.repo, follow_symlinks=False), 256
+            )
+        except (BoundCheckoutError, FilesystemError, ValueError, OSError):
+            _refuse(SeedCheckoutFailure.BINDING)
+
+    def _check_seed(self, objects: tuple[bytes, ...]) -> None:
+        try:
+            check_seed(self.object_format, self.object_ids, objects)
+        except ValueError:
             _refuse(SeedCheckoutFailure.TRANSFER)
 
     @asynccontextmanager
@@ -414,7 +450,7 @@ class SeedCheckout:
             directory.anchor.descriptor,
             cutoff,
             self._clock,
-            stdio_limit=_HEADER_LIMIT,
+            stdio_limit=HEADER_LIMIT,
             wait_owner=self._wait_owner,
         )
         return self._process
@@ -470,9 +506,7 @@ class SeedCheckout:
             "--shared=0600",
             f"--object-format={self.object_format}",
         )
-        for oid, kind, body in zip(
-            self.object_ids, _OBJECT_TYPES, objects, strict=True
-        ):
+        for oid, kind, body in zip(self.object_ids, OBJECT_TYPES, objects, strict=True):
             observed = await self._command(
                 candidate,
                 cutoff,
@@ -497,7 +531,7 @@ class SeedCheckout:
         )
         expected = sorted(
             f"{oid} {kind}".encode("ascii")
-            for oid, kind in zip(self.object_ids, _OBJECT_TYPES, strict=True)
+            for oid, kind in zip(self.object_ids, OBJECT_TYPES, strict=True)
         )
         if sorted(inventory.splitlines()) != expected:
             _refuse(SeedCheckoutFailure.TRANSFER)

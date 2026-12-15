@@ -4,19 +4,44 @@ import os
 import shutil
 import sys
 import zlib
-from dataclasses import dataclass, field
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
+from types import FrameType
 from typing import Final, Literal
 
 import pytest
 
-from kora.conformance.capture import Capture
-from kora.conformance.common import check, kora_capture
-from kora.executor.launcher import LaunchSpec, ProcessLauncher, StepOutcome
+from kora.conformance.capture import Capture, Pipe
+from kora.conformance.common import CONFORMANCE_COMPONENT, check, kora_capture
+from kora.executor.digests import plan_digest
+from kora.executor.entry import CheckoutResult, Executor
+from kora.executor.failures import ExecutorError
+from kora.executor.launcher import LaunchSpec, PipeFeed, ProcessLauncher, StepOutcome
+from kora.executor.steps import Areas
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.observability import Level, LoggingSettings, configure_process
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
+from kora.plugins.runtime.local.channel import workload_digest
+from kora.plugins.runtime.local.reaper import AdoptedReaper
+from kora.plugins.runtime.local.workspace import (
+    Admitted,
+    CheckoutOnly,
+    RegisteringLauncher,
+    checkout_admission,
+    runner_tools,
+)
+from kora.plugins.vcs.git import seed_objects
+from kora.protocols.common import ProtocolContext
+from kora.protocols.deadlines import DEADLINE_GRACE, ExecutionDeadline
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.lifetime import ProcessRegistration
+from kora.protocols.runtime import Workload
+from kora.protocols.secret_value import SecretScope
+from kora.protocols.vcs import CheckoutRequest
 from kora.runner.identity import ArgumentMatch, NativeIdentityReader
 from kora.testing.local import TestingLocal as LocalComposition
 from kora.testing.seed_checkout import (
@@ -27,7 +52,7 @@ from kora.testing.seed_checkout import (
 from tests.plugins.runtime.local.testing_support import completed_script, composition
 from tests.support.event_loop import turn
 from tests.support.local_peers import until
-from tests.support.local_runtime import protocol_error
+from tests.support.local_runtime import protocol_error, runtime_context
 
 __all__ = ["kora_capture"]
 
@@ -633,3 +658,569 @@ async def test_seed_verification_refuses_object_change_at_settlement(
         assert refused.value.code == "testing_seed_binding_invalid"
         assert observed.phases[-1] is SeedCheckoutPhase.SOURCE_SETTLED
         observed.assert_released()
+
+
+def admission(work: Workload) -> Admitted:
+    encoded = canonical_bytes(work.model_dump(mode="json"))
+    received = Workload.model_validate_json(encoded)
+    assert workload_digest(received) == workload_digest(work)
+    admitted = checkout_admission(received)
+    assert isinstance(admitted, Admitted)
+    return admitted
+
+
+def seed_pins(request: Admitted) -> seed_objects.SeedPins:
+    data = request.plan.steps[1].stdin
+    assert data is not None
+    return seed_objects.SeedPins.decode(data)
+
+
+async def prepare(
+    request: Admitted,
+    ctx: ProtocolContext,
+    attempt: Path,
+) -> CheckoutResult:
+    plan = request.plan
+    source = request.source
+    candidate = attempt / "candidate"
+    control = attempt / "control"
+    candidate.mkdir(mode=0o700, parents=True)
+    control.mkdir(mode=0o700)
+    reaper = AdoptedReaper()
+    refusals = CheckoutOnly()
+    executor = Executor(
+        runner_tools(plan.required_tools),
+        RegisteringLauncher(reaper),
+        refusals,
+        refusals,
+        refusals,
+    )
+    reaper.start()
+    try:
+        return await executor.prepare_workspace(
+            plan,
+            CheckoutRequest(
+                repo=source.repo,
+                rev=source.rev,
+                root=str(candidate),
+                attempt_id=attempt.name,
+                branch=source.branch,
+            ),
+            Areas(candidate, control, None),
+            (),
+            False,
+            ctx,
+        )
+    finally:
+        await reaper.stop()
+        assert not any(control.iterdir())
+
+
+@contextmanager
+def observing(observer: Callable[[FrameType, str, object], None]) -> Generator[None]:
+    previous = sys.getprofile()
+    sys.setprofile(observer)
+    try:
+        yield
+    finally:
+        sys.setprofile(previous)
+
+
+@dataclass
+class NativeReads:
+    files: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+    names: list[str] = field(default_factory=list[str])
+    swap: Callable[[], None] | None = None
+
+    def observe(self, frame: FrameType, event: str, operation: object) -> None:
+        if (
+            event != "c_call"
+            or frame.f_globals.get("__name__") != seed_objects.__name__
+        ):
+            return
+        if operation is os.open:
+            name = frame.f_locals.get("name", "/")
+            assert isinstance(name, str)
+            self.names.append(name)
+        if operation is os.pread:
+            fd = frame.f_locals["fd"]
+            assert isinstance(fd, int)
+            if self.swap is not None:
+                swap, self.swap = self.swap, None
+                swap()
+            status = os.fstat(fd)
+            self.files.append((status.st_dev, status.st_ino))
+
+    def read(self, pins: seed_objects.SeedPins) -> None:
+        with observing(self.observe), seed_objects.original_source(pins) as source:
+            seed_objects.decode_objects(pins, source.files)
+
+
+def loose(repository: Path, oid: str) -> Path:
+    return repository / "objects" / oid[:2] / oid[2:]
+
+
+def identities(pins: seed_objects.SeedPins) -> list[tuple[int, int]]:
+    return [
+        (item.st_dev, item.st_ino)
+        for item in (loose(pins.source, oid).stat() for oid in pins.ids)
+    ]
+
+
+async def test_workload_checkout_uses_original_seed(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    baseline = descriptors()
+    root = tmp_path.resolve() / "{candidate_root}"
+    attempt = tmp_path / "attempt-1"
+    candidate = attempt / "candidate"
+    async with composition(root, kora_capture) as local:
+        work = await local.workload(attempt.name)
+        request = admission(work)
+        pins = seed_pins(request)
+        advanced = (await moved_ref(local)).strip().decode("ascii")
+        await git_operation(
+            local, local.remote, ("update-ref", "refs/heads/main", advanced)
+        )
+        await git_operation(
+            local, local.remote, ("symbolic-ref", "HEAD", "refs/heads/main")
+        )
+        agent = admission(await local.workload("attempt-2", completed_script()))
+        assert agent == request
+        native = NativeReads()
+        initial = identities(pins)
+        opened = descriptors()
+
+        with local.hold_seed():
+            native.read(pins)
+            result = await prepare(request, local.ctx, attempt)
+
+        assert descriptors() == opened
+        assert native.files == initial
+        assert native.names == [
+            *pins.source.parts,
+            "config",
+            "objects",
+            "info",
+            "pack",
+            *(part for oid in pins.ids for part in (oid[:2], oid[2:])),
+        ]
+        assert pins.source == local.remote
+        assert request.source.rev == pins.ids[0] == local.commit != advanced
+        assert result.commit == result.base_commit == local.commit
+        assert result.branch == request.source.branch == "kora-attempt"
+        assert result.plan_digest == plan_digest(request.plan)
+        assert not request.plan.credentials
+        assert not request.plan.files
+        assert all(step.cwd == "candidate" for step in request.plan.steps)
+        assert [
+            step.argv[1:] for step in request.plan.steps if step.argv[0] == "git"
+        ] == [
+            ("init", "--quiet", "--template=", f"--object-format={pins.object_format}"),
+            ("checkout", "--quiet", "-B", "kora-attempt", local.commit, "--"),
+            ("rev-parse", "--verify", "--end-of-options", "HEAD^0"),
+            ("symbolic-ref", "--short", "HEAD"),
+        ]
+        for step, mode in zip(
+            request.plan.steps[1::4], ("copy", "verify"), strict=True
+        ):
+            assert step.argv[-5:] == (
+                "-I",
+                seed_objects.__file__,
+                "--git",
+                local.seed_checkout.git,
+                mode,
+            )
+            assert step.stdin == pins.encode()
+        assert set(entry.name for entry in candidate.iterdir()) == {
+            ".git",
+            "seed.txt",
+            "script.json",
+        }
+        assert (
+            candidate / ".git/HEAD"
+        ).read_bytes() == b"ref: refs/heads/kora-attempt\n"
+        assert (
+            candidate / ".git/refs/heads/kora-attempt"
+        ).read_bytes() == local.commit.encode() + b"\n"
+        for name, expected in FILES:
+            assert (candidate / name).read_bytes() == expected
+        for oid in pins.ids:
+            assert not loose(candidate / ".git", oid).samefile(loose(local.remote, oid))
+        assert not (candidate / ".git/objects/info/alternates").exists()
+        inventory = await git_operation(
+            local,
+            candidate,
+            ("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+        )
+        assert sorted(inventory.stdout.decode().splitlines()) == sorted(pins.ids)
+
+    assert descriptors() == baseline
+    records = kora_capture.finish()
+    assert [
+        record.get("outcome")
+        for record in records
+        if record["event"] == "executor.phase.finished"
+    ] == ["ready"]
+    assert all(value not in str(records) for value in (str(root), *pins.ids))
+
+
+def replace_entry(path: Path) -> None:
+    original = path.rename(path.with_name(path.name + "-original"))
+    if original.is_dir():
+        shutil.copytree(original, path)
+    else:
+        shutil.copyfile(original, path)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "parent",
+        "root",
+        "repository",
+        "objects",
+        "fanout",
+        "file",
+        "alias",
+        "hardlink",
+        "missing",
+        "altered",
+        "config",
+        "pack",
+        "redirect",
+        "closed",
+    ],
+)
+async def test_workload_checkout_rejects_replacement(
+    tmp_path: Path, kora_capture: Capture, changed: str
+) -> None:
+    baseline = descriptors()
+    parent = tmp_path.resolve() / "original"
+    attempt = tmp_path / "attempt-1"
+    async with composition(parent / "root", kora_capture) as local:
+        request = admission(await local.workload(attempt.name))
+        pins = seed_pins(request)
+        target = loose(local.remote, pins.ids[-1])
+        entries = {
+            "parent": parent,
+            "root": local.root,
+            "repository": local.remote,
+            "objects": target.parent.parent,
+            "fanout": target.parent,
+            "file": target,
+            "config": local.remote / "config",
+        }
+        native = NativeReads()
+        if changed == "closed":
+            await local.close()
+        elif changed in entries:
+            replace_entry(entries[changed])
+        elif changed == "alias":
+            target.symlink_to(target.rename(tmp_path / "elsewhere"))
+        elif changed == "hardlink":
+            (tmp_path / "elsewhere").hardlink_to(target)
+        elif changed == "altered":
+            target.chmod(0o600)
+            target.write_bytes(b"private-marker")
+        elif changed == "missing":
+            target.unlink()
+        elif changed == "pack":
+            (target.parent.parent / "pack/added").touch()
+        else:
+            (target.parent.parent / "info/alternates").write_bytes(b"private-marker")
+        before = descriptors()
+
+        with pytest.raises((ValueError, OSError)):
+            native.read(pins)
+        with pytest.raises(ExecutorError) as failed:
+            await prepare(request, local.ctx, attempt)
+        unavailable = await protocol_error(local.workload("attempt-2"))
+
+        assert unavailable.code == (
+            "runtime_closed" if changed == "closed" else "testing_seed_binding_invalid"
+        )
+        assert failed.value.code == "step_failed"
+        assert failed.value.exit_code == 1
+        assert native.files == []
+        assert not (attempt / "candidate/seed.txt").exists()
+        assert not loose(attempt / "candidate/.git", pins.ids[0]).exists()
+        assert descriptors() == before
+
+    assert descriptors() == baseline
+    records = kora_capture.finish()
+    assert [
+        record.get("step")
+        for record in records
+        if record["event"] == "executor.step.failed"
+    ] == [1]
+    assert all(
+        value not in str(records)
+        for value in (str(tmp_path), "private-marker", *pins.ids)
+    )
+
+
+async def test_workload_checkout_holds_original_during_read(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with composition(tmp_path.resolve() / "fixture", kora_capture) as local:
+        request = admission(await local.workload("attempt-1"))
+        pins = seed_pins(request)
+        initial = identities(pins)
+        native = NativeReads(swap=lambda: replace_entry(local.remote))
+        before = descriptors()
+
+        async def swap_during_transfer() -> None:
+            with local.hold_seed():
+                with pytest.raises(ValueError, match="invalid seed"):
+                    native.read(pins)
+                with pytest.raises(ExecutorError, match="step_failed"):
+                    await prepare(request, local.ctx, tmp_path / "attempt-1")
+
+        with pytest.raises(KoraProtocolError, match="testing_seed_binding_invalid"):
+            await swap_during_transfer()
+
+        assert native.files == initial
+        assert set(native.files).isdisjoint(identities(pins))
+        assert descriptors() == before
+
+
+@dataclass
+class Launched:
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    pids: list[int] = field(default_factory=list[int])
+    collected: list[int] = field(default_factory=list[int])
+    barrier: int = 2
+    change: Callable[[], None] | None = None
+
+    def observe(self, frame: FrameType, event: str, argument: object) -> None:
+        if event != "return":
+            return
+        if frame.f_code is RegisteringLauncher.started.__code__:
+            self.pids.append(frame.f_locals["pid"])
+        if isinstance(frame.f_locals.get("self"), PipeFeed) and frame.f_locals.get(
+            "written"
+        ):
+            self.ready.set()
+        if frame.f_code is RegisteringLauncher.collected.__code__:
+            self.collected.append(frame.f_locals["pid"])
+            if self.change is not None and len(self.collected) == self.barrier:
+                self.change()
+
+    def verify(self, expected: int) -> None:
+        assert len(self.pids) == expected
+        assert self.collected == self.pids
+        for pid in self.pids:
+            with pytest.raises(ChildProcessError):
+                os.waitpid(pid, os.WNOHANG)
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+
+@pytest.mark.parametrize("action", ["stop", "cancel", "expired"])
+async def test_workload_checkout_settles_on_stop(
+    tmp_path: Path, kora_capture: Capture, action: str
+) -> None:
+    baseline = descriptors()
+    tasks = asyncio.all_tasks()
+    attempt = tmp_path / "attempt-1"
+    async with composition(tmp_path.resolve() / "fixture", kora_capture) as local:
+        request = admission(await local.workload(attempt.name))
+        before = descriptors()
+        launched = Launched()
+        source = local.seed_checkout.source.anchor
+        stamp = identities(seed_pins(request))
+
+        async def run() -> CheckoutResult:
+            with local.hold_seed():
+                return await prepare(request, local.ctx, attempt)
+
+        async with asyncio.timeout(10):
+            with observing(launched.observe):
+                if action == "expired":
+                    deadline = ExecutionDeadline(
+                        at=local.ctx.clock.now(),
+                        scope_kind="attempt",
+                        scope_id=attempt.name,
+                        clock_uncertainty=timedelta(),
+                        grace=DEADLINE_GRACE,
+                    )
+                    local.ctx = replace(local.ctx, deadline=deadline)
+                    refusal = await protocol_error(local.workload("expired"))
+                    assert refusal.code == "deadline_expired"
+                    with pytest.raises(ExecutorError, match="deadline_due"):
+                        await prepare(request, local.ctx, attempt)
+                else:
+                    pending = asyncio.create_task(run())
+                    await launched.ready.wait()
+                    if action == "stop":
+                        refusal = await protocol_error(local.close())
+                        assert refusal.code == "testing_seed_cleanup_unresolved"
+                        assert not source.closed
+                        assert (
+                            await protocol_error(local.workload("later"))
+                        ).code == "runtime_closed"
+                        assert all(
+                            any(
+                                os.path.samestat(
+                                    os.fstat(fd), loose(local.remote, oid).stat()
+                                )
+                                for fd in held_descriptors()
+                            )
+                            for oid in local.seed_checkout.object_ids
+                        )
+                    else:
+                        pending.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
+
+        launched.verify(0 if action == "expired" else 2)
+        assert identities(seed_pins(request)) == stamp
+        assert descriptors() == before
+        assert not (attempt / "candidate/seed.txt").exists()
+        await local.close()
+        assert source.closed
+
+    assert descriptors() == baseline
+    assert asyncio.all_tasks() == tasks
+
+
+def held_descriptors() -> list[int]:
+    found: list[int] = []
+    for name in descriptors():
+        try:
+            os.fstat(int(name))
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+        else:
+            found.append(int(name))
+    return found
+
+
+@pytest.mark.parametrize(
+    "changed", ["head", "branch", "text", "mode", "extra", "source"]
+)
+async def test_workload_checkout_requires_final_candidate(
+    tmp_path: Path, kora_capture: Capture, changed: str
+) -> None:
+    async with composition(tmp_path.resolve() / "fixture", kora_capture) as local:
+        request = admission(await local.workload("attempt-1"))
+        attempt = tmp_path / "attempt-1"
+        candidate = attempt / "candidate"
+        files = {
+            "head": candidate / ".git/HEAD",
+            "branch": candidate / ".git/refs/heads/kora-attempt",
+            "text": candidate / "seed.txt",
+            "extra": candidate / "unexpected",
+        }
+
+        def change() -> None:
+            if changed == "source":
+                replace_entry(local.remote)
+            elif changed == "mode":
+                files["text"].chmod(0o700)
+            else:
+                files[changed].write_bytes(b"unexpected\n")
+
+        launched = Launched(barrier=5, change=change)
+
+        with (
+            observing(launched.observe),
+            pytest.raises(ExecutorError) as failed,
+            local.hold_seed(),
+        ):
+            await prepare(request, local.ctx, attempt)
+
+        launched.verify(6)
+        assert failed.value.code == "step_failed"
+        assert failed.value.exit_code == 1
+
+
+async def test_workload_refuses_wrong_selection_and_malformed_seed(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with composition(tmp_path.resolve() / "fixture", kora_capture) as local:
+        pins = seed_pins(admission(await local.workload("attempt-1")))
+        local.commit = pins.ids[-1]
+        original = loose(local.remote, pins.ids[0]).read_bytes()
+        corrupt = (
+            original[:-1],
+            original + b"extra",
+            original + original,
+            zlib.compress(b"commit 2\0x"),
+            zlib.compress(b"blob 1\0x"),
+            zlib.compress(b"commit 1\0x"),
+            zlib.compress(b"x" * (TRANSFER_BYTES + 1)),
+            b"x" * (TRANSFER_BYTES + 1),
+        )
+
+        with pytest.raises(KoraProtocolError, match="testing_seed_binding_invalid"):
+            await local.workload("attempt-2")
+        with seed_objects.original_source(pins) as opened:
+            damaged = tmp_path / "invalid"
+            for body in corrupt:
+                damaged.write_bytes(body)
+                with (
+                    damaged.open("rb") as source,
+                    pytest.raises(ValueError, match="invalid seed"),
+                ):
+                    seed_objects.decode_objects(
+                        pins, (source.fileno(), *opened.files[1:])
+                    )
+
+            damaged.write_bytes(b"x" * TRANSFER_BYTES)
+            with (
+                damaged.open("rb") as source,
+                pytest.raises(ValueError, match="invalid seed"),
+            ):
+                seed_objects.decode_objects(pins, (*opened.files[:3], source.fileno()))
+
+
+async def test_workload_checkout_refuses_with_failed_sink(tmp_path: Path) -> None:
+    baseline = descriptors()
+    pipe = Pipe.open()
+    pipe.close_read_end()
+    diagnostics = configure_process(
+        CONFORMANCE_COMPONENT,
+        LoggingSettings(level=Level.DEBUG),
+        "broken-seed-sink",
+        lambda: datetime.now(UTC),
+        pipe.write_end,
+    )
+    capture = Capture(diagnostics, SecretScope(diagnostics), pipe, 5)
+    try:
+        async with composition(tmp_path.resolve() / "fixture", capture) as local:
+            request = admission(await local.workload("attempt-1"))
+            replace_entry(local.remote)
+
+            with pytest.raises(ExecutorError, match="step_failed"):
+                await prepare(request, local.ctx, tmp_path / "attempt-1")
+            await until(lambda: diagnostics.state.snapshot().sink_failed)
+
+            assert diagnostics.state.snapshot().sink_failures > 0
+            assert not (tmp_path / "attempt-1/candidate/seed.txt").exists()
+    finally:
+        capture.scope.release()
+        drained = diagnostics.shutdown(5)
+        pipe.close_write_end()
+    assert drained
+    assert not diagnostics.writer_is_alive()
+    assert descriptors() == baseline
+
+
+async def test_workload_checkout_partial_owner_open_releases_files(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    root = tmp_path.resolve() / "fixture"
+    sockets = tmp_path / "sockets"
+    sockets.touch()
+    before = descriptors()
+
+    refusal = await protocol_error(
+        LocalComposition.open(root, sockets, runtime_context(kora_capture))
+    )
+
+    assert refusal.code == "socket_directory_unsafe"
+    assert (root / "repository.git/config").is_file()
+    assert descriptors() == before

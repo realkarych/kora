@@ -2,27 +2,34 @@ import asyncio
 import hashlib
 import os
 import sys
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import ExitStack, asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, TypeVar
 
 from kora.executor.digests import object_digest
+from kora.executor.failures import ExecutorError
 from kora.ir.config import NodeLimits
 from kora.ir.cost import PriceRevision
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.plugins.harness.fake import CallScope, FakeHarness
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
-from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
+from kora.plugins.runtime.local.runtime import (
+    LocalRuntime,
+    LocalRuntimeConfiguration,
+    expired,
+)
 from kora.plugins.vcs.git import GitVcs
+from kora.plugins.vcs.git.plans import seed_plan
+from kora.plugins.vcs.git.seed_objects import OpenSource, SeedPins
 from kora.protocols.common import ProtocolContext
 from kora.protocols.deadlines import duration_ns
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import AgentExecution, SessionInputs, prompt_digest
 from kora.protocols.identity import Handle
 from kora.protocols.runtime import CheckoutSource, TransferItem, Workload
-from kora.protocols.vcs import CheckoutRequest, WorkspaceRef
+from kora.protocols.vcs import WorkspaceRef
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.registry import refusal
 from kora.testing.script import FakeScript
@@ -84,6 +91,9 @@ class TestingLocal:
         root: Path,
         remote: Path,
         seed_checkout: SeedCheckout,
+        retained: ExitStack,
+        pins: SeedPins,
+        opened: OpenSource,
         ctx: ProtocolContext,
     ) -> None:
         self.runtime = runtime
@@ -93,6 +103,12 @@ class TestingLocal:
         self.commit = seed_checkout.object_ids[0]
         self.ctx = ctx
         self.seed_checkout = seed_checkout
+        self._retained = retained
+        self._pins = pins
+        self._opened = opened
+        self._preparation: asyncio.Task[object] | None = None
+        self._unresolved = False
+        self._closing = False
         self._seed_domain = runtime.execution_domain_id
         self._seed_provider = provider
         self._seed_tools = provider.git_tools
@@ -132,24 +148,39 @@ class TestingLocal:
             original_root, original_remote, ctx.clock
         )
         (root / "state").mkdir(mode=0o700)
-        runtime = await LocalRuntime.open(
-            LocalRuntimeConfiguration(state_root=str(root / "state")),
-            ctx,
-            environment={},
-            home=lambda: home,
-            socket_directory=sockets,
-            runner=testing_runner_command(),
-        )
-        return cls(runtime, provider, root, remote, seed_checkout, ctx)
+        with ExitStack() as held:
+            pins, opened = seed_checkout.retain(held)
+            runtime = await LocalRuntime.open(
+                LocalRuntimeConfiguration(state_root=str(root / "state")),
+                ctx,
+                environment={},
+                home=lambda: home,
+                socket_directory=sockets,
+                runner=testing_runner_command(),
+            )
+            return cls(
+                runtime,
+                provider,
+                root,
+                remote,
+                seed_checkout,
+                held.pop_all(),
+                pins,
+                opened,
+                ctx,
+            )
 
     def _seed_binding_current(self) -> bool:
-        if self._close_task is not None:
+        if self._closing:
             return False
         source = self.seed_checkout.source
         remote = self.provider.remotes.get("local")
         identity = source.anchor.identity
         return (
-            self.runtime.execution_domain_id == self._seed_domain
+            not self._unresolved
+            and self.runtime.execution_domain_id == self._seed_domain
+            and self.root == self._pins.source.parent
+            and source.path == self._pins.source
             and self.provider is self._seed_provider
             and self.provider.git_tools == self._seed_tools
             and self._seed_tools.git == self.seed_checkout.git
@@ -171,25 +202,46 @@ class TestingLocal:
         ) as checkout:
             yield checkout
 
+    def _check_seed(self) -> None:
+        if self._closing:
+            raise refusal("runtime_closed")
+        if self._unresolved:
+            raise refusal("workload_busy")
+        if expired(self.ctx.deadline, self.ctx.clock.now()):
+            raise refusal("deadline_expired")
+        self.seed_checkout.require_plan_source(
+            self._pins, self._opened, self._seed_binding_current
+        )
+
+    @contextmanager
+    def hold_seed(self) -> Generator[None]:
+        self._check_seed()
+        owner = asyncio.current_task()
+        if owner is None or self._preparation is not None:
+            raise refusal("workload_busy")
+        self._preparation = owner
+        try:
+            yield
+            self._check_seed()
+        except ExecutorError as error:
+            if error.code == "step_outcome_unknown":
+                self._unresolved = True
+            raise
+        finally:
+            self._preparation = None
+
     async def workload(
         self,
         attempt_id: str,
         source: FakeScript | None = None,
         harness: str = "claude",
     ) -> Workload:
-        if self._close_task is not None:
-            raise refusal("runtime_closed")
+        self._check_seed()
         workspace = await self.runtime.workspace_target(attempt_id, self.ctx)
-        checkout = await self.provider.checkout_plan(
-            CheckoutRequest(
-                repo="local",
-                rev=self.commit,
-                root=workspace.root,
-                attempt_id=attempt_id,
-                branch="kora-attempt",
-            ),
-            self.ctx,
-        )
+        self._check_seed()
+        remote = self.provider.remote("local", self.ctx)
+        checkout = seed_plan(self.provider.settings(remote), self._pins)
+        self.ctx.logger.emit(self.provider.events.planned, kind="checkout")
         identity = NativeIdentityReader().read(os.getpid()).process
         if identity is None:
             raise KoraProtocolError(
@@ -313,6 +365,18 @@ class TestingLocal:
         return handle
 
     async def close(self) -> None:
+        self._closing = True
+        owner = self._preparation
+        if owner is not None or self._unresolved:
+            if (
+                owner is not None
+                and owner is not asyncio.current_task()
+                and not owner.cancelling()
+            ):
+                owner.cancel()
+            raise KoraProtocolError(
+                "testing_seed_cleanup_unresolved", "seed still retained", False, {}
+            )
         task = self._close_task
         if task is None or (
             task.done() and (task.cancelled() or task.exception() is not None)
@@ -322,7 +386,12 @@ class TestingLocal:
         await asyncio.shield(task)
 
     async def _close_owned(self) -> None:
+        await self.runtime.close()
+        await self.seed_checkout.close()
         try:
-            await self.runtime.close()
-        finally:
-            await self.seed_checkout.close()
+            self._retained.close()
+        except OSError:
+            self._unresolved = True
+            raise KoraProtocolError(
+                "testing_seed_cleanup_unresolved", "seed close failed", False, {}
+            ) from None

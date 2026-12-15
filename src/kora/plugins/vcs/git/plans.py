@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from kora.executor.seal import EXPORT_DIRECTORY
 from kora.executor.steps import AreaName
@@ -17,7 +17,7 @@ from kora.plugins.vcs.git.environment import (
     trusted_options,
 )
 from kora.plugins.vcs.git.tools import GitTools
-from kora.plugins.vcs.local import limited_argv
+from kora.plugins.vcs.local import limited_argv, refusal
 from kora.protocols.policy import is_node_path
 from kora.protocols.vcs import (
     Capture,
@@ -26,6 +26,9 @@ from kora.protocols.vcs import (
     PublishPlan,
     StepFailureClass,
 )
+
+if TYPE_CHECKING:
+    from kora.plugins.vcs.git.seed_objects import SeedPins
 
 HELPERS: Final[Path] = Path(__file__).parent
 EXPORT_HELPER: Final[str] = str(HELPERS / "export.py")
@@ -144,12 +147,14 @@ class Steps:
         failure: StepFailureClass,
         capture: Capture | None = None,
         cwd: AreaName | None = None,
+        *,
+        stdin: bytes | None = None,
     ) -> PlanStep:
         return PlanStep(
             argv=argv,
             cwd=cwd or self.cwd,
             env=self.environment,
-            stdin=None,
+            stdin=stdin,
             timeout=timeout,
             capture=capture,
             failure_class=failure,
@@ -183,11 +188,50 @@ class Steps:
         failure: StepFailureClass,
         capture: Capture | None = None,
         limited: bool = True,
+        *,
+        stdin: bytes | None = None,
     ) -> PlanStep:
         python = self.settings.tools.python
         full = ("-I", script, "--git", self.settings.tools.git, *arguments)
         argv = self.limited("python", python, full) if limited else ("python", *full)
-        return self.step(argv, timeout, failure, capture)
+        return self.step(argv, timeout, failure, capture, stdin=stdin)
+
+
+def seed_plan(settings: PlanSettings, pins: "SeedPins") -> CheckoutPlan:
+    options = trusted_options("{control_root}/hooks", ("{candidate_root}",))
+    steps = Steps(settings, "candidate", options)
+    steps.environment.update(
+        GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1"
+    )
+    init = ("init", "--quiet", "--template=", f"--object-format={pins.object_format}")
+    checkout = ("checkout", "--quiet", "-B", "kora-attempt", pins.ids[0], "--")
+    helper = str(HELPERS / "seed_objects.py")
+    if any(
+        PLACEHOLDER_BRACES.intersection(path)
+        for path in (helper, *settings.tools.mapping().values())
+    ):
+        raise refusal("vcs_request_invalid")
+    payload = pins.encode()
+    return CheckoutPlan(
+        required_tools=settings.tools.names(),
+        credentials={},
+        files=(),
+        steps=(
+            steps.git(init, SHORT, "infrastructure"),
+            steps.helper(helper, ("copy",), SHORT, "infrastructure", stdin=payload),
+            steps.git(checkout, WORK, "infrastructure"),
+            steps.git(
+                ("rev-parse", "--verify", "--end-of-options", "HEAD^0"),
+                SHORT,
+                "infrastructure",
+                "commit",
+            ),
+            steps.git(
+                ("symbolic-ref", "--short", "HEAD"), SHORT, "infrastructure", "branch"
+            ),
+            steps.helper(helper, ("verify",), SHORT, "infrastructure", stdin=payload),
+        ),
+    )
 
 
 def checkout_plan(
