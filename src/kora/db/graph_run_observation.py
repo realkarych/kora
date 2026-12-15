@@ -13,6 +13,7 @@ from kora.db.graph_physical_queries import (
 from kora.db.graph_physical_work import (
     PhysicalReadBudget,
     PhysicalWorkRejected,
+    RunAttemptFacts,
     check_budget,
     check_run_owners,
     node_rows,
@@ -91,6 +92,8 @@ async def read_checked_run_activity(
     run_ids: tuple[str, ...],
     budget: PhysicalReadBudget,
     encoding: str,
+    *,
+    facts: dict[str, RunAttemptFacts] | None = None,
 ) -> dict[str, RunActivity]:
     physical = dict.fromkeys(run_ids, False)
     admissions: Counter[str] = Counter()
@@ -112,7 +115,7 @@ async def read_checked_run_activity(
                     waiting[node] = run_id
         del rows
         await _admission_waits(connection, waiting, admissions, budget, encoding)
-        await read_attempts(connection, nodes, physical, budget, encoding)
+        await read_attempts(connection, nodes, physical, budget, encoding, facts=facts)
     return {
         key: RunActivity(states[key], admissions[key], physical[key]) for key in run_ids
     }

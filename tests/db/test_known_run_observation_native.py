@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from sqlalchemy import Result, event, insert, select, update
 
+from kora.db.attempt_capacity import RunRecovery
 from kora.db.connection import Database, Dialect
 from kora.db.graph_physical_work import PhysicalWorkLimit, PhysicalWorkRejected
 from kora.db.graph_run_observation import RunActivity
@@ -10,7 +11,7 @@ from kora.db.known_run_observation import read_known_run_observation
 from kora.db.tables import attempt, node_instance, run, wait
 from tests.db.closing import ConnectionLedger
 from tests.db.native_read_support import owned_reader
-from tests.db.seed import Seeder
+from tests.db.seed import START, Seeder
 from tests.db.test_graph_physical_lifetime import exercise_release
 from tests.db.test_graph_physical_native import (
     grow_unrelated,
@@ -31,12 +32,26 @@ async def test_known_run_snapshot_and_plans(database: Database) -> None:
     await grow_unrelated(database, namespace)
     selected_run = update(run).where(run.c.id == run_id)
     selected_node = update(node_instance).where(node_instance.c.id == node)
+    selected_attempt = update(attempt).where(attempt.c.node_instance_id == node)
     async with database.transaction() as writer:
         wide = {"private": "x" * 262144}
         await writer.execute(
-            selected_run.values(params=wide, limits=wide, retention=wide, trigger=wide)
+            selected_run.values(
+                params=wide,
+                limits=wide,
+                retention=wide,
+                trigger=wide,
+                target_key="held",
+                target_held_since=START,
+            )
         )
         await writer.execute(selected_node.values(status="queued"))
+        with await writer.execute(
+            selected_attempt.values(recovery_required=True, recovery=wide).returning(
+                attempt.c.id
+            )
+        ) as result:
+            identity = str(result.scalar_one())
 
     async with snapshot(database) as (reader, budget):
         with executed_queries(reader) as captured:
@@ -44,12 +59,17 @@ async def test_known_run_snapshot_and_plans(database: Database) -> None:
                 reader, namespace, run_id, budget
             )
         async with database.transaction() as writer:
-            await writer.execute(selected_run.values(status="failed"))
+            await writer.execute(
+                selected_run.values(status="failed", target_held_since=None)
+            )
             await writer.execute(selected_node.values(status="failed"))
             await writer.execute(
-                update(attempt)
-                .where(attempt.c.node_instance_id == node)
-                .values(status="failed", execution_state="stopped")
+                selected_attempt.values(
+                    status="failed",
+                    execution_state="stopped",
+                    recovery_required=False,
+                    recovery=None,
+                )
             )
         held = await read_known_run_observation(reader, namespace, run_id, budget)
     fresh = await inspect_run(database, namespace, run_id)
@@ -58,8 +78,16 @@ async def test_known_run_snapshot_and_plans(database: Database) -> None:
     assert held == original
     assert original.status == "running"
     assert original.activity == RunActivity(counts(queued=1), 0, True)
+    assert original.target_held_since == START
+    assert original.execution_reserved
+    assert original.outstanding
+    assert original.recovery == RunRecovery(1, (identity,))
     assert fresh.status == "failed"
     assert fresh.activity == RunActivity(counts(failed=1), 0, False)
+    assert fresh.target_held_since is None
+    assert not fresh.execution_reserved
+    assert not fresh.outstanding
+    assert fresh.recovery == RunRecovery(0, ())
     assert budget.remaining == 99_990
     queries = [(sql, args) for sql, args in captured if sql != "PRAGMA encoding"]
     assert len(queries) == 3
@@ -95,7 +123,8 @@ async def test_known_run_budget_and_release(database: Database) -> None:
         (item,) = await select_runs(seed, namespace, 1)
         node = await seed.node(item.run_id, "root", "waiting")
         await writer.execute(insert(wait).values(**wait_values(seed, node)))
-        await seed.attempt(node, "created")
+        identity = await seed.attempt(node, "created")
+        await writer.execute(update(attempt).values(recovery_required=True))
         missing = seed.new_id()
     results: list[Result[object]] = []
 
@@ -124,6 +153,7 @@ async def test_known_run_budget_and_release(database: Database) -> None:
                 )
                 assert saved is not None
                 assert saved.activity == RunActivity(counts(waiting=1), 1, True)
+                assert saved.recovery == RunRecovery(1, (identity,))
                 assert budget.remaining == 1
                 with pytest.raises(PhysicalWorkLimit):
                     await read_known_run_observation(

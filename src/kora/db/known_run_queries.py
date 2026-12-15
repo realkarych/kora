@@ -87,6 +87,8 @@ def _owner_query(sqlite: bool) -> Executable:
             literal_column("r.finished_at IS NULL", Boolean()),
             graph_name,
             version_number,
+            timestamp("r.target_held_since"),
+            literal_column("r.target_held_since IS NULL", Boolean()),
         )
         .select_from(text("run AS r"))
         .where(
