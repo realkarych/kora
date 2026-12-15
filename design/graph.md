@@ -22,7 +22,7 @@ An agent step specifies the task, available tools and expected outputs. The agen
 | Several independent candidates within one job | Parallel dependencies or bounded `fan_out` |
 | A reusable part of the same workflow | `subgraph` |
 
-ADR-0012 keeps deterministic work in commands. Run a Python function through a worker-side command when appropriate. Keep arbitrary application code out of the scheduler. The [function-node question](README.md#decisions-to-confirm) matters if graph authors need to ship new Python code with each release.
+For a Python task, use a `command` node to run a script or module that calls the function in the worker environment (ADR-0012). Declare its inputs and outputs on the node. The scheduler dispatches the command and the worker runs the Python code.
 
 Two parallel candidates belong to one run when they compete for one decision. A thousand queries with independent outcomes use a thousand ordinary runs of the same release. Concurrency is bounded separately. A user can cancel one query without invalidating another.
 

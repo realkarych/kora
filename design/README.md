@@ -36,14 +36,9 @@ Choose a task with a checkable outcome. Demonstrate agent-assisted graph creatio
 
 ## Integration evidence
 
-Each demonstration covers the installation and providers it uses. For the Linux Git and Codex example, verify SQL equivalence, a rejected candidate, a subgraph retry with lineage and approval tied to the reviewed patch. Reject a changed patch after approval. Git is the MVP version control provider. Each additional job system or code host needs its own integration evidence.
+The MVP requires [Claude Code, Codex and Pi](architecture.md#provider-choices). Each harness must pass its applicable checks. Each demonstration covers the installation and providers it uses.
 
-## Decisions to confirm
-
-| Question | Current evidence | Proposed reading for the MVP |
-| --- | --- | --- |
-| Which harnesses must qualify? | ADR-0004 and ADR-0030 included Pi. The README names Claude Code and Codex. | Prove the two named agents first. Retain the Pi adapter and all its checks. Decide separately whether Pi must pass release qualification before declaring the MVP. |
-| How does a Python task run? | ADR-0012 excludes a separate transform node. Python already authors the graph. | Use a command to run a Python function in the worker environment. A new first-class function node would require its own execution contract. |
+For the Linux Git and Codex example, verify SQL equivalence, a rejected candidate, a subgraph retry with lineage and approval tied to the reviewed patch. Reject a changed patch after approval. Git is the MVP version control provider. Each additional job system or code host needs its own integration evidence.
 
 ## Reading older decisions
 

@@ -100,7 +100,7 @@ Use Kora when those rules need to hold across hundreds of runs. Release the grap
 
 Ask an agent to build the weekly report graph, test it on last week's messages and schedule it for Fridays. In the MVP, authorized agents can [operate Kora](design/interfaces.md#operating-kora-through-an-agent) through the HTTP API, CLI or MCP. All three cover every public operation, including administration.
 
-Within a graph, run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
+The MVP requires support for Claude Code, Codex and Pi. Choose a harness for each agent step. Run Python functions and scripts on a worker through a [command step](design/graph.md#choosing-a-step). Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
 
 ### 2. See the cost of a useful result
 

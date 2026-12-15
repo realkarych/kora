@@ -46,11 +46,11 @@ The installed serving profile (ADR-0029) keeps Uvicorn and CEL support in the op
 
 ## Provider choices
 
-ADR-0004 and ADR-0005 separate vendor behavior from scheduling. Each integration exposes its supported operations and configuration through a [protocol](../src/kora/protocols/). Validate selected capabilities before granting work. Exercise real providers and protocol fakes against the same [conformance contracts](../src/kora/conformance/). Keep provider code and optional dependencies out of clients that only inspect declarations.
+Claude Code, Codex and Pi are the three required MVP harnesses. ADR-0004 and ADR-0005 separate vendor behavior from scheduling. Each integration exposes its supported operations and configuration through a [protocol](../src/kora/protocols/). Validate selected capabilities before granting work. Exercise real providers and protocol fakes against the same [conformance contracts](../src/kora/conformance/). Keep provider code and optional dependencies out of clients that only inspect declarations.
 
 - **Claude Code** uses the optional Claude Agent SDK integration (ADR-0028). Import operational dependencies on the execution side. Kora's HTTP client remains independent of the vendor client.
 - **Codex** has a dedicated [app-server adapter](../src/kora/plugins/harness/codex/). Its tool decisions, session events and reported usage pass through the provider boundary.
-- **Pi** uses a pinned Node.js SDK bridge in a candidate process (ADR-0030). The bridge, runtime, dependency closure and selected model profile must qualify together. See the [release question](README.md#decisions-to-confirm).
+- **Pi** uses a pinned [Node.js SDK bridge](../src/kora/plugins/harness/pi/bridge/) in a candidate process (ADR-0030). The bridge, runtime, dependency closure and selected model profile must qualify together.
 - Git, artifact storage, artifact types, policy, secrets and authentication have their own contracts. Preserve the boundaries for approvals, sensors and exporters even where implementation is pending. Check the [package table](packages.md) before adding an import.
 
 ## Import boundaries
