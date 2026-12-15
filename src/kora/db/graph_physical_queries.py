@@ -335,6 +335,11 @@ RECOVERY_ATTEMPTS = replace(
     sqlite_fields=_attempt_fields(True, include_recovery_id=True),
     postgres_fields=_attempt_fields(False, include_recovery_id=True),
 )
+RESERVATIONS = replace(
+    ATTEMPTS,
+    sqlite_fields=ATTEMPTS.sqlite_fields[:2],
+    postgres_fields=ATTEMPTS.postgres_fields[:2],
+)
 
 
 def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:

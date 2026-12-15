@@ -16,14 +16,14 @@ from kora.db.graph_physical_work import (
 from kora.db.graph_preparation_reads import GRAPH_NAME_PATTERN
 from kora.db.graph_run_observation import RunActivity, read_checked_run_activity
 from kora.db.identifiers import is_identifier
-from kora.db.known_run_queries import known_run_row
+from kora.db.known_run_queries import RUN_STATUSES, known_run_row, run_text, run_time
+from kora.db.run_scope_usage import read_checked_scope_usage
 from kora.db.tables import OUTSTANDING_RUN_STATUSES
-
-RUN_STATUSES = (*OUTSTANDING_RUN_STATUSES, "succeeded", "failed", "cancelled")
 
 
 @dataclass(frozen=True, slots=True)
 class KnownRunObservation:
+    namespace_id: str
     run_id: str
     graph_id: str
     graph_name: str
@@ -49,34 +49,6 @@ class KnownRunObservation:
     @property
     def recovery_truncated(self) -> bool:
         return self.recovery.count > RECOVERY_SAMPLE_SIZE
-
-
-def _text(value: object, encoding: str) -> str:
-    if isinstance(value, bytes):
-        try:
-            return value.decode(encoding)
-        except UnicodeDecodeError:
-            value = None
-    if isinstance(value, str):
-        return value
-    raise PhysicalWorkRejected()
-
-
-def _time(value: object, encoding: str) -> datetime:
-    if isinstance(value, datetime):
-        return value
-    raw = _text(value, encoding)
-    try:
-        moment = datetime.fromisoformat(raw)
-    except ValueError:
-        moment = None
-    if (
-        moment is None
-        or not raw.endswith("+00:00")
-        or moment.isoformat(timespec="microseconds") != raw
-    ):
-        raise PhysicalWorkRejected()
-    return moment
 
 
 async def read_known_run_observation(
@@ -110,10 +82,10 @@ async def read_known_run_observation(
         held,
         unheld,
     ) = row
-    graph_id = _text(graph, encoding)
-    version_id = _text(version, encoding)
-    graph_name = _text(name, encoding)
-    status = _text(state, encoding)
+    graph_id = run_text(graph, encoding)
+    version_id = run_text(version, encoding)
+    graph_name = run_text(name, encoding)
+    status = run_text(state, encoding)
     if (
         not is_identifier(graph_id)
         or not is_identifier(version_id)
@@ -123,16 +95,17 @@ async def read_known_run_observation(
         or number < 1
     ):
         raise PhysicalWorkRejected()
-    created_at = _time(created, encoding)
-    started_at = None if unstarted else _time(start, encoding)
-    finished_at = None if unfinished else _time(finish, encoding)
-    target_held_since = None if unheld else _time(held, encoding)
+    created_at = run_time(created, encoding)
+    started_at = None if unstarted else run_time(start, encoding)
+    finished_at = None if unfinished else run_time(finish, encoding)
+    target_held_since = None if unheld else run_time(held, encoding)
     facts = RunAttemptFacts()
     activity = await read_checked_run_activity(
         connection, (run_id,), budget, encoding, facts={run_id: facts}
     )
     check_budget(budget)
     return KnownRunObservation(
+        namespace_id,
         run_id,
         graph_id,
         graph_name,
@@ -146,4 +119,28 @@ async def read_known_run_observation(
         target_held_since,
         facts.execution_reserved,
         facts.recovery(),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class KnownRunUsage:
+    observation: KnownRunObservation
+    namespace_outstanding_used: int
+    graph_execution_runs_used: int
+
+
+async def read_known_run_usage(
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    budget: PhysicalReadBudget,
+) -> KnownRunUsage | None:
+    saved = await read_known_run_observation(connection, namespace_id, run_id, budget)
+    if saved is None:
+        return None
+    usage = await read_checked_scope_usage(connection, (saved,), budget)
+    return KnownRunUsage(
+        saved,
+        usage.namespace_outstanding_used,
+        usage.graph_execution_runs_used[saved.graph_id],
     )

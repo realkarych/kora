@@ -8,6 +8,7 @@ from sqlalchemy import insert, update
 from kora.db.attempt_capacity import RunRecovery
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.known_run_observation import read_known_run_usage
 from kora.db.reads import execution_run_usage, namespace_outstanding_usage
 from kora.db.tables import attempt, event, node_instance
 from kora.engine.expiry import expire_run, observe_run_expiry, record_run_expiry
@@ -21,7 +22,7 @@ from kora.engine.run_settlement import (
 )
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder, fixed_randomness
-from tests.db.test_known_run_observation import inspect_run
+from tests.db.test_graph_physical_work import snapshot
 from tests.engine.expiry_support import execution_case, expiry_context
 from tests.engine.promotion_support import promotion_case
 from tests.engine.settlement_support import finished_run, settlement_context
@@ -120,7 +121,14 @@ async def test_run_finish_retains_unresolved_attempt_occupancy(
     assert saved["status"] == "succeeded"
     assert saved["target_held_since"] is not None
     assert executing == outstanding == 1
-    observed = await inspect_run(database, case.scope.namespace_id, case.run_id)
+    async with snapshot(database) as (reader, budget):
+        usage = await read_known_run_usage(
+            reader, case.scope.namespace_id, case.run_id, budget
+        )
+    assert usage is not None
+    assert usage.namespace_outstanding_used == outstanding
+    assert usage.graph_execution_runs_used == executing
+    observed = usage.observation
     assert observed.status == saved["status"]
     assert observed.target_held_since == saved["target_held_since"]
     assert observed.execution_reserved
@@ -151,7 +159,14 @@ async def test_settled_run_releases_target_once(
     assert settled[0]["target_key"] == "held"
     assert settled[0]["target_held_since"] is None
     assert outstanding == 0
-    observed = await inspect_run(database, case.scope.namespace_id, case.run_id)
+    async with snapshot(database) as (reader, budget):
+        usage = await read_known_run_usage(
+            reader, case.scope.namespace_id, case.run_id, budget
+        )
+    assert usage is not None
+    assert usage.namespace_outstanding_used == outstanding
+    assert usage.graph_execution_runs_used == 0
+    observed = usage.observation
     assert observed.target_held_since is None
     assert not observed.execution_reserved
     assert not observed.outstanding

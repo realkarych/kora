@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import (
@@ -15,8 +16,40 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement, Executable
 
+from kora.db.graph_physical_work import PhysicalWorkRejected
 from kora.db.graph_publication_ordinal_v1 import POSITIVE_INTEGER
+from kora.db.tables import OUTSTANDING_RUN_STATUSES
 from kora.db.types import IDENTIFIER_LENGTH, SQLITE, TIMESTAMP_TEXT_LENGTH
+
+RUN_STATUSES = (*OUTSTANDING_RUN_STATUSES, "succeeded", "failed", "cancelled")
+
+
+def run_text(value: object, encoding: str) -> str:
+    if isinstance(value, bytes):
+        try:
+            return value.decode(encoding)
+        except UnicodeDecodeError:
+            value = None
+    if isinstance(value, str):
+        return value
+    raise PhysicalWorkRejected()
+
+
+def run_time(value: object, encoding: str) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    raw = run_text(value, encoding)
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        moment = None
+    if (
+        moment is None
+        or not raw.endswith("+00:00")
+        or moment.isoformat(timespec="microseconds") != raw
+    ):
+        raise PhysicalWorkRejected()
+    return moment
 
 
 def _sqlite_text(field: str, width: int, *, binary: bool = True) -> str:
@@ -34,66 +67,85 @@ def _postgres_time(field: str) -> str:
     )
 
 
-def _owner_query(sqlite: bool) -> Executable:
-    def scalar(field: str, width: int) -> ColumnElement[str] | ColumnElement[bytes]:
-        if sqlite:
+@dataclass(frozen=True, slots=True)
+class RunColumns:
+    sqlite: bool
+
+    def scalar(
+        self, field: str, width: int
+    ) -> ColumnElement[str] | ColumnElement[bytes]:
+        if self.sqlite:
             return literal_column(_sqlite_text(field, width), LargeBinary())
         return literal_column(field, String())
 
-    def key(field: str) -> ColumnElement[str]:
+    def key(self, field: str) -> ColumnElement[str]:
         value = (
-            _sqlite_text(field, IDENTIFIER_LENGTH, binary=False) if sqlite else field
+            _sqlite_text(field, IDENTIFIER_LENGTH, binary=False)
+            if self.sqlite
+            else field
         )
         return literal_column(value, String())
 
-    def timestamp(field: str) -> ColumnElement[bytes] | ColumnElement[datetime]:
-        if sqlite:
+    def timestamp(self, field: str) -> ColumnElement[bytes] | ColumnElement[datetime]:
+        if self.sqlite:
             return literal_column(
                 _sqlite_text(field, TIMESTAMP_TEXT_LENGTH), LargeBinary()
             )
         return literal_column(_postgres_time(field), DateTime(timezone=True))
 
+    def version_number(self) -> ColumnElement[int]:
+        graph_id = self.key("r.graph_id")
+        positive = literal_column(
+            POSITIVE_INTEGER if self.sqlite else "v.number > 0", Boolean()
+        )
+        return (
+            select(
+                case(
+                    (
+                        (self.key("v.graph_id") == graph_id) & positive,
+                        literal_column("v.number", Integer()),
+                    )
+                )
+            )
+            .select_from(text("graph_version AS v"))
+            .where(literal_column("v.id", String()) == self.key("r.graph_version_id"))
+            .scalar_subquery()
+        )
+
+
+def _owner_query(sqlite: bool) -> Executable:
+    fields = RunColumns(sqlite)
     namespace = bindparam("ns", type_=String())
-    graph_id = key("r.graph_id")
+    graph_id = fields.key("r.graph_id")
     graph_name = (
-        select(case((key("g.namespace_id") == namespace, scalar("g.name", 64))))
+        select(
+            case(
+                (fields.key("g.namespace_id") == namespace, fields.scalar("g.name", 64))
+            )
+        )
         .select_from(text("graph AS g"))
         .where(literal_column("g.id", String()) == graph_id)
         .scalar_subquery()
     )
-    positive = literal_column(POSITIVE_INTEGER if sqlite else "v.number > 0", Boolean())
-    version_number = (
-        select(
-            case(
-                (
-                    (key("v.graph_id") == graph_id) & positive,
-                    literal_column("v.number", Integer()),
-                )
-            )
-        )
-        .select_from(text("graph_version AS v"))
-        .where(literal_column("v.id", String()) == key("r.graph_version_id"))
-        .scalar_subquery()
-    )
     return (
         select(
-            scalar("r.graph_id", IDENTIFIER_LENGTH),
-            scalar("r.graph_version_id", IDENTIFIER_LENGTH),
-            scalar("r.status", 9),
-            timestamp("r.created_at"),
-            timestamp("r.started_at"),
+            fields.scalar("r.graph_id", IDENTIFIER_LENGTH),
+            fields.scalar("r.graph_version_id", IDENTIFIER_LENGTH),
+            fields.scalar("r.status", 9),
+            fields.timestamp("r.created_at"),
+            fields.timestamp("r.started_at"),
             literal_column("r.started_at IS NULL", Boolean()),
-            timestamp("r.finished_at"),
+            fields.timestamp("r.finished_at"),
             literal_column("r.finished_at IS NULL", Boolean()),
             graph_name,
-            version_number,
-            timestamp("r.target_held_since"),
+            fields.version_number(),
+            fields.timestamp("r.target_held_since"),
             literal_column("r.target_held_since IS NULL", Boolean()),
         )
         .select_from(text("run AS r"))
         .where(
             literal_column("r.id", String()) == bindparam("run_id"),
-            key("r.namespace_id") == namespace,
+            fields.key("r.namespace_id") == namespace,
         )
     )
 

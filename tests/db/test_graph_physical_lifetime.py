@@ -21,7 +21,11 @@ from kora.db.graph_physical_work import (
     read_graph_physical_work,
 )
 from kora.db.graph_run_observation import read_graph_run_observations
-from kora.db.known_run_observation import read_known_run_observation
+from kora.db.known_run_observation import (
+    read_known_run_observation,
+    read_known_run_usage,
+)
+from kora.db.run_scope_usage import read_checked_scope_usage
 from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger, until
 from tests.db.native_read_support import SqliteTraceControl, owned_reader
 from tests.db.seed import Seeder
@@ -81,24 +85,37 @@ async def test_graph_run_observation_releases_snapshot(
 
 
 async def exercise_release(
-    database: Database, ending: str, table: BlockedTable
+    database: Database, ending: str, table: BlockedTable, *, usage: bool = False
 ) -> None:
     async with database.transaction() as writer:
         seed = Seeder(writer)
         namespace = await seed.namespace()
-        runs = await select_runs(seed, namespace, 1)
+        runs = await select_runs(seed, namespace, 102 if usage else 1)
         if table == "wait":
             await seed.node(runs[0].run_id, "root", "waiting")
+        elif table == "attempt" and usage:
+            for sibling in runs[1:]:
+                await seed.node(sibling.run_id, "queued")
         elif table == "attempt":
             await seed.attempt(await seed.node(runs[0].run_id, "queued"))
+    checked = None
+    if usage and table == "run":
+        async with snapshot(database) as (source, initial):
+            checked = await read_known_run_observation(
+                source, namespace, runs[0].run_id, initial
+            )
     native_started = asyncio.Event()
     release_sqlite = Event()
     read_gate = asyncio.Event()
     admitted = asyncio.Event()
     loop = asyncio.get_running_loop()
     pid = 0
+    deadline = 0.0
+    driver: object = None
 
     fragment = "FROM run AS r" if table == "run" else f"FROM main.{table} INDEXED BY"
+    if usage and table == "run":
+        fragment = "FROM main.run AS r INDEXED BY"
 
     def hold_sqlite(statement: str) -> None:
         if fragment in statement:
@@ -111,11 +128,12 @@ async def exercise_release(
         event.listen(owner.reader_engine.sync_engine, "rollback", rollbacks.append)
 
         async def read() -> None:
-            nonlocal pid
+            nonlocal pid, deadline, driver
             allowance = 2.0 if ending == "deadline" else 5.0
             deadline = loop.time() + allowance
             async with owner.read_snapshot(deadline=deadline) as connection:
                 native = (await connection.get_raw_connection()).driver_connection
+                driver = native
                 if isinstance(native, aiosqlite.Connection):
                     await cast(SqliteTraceControl, native).set_trace_callback(
                         hold_sqlite
@@ -129,7 +147,14 @@ async def exercise_release(
                 admitted.set()
                 await read_gate.wait()
                 budget = Allowance(100_000, deadline)
-                if table == "run":
+                if usage and table == "attempt":
+                    await read_known_run_usage(
+                        connection, namespace, runs[0].run_id, budget
+                    )
+                elif usage:
+                    assert checked is not None
+                    await read_checked_scope_usage(connection, (checked,), budget)
+                elif table == "run":
                     await read_known_run_observation(
                         connection, namespace, runs[0].run_id, budget
                     )
@@ -175,6 +200,8 @@ async def exercise_release(
                         asyncio.CancelledError, match="reader cancelled"
                     ):
                         await asyncio.wait_for(reading, CONDITION_DEADLINE_SECONDS)
+                    if usage:
+                        assert loop.time() < deadline
         finally:
             release_sqlite.set()
             if not reading.done():
@@ -187,6 +214,17 @@ async def exercise_release(
         if close_task is None:
             async with owner.read_transaction() as reused:
                 assert await reused.scalar(select(1)) == 1
+                if usage:
+                    assert (
+                        await reused.get_raw_connection()
+                    ).driver_connection is driver
+                    if database.dialect is Dialect.POSTGRESQL:
+                        assert (
+                            await reused.scalar(
+                                text("SELECT count(*) FROM pg_cursors WHERE name <> ''")
+                            )
+                            == 0
+                        )
             assert ledger.outstanding == 0
         else:
             await close_task
