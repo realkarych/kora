@@ -87,7 +87,8 @@ const authority = string(bootstrap.authority)
 const accessOnly = bootstrap.journey === 'access'
 const namespace = accessOnly ? undefined : string(bootstrap.namespace)
 const run = accessOnly ? undefined : string(bootstrap.run_id)
-const scheduled = bootstrap.journey === 'scheduled'
+const navigating = bootstrap.journey === 'navigation'
+const scheduled = bootstrap.journey === 'scheduled' || navigating
 const retryOnly = bootstrap.journey === 'retry'
 const singleRun = scheduled || retryOnly
 const empty = singleRun || accessOnly ? undefined : string(bootstrap.empty_run)
@@ -102,6 +103,12 @@ const knownEventPaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/api/v1/namespaces/${ns}/runs/${run}/events`))
 const knownTimelinePaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/runs/${ns}/${run}`))
+
+if (navigating || retryOnly) {
+  const target = navigating ? string(pageItems(object(bootstrap.other_page))[0]?.run_id) : string(bootstrap.empty_run)
+  knownEventPaths.add(`/console/api/v1/namespaces/${string(namespace)}/runs/${target}/events`)
+  knownTimelinePaths.add(`/console/runs/${string(namespace)}/${target}`)
+}
 
 const canonical = accessOnly ? undefined : object(bootstrap.page)
 const canonicalCursor = scheduled || !canonical ? null : string(canonical.next_cursor)
@@ -234,7 +241,7 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
   }
 }
 
-const expectedRefusals = retryOnly ? [] : accessOnly ? ['stale-grants:access:422'] : scheduled ? [
+const expectedRefusals = retryOnly || navigating ? [] : accessOnly ? ['stale-grants:access:422'] : scheduled ? [
   'grant-focus:event:403', 'grant-recheck:event:403', 'grant-reload:event:403',
 ] : [
   'native-sign-in:signIn:401',
@@ -245,9 +252,9 @@ const expectedRefusals = retryOnly ? [] : accessOnly ? ['stale-grants:access:422
   'revoked-authority:event:401',
 ].sort()
 const accessPath = '/api/v1/auth/current-session'
-const offlineReads = accessOnly ? ['offline:access']
+const offlineReads = navigating ? [] : accessOnly ? ['offline:access']
   : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? ['offline:event'] : []
-const expectedAborts = [...offlineReads, ...(retryOnly ? [] : accessOnly ? ['no-run-sign-out:access']
+const expectedAborts = [...offlineReads, ...(retryOnly || navigating ? [] : accessOnly ? ['no-run-sign-out:access']
   : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
@@ -306,7 +313,7 @@ function watchSafeDiagnostics(page: Page): void {
       pending.set(request, new EventTarget())
       return
     }
-    if (!isPageRead(request, eventPath)) return
+    if (routeClass(request.url()) !== 'event') return
     if (pending.size < 128) pending.set(request, new EventTarget())
     else rejectDiagnostic('request-overflow', 'event')
   })
@@ -479,7 +486,7 @@ async function observePageBody(
 
 async function checkPageRead(
   page: Page, exercise: (response: Promise<PageRead>, began: number) => Promise<Response>,
-  observation?: LatestReadEvidence,
+  observation?: LatestReadEvidence, path = eventPath,
 ): Promise<void> {
   let devtools: CDPSession
   try {
@@ -492,7 +499,7 @@ async function checkPageRead(
   const starts: { request: Request | null; repeated: boolean } = { request: null, repeated: false }
   let actionStarted = false
   const record = (request: Request) => {
-    if (!isPageRead(request, eventPath)) return
+    if (!isPageRead(request, path)) return
     if (starts.request !== null) {
       starts.repeated = true
       if (observation !== undefined) observation.repetition = 'repeated'
@@ -518,7 +525,7 @@ async function checkPageRead(
   try {
     assert(pending !== undefined && pending.size === 0)
     await devtools.send('Fetch.enable', {
-      patterns: [{ urlPattern: origin + eventPath + '*', requestStage: 'Response' }],
+      patterns: [{ urlPattern: origin + path + '*', requestStage: 'Response' }],
     })
     const response = page.waitForResponse(response => {
       const matched = response.request() === starts.request
@@ -707,7 +714,7 @@ async function signIn(
 
 async function captureHistory(
   page: Page, theme: Theme, width: number, fullPage = false,
-  name: 'timeline' | 'interrupted' | 'recovered' = 'timeline',
+  name: 'timeline' | 'interrupted' | 'recovered' | 'destination' = 'timeline',
 ): Promise<void> {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
   await page.screenshot({
@@ -1267,15 +1274,15 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
     await observer.send('Tracing.end')
     assert(await Promise.race([complete, once(AbortSignal.timeout(browserTimeoutMs), 'abort').then(() => false)]))
     counters.remaining = active.size
-    assert.equal(counters.deadlines, retryOnly ? 3 : 9)
+    assert.equal(counters.deadlines, navigating ? 6 : retryOnly ? 3 : 9)
     assert.equal(counters.removed, counters.deadlines)
-    if (retryOnly) {
+    if (retryOnly || navigating) {
       assert.equal(counters.loading, 3)
       assert.equal(pendingReads.get(page)?.size, 0)
     } else assert(counters.loading > 0 && counters.fired > 0)
     assert.equal(active.size, 0)
     assert(!pendingAccess.has(page))
-    evidence.checks.push(retryOnly ? 'retry-timers-released' : 'session-timers-released')
+    evidence.checks.push(navigating ? 'navigation-timers-released' : retryOnly ? 'retry-timers-released' : 'session-timers-released')
   } finally {
     await observer.detach()
   }
@@ -1660,6 +1667,193 @@ async function scheduledJourney(): Promise<void> {
   }
 }
 
+const openById = (page: Page) => page.getByRole('button', { name: 'Open run by ID', exact: true })
+const destination = (page: Page) => page.getByRole('textbox', { name: `Run ID in ${string(namespace)}` })
+
+async function enterRun(page: Page, id: string): Promise<void> {
+  await openById(page).press('Enter')
+  const input = destination(page)
+  assert(await input.evaluate(element => element === document.activeElement))
+  await input.fill(id)
+}
+
+async function navigationRead(
+  page: Page, action: () => Promise<unknown>, id: string, items: Document[], cursor: string | null = null,
+): Promise<void> {
+  const path = `/console/api/v1/namespaces/${string(namespace)}/runs/${id}/events`
+  const address = `${origin}/console/runs/${string(namespace)}/${id}`
+  const count = evidence.routes.event?.length ?? 0
+  await checkPageRead(page, async (observed, began) => {
+    await action()
+    const { response, body } = await observed
+    assert.equal(page.url(), address)
+    assert.equal(await page.locator('.run-id').textContent(), id)
+    await assertPageResponse(response, cursor)
+    if (items.length) await assertRenderedPage(page, body, items, began)
+    else {
+      assert.deepEqual(pageItems(body), [])
+      await page.getByText('No events yet.').waitFor()
+      assert.equal(await rows(page).count(), 0)
+    }
+    await checkBar(page)
+    assert.equal(evidence.routes.event?.length, count + 1)
+    assert(await page.evaluate(() => {
+      const entry: unknown = history.state
+      return typeof entry === 'string' && /^[0-9a-f-]{36}$/u.test(entry)
+        && sessionStorage.length === 0 && localStorage.length === 0
+        && !document.querySelector('textarea')
+    }))
+    return response
+  }, undefined, path)
+}
+
+async function returnToEarlierPage(page: Page): Promise<void> {
+  stage('paged-navigation')
+  await checkPageRead(page, async (observed, began) => {
+    await earlier(page).press('Enter')
+    const { response, body } = await observed
+    await assertPageResponse(response, canonicalCursor)
+    await assertRenderedPage(page, body, canonicalEarlierRows, began)
+    return response
+  })
+  await inspectFirstRow(page)
+  const target = string(bootstrap.empty_run)
+  await enterRun(page, target)
+  await navigationRead(page, () => page.keyboard.press('Enter'), target, [])
+  await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalEarlierRows,
+    canonicalCursor)
+  const selected = page.locator('#event-inspector .source-marker')
+  assert(await selected.isVisible())
+  const id = string(canonicalEarlierRows[0]?.id)
+  await page.keyboard.press('Escape')
+  assert(await page.getByRole('button', { name: `Inspect node for ${id}` })
+    .evaluate(element => element === document.activeElement))
+  evidence.checks.push('earlier-selection-restored')
+}
+
+async function checkDestination(page: Page, other: string): Promise<void> {
+  stage('destination-input')
+  const length = await page.evaluate(() => history.length)
+  let requests = 0
+  const count = () => { requests++ }
+  page.on('request', count)
+  try {
+    await enterRun(page, string(run))
+    const input = destination(page)
+    const message = page.getByRole('alert')
+    await page.keyboard.press('Enter')
+    await message.getByText(/already open/u).waitFor()
+    for (const value of [other.slice(1), `${other} `, `${other}\n`, other + 'X', origin + timeline, string(namespace)]) {
+      await input.fill(value)
+      await page.keyboard.press('Enter')
+      await message.getByText(/full run ID/u).waitFor()
+      assert.equal(await input.getAttribute('aria-invalid'), 'true')
+      assert.equal(await input.getAttribute('aria-describedby'), await message.getAttribute('id'))
+    }
+    await page.getByRole('button', { name: 'Cancel' }).press('Enter')
+    assert(await openById(page).evaluate(el => el === document.activeElement))
+    for (const theme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: theme })
+      for (const width of [1280, 768, 375]) {
+        await page.setViewportSize({ width, height: 900 })
+        await enterRun(page, other)
+        assert(await input.evaluate(el => el.scrollWidth <= el.clientWidth && el.matches(':focus-visible')))
+        await input.fill('')
+        await page.keyboard.press('Enter')
+        await message.getByText(/full run ID/u).waitFor()
+        const form = page.getByRole('form', { name: 'Open run by ID' })
+        assert(await form.evaluate(el => el.scrollWidth <= el.clientWidth
+          && Array.from(el.querySelectorAll('button, textarea')).every(item => item.clientHeight + 2 >= 44)))
+        await captureHistory(page, theme, width, false, 'destination')
+        await page.keyboard.press('Escape')
+        assert(await openById(page).evaluate(el => el === document.activeElement))
+      }
+    }
+    assert.equal(await page.evaluate(() => history.length), length)
+    assert.equal(page.url(), origin + timeline)
+    assert.equal(requests, 0)
+  } finally {
+    page.off('request', count)
+  }
+}
+
+async function navigationJourney(): Promise<void> {
+  stage('navigation-sign-in')
+  const owner = await profile('navigation-chromium', true)
+  try {
+    const browser = await owner.startBrowser()
+    const context = await historyContext(browser, 'UTC')
+    try {
+      const page = await context.newPage()
+      watchSafeDiagnostics(page)
+      await signIn(page, context, string(bootstrap.url), 'UTC')
+      const otherRows = pageItems(object(bootstrap.other_page))
+      const waiting = otherRows.find(item => item.kind === 'node.waiting')
+      const queued = canonicalRows.find(item => item.kind === 'node.queued')
+      assert(waiting && queued && waiting.attempt_id === null)
+      const other = string(waiting.run_id)
+      assert(other !== run && waiting.node_instance_id !== queued.node_instance_id)
+      await page.evaluate(async () => { await document.fonts.ready })
+      await checkDestination(page, other)
+      await page.setViewportSize({ width: 375, height: 660 })
+      await page.getByRole('button', { name: 'Account and access' }).press('Enter')
+      await page.getByRole('radio', { name: 'Light' }).check()
+      await page.keyboard.press('Escape')
+      stage('inspect-first-run')
+      await page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` }).press('Enter')
+      await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+      await enterRun(page, other)
+      await page.keyboard.press('Escape')
+      assert(await page.getByRole('dialog', { name: 'Attempt' }).isVisible())
+      assert(await openById(page).evaluate(el => el === document.activeElement))
+      await enterRun(page, other)
+      await checkReadTimers(page, async () => {
+        stage('open-second-run')
+        await navigationRead(page, () => page.keyboard.press('Enter'), other, otherRows)
+        assert.equal(await page.locator('#event-inspector').count(), 0)
+        assert(await page.locator('h1').evaluate(el => el === document.activeElement))
+        assert.equal(await page.locator('main').getAttribute('data-theme'), 'light')
+        await page.getByRole('button', { name: `Inspect node for ${string(waiting.id)}` }).press('Enter')
+        const panel = page.locator('#event-inspector')
+        await panel.waitFor()
+        const offset = await page.evaluate(() => scrollY)
+        stage('return-to-attempt')
+        await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalRows)
+        assert.equal(await panel.locator('.inspected-id').textContent(), queued.attempt_id)
+        assert(await panel.locator('h2').evaluate(el => el === document.activeElement))
+        stage('forward-to-wait')
+        await navigationRead(page, () => page.evaluate(() => { history.forward() }), other, otherRows)
+        assert.equal(await panel.locator('.inspected-id').textContent(), waiting.node_instance_id)
+        assert.equal(await panel.locator('li:has(.source-marker) code').textContent(), waiting.id)
+        assert.equal(await page.evaluate(() => scrollY), offset)
+      })
+      stage('fresh-same-address')
+      await enterRun(page, string(run))
+      await navigationRead(page, () => page.keyboard.press('Enter'), string(run), canonicalRows)
+      assert.equal(await page.locator('#event-inspector').count(), 0)
+      await navigationRead(page, () => page.evaluate(() => { history.back() }), other, otherRows)
+      assert.equal(await page.locator('.inspected-id').textContent(), waiting.node_instance_id)
+      await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalRows)
+      assert.equal(await page.locator('#event-inspector').count(), 0)
+      stage('navigation-reload')
+      await inspectFirstRow(page)
+      await reload(page)
+      assert.equal(await page.locator('#event-inspector').count(), 0)
+      assert.equal(context.pages().length, 1)
+      assert.deepEqual(evidence.routes.signIn, [303])
+      await signOut(page).click()
+      await page.getByText('Sign in to view this run’s events.').waitFor()
+      assert.deepEqual(evidence.routes.signOut, [204])
+    } finally {
+      await context.close()
+    }
+    checkDiagnostics()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+  send({ type: 'finish' })
+}
+
 async function retryJourney(): Promise<void> {
   const owner = await profile('retry-chromium', true)
   try {
@@ -1672,6 +1866,8 @@ async function retryJourney(): Promise<void> {
       await signIn(page, context, string(bootstrap.url), 'UTC')
       assert.deepEqual(await receive(), { authorized: true })
       await checkReadTimers(page, () => retryEarlier(page))
+      assert.deepEqual(evidence.routes.event, [200, 200, 200])
+      await returnToEarlierPage(page)
       stage('retry-sign-out')
       const logout = page.waitForResponse(response => response.url() === origin + '/api/v1/auth/session'
         && response.request().method() === 'DELETE')
@@ -1686,7 +1882,7 @@ async function retryJourney(): Promise<void> {
       assert.equal(await refresh(page).count(), 0)
       assert(!(await context.cookies(origin)).some(cookie => cookie.name.startsWith('__Host-kora_')))
       assert.deepEqual(evidence.routes.signIn, [303])
-      assert.deepEqual(evidence.routes.event, [200, 200, 200])
+      assert.deepEqual(evidence.routes.event, [200, 200, 200, 200, 200, 200])
       assert.deepEqual(evidence.routes.signOut, [204])
     } finally {
       await context.close()
@@ -1843,6 +2039,8 @@ async function trustedJourney(): Promise<void> {
 try {
   if (accessOnly) {
     await accessJourney()
+  } else if (navigating) {
+    await navigationJourney()
   } else if (scheduled) {
     await scheduledJourney()
   } else if (retryOnly) {
@@ -1868,7 +2066,7 @@ try {
     evidence.status = 'failed'
     process.exitCode = 1
   }
-  await writeFile(join(output, retryOnly ? 'retry-report.json' : 'report.json'), JSON.stringify(evidence, null, 2))
+  await writeFile(join(output, navigating ? 'navigation-report.json' : retryOnly ? 'retry-report.json' : 'report.json'), JSON.stringify(evidence, null, 2))
   process.removeListener('SIGTERM', stop)
   process.removeListener('SIGINT', stop)
 }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import type { RunEvent } from './api/generated/run-events'
 
 function displayText(value: string): string {
@@ -36,6 +36,7 @@ export function Actor({ event: { actor } }: { event: RunEvent }) {
 }
 
 type InspectorProps = {
+  children: ReactNode
   source: RunEvent
   events: RunEvent[]
   attempt: string | null
@@ -44,7 +45,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, events, attempt, busy, choose, close }: InspectorProps) {
+export default function EventInspector({ source, events, attempt, busy, choose, close, children }: InspectorProps) {
   const panel = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const node = source.node_instance_id
@@ -129,6 +130,7 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
         {Array.from(attempts, id => <button key={id} type="button" className="relation"
           aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
       </>}
+      {children}
     </div>
   </dialog>
 }
