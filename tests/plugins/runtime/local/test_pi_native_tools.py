@@ -56,9 +56,13 @@ from kora.plugins.policy.allow_deny.arguments import (
     checked_absence,
     same_link,
 )
+from kora.plugins.runtime.local.command_stop import (
+    ScopedAmbiguitySource,
+    ScopedStopAmbiguity,
+)
 from kora.plugins.runtime.local.scoped_shell import (
     OUTPUT_BYTES,
-    ScopedShell,
+    ScopedShellStopObservation,
 )
 from kora.protocols.common import (
     FileStopBinding,
@@ -81,6 +85,7 @@ from kora.protocols.policy import (
 from kora.protocols.time import Clock, SystemClock
 from kora.runner.agent import BoundPolicy
 from kora.runner.calls import CallScope
+from kora.runner.identity import CensusAmbiguity, CensusCondition
 from kora.runner.native_io import observed
 from kora.runner.process_stdio import StdioReader
 from tests.plugins.harness.claude.scripted_model import end_stream, tool_stream
@@ -612,8 +617,9 @@ async def test_pi_bash_refuses_oversized_outbound_body_before_transfer(
         gate.assert_reaped()
 
 
-def shell_stop_observation(scoped: ScopedShell) -> str:
-    observation = scoped.retained_stop_observation()
+def shell_stop_observation(
+    observation: ScopedShellStopObservation | None, *, lose_sdk: bool
+) -> str:
     report: JsonObject = {"original_call_retained": observation is not None}
     if observation is not None:
         report["wait_observed"] = observation.wait_observed
@@ -631,20 +637,52 @@ def shell_stop_observation(scoped: ScopedShell) -> str:
                     condition.value for condition in sorted(ambiguity.census_conditions)
                 ]
             )
-            report["first_ambiguity"] = {
+            details: JsonObject = {
                 "source": ambiguity.source.value,
                 "census_complete": ambiguity.census_complete,
                 "census_conditions": conditions,
             }
+            if not lose_sdk and ambiguity.census_branch is not None:
+                details["census_branch"] = ambiguity.census_branch.value
+            report["first_ambiguity"] = details
     return json.dumps(report, separators=(",", ":"))
+
+
+def test_shell_stop_records_census_branch_only_for_explicit_stop() -> None:
+    ambiguity = ScopedStopAmbiguity(
+        ScopedAmbiguitySource.CENSUS,
+        False,
+        frozenset({CensusCondition.CUTOFF}),
+        CensusAmbiguity.OVERLAP,
+    )
+    observation = ScopedShellStopObservation(True, None, (True, False), ambiguity)
+    original = (
+        '{"original_call_retained":true,"wait_observed":true,"gate_released":null,'
+        '"capture_eofs":[true,false],"first_ambiguity":{"source":"census",'
+        '"census_complete":false,"census_conditions":["saw_census_cutoff"]'
+    )
+
+    explicit = shell_stop_observation(observation, lose_sdk=False)
+    lost = shell_stop_observation(observation, lose_sdk=True)
+    released = shell_stop_observation(None, lose_sdk=False)
+
+    assert explicit == original + ',"census_branch":"overlap"}}'
+    assert lost == original + "}}"
+    assert released == '{"original_call_retained":false}'
+
+
+class _TestItemRequest(Protocol):
+    @property
+    def node(self) -> pytest.Item: ...
 
 
 async def assert_stopped_shell(
     installation: PiInstallation,
     path: Path,
     capture: Capture,
+    request: _TestItemRequest,
+    *,
     lose_sdk: bool,
-    diagnostic_item: pytest.Item | None = None,
 ) -> None:
     script = DESCENDANT.replace(
         "record('ready', 1)", "record('effect', 1)\nrecord('ready', 1)"
@@ -689,11 +727,14 @@ async def assert_stopped_shell(
             try:
                 await witness_.require_shell_settled(capture)
             finally:
-                if diagnostic_item is not None:
-                    diagnostic_item.user_properties.append(
+                if sys.platform == "darwin":
+                    request.node.user_properties.append(
                         (
                             "pi_original_shell_stop",
-                            shell_stop_observation(witness_.scoped),
+                            shell_stop_observation(
+                                witness_.scoped.retained_stop_observation(),
+                                lose_sdk=lose_sdk,
+                            ),
                         )
                     )
             exit_status = await gate.release(natural=False)
@@ -721,14 +762,14 @@ async def assert_stopped_shell(
 
 @pytest.mark.asyncio
 async def test_pi_bash_stop_reaps_descendant_and_closes_io(
-    installation: PiInstallation, tmp_path: Path, kora_capture: Capture
+    installation: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    request: _TestItemRequest,
 ) -> None:
-    await assert_stopped_shell(installation, tmp_path, kora_capture, lose_sdk=False)
-
-
-class _TestItemRequest(Protocol):
-    @property
-    def node(self) -> pytest.Item: ...
+    await assert_stopped_shell(
+        installation, tmp_path, kora_capture, request, lose_sdk=False
+    )
 
 
 @pytest.mark.asyncio
@@ -738,13 +779,8 @@ async def test_pi_bash_lost_result_retains_original_owner(
     kora_capture: Capture,
     request: _TestItemRequest,
 ) -> None:
-    diagnostic_item = request.node if sys.platform == "darwin" else None
     await assert_stopped_shell(
-        installation,
-        tmp_path,
-        kora_capture,
-        lose_sdk=True,
-        diagnostic_item=diagnostic_item,
+        installation, tmp_path, kora_capture, request, lose_sdk=True
     )
 
 

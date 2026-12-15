@@ -4,7 +4,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Protocol
 
@@ -14,6 +14,7 @@ from kora.protocols.time import Clock
 from kora.runner.identity import (
     PROCESS_SCAN_ENTRIES,
     SCAN_NS,
+    CensusAmbiguity,
     CensusCondition,
     CommandRead,
     CommandScope,
@@ -55,6 +56,7 @@ class ScopedStopAmbiguity:
     source: ScopedAmbiguitySource
     census_complete: bool | None
     census_conditions: frozenset[CensusCondition] | None
+    census_branch: CensusAmbiguity | None = field(default=None, compare=False)
 
 
 class DomainStop(Protocol):
@@ -169,7 +171,10 @@ class CommandDomainStop:
                     and self._leader is not None
                 ):
                     self.first_scoped_ambiguity = ScopedStopAmbiguity(
-                        ScopedAmbiguitySource.CENSUS, census.complete, census.observed
+                        ScopedAmbiguitySource.CENSUS,
+                        census.complete,
+                        census.observed,
+                        census.first_ambiguity,
                     )
                 self.ambiguous_group = self.ambiguous_group or census.ambiguous_group
                 self.observed.update(census.observed)

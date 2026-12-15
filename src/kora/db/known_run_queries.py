@@ -136,6 +136,28 @@ CURRENT_WAITS = replace(
     postgres_fields=_current_wait_fields(False),
 )
 
+EXPLAINED_WAITS = replace(
+    CURRENT_WAITS,
+    admission_reasons=True,
+    sqlite_fields=(
+        *CURRENT_WAITS.sqlite_fields,
+        literal_column(
+            "CASE WHEN typeof(kind) = 'text' AND octet_length(kind) <= 18 THEN "
+            "CASE WHEN kind = 'admission' AND attempt_id IS NULL "
+            "AND typeof(reason) = 'text' AND octet_length(reason) <= 8192 "
+            "THEN CAST(reason AS BLOB) END END",
+            LargeBinary(),
+        ).label("stored"),
+    ),
+    postgres_fields=(
+        *CURRENT_WAITS.postgres_fields,
+        literal_column(
+            "CASE WHEN kind = 'admission' AND attempt_id IS NULL THEN reason END",
+            LargeBinary(),
+        ).label("stored"),
+    ),
+)
+
 
 def _owner_query(sqlite: bool) -> Executable:
     fields = RunColumns(sqlite)
