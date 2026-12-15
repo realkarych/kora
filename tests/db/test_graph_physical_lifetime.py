@@ -147,7 +147,7 @@ async def exercise_release(
                 admitted.set()
                 await read_gate.wait()
                 budget = Allowance(100_000, deadline)
-                if usage and table == "attempt":
+                if usage and table in ("attempt", "wait"):
                     await read_known_run_usage(
                         connection, namespace, runs[0].run_id, budget
                     )

@@ -181,7 +181,12 @@ def parameters(
 
 
 async def postgres_work(
-    connection: AsyncConnection, queries: list[Query], generic: bool, grown: bool
+    connection: AsyncConnection,
+    queries: list[Query],
+    generic: bool,
+    grown: bool,
+    *,
+    capped_rows: int | None = None,
 ) -> int:
     mode = (
         "SET LOCAL plan_cache_mode = force_generic_plan"
@@ -204,6 +209,11 @@ async def postgres_work(
         top = re.search(r"Buffers: shared hit=(\d+)(?: read=(\d+))?", plan)
         assert top is not None, plan
         hits += int(top[1]) + int(top[2] or 0)
+        if capped_rows is not None:
+            actual = f"(actual rows={capped_rows} loops=1)"
+            assert re.match(r"Limit\s+" + re.escape(actual), plan), plan
+            assert re.search(r"Nested Loop\s+" + re.escape(actual), plan), plan
+            assert "Sort" not in plan, plan
         if "FROM wait " in sql or "FROM wait\n" in sql:
             assert "Limit (actual" in plan, plan
             if grown:
@@ -314,6 +324,30 @@ async def test_graph_physical_work_bounds_native_reads(
             observations[f"grown-{width}"]["queries"]
             == observations[f"selected-{width}"]["queries"]
         )
+
+
+@pytest.mark.asyncio
+async def test_sparse_nodes_keep_shared_owner_groups(database: Database) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        selected = await select_runs(seed, namespace, 100)
+        for run in (selected[0], selected[-1]):
+            await seed.node(run.run_id, "last")
+    async with snapshot(database, 303) as (reader, budget):
+        with executed_queries(reader) as queries:
+            decisions = await read_graph_physical_work(
+                reader, namespace, selected, budget
+            )
+        assert decisions == {item.run_id: False for item in selected}
+        assert budget.remaining == 1
+        pages = [
+            sql
+            for sql, _ in queries
+            if "FROM main.node_instance " in sql or "FROM node_instance" in sql
+        ]
+        assert len(pages) == 2
+        assert "node_path >" in pages[-1]
 
 
 @pytest.mark.asyncio
