@@ -1,8 +1,10 @@
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 import httpx
 import pytest
@@ -13,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
-from kora.db.connection import Database, Dialect
+from kora.db.connection import (
+    Database,
+    DatabaseSnapshotFailure,
+    DatabaseSnapshotRejected,
+    Dialect,
+)
 from kora.db.graph_physical_queries import RunningRun
 from kora.db.graph_physical_work import PhysicalWorkRejected, read_graph_physical_work
 from kora.db.graph_run_observation import (
@@ -79,6 +86,100 @@ class AdmissionHistory(Generic[Observation]):
     before: Observation
     held: Observation
     queued: Observation
+
+
+AdmissionStep = Literal[
+    "opened", "before", "refused", "recovered", "insert", "joined", "held"
+]
+
+
+@dataclass(slots=True)
+class AdmissionProgress:
+    last: AdmissionStep | None = None
+    remaining: float | None = None
+    insert_seen: bool = False
+
+    def record(self, step: AdmissionStep, budget: Allowance) -> None:
+        self.remaining = budget.deadline - asyncio.get_running_loop().time()
+        self.last = step
+        if step == "insert":
+            self.insert_seen = True
+
+    def note(self) -> str:
+        left = "unknown" if self.remaining is None else f"{self.remaining * 1000:+.0f}"
+        if len(left) > 7:
+            left = "unknown"
+        return (
+            f"admission last={self.last or 'none'} remaining_ms={left} "
+            f"insert_seen={int(self.insert_seen)}"
+        )
+
+
+@contextmanager
+def admission_progress() -> Generator[AdmissionProgress]:
+    progress = AdmissionProgress()
+    try:
+        yield progress
+    except DatabaseSnapshotRejected as error:
+        if error.reason is DatabaseSnapshotFailure.DEADLINE:
+            error.add_note(progress.note())
+        raise
+
+
+@pytest.mark.asyncio
+async def test_admission_deadline_before_snapshot_has_no_budget(
+    database: Database,
+) -> None:
+    expired = asyncio.get_running_loop().time()
+
+    with pytest.raises(DatabaseSnapshotRejected) as caught, admission_progress():
+        async with database.read_snapshot(deadline=expired):
+            pytest.fail("Expired snapshot entered")
+    async with snapshot(database) as (reader, _):
+        result = await reader.scalar(select(1))
+
+    assert caught.value.reason is DatabaseSnapshotFailure.DEADLINE
+    assert caught.value.__notes__ == [
+        "admission last=none remaining_ms=unknown insert_seen=0"
+    ]
+    assert result == 1
+
+
+@pytest.mark.asyncio
+async def test_admission_deadline_preserves_the_last_completed_step() -> None:
+    budget = Allowance(100_000, asyncio.get_running_loop().time() + 5.0)
+
+    def fail_after(error: BaseException, *steps: AdmissionStep) -> None:
+        with admission_progress() as progress:
+            for step in steps:
+                progress.record(step, budget)
+            raise error
+
+    steps: tuple[AdmissionStep, ...] = ("recovered", "insert", "joined", "held")
+    for index, last in enumerate(steps, start=1):
+        original = DatabaseSnapshotRejected(DatabaseSnapshotFailure.DEADLINE)
+        with pytest.raises(DatabaseSnapshotRejected) as caught:
+            fail_after(original, *steps[:index])
+
+        assert caught.value is original
+        [note] = original.__notes__
+        assert note.startswith(f"admission last={last} remaining_ms=")
+        assert note.endswith(
+            " insert_seen=0" if last == "recovered" else " insert_seen=1"
+        )
+        assert "unknown" not in note
+        assert len(note.encode("ascii")) <= 64
+
+    for other in (
+        DatabaseSnapshotRejected(DatabaseSnapshotFailure.UNAVAILABLE),
+        asyncio.CancelledError(),
+        TimeoutError(),
+    ):
+        with pytest.raises(type(other)) as propagated:
+            fail_after(other, "before")
+
+        assert propagated.value is other
+        assert not hasattr(other, "__notes__")
 
 
 async def follow_admission(
@@ -154,18 +255,28 @@ async def follow_admission(
         published = DeployResponse.model_validate(response.json())
         assert published.number > deployed.number
         assert published.graph_version_id != later.graph_version_id
-        async with snapshot(database) as (reader, budget):
-            before = await observe(reader, namespace, selected, budget)
-            setup.clock.advance(2)
-            await refuse_claim(worker, registration.worker_id, setup.request)
-            restarted = first_claim_scheduler(admission, page_size=1)
-            await restarted.recover()
-            await stop_on_sql(
-                restarted,
-                database.writer_engine,
-                lambda sql, _: sql.startswith("INSERT INTO attempt "),
-            )
-            held = await observe(reader, namespace, selected, budget)
+        with admission_progress() as progress:
+            async with snapshot(database) as (reader, budget):
+                progress.record("opened", budget)
+                before = await observe(reader, namespace, selected, budget)
+                progress.record("before", budget)
+                setup.clock.advance(2)
+                await refuse_claim(worker, registration.worker_id, setup.request)
+                progress.record("refused", budget)
+                restarted = first_claim_scheduler(admission, page_size=1)
+                await restarted.recover()
+                progress.record("recovered", budget)
+
+                def attempt_insert(sql: str, _: object) -> bool:
+                    if not sql.startswith("INSERT INTO attempt "):
+                        return False
+                    progress.record("insert", budget)
+                    return True
+
+                await stop_on_sql(restarted, database.writer_engine, attempt_insert)
+                progress.record("joined", budget)
+                held = await observe(reader, namespace, selected, budget)
+                progress.record("held", budget)
         queued = await current()
         async with database.read_transaction() as reader:
             assert await reader.scalar(select(wait.c.status)) == "satisfied"
