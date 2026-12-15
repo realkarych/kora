@@ -1075,6 +1075,25 @@ def fail_installed_fixture_exit_cleanup(
             "requested=True, reply=before_cutoff, "
             "reap=unconfirmed, release=unconfirmed",
         ),
+        (
+            "legacy_nonzero",
+            "requested=True, reply=before_cutoff, reap=nonzero_before_cutoff, "
+            "release=unconfirmed",
+        ),
+        (
+            "extended_late_signal",
+            "requested=True, reply=before_cutoff, reap=nonzero_at_or_after_cutoff, "
+            "release=unconfirmed, helper_exit=other_signal, owner_signal_sent=False",
+        ),
+        ("extended_missing_exit", "unavailable"),
+        ("extended_missing_send", "unavailable"),
+        ("extended_null_exit", "unavailable"),
+        ("extended_null_send", "unavailable"),
+        ("extended_raw_status", "unavailable"),
+        ("extended_numeric_send", "unavailable"),
+        ("extended_zero_reap", "ambiguous"),
+        ("extended_no_reap", "ambiguous"),
+        ("extended_unrequested_exit", "ambiguous"),
         ("wrong_revision", "ambiguous"),
         ("wrong_id", "ambiguous"),
         ("unrequested_reply", "ambiguous"),
@@ -1130,6 +1149,31 @@ def test_installed_final_removal_projects_only_exact_parent_event(
         "reap": "unconfirmed",
         "release": "unconfirmed",
     }
+    if changing == "legacy_nonzero":
+        record["reap"] = "nonzero_before_cutoff"
+    if changing.startswith("extended_"):
+        record["reap"] = "nonzero_at_or_after_cutoff"
+        record["helper_exit"] = "other_signal"
+        record["owner_signal_sent"] = False
+    if changing == "extended_missing_exit":
+        del record["helper_exit"]
+    if changing == "extended_missing_send":
+        del record["owner_signal_sent"]
+    if changing == "extended_null_exit":
+        record["helper_exit"] = None
+    if changing == "extended_null_send":
+        record["owner_signal_sent"] = None
+    if changing == "extended_raw_status":
+        record["helper_exit"] = "private-not-projected"
+    if changing == "extended_numeric_send":
+        record["owner_signal_sent"] = 1
+    if changing == "extended_zero_reap":
+        record["reap"] = "before_cutoff"
+    if changing == "extended_no_reap":
+        record["reap"] = "unconfirmed"
+    if changing == "extended_unrequested_exit":
+        record["requested"] = False
+        record["reply"] = "unconfirmed"
     if changing == "wrong_revision":
         record["revision"] = 20
     if changing == "wrong_id":
@@ -1178,7 +1222,27 @@ def test_installed_final_removal_projects_only_exact_parent_event(
         (
             "fallback",
             "requested=True, reply=unconfirmed, reap=nonzero_before_cutoff, "
-            "release=unconfirmed",
+            "release=unconfirmed, helper_exit=nonzero_exit, owner_signal_sent=False",
+        ),
+        (
+            "nonzero_exit",
+            "requested=True, reply=before_cutoff, reap=nonzero_before_cutoff, "
+            "release=unconfirmed, helper_exit=nonzero_exit, owner_signal_sent=False",
+        ),
+        (
+            "term",
+            "requested=True, reply=before_cutoff, reap=nonzero_before_cutoff, "
+            "release=unconfirmed, helper_exit=term, owner_signal_sent=True",
+        ),
+        (
+            "nonzero_after_term",
+            "requested=True, reply=before_cutoff, reap=nonzero_before_cutoff, "
+            "release=unconfirmed, helper_exit=nonzero_exit, owner_signal_sent=True",
+        ),
+        (
+            "kill",
+            "requested=True, reply=before_cutoff, reap=nonzero_before_cutoff, "
+            "release=unconfirmed, helper_exit=kill, owner_signal_sent=True",
         ),
         ("disabled", "unavailable"),
         ("positive", "unavailable"),

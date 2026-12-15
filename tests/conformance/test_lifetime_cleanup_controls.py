@@ -8,7 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from kora.conformance.diagnostics import FinalRemovalObservation, RemovalPhase
+from kora.conformance.diagnostics import (
+    FinalRemovalObservation,
+    HelperExit,
+    RemovalPhase,
+)
 from kora.conformance.io_helper import IOHelper
 from kora.conformance.lifetime import ParentLifetime
 from kora.protocols.lifetime import (
@@ -40,10 +44,17 @@ __all__ = ["close_recovered_test_owner", "dispose_test_owner"]
 def test_final_removal_phase_at_cutoff_is_late() -> None:
     clock = ControlledLifetimeClock()
     observation = FinalRemovalObservation(clock, clock.monotonic_ns() + 1)
+    failed = FinalRemovalObservation(clock, observation.deadline)
+
     observation.record_reply(LifetimeReason.COMPLETE)
     clock.advance(1)
     observation.record_reap(0)
     observation.record_release()
+    failed.record_reap(-signal.SIGUSR1)
+
+    assert failed.reap is RemovalPhase.NONZERO_LATE
+    assert failed.helper_exit is HelperExit.OTHER_SIGNAL
+    assert observation.helper_exit is None
     assert observation.reply is RemovalPhase.BEFORE
     assert observation.reap is RemovalPhase.LATE
     assert observation.release is RemovalPhase.LATE
