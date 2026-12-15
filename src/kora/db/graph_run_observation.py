@@ -31,6 +31,13 @@ class GraphRunObservation:
     physical_work: bool
 
 
+@dataclass(frozen=True, slots=True)
+class RunActivity:
+    top_level_counts: dict[str, int]
+    admission_waits: int
+    physical_work: bool
+
+
 async def _admission_waits(
     connection: AsyncConnection,
     waiting: dict[str, str],
@@ -62,12 +69,34 @@ async def read_graph_run_observations(
     )
     if not selected:
         return {}
-    encoding = await read_encoding(connection)
-    physical = dict.fromkeys(numbers, False)
+    activity = await read_checked_run_activity(
+        connection, tuple(numbers), budget, await read_encoding(connection)
+    )
+    result = {
+        run.run_id: GraphRunObservation(
+            run,
+            numbers[run.run_id],
+            activity[run.run_id].top_level_counts,
+            activity[run.run_id].admission_waits,
+            activity[run.run_id].physical_work,
+        )
+        for run in selected
+    }
+    check_budget(budget)
+    return result
+
+
+async def read_checked_run_activity(
+    connection: AsyncConnection,
+    run_ids: tuple[str, ...],
+    budget: PhysicalReadBudget,
+    encoding: str,
+) -> dict[str, RunActivity]:
+    physical = dict.fromkeys(run_ids, False)
     admissions: Counter[str] = Counter()
-    states = {key: dict.fromkeys(NODE_STATUSES, 0) for key in numbers}
+    states = {key: dict.fromkeys(NODE_STATUSES, 0) for key in run_ids}
     async for rows in read_batches(
-        connection, OBSERVED_NODES, list(numbers), budget, encoding
+        connection, OBSERVED_NODES, list(run_ids), budget, encoding
     ):
         nodes: dict[str, str] = {}
         waiting: dict[str, str] = {}
@@ -84,15 +113,6 @@ async def read_graph_run_observations(
         del rows
         await _admission_waits(connection, waiting, admissions, budget, encoding)
         await read_attempts(connection, nodes, physical, budget, encoding)
-    result = {
-        run.run_id: GraphRunObservation(
-            run,
-            numbers[run.run_id],
-            states[run.run_id],
-            admissions[run.run_id],
-            physical[run.run_id],
-        )
-        for run in selected
+    return {
+        key: RunActivity(states[key], admissions[key], physical[key]) for key in run_ids
     }
-    check_budget(budget)
-    return result

@@ -1,11 +1,14 @@
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Generic, TypeVar
 
 import httpx
 import pytest
 from sqlalchemy import event as sql_event
 from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
@@ -28,7 +31,7 @@ from tests.api.scheduler_claim_support import scheduler_claim_ir, scheduler_clai
 from tests.api.support import api_capture
 from tests.client.support import running_app
 from tests.db.seed import Seeder
-from tests.db.test_graph_physical_work import select_runs, snapshot
+from tests.db.test_graph_physical_work import Allowance, select_runs, snapshot
 from tests.db.test_graph_read_admission import executed_queries
 from tests.engine.graph_output_cases import child
 from tests.engine.test_http_trigger_admission import VERSIONS
@@ -63,10 +66,29 @@ async def observe_runs(
         )
 
 
-@pytest.mark.asyncio
-async def test_graph_run_observation_preserves_pin_through_admission(
-    database: Database, preparer: DeploymentPreparer, api_capture: Capture
-) -> None:
+Observation = TypeVar("Observation")
+
+
+@dataclass(frozen=True)
+class AdmissionHistory(Generic[Observation]):
+    namespace: str
+    run: RunningRun
+    number: int
+    promoted: Observation
+    waiting: Observation
+    before: Observation
+    held: Observation
+    queued: Observation
+
+
+async def follow_admission(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    observe: Callable[
+        [AsyncConnection, str, RunningRun, Allowance], Awaitable[Observation]
+    ],
+) -> AdmissionHistory[Observation]:
     setup = await scheduler_claim_setup(database, preparer, api_capture)
     admission = replace(setup.processor, initial_root_only=True)
     namespace = setup.user.principal.namespaces[0].namespace_id
@@ -111,13 +133,18 @@ async def test_graph_run_observation_preserves_pin_through_admission(
             database.writer_engine,
             lambda sql, _: sql.startswith("INSERT INTO node_instance "),
         )
-        promoted = await observe_runs(database, namespace, selected)
+
+        async def current() -> Observation:
+            async with snapshot(database) as (connection, allowance):
+                return await observe(connection, namespace, selected, allowance)
+
+        promoted = await current()
         await stop_on_sql(
             first_claim_scheduler(admission, page_size=1),
             database.writer_engine,
             lambda sql, _: sql.startswith("INSERT INTO wait "),
         )
-        waiting = await observe_runs(database, namespace, selected)
+        waiting = await current()
         newer = scheduler_claim_ir()
         child(newer, "graph")["description"] = "A later deployment"
         response = await api.post(
@@ -128,9 +155,7 @@ async def test_graph_run_observation_preserves_pin_through_admission(
         assert published.number > deployed.number
         assert published.graph_version_id != later.graph_version_id
         async with snapshot(database) as (reader, budget):
-            before = await read_graph_run_observations(
-                reader, namespace, [selected], budget
-            )
+            before = await observe(reader, namespace, selected, budget)
             setup.clock.advance(2)
             await refuse_claim(worker, registration.worker_id, setup.request)
             restarted = first_claim_scheduler(admission, page_size=1)
@@ -140,10 +165,8 @@ async def test_graph_run_observation_preserves_pin_through_admission(
                 database.writer_engine,
                 lambda sql, _: sql.startswith("INSERT INTO attempt "),
             )
-            held = await read_graph_run_observations(
-                reader, namespace, [selected], budget
-            )
-        queued = await observe_runs(database, namespace, selected)
+            held = await observe(reader, namespace, selected, budget)
+        queued = await current()
         async with database.read_transaction() as reader:
             assert await reader.scalar(select(wait.c.status)) == "satisfied"
             assert (
@@ -155,24 +178,42 @@ async def test_graph_run_observation_preserves_pin_through_admission(
                 is not None
             )
 
-    assert promoted == {
+    return AdmissionHistory(
+        namespace, selected, deployed.number, promoted, waiting, before, held, queued
+    )
+
+
+@pytest.mark.asyncio
+async def test_graph_run_observation_preserves_pin_through_admission(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    async def observe(
+        reader: AsyncConnection, namespace: str, selected: RunningRun, budget: Allowance
+    ) -> dict[str, GraphRunObservation]:
+        return await read_graph_run_observations(reader, namespace, [selected], budget)
+
+    history = await follow_admission(database, preparer, api_capture, observe)
+
+    selected = history.run
+    run_id = selected.run_id
+    assert history.promoted == {
         run_id: GraphRunObservation(
-            selected, deployed.number, counts(pending=3), 0, False
+            selected, history.number, counts(pending=3), 0, False
         )
     }
     assert (
-        waiting
-        == before
-        == held
+        history.waiting
+        == history.before
+        == history.held
         == {
             run_id: GraphRunObservation(
-                selected, deployed.number, counts(waiting=1, pending=2), 1, False
+                selected, history.number, counts(waiting=1, pending=2), 1, False
             )
         }
     )
-    assert queued == {
+    assert history.queued == {
         run_id: GraphRunObservation(
-            selected, deployed.number, counts(queued=1, pending=2), 0, True
+            selected, history.number, counts(queued=1, pending=2), 0, True
         )
     }
 
