@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
+import type { RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
 import SessionPanel from './SessionPanel'
 
@@ -7,7 +8,13 @@ type Scope = { namespace: string; run: string }
 type Phase = 'active' | 'signing-out' | 'signed-out' | 'failed'
 type Theme = 'system' | 'light' | 'dark'
 
-export default function RunPage({ scope }: { scope?: Scope }) {
+type Props = { generation: number; navigation: RunNavigation } & (
+  | { scope: Scope; visit: (run: string, offset: number) => boolean }
+  | { scope?: undefined; visit?: undefined }
+)
+
+export default function RunPage({ scope, generation, navigation, visit }: Props) {
+  const [currentVisit, setCurrentVisit] = useState(generation)
   const [marker] = useState(csrfToken)
   const [phase, setPhase] = useState<Phase>(marker ? 'active' : 'signed-out')
   const [access, setAccess] = useState<SessionResult | null>(null)
@@ -18,16 +25,23 @@ export default function RunPage({ scope }: { scope?: Scope }) {
   const account = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
+  if (currentVisit !== generation) {
+    setCurrentVisit(generation)
+    setOpen(false)
+    setAccess(null)
+  }
+
   const discard = useCallback(() => {
     read.current?.abort()
     read.current = null
     setAccess(null)
   }, [])
   const clear = useCallback((next: Phase) => {
+    navigation.clear()
     discard()
     setOpen(false)
     setPhase(next)
-  }, [discard])
+  }, [discard, navigation])
   const expire = useCallback(() => { clear('signed-out') }, [clear])
 
   const load = useCallback(async (position: string | null = null) => {
@@ -43,15 +57,20 @@ export default function RunPage({ scope }: { scope?: Scope }) {
       expire()
       return
     }
+    if (result.kind === 'api-error' && result.error.error.code === 'API005') navigation.clear()
     setAccess(result)
-  }, [marker, discard, expire])
+  }, [marker, discard, expire, navigation])
 
   const refresh = useCallback(() => { void load() }, [load])
 
   useLayoutEffect(() => {
+    if (generation > 0 && scope) {
+      window.scrollTo(0, 0)
+      heading.current?.focus({ preventScroll: true })
+    }
     document.title = scope ? `Run history · ${scope.namespace} · kora` : 'Session · kora'
     return () => { document.title = 'kora' }
-  }, [scope])
+  }, [scope, generation])
 
   useLayoutEffect(() => {
     if (phase !== 'active') {
@@ -116,7 +135,8 @@ export default function RunPage({ scope }: { scope?: Scope }) {
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>
-      {scope && <RunTimeline {...scope} marker={marker} suspended={open} expire={expire}
+      {scope && <RunTimeline key={generation} {...scope} marker={marker} suspended={open} expire={expire}
+        navigation={navigation} visit={visit}
         refreshed={refresh} signOut={() => { void signOut() }} />}
       {(!scope || open) && <SessionPanel access={access} dialog={open} close={close}
         signOut={() => { void signOut() }} load={position => { void load(position) }}
