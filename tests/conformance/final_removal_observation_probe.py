@@ -1,5 +1,6 @@
 import asyncio
 import os
+import signal
 import socket
 import sys
 from contextlib import ExitStack
@@ -25,6 +26,7 @@ async def run(home: Path, mode: str) -> None:
         ControlledLifetimeClock,
         dispose_test_owner,
         limits,
+        read_probe,
         stall_barrier,
     )
     from tests.support.event_loop import turn
@@ -45,7 +47,9 @@ async def run(home: Path, mode: str) -> None:
             clock=clock,
             limits=limits(),
             launcher=barrier.launcher(
-                phase="before" if mode == "fallback" else "after", pause_at=4
+                phase="before" if mode == "fallback" else "after",
+                pause_at=4,
+                resist_term=mode in {"kill", "nonzero_after_term"},
             ),
         )
         try:
@@ -88,6 +92,22 @@ async def run(home: Path, mode: str) -> None:
                         assert observation.reply is RemovalPhase.BEFORE
                 if mode in {"positive", "fallback"}:
                     writer.close()
+                elif mode == "nonzero_exit":
+                    assert writer.write(b"x") == 1
+                elif mode in {"term", "kill", "nonzero_after_term"}:
+                    origin = owner.mutations.origins[helper]
+                    assert origin.term is not None
+                    assert origin.kill is not None
+                    clock.advance(origin.term - clock.monotonic_ns())
+                    if mode != "term":
+                        assert await read_probe(
+                            barrier.reading, deadline, actual
+                        ) == bytes((signal.SIGTERM,))
+                        assert not helper.anchor.exited
+                        if mode == "kill":
+                            clock.advance(origin.kill - clock.monotonic_ns())
+                        else:
+                            assert writer.write(b"x") == 1
                 else:
                     clock.advance(control.final - clock.monotonic_ns())
                 result = await asyncio.wait_for(asyncio.shield(closing), 5)
@@ -98,11 +118,27 @@ async def run(home: Path, mode: str) -> None:
                     assert owner.mutations.claim is None
                     assert directory.closed
                     assert root.closed
-                if mode == "fallback":
+                if mode in {
+                    "fallback",
+                    "nonzero_exit",
+                    "term",
+                    "kill",
+                    "nonzero_after_term",
+                }:
                     assert observation is not None
-                    assert observation.reply is RemovalPhase.UNCONFIRMED
+                    assert helper.final_removal is observation
+                    if mode == "fallback":
+                        assert observation.reply is RemovalPhase.UNCONFIRMED
                     assert observation.reap is RemovalPhase.NONZERO_BEFORE
                     assert observation.release is RemovalPhase.UNCONFIRMED
+                    assert helper.closed
+                    assert helper.channel.closed
+                    assert helper.anchor.exited
+                    expected_status = {"term": -signal.SIGTERM, "kill": -signal.SIGKILL}
+                    assert helper.process.returncode == expected_status.get(mode, 1)
+                    assert owner.mutations.claim is not None
+                    assert not directory.closed
+                    assert not root.closed
                 if mode in {"held", "disabled"}:
                     assert not helper.closed
                     writer.close()
@@ -122,6 +158,8 @@ async def run(home: Path, mode: str) -> None:
         finally:
             try:
                 await dispose_test_owner(owner, clock)
+                assert owner.inventory().helpers.directory_descriptors == 0
+                assert owner.inventory().helpers.claim_descriptors == 0
             finally:
                 diagnostics.shutdown()
 
