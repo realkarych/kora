@@ -1243,8 +1243,6 @@ jobs:
         with:
           node-version-file: web/.node-version
           package-manager-cache: false
-      - name: Install diagram discovery tool
-        run: sudo --preserve-env=RUNNER_TEMP bash scripts/ci/apt_install.sh ripgrep
       - name: Install pinned Mermaid renderer
         env:
           npm_config_cache: ${{ runner.temp }}/kora-mermaid-npm
@@ -1260,16 +1258,20 @@ jobs:
           git ls-files --cached --others --exclude-standard -z -- '*.md' > "$KORA_DOC_FILES"
           test -s "$KORA_DOC_FILES"
           KORA_MERMAID_FILES="$(mktemp)"
-          xargs -0 rg --files-with-matches --null '^```mermaid' -- \
-            < "$KORA_DOC_FILES" > "$KORA_MERMAID_FILES"
+          python3 -I -B scripts/ci/mermaid_inputs.py --paths < "$KORA_DOC_FILES" |
+            xargs -0 python3 -I -B scripts/ci/mermaid_inputs.py -- > "$KORA_MERMAID_FILES"
           test -s "$KORA_MERMAID_FILES"
+          expected="$(python3 -I -B scripts/ci/mermaid_inputs.py --count < "$KORA_MERMAID_FILES")"
+          test "$expected" -gt 0
           out="$(mktemp -d)"
+          rendered=0
           while IFS= read -r -d '' file; do
-            echo "parsing $file"
             .github/mermaid/node_modules/.bin/mmdc --quiet \
               --puppeteerConfigFile .github/puppeteer-config.json \
-              --input "$file" --output "$out/${file//\//_}" --artefacts "$out"
+              --input "./$file" --output "$out/${file//\//_}" --artefacts "$out" < /dev/null
+            rendered=$((rendered + 1))
           done < "$KORA_MERMAID_FILES"
+          test "$rendered" -eq "$expected"
 
   ir-examples:
     name: Example graph documents
