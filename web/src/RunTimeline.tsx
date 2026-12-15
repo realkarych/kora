@@ -11,9 +11,10 @@ const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
+type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type View =
-  | { kind: 'loading'; page?: ListRunEventsResponse; label?: string; reload?: boolean; retry?: boolean }
-  | { kind: 'ready'; page: ListRunEventsResponse }
+  | { kind: 'loading'; displayed?: DisplayedPage; label?: string; reload?: boolean; retry?: boolean }
+  | { kind: 'ready'; displayed: DisplayedPage }
   | Failure
 
 function Notice({ failure }: { failure: Failure }) {
@@ -93,16 +94,17 @@ export default function RunTimeline({
   const restore = useRef(false)
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
+  const displayed = 'displayed' in view ? view.displayed : undefined
   useLayoutEffect(() => {
-    if (view.kind !== 'ready') return
-    navigation.display({ cursor: requested.current, selection })
+    if (!displayed) return
+    navigation.display({ cursor: displayed.cursor, selection })
     const position = restoring.current
-    if (position) {
+    if (position && view.kind === 'ready') {
       restoring.current = null
       if (!suspended && (!position.selection || selection)) window.scrollTo(0, position.offset)
     }
     return () => { navigation.display(null) }
-  }, [view, navigation, selection, suspended])
+  }, [displayed, view.kind, navigation, selection, suspended])
 
   useLayoutEffect(() => {
     if (view.kind === 'loading' || !restore.current) return
@@ -124,7 +126,7 @@ export default function RunTimeline({
     if (!revalidate) select(null)
     const request = new AbortController()
     owned.current = request
-    setView(previous => ({ kind: 'loading', page: 'page' in previous ? previous.page : undefined,
+    setView(previous => ({ kind: 'loading', displayed: 'displayed' in previous ? previous.displayed : undefined,
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
     const timer = window.setTimeout(() => {
@@ -145,7 +147,7 @@ export default function RunTimeline({
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       const position = restoring.current
       select(current => checkedSelection(result.page, position?.selection ?? current))
-      setView({ kind: 'ready', page: result.page })
+      setView({ kind: 'ready', displayed: { page: result.page, cursor } })
     } else if (result.kind !== 'cancelled') {
       restoring.current = null
       const failure = historyFailure(result)
@@ -173,7 +175,7 @@ export default function RunTimeline({
   }, [load])
 
   const busy = view.kind === 'loading'
-  const page = 'page' in view ? view.page : undefined
+  const page = displayed?.page
   const source = page?.items.find(event => event.id === selection?.event)
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload

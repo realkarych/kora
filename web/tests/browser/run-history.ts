@@ -254,7 +254,7 @@ const expectedRefusals = retryOnly || navigating ? [] : accessOnly ? ['stale-gra
 const accessPath = '/api/v1/auth/current-session'
 const offlineReads = navigating ? [] : accessOnly ? ['offline:access']
   : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? ['offline:event'] : []
-const expectedAborts = [...offlineReads, ...(retryOnly || navigating ? [] : accessOnly ? ['no-run-sign-out:access']
+const expectedAborts = [...offlineReads, ...(retryOnly ? ['paged-navigation:event'] : navigating ? [] : accessOnly ? ['no-run-sign-out:access']
   : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
@@ -1741,6 +1741,19 @@ async function returnToEarlierPage(page: Page): Promise<void> {
     canonicalCursor)
   const selected = page.locator('#event-inspector .source-marker')
   assert(await selected.isVisible())
+  await cancelHeldRead(page, page.context(), async () => {
+    const emptyPage = waitEventPage(page, `/console/api/v1/namespaces/${string(namespace)}/runs/${target}/events`)
+    void emptyPage.catch(() => undefined)
+    await page.evaluate(() => { history.forward() })
+    const response = await emptyPage
+    await assertPageResponse(response, null)
+    await page.getByText('No events yet.').waitFor()
+    validatedReads.add(response.request())
+    await checkBar(page)
+  }, 'earlier-refresh')
+  await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalEarlierRows,
+    canonicalCursor)
+  assert(await selected.isVisible())
   const id = string(canonicalEarlierRows[0]?.id)
   await page.keyboard.press('Escape')
   assert(await page.getByRole('button', { name: `Inspect node for ${id}` })
@@ -1908,7 +1921,7 @@ async function retryJourney(): Promise<void> {
       assert.equal(await refresh(page).count(), 0)
       assert(!(await context.cookies(origin)).some(cookie => cookie.name.startsWith('__Host-kora_')))
       assert.deepEqual(evidence.routes.signIn, [303])
-      assert.deepEqual(evidence.routes.event, [200, 200, 200, 200, 200, 200])
+      assert.deepEqual(evidence.routes.event, [200, 200, 200, 200, 200, 200, 200, 200])
       assert.deepEqual(evidence.routes.signOut, [204])
     } finally {
       await context.close()
