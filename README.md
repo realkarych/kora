@@ -116,7 +116,9 @@ Write the graph in Python, review it in Git and publish a versioned YAML or JSON
 
 Assign [roles](design/trust.md#namespace-roles) to control who can start each graph. Every graph runs under its own [service account](design/trust.md#graph-service-accounts). The weekly report has the same access to support data whether a teammate starts it or a schedule does.
 
-Administrators set limits on tools and resources. Graph authors can narrow those limits and give each step the secrets it needs. Kora refuses work when it cannot enforce the restrictions. Add a human decision wherever the workflow needs one. Each approval covers the result and evidence shown.
+Administrators set limits on tools and resources. Graph authors can narrow those limits and give each step the secrets it needs. Kora refuses work when it cannot enforce the restrictions.
+
+Use the [Inbox](design/console.md#inbox) to answer questions, choose an option, supply missing information or approve an action across your workflows. Each approval covers the result and evidence shown.
 
 ### 6. Choose where work runs
 
