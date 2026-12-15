@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
-import EventInspector, { Actor, EventKind, HistoryTime } from './EventInspector'
+import EventInspector, { Actor, AttemptHistory, EventKind, HistoryTime } from './EventInspector'
 import RunDestination from './RunDestination'
 import type { RunNavigation, Selection } from './runNavigation'
 import { historyFailure } from './historyFailure'
@@ -12,9 +12,10 @@ const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
+type Origin = Readonly<{ cursor: string | null; selection: Selection & { attempt: string }; offset: number }>
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; label?: string; reload?: boolean; retry?: boolean }
-  | { kind: 'ready'; displayed: DisplayedPage }
+  | { kind: 'ready'; displayed: DisplayedPage; missing?: boolean }
   | Failure
 
 function Notice({ failure }: { failure: Failure }) {
@@ -84,6 +85,9 @@ export default function RunTimeline({
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Selection | null>(null)
+  const [origin, follow] = useState<Origin | null>(null)
+  const returning = useRef<Origin | null>(null)
+  const moving = useRef<{ previous: string | null } | null>(null)
   const owned = useRef<AbortController | null>(null)
   const requested = useRef<string | null>(null)
   const earlier = useRef<HTMLButtonElement>(null)
@@ -109,16 +113,18 @@ export default function RunTimeline({
   useLayoutEffect(() => {
     if (view.kind === 'loading' || !restore.current) return
     restore.current = false
-    if (suspended || document.querySelector('dialog:modal')) return
+    if (suspended || document.querySelector('dialog[open]')) return
     const target = view.kind === 'ready' ? heading.current : retryButton.current ?? latest.current ?? heading.current
     target?.focus()
   }, [view, suspended])
 
-  const load = useCallback(async (cursor: string | null, revalidate = false, initial = false) => {
+  const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' = 'read') => {
     if (owned.current !== null) return
     const admitted = csrfToken()
     if (admitted !== marker) { expire(); return }
-    if (initial) {
+    const revalidate = action === 'focus'
+    moving.current = action === 'traverse' ? { previous: requested.current } : null
+    if (action === 'initial') {
       restoring.current = navigation.arrive()
       cursor = restoring.current?.cursor ?? null
     }
@@ -137,6 +143,7 @@ export default function RunTimeline({
     window.clearTimeout(timer)
     if (request.signal.aborted || owned.current !== request) return
     owned.current = null
+    moving.current = null
     const authorized = admitted === csrfToken()
     if (result.kind !== 'page' || !authorized) select(null)
     if (!authorized) { expire(); return }
@@ -145,15 +152,30 @@ export default function RunTimeline({
     restore.current = active !== null && active === retryButton.current
     if (result.kind === 'page') {
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
-      const position = restoring.current
-      select(current => checkedSelection(result.page, position?.selection ?? current))
-      setView({ kind: 'ready', displayed: { page: result.page, cursor } })
+      const target = returning.current
+      if (target) {
+        returning.current = null
+        follow(null)
+        const confirmed = checkedSelection(result.page, target.selection)
+        select(confirmed)
+        if (confirmed) restoring.current = target
+        else restore.current = true
+        setView({ kind: 'ready', displayed: { page: result.page, cursor }, missing: !confirmed })
+      } else {
+        const position = restoring.current
+        select(current => checkedSelection(result.page, position?.selection ?? current))
+        setView({ kind: 'ready', displayed: { page: result.page, cursor } })
+      }
     } else if (result.kind !== 'cancelled') {
       restoring.current = null
       const failure = historyFailure(result)
       if (failure.code === 'API005') navigation.clear()
       if (failure.code === 'API009') { expire(); return }
-      if (!failure.retry) requested.current = null
+      if (!failure.retry) {
+        requested.current = null
+        returning.current = null
+        follow(null)
+      }
       if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination'))) {
         restore.current = true
       }
@@ -167,9 +189,9 @@ export default function RunTimeline({
     const abort = () => { owned.current?.abort(); owned.current = null }
     const focus = () => {
       abort()
-      void load(requested.current, true)
+      void load(requested.current, 'focus')
     }
-    queueMicrotask(() => { if (current) void load(null, false, true) })
+    queueMicrotask(() => { if (current) void load(null, 'initial') })
     window.addEventListener('focus', focus)
     return () => { current = false; abort(); window.removeEventListener('focus', focus) }
   }, [load])
@@ -182,7 +204,33 @@ export default function RunTimeline({
   const retry = view.kind !== 'ready' && view.retry
   const initial = busy && reload === undefined
 
-  const close = useCallback(() => { select(null) }, [])
+  const close = useCallback(() => {
+    returning.current = null
+    follow(null)
+    select(null)
+    if (!moving.current) return
+    requested.current = moving.current.previous
+    moving.current = null
+    owned.current?.abort()
+    owned.current = null
+    setView(current => current.kind === 'loading' && current.displayed
+      ? { kind: 'ready', displayed: current.displayed } : current)
+  }, [])
+
+  function startFollowing() {
+    if (marker !== csrfToken()) { expire(); return }
+    if (!displayed || !selection?.attempt) return
+    follow({ selection: { ...selection, attempt: selection.attempt }, cursor: displayed.cursor, offset: window.scrollY })
+    select(null)
+  }
+
+  function reloadLatest() {
+    if (busy) return
+    returning.current = null
+    if (!page) follow(null)
+    void load(null, origin && page ? 'traverse' : 'read')
+  }
+
   const destination = page && !suspended && <RunDestination namespace={namespace} run={run} busy={busy}
     visit={(target, offset) => {
       if (marker !== csrfToken()) { expire(); return false }
@@ -192,10 +240,10 @@ export default function RunTimeline({
   return <>
     {!initial && <div className="timeline-actions">
       {reload && <button type="button" ref={latest} aria-disabled={busy}
-        onClick={() => { if (!busy) void load(null) }}>Reload latest</button>}
+        onClick={reloadLatest}>Reload latest</button>}
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
-    {!source && destination}
+    {!source && !origin && destination}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>
@@ -206,25 +254,39 @@ export default function RunTimeline({
       </div>}
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
-          : busy ? view.label : page?.items.length === 0 ? 'No events yet.' : null}
+          : busy ? view.label : view.missing ? 'The selected event or its attempt is no longer on this page.'
+            : page?.items.length === 0 ? 'No events yet.' : null}
       </div>
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}
     </div>
-    {page !== undefined && page.items.length > 0 && <div className="history-layout">
+    {page !== undefined && (page.items.length > 0 || origin) && <div className="history-layout">
       <div className="history-list">
         <ol aria-busy={busy} role="list" aria-label="Run events">
           {page.items.map(event => <EventRow key={event.id} event={event}
-            selected={event.id === source?.id} busy={busy} inspect={select} />)}
+            selected={event.id === source?.id} busy={busy} inspect={next => {
+              follow(null)
+              select(next)
+            }} />)}
         </ol>
-        {cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
+        {!origin && cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
           onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
       </div>
       {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
-        attempt={selection.attempt} busy={busy} close={close}
+        attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}
       </EventInspector>}
+      {!suspended && origin && displayed && <AttemptHistory key={displayed.cursor} run={run}
+        attempt={origin.selection.attempt} openerId={origin.selection.event} events={page.items}
+        latest={displayed.cursor === null} more={cursor != null} busy={busy} loading={busy ? view.label : undefined}
+        close={close} earlier={() => { if (cursor != null) void load(cursor, 'traverse') }}
+        restart={reloadLatest} returnToEvent={() => {
+          returning.current = origin
+          void load(origin.cursor, 'traverse')
+        }}>
+        {destination}
+      </AttemptHistory>}
     </div>}
   </>
 }

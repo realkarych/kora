@@ -35,29 +35,21 @@ export function Actor({ event: { actor } }: { event: RunEvent }) {
     : <><bdi>{displayText(actor.owner)}</bdi> ({actor.kind})<code>{actor.token_id}</code></>}</div>
 }
 
-type InspectorProps = {
-  children: ReactNode
-  source: RunEvent
-  events: RunEvent[]
-  attempt: string | null
-  busy: boolean
-  choose: (attempt: string | null) => void
+type PanelProps = {
+  title: string
+  identity: string
+  openerId: string
   close: () => void
+  children: ReactNode
 }
 
-export default function EventInspector({ source, events, attempt, busy, choose, close, children }: InspectorProps) {
+function InspectorPanel({ title, identity, openerId, close, children }: PanelProps) {
   const panel = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const node = source.node_instance_id
-  const related = events.filter(event => attempt !== null
-    ? event.attempt_id === attempt
-    : node !== null && event.node_instance_id === node)
-  const attempts = new Set(related.flatMap(event => event.attempt_id === null ? [] : [event.attempt_id]))
 
   useLayoutEffect(() => {
     const dialog = panel.current
     if (!dialog) return
-    const opener = document.getElementById(source.id)
     const fallback = document.querySelector<HTMLElement>('.run-header h1')
     const compact = window.matchMedia('(max-width: 1279px)')
     const display = () => {
@@ -83,17 +75,19 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
       const restore = escaped || dialog.contains(document.activeElement)
       dialog.close()
       if (restore) queueMicrotask(() => {
-        if (document.querySelector('#event-inspector')) return
+        if (!fallback?.isConnected || document.querySelector('dialog[open]')) return
+        if (!escaped && document.activeElement !== document.body && document.activeElement !== fallback) return
+        const opener = document.getElementById(openerId)
         if (opener?.isConnected) opener.focus({ preventScroll: true })
-        else fallback?.focus()
+        else fallback.focus()
       })
     }
-  }, [source.id, close])
+  }, [openerId, close])
 
   useLayoutEffect(() => {
     heading.current?.focus({ preventScroll: true })
     if (panel.current) panel.current.scrollTop = 0
-  }, [attempt])
+  }, [title, identity])
 
   return <dialog id="event-inspector" aria-labelledby="inspector-heading" ref={panel}
     onCancel={close} onClick={event => {
@@ -102,35 +96,107 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
     <div className="inspector-content">
       <div className="inspector-heading">
         <h2 id="inspector-heading" ref={heading} tabIndex={-1}>
-          {attempt === null ? 'Node instance' : 'Attempt'}
+          {title}
         </h2>
         <button type="button" aria-label="Close details" onClick={close}>×</button>
       </div>
-      <code className="inspected-id">{attempt ?? node}</code>
-      {attempt !== null && node !== null && <button type="button" className="relation"
-        aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
-      {attempt !== null && source.attempt_id !== attempt && <>
-        <h3>Selected event</h3>
-        <strong><EventKind event={source} /></strong>
-        <code>{source.id}</code>
-        <Actor event={source} />
-      </>}
-      <h3>Events on this page</h3>
-      <ol aria-label="Related events" role="list">
-        {related.map(event => <li key={event.id}>
-          <strong><EventKind event={event} /></strong>
-          {source.id === event.id && <span className="source-marker">Selected</span>}
-          <HistoryTime timestamp={event.at} />
-          <code>{event.id}</code>
-          <Actor event={event} />
-        </li>)}
-      </ol>
-      {attempt === null && attempts.size > 0 && <>
-        <h3>Attempts on this page</h3>
-        {Array.from(attempts, id => <button key={id} type="button" className="relation"
-          aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
-      </>}
+      <code className="inspected-id">{identity}</code>
       {children}
     </div>
   </dialog>
+}
+
+function RelatedEvents({ related, selected }: { related: RunEvent[]; selected?: string }) {
+  return <ol aria-label="Related events" role="list">
+    {related.map(event => <li key={event.id}>
+      <strong><EventKind event={event} /></strong>
+      {selected === event.id && <span className="source-marker">Selected</span>}
+      <HistoryTime timestamp={event.at} />
+      <code>{event.id}</code>
+      <Actor event={event} />
+    </li>)}
+  </ol>
+}
+
+type HistoryProps = {
+  run: string
+  attempt: string
+  openerId: string
+  events: RunEvent[]
+  latest: boolean
+  more: boolean
+  busy: boolean
+  loading?: string
+  close: () => void
+  earlier: () => void
+  restart: () => void
+  returnToEvent: () => void
+  children: ReactNode
+}
+
+export function AttemptHistory({
+  run, attempt, openerId, events, latest, more, busy, loading, close, earlier, restart, returnToEvent, children,
+}: HistoryProps) {
+  const matches = events.filter(event => event.run_id === run && event.attempt_id === attempt)
+  return <InspectorPanel title="Attempt history" identity={attempt} openerId={openerId} close={close}>
+    <button type="button" className="return-event" aria-disabled={busy}
+      onClick={() => { if (!busy) returnToEvent() }}>← Return to selected event</button>
+    <div className="attempt-status" role="status" aria-atomic="true">
+      <strong>{latest ? 'Latest page' : 'Earlier page'}</strong>
+      {matches.length > 0
+        ? <span>{matches.length} {matches.length === 1 ? 'match' : 'matches'} on this page</span>
+        : <span>No events for this attempt on this page.</span>}
+      <span>{more ? 'Earlier events available.' : 'End of run history.'}</span>
+      {loading && <span>{loading}</span>}
+    </div>
+    <div className="attempt-actions">
+      {more && <button type="button" aria-disabled={busy}
+        onClick={() => { if (!busy) earlier() }}>Earlier events</button>}
+      <button type="button" aria-disabled={busy}
+        onClick={() => { if (!busy) restart() }}>Latest events</button>
+    </div>
+    {matches.length > 0 && <RelatedEvents related={matches} />}
+    {children}
+  </InspectorPanel>
+}
+
+type InspectorProps = {
+  children: ReactNode
+  source: RunEvent
+  events: RunEvent[]
+  attempt: string | null
+  busy: boolean
+  follow: () => void
+  choose: (attempt: string | null) => void
+  close: () => void
+}
+
+export default function EventInspector({ source, events, attempt, busy, choose, follow, close, children }: InspectorProps) {
+  const node = source.node_instance_id
+  const related = events.filter(event => attempt !== null
+    ? event.attempt_id === attempt
+    : node !== null && event.node_instance_id === node)
+  const attempts = new Set(related.flatMap(event => event.attempt_id === null ? [] : [event.attempt_id]))
+
+  return <InspectorPanel title={attempt === null ? 'Node instance' : 'Attempt'}
+    identity={attempt ?? node ?? ''} openerId={source.id} close={close}>
+    {attempt !== null && node !== null && <button type="button" className="relation"
+      aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
+    {attempt !== null && <button type="button" className="follow-attempt" aria-disabled={busy}
+      onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
+    {attempt !== null && source.attempt_id !== attempt && <>
+      <h3>Selected event</h3>
+      <strong><EventKind event={source} /></strong>
+      <code>{source.id}</code>
+      <Actor event={source} />
+    </>}
+    <h3>Events on this page</h3>
+    <RelatedEvents related={related} selected={source.id} />
+    {attempt === null && attempts.size > 0 && <>
+      <h3>Attempts on this page</h3>
+      {Array.from(attempts, id => <button key={id} type="button" className="relation"
+        aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
+    </>}
+    {children}
+  </InspectorPanel>
 }
