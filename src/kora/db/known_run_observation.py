@@ -3,11 +3,13 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.attempt_capacity import RECOVERY_SAMPLE_SIZE, RunRecovery
 from kora.db.graph_physical_work import (
     OWNER_ROWS,
     PhysicalReadBudget,
     PhysicalWorkLimit,
     PhysicalWorkRejected,
+    RunAttemptFacts,
     check_budget,
     read_encoding,
 )
@@ -32,6 +34,21 @@ class KnownRunObservation:
     started_at: datetime | None
     finished_at: datetime | None
     activity: RunActivity
+    target_held_since: datetime | None
+    execution_reserved: bool
+    recovery: RunRecovery
+
+    @property
+    def outstanding(self) -> bool:
+        return (
+            self.status in OUTSTANDING_RUN_STATUSES
+            or self.execution_reserved
+            or self.target_held_since is not None
+        )
+
+    @property
+    def recovery_truncated(self) -> bool:
+        return self.recovery.count > RECOVERY_SAMPLE_SIZE
 
 
 def _text(value: object, encoding: str) -> str:
@@ -90,6 +107,8 @@ async def read_known_run_observation(
         unfinished,
         name,
         number,
+        held,
+        unheld,
     ) = row
     graph_id = _text(graph, encoding)
     version_id = _text(version, encoding)
@@ -107,7 +126,11 @@ async def read_known_run_observation(
     created_at = _time(created, encoding)
     started_at = None if unstarted else _time(start, encoding)
     finished_at = None if unfinished else _time(finish, encoding)
-    activity = await read_checked_run_activity(connection, (run_id,), budget, encoding)
+    target_held_since = None if unheld else _time(held, encoding)
+    facts = RunAttemptFacts()
+    activity = await read_checked_run_activity(
+        connection, (run_id,), budget, encoding, facts={run_id: facts}
+    )
     check_budget(budget)
     return KnownRunObservation(
         run_id,
@@ -120,4 +143,7 @@ async def read_known_run_observation(
         started_at,
         finished_at,
         activity[run_id],
+        target_held_since,
+        facts.execution_reserved,
+        facts.recovery(),
     )
