@@ -14,7 +14,7 @@ ADR-0021 splits an external observation into three steps. Capture the subject, i
 
 One attempt represents one runtime submission and one unit of usage accounting (ADR-0007). Record its inputs, owner, deadline, result and usage. The engine accepts updates only under the current grant for the assigned execution domain (ADR-0017).
 
-The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). Interrupt at the deadline and force a stop 30 seconds later if necessary. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
+The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). The original deadline sets the nominal time to request interruption and, 30 seconds later, forced termination. Actual termination can occur later. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
 
 ## Implementation anchors
 

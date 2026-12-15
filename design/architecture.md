@@ -14,7 +14,7 @@ Kora schedules work from the stored graph and run state. A run can continue afte
 | Worker and [runner](../src/kora/runner/) | Execution under a grant, with one supervisor responsible for the attempt lifecycle | Graph-wide state transitions |
 | [Providers](../src/kora/plugins/) | Integration with a particular runtime, harness, store or code host | Permission to expand the caller's authority |
 
-ADR-0001 and ADR-0003 separate the API, scheduler and workers. Local composition can host several roles together. The metadata database coordinates scheduling and API transitions. Workers use the worker protocol to obtain work and submit results. An external executor needs no direct access to the control-plane database.
+ADR-0001 and ADR-0003 separate the API, scheduler and workers. Local composition can host several roles together. The metadata database coordinates scheduling and API transitions. All workers, including the embedded worker, obtain work and report results through the HTTP API. They have no direct access to the control-plane database.
 
 A **runtime** decides where an attempt executes. A **harness** runs an agent session and exposes its tools. The agent decides how to carry out the task within its permissions. A **runner** supervises an attempt in its execution environment. Choosing Codex does not determine whether that environment is a laptop or a remote job.
 

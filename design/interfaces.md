@@ -10,7 +10,7 @@ The authoring machine owns local paths. Compile a graph there, then submit its s
 
 For the MVP, an authorized agent can take the [weekly report](../README.md#from-customer-feedback-to-a-weekly-report) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
 
-The API checks the managing agent's permissions on each request. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
+The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
 The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, manual starts and run events. Scheduling and full administration remain MVP targets.
 
@@ -41,6 +41,10 @@ Apply overlap and backlog limits to interactive submissions, schedules and webho
 Use the [structured error models](../src/kora/models/errors.py). Retain the machine-readable code, safe details and applicable request identity. Separate invalid input, denied access, conflicts, overload and an unknown outcome. A client must not present unavailable evidence as an empty successful result.
 
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
+
+## Notifications
+
+A namespace can subscribe to approval requests, invalidations, expirations, run failures and requests for intervention (ADR-0025). Record a delivery for each matching subscription in the event transaction. Deliver at least once by signed JSON webhook or one-way Slack or Telegram message. Link to the console and any change request. Exclude secrets, transcripts and artifact content. Notifications carry no approval authority.
 
 ## Changing an operation
 

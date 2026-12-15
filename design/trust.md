@@ -33,7 +33,7 @@ Graph accounts are an MVP design target. The current [service principal](../src/
 
 Apply restrictions from the graph, preset and node together. A denial at any level takes precedence. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
 
-Treat repository files, prompts, model output and tool requests as untrusted. Leave configuration from the target repository disabled unless explicitly reviewed and authorized (ADR-0009).
+Treat repository files, prompts, model output and tool requests as untrusted. The current deployment profile rejects `trust_repo_config: true` (ADR-0009).
 
 Use the runtime to isolate workloads and the harness to enforce tool policy. The [shell filter](#shell-policy-input) remains in force while its role is reassessed.
 
@@ -43,7 +43,7 @@ Give each step only the secrets it needs, scoped to its operation and destinatio
 
 ### Checking results
 
-The agent being evaluated cannot change the criteria or the check used to judge its output. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
+Keep the evaluation criteria and check outside the agent's control. For checks in the target repository, revision verification covers only the declared protected paths. Assess the independence of the check separately. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
 
 The trusted supervisor controls process lifetime (ADR-0016). Run code and checks within the selected execution environment. Check the process group and storage owners before releasing authority. A separate local process alone cannot isolate hostile code.
 
@@ -51,11 +51,13 @@ The trusted supervisor controls process lifetime (ADR-0016). Run code and checks
 
 A graph author can insert a `human_input` step wherever a person needs to decide. Record the response with the exact inputs shown. For approval, show the result, supporting checks and action the person would authorize. In the SQL graph the maintainer approves opening a draft PR for the patch that scanned 72 GB and preserved every row. The usual merge process still applies.
 
-Bind the approval to the bundle version, digests of the reviewed facts and, for a version-controlled change, the exact commit (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. An agent's explanation cannot certify its own patch.
+Bind the approval to the bundle version, digests of the reviewed facts and, for a version-controlled change, the exact commit (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. The agent's explanation cannot certify its own result.
 
 If the result or evidence changes, require a new review. Reject a response for different facts and keep the matching request pending. Ignore duplicate responses.
 
 ### Publishing a Git change
+
+For a code-host approval, check the namespace's approver list when configured. Exclude the change author and every automation account used for this binding, including previous accounts, by stable host identity. Count a merge as approval only when `accept_merged_as_approval` is enabled. It defaults to false.
 
 If the branch advances, invalidate the old request, fail the approval node and regenerate the evidence for the new commit. Check the approved commit again before starting downstream work.
 
@@ -91,6 +93,8 @@ The [policy test](../tests/plugins/policy/test_tool_policy_layers.py) reads the 
 Verify the selected installation, native artifacts and actual inputs of the running process. An archive digest alone cannot establish which files or database the process opened. The trusted generation, live worker binding and committed grant must agree before execution. A copied fixture or an isolated registration check does not qualify the private Mac installation. Use [installation checks](../src/kora/standalone/agent_installation.py), the [private worker channel](../src/kora/standalone/private_worker_unix.py) and [SQLite binding](../src/kora/sqlite/) for the exact platform rules.
 
 ### Diagnostics
+
+[Issue #91](https://github.com/realkarych/kora/issues/91) owns unassigned rows of the [component activation inventory](https://github.com/realkarych/kora/blob/1b5483f73145fff73cd55ca650e1f77c3555a534/knowledge/specs/observability.md#7-component-coverage-and-activation). Before implementation, the component issue takes ownership of its row or adds one for a new component. Record the event catalog, safe fields, commands and named tests. Ship diagnostics and their evidence with the component.
 
 Operational logs, durable events and retained payloads have separate owners. Use [structured diagnostics](../src/kora/observability/) with safe, bounded event names, levels, codes and verified correlation fields. Keep raw prompts, tool arguments, transcript text, credentials, local paths and arbitrary exception details out of logs. DEBUG has the same content limits. Redaction of known secrets alone cannot make arbitrary user content safe.
 

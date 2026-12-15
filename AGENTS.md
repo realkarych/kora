@@ -69,7 +69,7 @@ The [two narrow code exceptions](design/contributing.md#narrow-code-exceptions) 
 - Write specs, designs, decisions, commits and PRs for readers outside the session. Omit session names, subagents, review rounds, ad hoc labels and references to the conversation. Give hypotheses, decisions, files and folders descriptive names.
 - Use identifiers that resolve in the repository, including issue and PR numbers.
 - Update affected specifications, decisions and requirements with behavior in the same commit. On code/spec conflict stop and ask unless the task resolves it.
-- Keep lasting requirements, constraints and their reasons in the owning chapter under `design/`. An owner reviews and accepts design changes before merge. Record the acceptance date and affected files in the PR. Keep unresolved alternatives clearly identified until decided.
+- Keep lasting requirements, constraints and their reasons in the owning chapter under `design/`. An owner reviews and accepts design changes before merge. Record the acceptance date for each affected file in the PR. Any statements added under `docs/` require line-by-line owner review in the PR. Keep unresolved alternatives clearly identified until decided.
 - Put implementation plans, investigation notes, volatile facts with their dates, validation reports and discussion in the issue or PR. Keep schemas, fixtures and conformance inputs at their consumed paths. Do not create parallel design trees.
 - Use neutral examples and adopter scenarios. Never name specific organizations or internal systems.
 

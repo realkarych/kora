@@ -52,7 +52,7 @@ The observed coarse regression target is **100 ms per evaluation interval** on t
 
 ### Evaluation errors
 
-An invalid condition is a visible failure. Never treat evaluation failure as a successful check, a false value or authorization for a fallback action. Preserve the expression location and a safe diagnostic. The [cost regression tests](../tests/cel/test_cel_cost_regression.py) read the preceding budget and compare it to the implementation.
+Preserve the expression location and a safe diagnostic. A branch or `approve_when` evaluation error fails the node with `config_error` and grants no approval. A `retry.predicate` error preserves the original failure and prevents a retry. For `match` or `until`, record the error and keep waiting unless the error is `projection_unavailable`, which fails the node with `config_error`. The [cost regression tests](../tests/cel/test_cel_cost_regression.py) read the preceding budget and compare it to the implementation.
 
 ## Contract sources
 

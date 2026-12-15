@@ -108,7 +108,7 @@ Count failed attempts and discarded branches. Separate fresh input, cached input
 
 ### 3. Start runs and inspect attempts
 
-Start runs on demand, on a schedule or by webhook. Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. The evidence remains available after temporary workspaces are removed.
+Start runs on demand, on a schedule or by webhook. Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. Saved results follow the [retention policy](design/data.md#artifact-handling) after workspace cleanup.
 
 ### 4. Release workflows like code
 

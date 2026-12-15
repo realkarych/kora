@@ -22,6 +22,8 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 | Cost | Where did the budget go? | Totals by run and attempt, failed branches, model, cache coverage and unknown amounts |
 | System | Why is eligible work waiting? | Worker availability, limits, queue and recovery state at the permitted scope |
 
+The console supports four actions. Start a run on the latest active version using the graph's parameter form, answer an Inbox request, retry a failed node or cancel a run or node. Before retry or cancellation, preview affected nodes and attempts with exact counts and paged details. Show the selected retry strategy when applicable. The API rechecks permissions and state when applying the action.
+
 A run URL identifies the namespace and run. Never put credentials or unbounded payloads into a link. Preserve the user's focus and scroll position when opening details. Keep the selected run stable when a newer one starts. An empty graph definition, no runs, no matching filter, inaccessible data and a connection error need different messages and recovery actions.
 
 ## State and motion
@@ -44,7 +46,7 @@ Distinguish a cancellation request from confirmed resource release. Mark stale d
 
 The Inbox lists pending `human_input` requests the signed-in person may see. Each item shows the question, graph, run, step and time remaining. Opening it from the queue or the waiting node shows the same request. An authorized person can answer, choose an option, provide missing data or approve or reject an action with feedback.
 
-For approvals, show the proposed action, saved result, measurements, costs and missing evidence before the agent's explanation. Include the commit and diff for code changes. Show failed alternatives alongside the selected one. In the SQL example, the reviewer can see the 13 missing rows even though the selected patch passed.
+For approvals, show the proposed action, saved result, measurements, costs and missing evidence before the agent's explanation. For code changes, show the commit and link to its exact diff on the code host. Show failed alternatives alongside the selected one. In the SQL example, the reviewer can see the 13 missing rows even though the selected patch passed.
 
 If the result or evidence changes, mark the request stale and require a [matching approval](trust.md#approving-the-actual-result). Keep the earlier decision attached to the original inputs.
 

@@ -23,7 +23,23 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 Retain the exact approved exceptions for the launch gate and adverse-outcome fixtures. Keep functional checks on Linux and macOS, integration parity on SQLite and PostgreSQL, and real provider conformance. A fake that passes the provider contract can test scheduling. It cannot establish native isolation or behavior on a real code host. Ordinary tests use local inputs, isolated services and explicit synchronization. Preserve cleanup after success, failure, cancellation and shutdown.
 
+### Scanner coverage
+
+[CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness and CI locks. Full scans cover the five locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
+
+Run the full dependency and history checks locally.
+
+```sh
+osv-scanner --lockfile=uv.lock --lockfile=web/pnpm-lock.yaml \
+  --lockfile=.github/osv/common-expression-language/Cargo.lock \
+  --lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml \
+  --lockfile=.github/mermaid/package-lock.json
+gitleaks git --redact
+```
+
 ### Documentation inputs
+
+When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
 Five paths are read directly by tests. The index has a character budget. The architecture chapter and package table supply import invariants. The graph chapter states CEL limits. The trust chapter supplies the shell-policy vocabulary. Treat changes to any of these as full CI inputs. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) decides when an editorial PR qualifies for the smaller set. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
 
@@ -70,6 +86,8 @@ Keep numerical checks in their approved categories. A bounded queue, byte cap, p
 - Preserve [CEL logical budgets](graph.md#data-bounds-cost-and-evaluation) and the compact protocol. Historical calibration work does not introduce a new test run.
 - Keep the 240-cycle instrumented study in [conformance lifetime qualification](../.github/workflows/conformance-lifetime.yml) and the release-specific storage checks in [storage qualification](../.github/workflows/storage.yml). Ordinary lifecycle, cancellation, storage integrity and resource closure regressions remain required.
 - [CI](../.github/workflows/ci.yml) owns the changed test repetition job and per-platform lanes. The [daily lanes](../.github/workflows/daily-lanes.yml) own the general macOS suite. A successful final-head CI run does not waive a missing targeted regression, release requirement or independent conclusion.
+
+Before publishing local tooling or storage, the release owner must inspect complete, successful qualification evidence for the exact release revision for each included component. Missing, skipped, incomplete, cancelled or failed checks cannot qualify a release. Each supported harness version also needs a documented live compatibility check outside deterministic CI.
 
 ### Browser benchmark exclusion
 
