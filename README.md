@@ -1,10 +1,10 @@
 # kora
 
-**Build, release and run coding agent workflows as a team.**
+**Your team defines the workflow. Coding agents handle the parts that need judgment.**
 
 Imagine your team has 300 slow SQL queries. A coding agent can help fix the first one. By the tenth, you're explaining the same constraints, setting up the same benchmarks and checking for the same mistakes.
 
-Kora is an open-source orchestrator for coding agents. Your team writes a workflow as a Python graph, reviews it in Git and releases it for anyone on the team to run. The graph defines what agents do, how to check their work and where a person makes the call.
+Kora is an open-source orchestrator for coding agents. Write the workflow as a Python graph, review it in Git and release it for the team. Agents propose changes. The graph runs the checks and uses their results to decide which patch to show a reviewer. A maintainer decides whether to publish it.
 
 Suppose a reviewer spots a query that drops orders with no customer ID. They add that case to the graph's test data. After the next release, the graph checks for the same mistake on every remaining query. **One review becomes a check the whole team can reuse.**
 
@@ -77,6 +77,7 @@ Several tools already solve parts of this problem. Start with the one closest to
 | What you need | Consider |
 | --- | --- |
 | An issue-to-PR workflow | [Archon](https://github.com/coleam00/Archon) can take an issue through to a pull request using a choice of coding agents. |
+| A team workflow where an agent interprets the routing rules | [Warp Factories](https://docs.warp.dev/factories/blueprints/routes/) lets you describe the conditions for moving between stages in plain language. |
 | Workflows shared through your code host | [GitHub Agentic Workflows](https://github.github.com/gh-aw/guides/sharing-workflows/) lets teams share workflows across repositories. [GitLab Duo](https://docs.gitlab.com/user/duo_agent_platform/ai_catalog/) lets projects pin shared flows to a version. |
 | Agent steps in a pipeline you already operate | [Airflow](https://airflow.apache.org/docs/apache-airflow-providers-common-ai/stable/frameworks/index.html) offers experimental integrations with agent frameworks. [Dagu](https://docs.dagu.sh/step-types/harness/) can run coding agents as workflow steps. |
 | Data pipelines | [Dagster](https://dagster.io/docs/guides/build/assets) tracks dependencies between data assets. |
@@ -85,9 +86,9 @@ Several tools already solve parts of this problem. Start with the one closest to
 
 ### The case for Kora
 
-A prompt library can share the instructions for tuning a query. A team also needs to share the benchmark, the approval policy and the recovery procedure when a worker disappears halfway through a run.
+In the SQL example, an agent can decide how to rewrite a join. Checking that every row survived, comparing bytes scanned and enforcing the retry limit take no model calls. The team can change the agent without changing those rules.
 
-Kora's bet is that teams will want to release those decisions together in Git, run them on their own infrastructure and inspect the evidence in one place. If your existing pipeline already does that well, keep it.
+Use Kora when those rules need to hold across hundreds of runs. Release the checks, approval policy and recovery procedure together in Git. Run the whole system on your own infrastructure and inspect the evidence behind each decision. If your existing pipeline already does that well, keep it.
 
 ## How a team runs a graph
 
