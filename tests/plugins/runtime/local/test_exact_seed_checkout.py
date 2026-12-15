@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import FrameType
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import pytest
 
@@ -43,6 +43,7 @@ from kora.protocols.runtime import Workload
 from kora.protocols.secret_value import SecretScope
 from kora.protocols.vcs import CheckoutRequest
 from kora.runner.identity import ArgumentMatch, NativeIdentityReader
+from kora.runner.native_io import observed
 from kora.testing.local import TestingLocal as LocalComposition
 from kora.testing.seed_checkout import (
     FIXTURE_TIMEOUT_NS,
@@ -697,7 +698,7 @@ async def prepare(
     )
     reaper.start()
     try:
-        return await executor.prepare_workspace(
+        result = await executor.prepare_workspace(
             plan,
             CheckoutRequest(
                 repo=source.repo,
@@ -712,8 +713,13 @@ async def prepare(
             ctx,
         )
     finally:
-        await reaper.stop()
+        joining = asyncio.create_task(reaper.stop())
+        cancelled = await observed(joining)
+        joining.result()
         assert not any(control.iterdir())
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 @contextmanager
@@ -1224,3 +1230,74 @@ async def test_workload_checkout_partial_owner_open_releases_files(
     assert refusal.code == "socket_directory_unsafe"
     assert (root / "repository.git/config").is_file()
     assert descriptors() == before
+
+
+async def test_workload_checkout_refuses_previously_cancelled_task(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async with composition(tmp_path.resolve() / "fixture", kora_capture) as local:
+        attempt = tmp_path / "attempt-1"
+        request = admission(await local.workload(attempt.name))
+        started = asyncio.Event()
+
+        async def cancelled() -> CheckoutResult:
+            started.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.Event().wait()
+            with local.hold_seed():
+                return await prepare(request, local.ctx, attempt)
+
+        async with asyncio.timeout(10):
+            pending = asyncio.create_task(cancelled())
+            await started.wait()
+            pending.cancel()
+            refusal = await protocol_error(pending)
+
+        assert refusal.code == "workload_busy"
+        assert not attempt.exists()
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_workload_checkout_cancellation_waits_for_reaper(
+    tmp_path: Path, kora_capture: Capture, invalid: bool
+) -> None:
+    async with composition(tmp_path.resolve() / "fixture", kora_capture) as local:
+        attempt = tmp_path / "attempt-1"
+        request = admission(await local.workload(attempt.name))
+        before = descriptors()
+        stops: list[asyncio.Task[object]] = []
+
+        def cancel_at_join(frame: FrameType, event: str, argument: object) -> None:
+            if event != "call" or frame.f_code is not observed.__code__ or stops:
+                return
+            if frame.f_back is None or frame.f_back.f_code is not prepare.__code__:
+                return
+            joining = frame.f_locals["observation"]
+            assert isinstance(joining, asyncio.Task)
+            stops.append(cast(asyncio.Task[object], joining))
+            owner = asyncio.current_task()
+            assert owner is not None
+            owner.cancel()
+
+        async def run() -> CheckoutResult:
+            with local.hold_seed():
+                if invalid:
+                    replace_entry(local.remote)
+                return await prepare(request, local.ctx, attempt)
+
+        async with asyncio.timeout(10):
+            with observing(cancel_at_join):
+                pending = asyncio.create_task(run())
+                if invalid:
+                    with pytest.raises(ExecutorError, match="step_failed"):
+                        await pending
+                else:
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
+
+        (joined,) = stops
+        assert joined.done()
+        assert joined.result() is None
+        assert descriptors() == before
+        await local.close()
+        assert local.seed_checkout.source.anchor.closed

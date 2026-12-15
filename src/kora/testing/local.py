@@ -217,7 +217,7 @@ class TestingLocal:
     def hold_seed(self) -> Generator[None]:
         self._check_seed()
         owner = asyncio.current_task()
-        if owner is None or self._preparation is not None:
+        if owner is None or owner.cancelling() or self._preparation is not None:
             raise refusal("workload_busy")
         self._preparation = owner
         try:
