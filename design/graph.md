@@ -16,7 +16,7 @@ An agent step specifies the task, available tools and expected outputs. The agen
 | --- | --- |
 | A solution that requires judgment | `agent` with an explicit harness, allowed tools, inputs and expected outputs |
 | A reproducible operation such as a benchmark | `command` with defined arguments, inputs, exit handling and artifacts |
-| A person to decide about a particular result | `human_input` with an authorized reviewer and expiry behavior |
+| A decision from a person at any point in the graph | Optional `human_input` with an authorized reviewer, [the inputs shown](trust.md#approving-the-actual-result) and expiry behavior |
 | An external signal or elapsed time | `wait_event` or `timer` with a bounded wait |
 | Selection based on checked data | `branch` and a checked expression |
 | Several independent candidates within one job | Parallel dependencies or bounded `fan_out` |

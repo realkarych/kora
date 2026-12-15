@@ -114,7 +114,7 @@ Write the graph in Python, review it in Git and publish a versioned YAML or JSON
 
 ### 5. Keep people in control
 
-Control who can publish graph versions, start runs and approve results in each namespace. Graph authors can further restrict the tools available to an agent. Reject a run if its restrictions cannot be enforced. Add a human decision wherever the workflow needs one. Each approval covers the specific result and evidence shown.
+Assign [roles](design/trust.md#namespace-roles) within each team space. Administrators set limits on tools and resources. Graph authors can narrow those limits and give each step the secrets it needs. Kora refuses work when it cannot enforce the restrictions. Add a human decision wherever the workflow needs one. Each approval covers the result and evidence shown.
 
 ### 6. Choose where work runs
 
@@ -132,7 +132,7 @@ From a fresh laptop, run the SQL graph with a real agent, inspect the saved patc
 
 ### A second engineer can operate it
 
-Publish the graph from Git. Have a teammate find the release in the console, run it with a new input and inspect the result without help from the author. Support local sign-in and team sign-in through OpenID Connect. Offer the same operations through the HTTP API, CLI and MCP so an agent can help operate Kora within its permissions.
+Publish the graph from Git. Have a teammate find the release in the console, run it with a new input and inspect the result without help from the author. On a personal Mac, Kora signs the owner in automatically. Teams sign in through OpenID Connect. Offer the same operations through the HTTP API, CLI and MCP so an agent can help operate Kora within its permissions.
 
 ### One graph can handle 1,000 inputs
 

@@ -40,7 +40,7 @@ A successful private Mac run proves that installation only. The controlled Linux
 
 | Question | Current evidence | Proposed reading for the MVP |
 | --- | --- | --- |
-| When does team sign-in ship? | ADR-0011 deferred OIDC. The installed provider uses static tokens. | Keep OIDC in the team milestone as the README specifies. Keep the local sign-in path. |
+| Whose permissions govern a run? | [Namespace roles](trust.md#namespace-roles) govern who may start work. Each step has its own tool and secret limits. | Open for user, agent, schedule and webhook triggers. |
 | Which harnesses must qualify? | ADR-0004 and ADR-0030 included Pi. The README names Claude Code and Codex. | Prove the two named agents first. Retain the Pi adapter and all its checks. Decide separately whether Pi must pass release qualification before declaring the MVP. |
 | How does a Python task run? | ADR-0012 excludes a separate transform node. Python already authors the graph. | Use a command to run a Python function in the worker environment. A new first-class function node would require its own execution contract. |
 

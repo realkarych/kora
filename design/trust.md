@@ -4,29 +4,44 @@
 
 Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent gets read access to the exported messages. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
 
-### Starting the run
+### Namespace roles
 
-A namespace groups a team's graphs, runs and results (ADR-0011). The team controls who can publish a graph version, run it and approve a result. Permission to run a graph alone does not grant permission to approve its output.
+A namespace groups a team's graphs, runs and results. In the MVP, Kora signs the owner in automatically on a personal Mac. Teams use OpenID Connect (OIDC) for sign-in and assign roles within each namespace.
+
+| Role | Responsibility |
+| --- | --- |
+| Viewer | Inspect graphs, runs and permitted results |
+| Operator | Start and manage runs |
+| Editor | Create graphs and publish versions |
+| Admin | Manage access, secrets and limits on tools and resources |
+
+Grant approval rights separately. For example, an operator can start the SQL graph while a maintainer approves the resulting patch.
 
 Check the caller's access within the namespace on every lookup, even with an exact run ID. Check the operation and current ownership before accepting a change. A worker can report a result only for an attempt it currently owns. Its grant cannot stand in for a user's approval. Authenticate the caller before returning receipts or sensitive inputs.
 
-Local installations use the [static token provider](../src/kora/plugins/authentication/) and [console sessions](../src/kora/api/console_routes.py). Login links expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes. The team design adds [OpenID Connect](README.md#decisions-to-confirm).
+The four roles and team OIDC extend ADR-0011 for the MVP. Both remain to be implemented. The current [static token provider](../src/kora/plugins/authentication/) uses [namespace grants and individual flags](../src/kora/protocols/authentication.py). [Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
 
-### Using tools
+### Tools and isolation
 
-The deployment sets the maximum permissions. The graph, preset and node can each restrict them further. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
+Administrators choose which tools and resources a workload can use. The graph, preset and node can each restrict them further. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
 
 Treat repository files, prompts, model output and tool requests as untrusted. Leave configuration from the target repository disabled unless explicitly reviewed and authorized (ADR-0009).
 
+Use the runtime to isolate workloads and the harness to enforce tool policy. The [shell filter](#shell-policy-input) remains in force while its role is reassessed.
+
+### Secrets
+
+Give each step only the secrets it needs, scoped to its operation and destination. Resolve them through the configured provider and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
+
 ### Checking results
 
-Keep the check independent of the output it judges. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
+The agent being evaluated cannot change the criteria or the check used to judge its output. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
 
 The trusted supervisor controls process lifetime (ADR-0016). Run code and checks within the selected execution environment. Check the process group and storage owners before releasing authority. A separate local process alone cannot isolate hostile code.
 
 ## Approving the actual result
 
-When a graph requests approval, show the exact result, supporting checks and action the person would authorize. In the SQL graph the maintainer approves opening a draft PR for the patch that scanned 72 GB and preserved every row. The usual merge process still applies.
+A graph author can insert a `human_input` step wherever a person needs to decide. Record the response with the exact inputs shown. For approval, show the result, supporting checks and action the person would authorize. In the SQL graph the maintainer approves opening a draft PR for the patch that scanned 72 GB and preserved every row. The usual merge process still applies.
 
 Bind the approval to the bundle version, digests of the reviewed facts and, for a version-controlled change, the exact commit (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. An agent's explanation cannot certify its own patch.
 
@@ -36,7 +51,7 @@ If the result or evidence changes, require a new review. Reject a response for d
 
 If the branch advances, invalidate the old request, fail the approval node and regenerate the evidence for the new commit. Check the approved commit again before starting downstream work.
 
-Give the publication step the credentials it needs for the approved repository and destination. Keep publication credentials and signing keys away from the code under review (ADR-0023). Resolve credentials through the configured provider only for the authorized operation and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
+Give the publication step the credentials it needs for the approved repository and destination. Keep publication credentials and signing keys away from the code under review (ADR-0023).
 
 A request for review on the code host grants no approval (ADR-0025). Request reviewers only when the provider supports it and the recipient IDs are valid. With no named reviewers, leave routing to the host. Report delivery failures separately from the outcome of the work.
 
