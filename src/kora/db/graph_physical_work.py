@@ -12,7 +12,6 @@ from kora.db.attempt_capacity import RECOVERY_SAMPLE_SIZE, RunRecovery
 from kora.db.graph_physical_queries import (
     ATTEMPTS,
     NODES,
-    OPEN_WAITS,
     RECOVERY_ATTEMPTS,
     RESERVATIONS,
     RunningRun,
@@ -63,7 +62,7 @@ async def read_encoding(connection: AsyncConnection) -> str:
 
 
 def _position(source: Source, value: object, encoding: str) -> str | int:
-    if source is OPEN_WAITS:
+    if source.open_waits:
         if not isinstance(value, str) or not is_identifier(value):
             raise PhysicalWorkRejected()
         return value
@@ -99,17 +98,15 @@ async def read_batches(
         if capacity <= 0:
             raise PhysicalWorkLimit()
         continued = next(iter(pending.values())) is not None
-        width = max(1, capacity // 2) if source is OPEN_WAITS else capacity
+        width = BATCH // 2 if source.open_waits else BATCH
         selected = [
             owner
             for owner, after in pending.items()
             if (after is not None) == continued
         ][:width]
-        limit = capacity // len(selected)
-        if source is OPEN_WAITS:
-            limit = min(2, limit)
+        limit = 2 if source.open_waits else max(1, capacity // len(selected))
         seeks = [Seek(owner, pending.pop(owner), limit) for owner in selected]
-        rows = await read_batch(connection, source, seeks)
+        rows = await read_batch(connection, source, seeks, capacity)
         budget.remaining -= len(rows)
         check_budget(budget)
         counts: Counter[str] = Counter()
@@ -123,6 +120,8 @@ async def read_batches(
         if rows:
             yield rows
         del rows
+        if budget.remaining == 0:
+            raise PhysicalWorkLimit()
 
 
 @dataclass(slots=True)

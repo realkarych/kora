@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from sqlalchemy import (
@@ -16,6 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement, Executable
 
+from kora.db.graph_physical_queries import OPEN_WAITS, Field
 from kora.db.graph_physical_work import PhysicalWorkRejected
 from kora.db.graph_publication_ordinal_v1 import POSITIVE_INTEGER
 from kora.db.tables import OUTSTANDING_RUN_STATUSES
@@ -111,6 +112,29 @@ class RunColumns:
             .where(literal_column("v.id", String()) == self.key("r.graph_version_id"))
             .scalar_subquery()
         )
+
+
+def _current_wait_fields(sqlite: bool) -> tuple[Field, ...]:
+    identity, admission = (
+        OPEN_WAITS.sqlite_fields if sqlite else OPEN_WAITS.postgres_fields
+    )
+    kind = case((admission.is_not(None), literal_column("kind", String())))
+    wake = RunColumns(sqlite).timestamp("wake_at")
+    return (
+        identity,
+        kind.label("wait_kind"),
+        case((admission == literal_column("1", Integer()), wake)).label(
+            "admission_wake"
+        ),
+        literal_column("wake_at IS NULL", Boolean()).label("unscheduled"),
+    )
+
+
+CURRENT_WAITS = replace(
+    OPEN_WAITS,
+    sqlite_fields=_current_wait_fields(True),
+    postgres_fields=_current_wait_fields(False),
+)
 
 
 def _owner_query(sqlite: bool) -> Executable:

@@ -113,6 +113,8 @@ Disconnect, cancellation, failure and shutdown follow the same ownership sequenc
 
 ## 5. Activation and verification
 
+The [private single-run checks](../research/known-run-observation.md#current-waits) cover the source of `recheck_at`. They do not activate the route or determine `next_action`.
+
 The implementation issue owns the API route, public models, DB projection/index integration, shared client, CLI, stdio MCP, OpenAPI/parity tests and their diagnostics together. A generated TypeScript contract update follows existing generation/check ownership; no console screen or mounted MCP is activated. The [first-slice operation mapping](api-and-agent-surface.md#first-slice-operation-coverage) and product-reference activation remain unchanged.
 
 API owns one DEBUG completion/refusal event with fixed operation, outcome/code, returned rows/bytes and elapsed time. No cursor, query, URL, arbitrary identity/value, raw SQL, payload or exception text is added. Preserve safe request correlation, stdout boundaries and failure-independent release. Unexpected cleanup failure retains its existing WARNING/ERROR owner. This is the operation's pending observability activation row; tests below supply its future evidence.

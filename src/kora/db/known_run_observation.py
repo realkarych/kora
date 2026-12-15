@@ -14,7 +14,11 @@ from kora.db.graph_physical_work import (
     read_encoding,
 )
 from kora.db.graph_preparation_reads import GRAPH_NAME_PATTERN
-from kora.db.graph_run_observation import RunActivity, read_checked_run_activity
+from kora.db.graph_run_observation import (
+    RunActivity,
+    RunWaits,
+    read_checked_run_activity,
+)
 from kora.db.identifiers import is_identifier
 from kora.db.known_run_queries import RUN_STATUSES, known_run_row, run_text, run_time
 from kora.db.run_scope_usage import read_checked_scope_usage
@@ -34,6 +38,7 @@ class KnownRunObservation:
     started_at: datetime | None
     finished_at: datetime | None
     activity: RunActivity
+    waits: RunWaits
     target_held_since: datetime | None
     execution_reserved: bool
     recovery: RunRecovery
@@ -100,8 +105,14 @@ async def read_known_run_observation(
     finished_at = None if unfinished else run_time(finish, encoding)
     target_held_since = None if unheld else run_time(held, encoding)
     facts = RunAttemptFacts()
+    waits = RunWaits()
     activity = await read_checked_run_activity(
-        connection, (run_id,), budget, encoding, facts={run_id: facts}
+        connection,
+        (run_id,),
+        budget,
+        encoding,
+        facts={run_id: facts},
+        waits={run_id: waits},
     )
     check_budget(budget)
     return KnownRunObservation(
@@ -116,6 +127,7 @@ async def read_known_run_observation(
         started_at,
         finished_at,
         activity[run_id],
+        waits,
         target_held_since,
         facts.execution_reserved,
         facts.recovery(),
