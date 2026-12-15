@@ -1901,13 +1901,14 @@ async function navigationJourney(): Promise<void> {
       })
       let back = true
       for (const theme of ['light', 'dark'] as const) {
-        await page.setViewportSize({ width: 1280, height: 540 })
         if (theme === 'dark') {
+          stage('switch-navigation-theme')
+          await page.locator('#event-inspector[open]:not(:modal)').waitFor()
           await page.getByRole('button', { name: 'Account and access' }).press('Enter')
           await page.getByRole('radio', { name: 'Dark' }).check()
           await page.keyboard.press('Escape')
         }
-        for (const width of [1280, 768, 375]) {
+        for (const width of [375, 768, 1280]) {
           stage(`return-${theme}-${String(width)}`)
           await page.setViewportSize({ width, height: 540 })
           await page.evaluate(() => { window.scrollTo(0, 112) })
@@ -1921,6 +1922,7 @@ async function navigationJourney(): Promise<void> {
           assert(await panel.locator('h2').evaluate(el => el === document.activeElement))
           assert.equal(await page.evaluate(() => scrollY), 112)
           assert.equal(await page.locator('main').getAttribute('data-theme'), theme)
+          stage(`nested-${theme}-${String(width)}`)
           await checkNestedEditor(page, back ? other : string(run))
           back = !back
         }
