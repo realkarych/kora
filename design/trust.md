@@ -1,32 +1,42 @@
 # Trust and permissions
 
-## Who may act?
+## Who can run a graph and publish a change?
 
-ADR-0011 makes a namespace the unit of access. Scope every resource lookup to its namespace and the caller's current principal, including a lookup by an opaque ID. A user token, a console session, a worker identity and an attempt grant authorize different actions. Verify the exact operation and current ownership on every mutation. Authenticate before exposing a receipt or sensitive input.
+In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), an engineer starts a run, agents propose patches, a command measures the results and a maintainer approves opening a draft PR. Each step needs different permissions.
 
-The installed [static token provider](../src/kora/plugins/authentication/) and [console session routes](../src/kora/api/console_routes.py) are the local baseline. Keep login links short-lived and single use. A browser session must preserve the original access limits, support logout and reject unauthorized cross-site mutations. The intended team path adds OpenID Connect. See [the sign-in decision](README.md#decisions-to-confirm).
+### Starting the run
 
-## Running candidate work
+A namespace groups a team's graphs, runs and results (ADR-0011). The team controls who can publish a graph version, run it and approve a result. Permission to run a graph alone does not grant permission to approve its output.
 
-Repository contents, prompts, model output and tool requests are untrusted. ADR-0009 keeps target repository configuration disabled by default. Review and explicitly authorize any broader trust. A node can narrow permissions inherited from the deployment, graph and preset. A denial at any layer applies. Allowing a tool by name does not authorize every argument. Refuse a request when the selected harness or runtime cannot enforce the effective policy.
+Check the caller's access within the namespace on every lookup, even with an exact run ID. Check the operation and current ownership before accepting a change. A worker can report a result only for an attempt it currently owns. Its grant cannot stand in for a user's approval. Authenticate the caller before returning receipts or sensitive inputs.
 
-ADR-0016 puts lifecycle decisions in a trusted supervisor. Run candidate code and checks under the selected execution boundary. Preserve the verified source revision of protected checks. A candidate's own description of successful tests is narrative. The supervisor and control plane own evidence. Check the actual process group and storage owners before releasing authority. A local process boundary by itself does not prove isolation from hostile code.
+Local installations use the [static token provider](../src/kora/plugins/authentication/) and [console sessions](../src/kora/api/console_routes.py). Login links expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes. The team design adds [OpenID Connect](README.md#decisions-to-confirm).
 
-ADR-0023 limits credentials by purpose, phase, destination and repository. Keep signing material and publication authority out of the candidate process. Resolve references through the appropriate provider, supply only the required values during the authorized operation and revoke or retire them on exit. Do not include secret values or derived secret fingerprints in graph documents, request identity, visible artifacts or diagnostics.
+### Letting agents edit the query
 
-### Shell policy input
+The deployment sets the maximum permissions. The graph, preset and node can each restrict them further. For example, if the deployment forbids pushing to Git, a graph cannot grant that right. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
 
-The [policy test](../tests/plugins/policy/test_tool_policy_layers.py) reads the following canonical set of first words. The [policy provider](../src/kora/plugins/policy/) must apply the same restrictions even when a shell request is allowed in general.
+Treat repository files, prompts, model output and tool requests as untrusted. Leave configuration from the target repository disabled unless explicitly reviewed and authorized (ADR-0009).
 
-- a first word whose case-folded basename is a shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, with an optional `r` prefix and version suffix, such as `rbash` or `zsh-5.9`), a builtin that evaluates an argument such as an array subscript (`let`, `declare`, `typeset`, `local`, `export`, `readonly`, `read`, `printf`, `print`, `unset`, `test`, `[`, `mapfile`, `readarray`, `wait`, `getopts`, `integer`, `float`, `vared`, `exit`, `return`, `shift`, `break`, `continue`, `logout`, `bye`, `compgen`, `complete`, `ulimit`, `jobs`), a wrapper or launcher (`env`, `xargs`, `eval`, `exec`, `source`, `.`, `command`, `builtin`, `sudo`, `doas`, `nohup`, `timeout`, `nice`, `time`, `stdbuf`, `setsid`, `busybox`, `awk` with an optional `g`, `m` or `n` prefix, `osascript`, `uv`, `uvx`, `npx`, `bunx`, `pnpm`, `poetry`, `watch`, `caffeinate`, `arch`, `script`, `flock`, `chroot`, `ionice`, `taskset`, `chrt`, `unbuffer`, `parallel`, `su`, `runuser`, `strace`, `ltrace`, `gdb`, `ssh`, `tmux`, `screen`, `nix-shell`), `apply_patch` or `applypatch`, a reserved word or modifier (`!`, `coproc`, `trap`, `noglob`, `nocorrect`, `if`, `while`, `until`, `for`, `case`, `select`, `function`, `then`, `do`, `[[`, `repeat`, `foreach`), or starts with `python`, `pypy`, `perl`, `ruby`, `node`, `bun`, `deno`, `php`, `lua`, `tclsh` or `pwsh`.
+### Checking the patch
+
+An agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
+
+The trusted supervisor controls process lifetime (ADR-0016). Run code and checks within the selected execution environment. Check the process group and storage owners before releasing authority. A separate local process alone cannot isolate hostile code.
 
 ## Approving the actual result
 
-ADR-0008 binds a request to the reviewed commit, the bundle version and the digests of the facts under review. Show the source of each check, its protected inputs and any missing coverage. Keep generated explanations separate from verified facts. An agent cannot write its own authoritative verdict.
+When the graph includes an approval step, show the reviewer the exact patch and check results. In the SQL graph, the maintainer authorizes opening a draft PR for the patch that scanned 72 GB and preserved every row. The repository's usual merge process still applies.
 
-A response referring to different facts cannot authorize publication. Reject it and leave the matching request pending. If the branch head moves, invalidate the old request and fail the approval node. Regenerate the candidate evidence through the producing path. An approval retry alone cannot legitimize a changed patch. Recheck the approved head before starting downstream work. Ignore a duplicate response without repeating publication.
+Bind the approval to the commit, bundle version and digests of the reviewed facts (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. An agent's explanation cannot certify its own patch.
 
-ADR-0025 distinguishes notification from approval. VCS reviewer requests depend on provider support and validated recipient IDs. An empty recipient list leaves host routing alone. Report notification failures without turning them into a rejection, a permission grant or a failure of the completed work.
+If the patch or evidence changes, require a new review. Reject a response for different facts and keep the matching request pending. If the branch advances, invalidate the old request, fail the approval node and regenerate the evidence for the new commit. Check the approved commit again before starting downstream work. Ignore duplicate responses.
+
+### Opening the draft PR
+
+Give the publication step the credentials it needs for the approved repository and destination. Keep publication credentials and signing keys away from the code under review (ADR-0023). Resolve credentials through the configured provider only for the authorized operation and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
+
+A request for review on the code host grants no approval (ADR-0025). Request reviewers only when the provider supports it and the recipient IDs are valid. With no named reviewers, leave routing to the host. Report delivery failures separately from the outcome of the work.
 
 ## Threat scenarios and controls
 
@@ -44,6 +54,12 @@ ADR-0025 distinguishes notification from approval. VCS reviewer requests depend 
 | TM-10 | Capacity and release | Bound queue, expansion, concurrent reads, temporary storage and retained work. Account until release is verified |
 | TM-11 | Storage identity | Bind named content to the exact store, immutable version and owner. Refuse alias substitution and changed replay |
 | TM-12 | Supply chain, installation and CI | Use trusted check selection, pinned inputs and verified distribution identity. Do not execute proposed agent instructions as review authority |
+
+### Shell policy input
+
+The [policy test](../tests/plugins/policy/test_tool_policy_layers.py) reads the following canonical set of first words. The [policy provider](../src/kora/plugins/policy/) must apply the same restrictions even when a shell request is allowed in general.
+
+- a first word whose case-folded basename is a shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, with an optional `r` prefix and version suffix, such as `rbash` or `zsh-5.9`), a builtin that evaluates an argument such as an array subscript (`let`, `declare`, `typeset`, `local`, `export`, `readonly`, `read`, `printf`, `print`, `unset`, `test`, `[`, `mapfile`, `readarray`, `wait`, `getopts`, `integer`, `float`, `vared`, `exit`, `return`, `shift`, `break`, `continue`, `logout`, `bye`, `compgen`, `complete`, `ulimit`, `jobs`), a wrapper or launcher (`env`, `xargs`, `eval`, `exec`, `source`, `.`, `command`, `builtin`, `sudo`, `doas`, `nohup`, `timeout`, `nice`, `time`, `stdbuf`, `setsid`, `busybox`, `awk` with an optional `g`, `m` or `n` prefix, `osascript`, `uv`, `uvx`, `npx`, `bunx`, `pnpm`, `poetry`, `watch`, `caffeinate`, `arch`, `script`, `flock`, `chroot`, `ionice`, `taskset`, `chrt`, `unbuffer`, `parallel`, `su`, `runuser`, `strace`, `ltrace`, `gdb`, `ssh`, `tmux`, `screen`, `nix-shell`), `apply_patch` or `applypatch`, a reserved word or modifier (`!`, `coproc`, `trap`, `noglob`, `nocorrect`, `if`, `while`, `until`, `for`, `case`, `select`, `function`, `then`, `do`, `[[`, `repeat`, `foreach`), or starts with `python`, `pypy`, `perl`, `ruby`, `node`, `bun`, `deno`, `php`, `lua`, `tclsh` or `pwsh`.
 
 ### Installed execution
 
