@@ -1,24 +1,34 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, EventKind, HistoryTime } from './EventInspector'
+import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
 import { readBrowserRunEvents } from './api/runEvents'
 
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 type Scope = { namespace: string; run: string }
-type HistoryIssue = 'denied' | 'missing' | 'invalid-response' | 'unavailable'
-type View = { kind: 'loading'; page?: ListRunEventsResponse; label?: string; reload?: boolean }
-  | { kind: 'ready'; page: ListRunEventsResponse } | { kind: HistoryIssue }
+type Failure = ReturnType<typeof historyFailure>
+type View =
+  | { kind: 'loading'; page?: ListRunEventsResponse; label?: string; reload?: boolean; retry?: boolean }
+  | { kind: 'ready'; page: ListRunEventsResponse }
+  | Failure
 
-const messages = {
-  denied: 'You don’t have access to this run’s events.',
-  missing: 'Run not found.',
-  'invalid-response': 'The server returned an invalid event page.',
-  unavailable: 'Run events are unavailable.',
+function Notice({ failure }: { failure: Failure }) {
+  return <>
+    <p><code>{failure.code}</code> {failure.message}</p>
+    {failure.outcome && <p>{failure.outcome}</p>}
+    {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
+    {failure.errorRequestId && <p>Error request <code>{failure.errorRequestId}</code></p>}
+  </>
 }
 
-type Selection = { event: string; attempt: string | null }
+type Selection = {
+  event: string
+  node: string | null
+  recorded: string | null
+  attempt: string | null
+}
 
 type RowProps = {
   event: RunEvent
@@ -41,7 +51,10 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
         aria-controls={selected ? 'event-inspector' : undefined} aria-expanded={selected}
         aria-label={`Inspect ${hasNode ? 'node' : 'attempt'} for ${event.id}`}
         aria-disabled={busy} onClick={() => {
-          if (!busy) inspect(selected ? null : { event: event.id, attempt: hasNode ? null : event.attempt_id })
+          if (!busy) inspect(selected ? null : {
+            event: event.id, node: event.node_instance_id, recorded: event.attempt_id,
+            attempt: hasNode ? null : event.attempt_id,
+          })
         }}>
         {hasNode ? 'Inspect node' : 'Inspect attempt'}
         <span aria-hidden="true">{selected ? '−' : '→'}</span>
@@ -67,6 +80,18 @@ export default function RunTimeline({ namespace, run, marker, suspended, signOut
   const earlier = useRef<HTMLButtonElement>(null)
   const latest = useRef<HTMLButtonElement>(null)
 
+  const retryButton = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const restore = useRef(false)
+
+  useLayoutEffect(() => {
+    if (view.kind === 'loading' || !restore.current) return
+    restore.current = false
+    if (suspended || document.querySelector('dialog:modal')) return
+    const target = view.kind === 'ready' ? heading.current : retryButton.current ?? latest.current ?? heading.current
+    target?.focus()
+  }, [view, suspended])
+
   const load = useCallback(async (cursor: string | null, revalidate = false) => {
     if (owned.current !== null) return
     const admitted = csrfToken()
@@ -77,7 +102,8 @@ export default function RunTimeline({ namespace, run, marker, suspended, signOut
     const request = new AbortController()
     owned.current = request
     setView(previous => ({ kind: 'loading', page: sameSession && 'page' in previous ? previous.page : undefined,
-      reload: previous.kind !== 'loading' }))
+      reload: previous.kind === 'ready' || previous.reload,
+      retry: previous.kind !== 'ready' && previous.retry }))
     const timer = window.setTimeout(() => {
       if (owned.current === request) setView(view => view.kind === 'loading' ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
@@ -90,25 +116,27 @@ export default function RunTimeline({ namespace, run, marker, suspended, signOut
     if (result.kind !== 'page' || !authorized) select(null)
     if (!authorized) { expire(); return }
 
+    const active = document.activeElement
+    restore.current = active !== null && active === retryButton.current
     if (result.kind === 'page') {
-      if (result.page.next_cursor === null && document.activeElement === earlier.current) latest.current?.focus()
+      if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       select(current => {
         if (!current) return null
         const source = result.page.items.find(item => item.id === current.event)
-        if (!source) return null
+        if (!source || source.node_instance_id !== current.node || source.attempt_id !== current.recorded) return null
         if (current.attempt === null || source.attempt_id === current.attempt) return current
         return source.node_instance_id !== null && result.page.items.some(item => item.node_instance_id === source.node_instance_id
           && item.attempt_id === current.attempt) ? current : null
       })
       setView({ kind: 'ready', page: result.page })
-    } else {
-      const code = result.kind === 'api-error' ? result.error.error.code : null
-      if (document.activeElement === earlier.current) latest.current?.focus()
-      if (code === 'API009') { expire(); return }
-      else if (code === 'API005') setView({ kind: 'denied' })
-      else if (code === 'API001') setView({ kind: 'missing' })
-      else if (result.kind === 'client-error' && result.code === 'CLT003') setView({ kind: 'invalid-response' })
-      else setView({ kind: 'unavailable' })
+    } else if (result.kind !== 'cancelled') {
+      const failure = historyFailure(result)
+      if (failure.code === 'API009') { expire(); return }
+      if (!failure.retry) session.current.cursor = null
+      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout'))) {
+        restore.current = true
+      }
+      setView(failure)
     }
     if (revalidate || (result.kind === 'api-error' && result.error.error.code === 'API005')) refreshed()
   }, [namespace, run, marker, expire, refreshed])
@@ -129,40 +157,45 @@ export default function RunTimeline({ namespace, run, marker, suspended, signOut
   const page = 'page' in view ? view.page : undefined
   const source = page?.items.find(event => event.id === selection?.event)
   const cursor = page?.next_cursor
-  const retry = view.kind === 'unavailable' || view.kind === 'invalid-response' || (busy && view.reload)
+  const reload = view.kind === 'ready' || view.reload
+  const retry = view.kind !== 'ready' && view.retry
+  const initial = busy && reload === undefined
 
   const close = useCallback(() => { select(null) }, [])
 
   return <>
-    {(page !== undefined || !busy || retry) && <div className="timeline-actions">
-      {(page !== undefined || retry) && <button type="button" ref={latest} aria-disabled={busy}
+    {!initial && <div className="timeline-actions">
+      {reload && <button type="button" ref={latest} aria-disabled={busy}
         onClick={() => { if (!busy) void load(null) }}>Reload latest</button>}
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
-    {busy && page !== undefined && view.label && <p role="status">{view.label}</p>}
-    {page !== undefined ? <>
-      <div className="timeline-observed">
-        <h2>Events</h2>
-        <span>Newest first · {page.items.length} on this page</span>
-        <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
+    <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
+      {!initial && <div className={page ? 'timeline-observed' : undefined}>
+        <h2 ref={heading} tabIndex={-1}>Events</h2>
+        {page && <>
+          <span>Newest first · {page.items.length} on this page</span>
+          <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
+        </>}
+      </div>}
+      <div className="history-notice" role="status" aria-atomic="true">
+        {view.kind === 'failed' ? <Notice failure={view} />
+          : busy ? view.label : page?.items.length === 0 ? 'No events yet.' : null}
       </div>
-      {page.items.length === 0
-        ? <p role="status">No events yet.</p>
-        : <div className="history-layout">
-          <div className="history-list">
-            <ol aria-busy={busy} role="list" aria-label="Run events">
-              {page.items.map(event => <EventRow key={event.id} event={event}
-                selected={event.id === source?.id} busy={busy} inspect={select} />)}
-            </ol>
-            {cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
-              onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
-          </div>
-          {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
-            attempt={selection.attempt} busy={busy} close={close}
-            choose={attempt => { select({ event: source.id, attempt }) }} />}
-        </div>}
-    </> : view.kind === 'loading' || view.kind === 'ready'
-      ? <p className="timeline-loading" role="status">{view.kind === 'loading' && view.label}</p>
-      : <p role="status">{messages[view.kind]}</p>}
+      {retry && <button type="button" ref={retryButton} aria-disabled={busy}
+        onClick={() => { if (!busy) void load(session.current.cursor) }}>Retry page</button>}
+    </div>
+    {page !== undefined && page.items.length > 0 && <div className="history-layout">
+      <div className="history-list">
+        <ol aria-busy={busy} role="list" aria-label="Run events">
+          {page.items.map(event => <EventRow key={event.id} event={event}
+            selected={event.id === source?.id} busy={busy} inspect={select} />)}
+        </ol>
+        {cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
+          onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
+      </div>
+      {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
+        attempt={selection.attempt} busy={busy} close={close}
+        choose={attempt => { select({ ...selection, attempt }) }} />}
+    </div>}
   </>
 }
