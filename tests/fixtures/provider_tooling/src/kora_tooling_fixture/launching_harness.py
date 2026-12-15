@@ -251,6 +251,9 @@ class Adapter:
         assert instance is None or isinstance(instance, LaunchingHarness)
         assert self.owner.active is None
         assert all(case.closed and not case.root.exists() for case in self.owner.cases)
+        assert len({case.root for case in self.owner.cases}) == len(self.owner.cases)
+        assert len({case.root.parent for case in self.owner.cases}) <= 1
+        await self.owner.finish()
 
 
 def launching() -> ProviderMetadata:
