@@ -1,15 +1,19 @@
 import asyncio
+from bisect import insort
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.attempt_capacity import RECOVERY_SAMPLE_SIZE, RunRecovery
 from kora.db.graph_physical_queries import (
     ATTEMPTS,
     NODES,
-    OPEN_WAITS,
+    RECOVERY_ATTEMPTS,
+    RESERVATIONS,
     RunningRun,
     Seek,
     Source,
@@ -58,11 +62,11 @@ async def read_encoding(connection: AsyncConnection) -> str:
 
 
 def _position(source: Source, value: object, encoding: str) -> str | int:
-    if source is OPEN_WAITS:
+    if source.open_waits:
         if not isinstance(value, str) or not is_identifier(value):
             raise PhysicalWorkRejected()
         return value
-    if source is ATTEMPTS:
+    if source.numeric_key:
         if not isinstance(value, int) or value < 1:
             raise PhysicalWorkRejected()
         return value
@@ -94,17 +98,15 @@ async def read_batches(
         if capacity <= 0:
             raise PhysicalWorkLimit()
         continued = next(iter(pending.values())) is not None
-        width = max(1, capacity // 2) if source is OPEN_WAITS else capacity
+        width = BATCH // 2 if source.open_waits else BATCH
         selected = [
             owner
             for owner, after in pending.items()
             if (after is not None) == continued
         ][:width]
-        limit = capacity // len(selected)
-        if source is OPEN_WAITS:
-            limit = min(2, limit)
+        limit = 2 if source.open_waits else max(1, capacity // len(selected))
         seeks = [Seek(owner, pending.pop(owner), limit) for owner in selected]
-        rows = await read_batch(connection, source, seeks)
+        rows = await read_batch(connection, source, seeks, capacity)
         budget.remaining -= len(rows)
         check_budget(budget)
         counts: Counter[str] = Counter()
@@ -118,6 +120,28 @@ async def read_batches(
         if rows:
             yield rows
         del rows
+        if budget.remaining == 0:
+            raise PhysicalWorkLimit()
+
+
+@dataclass(slots=True)
+class RunAttemptFacts:
+    execution_reserved: bool = False
+    recovery_count: int = 0
+    sample: list[str] = field(default_factory=list[str])
+
+    def add_recovery(self, identity: object) -> None:
+        if not isinstance(identity, str) or not is_identifier(identity):
+            raise PhysicalWorkRejected()
+        self.recovery_count += 1
+        if len(self.sample) == RECOVERY_SAMPLE_SIZE:
+            if identity >= self.sample[-1]:
+                return
+            self.sample.pop()
+        insort(self.sample, identity)
+
+    def recovery(self) -> RunRecovery:
+        return RunRecovery(self.recovery_count, tuple(self.sample))
 
 
 async def read_attempts(
@@ -126,9 +150,12 @@ async def read_attempts(
     decisions: dict[str, bool],
     budget: PhysicalReadBudget,
     encoding: str,
+    *,
+    facts: dict[str, RunAttemptFacts] | None = None,
 ) -> None:
-    async for rows in read_batches(connection, ATTEMPTS, list(nodes), budget, encoding):
-        for node, _, status, execution, recovery in rows:
+    source = ATTEMPTS if facts is None else RECOVERY_ATTEMPTS
+    async for rows in read_batches(connection, source, list(nodes), budget, encoding):
+        for node, _, status, execution, recovery, *identity in rows:
             if (
                 not isinstance(node, str)
                 or status is None
@@ -136,8 +163,14 @@ async def read_attempts(
                 or recovery is None
             ):
                 raise PhysicalWorkRejected()
+            run_id = nodes[node]
             if status or execution or recovery:
-                decisions[nodes[node]] = True
+                decisions[run_id] = True
+            if facts is not None:
+                if status:
+                    facts[run_id].execution_reserved = True
+                if recovery:
+                    facts[run_id].add_recovery(identity[0])
         del rows
 
 
@@ -184,6 +217,28 @@ def node_rows(
         ):
             raise PhysicalWorkRejected()
         yield run_id, node_id, fields
+
+
+async def reserved_runs(
+    connection: AsyncConnection,
+    run_ids: Sequence[str],
+    budget: PhysicalReadBudget,
+    encoding: str,
+) -> set[str]:
+    reserved: set[str] = set()
+    async for rows in read_batches(connection, NODES, run_ids, budget, encoding):
+        nodes = {node: run for run, node, _ in node_rows(rows)}
+        del rows
+        async for attempts in read_batches(
+            connection, RESERVATIONS, list(nodes), budget, encoding
+        ):
+            for node, _, active in attempts:
+                if not isinstance(node, str) or active is None:
+                    raise PhysicalWorkRejected()
+                if active:
+                    reserved.add(nodes[node])
+            del attempts
+    return reserved
 
 
 async def read_graph_physical_work(
