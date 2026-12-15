@@ -52,6 +52,7 @@ body:
         Follow kora-verify, the canonical review router linked from AGENTS.md. Keep one table of
         affected contracts/components, changed risks, integration owners, blocking checks,
         diagnostic measurements and selected independent review or qualifying reuse.
+        Group eligible profiles under one reviewer as kora-verify directs. Keep each profile visible.
         Include transitive effects, actual resource release and observability impact where relevant.
         Name the delivered outcome, work outside this change and stopping conditions.
         MVP merge acceptance uses one successful complete final-head CI execution and focused

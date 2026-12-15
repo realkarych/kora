@@ -7,6 +7,7 @@ import socket
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -23,6 +24,7 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PI_TEXT_FIXTURES,
     PiReadInputs,
 )
+from kora.protocols.identity_records import ProcessIdentity
 from kora.protocols.lifetime import (
     CleanupOutcome,
     OriginalOutcome,
@@ -83,6 +85,8 @@ class HandoffDeadline:
     wait_ms: int | None = None
     done_ms: int | None = None
     saw_wait: bool = False
+    first_fixture_ms: int | None = None
+    first_model_ms: int | None = None
     pending: tuple[asyncio.CancelledError, str] | None = None
     fixture: FixtureObservation | None = None
 
@@ -105,6 +109,27 @@ class HandoffDeadline:
                 error.add_note(pending[1])
             except TypeError:
                 return
+
+    def first_fixture(self, timer: asyncio.Timeout) -> None:
+        if self.mode == "success":
+            self.first_fixture_ms = remaining_ms(timer)
+
+    def model_request(self, timer: asyncio.Timeout, index: int) -> None:
+        if index == 0:
+            self.first_model_ms = remaining_ms(timer)
+
+    def with_progress(self, note: str) -> str:
+        fixture = self.first_fixture_ms
+        model = self.first_model_ms
+        if (
+            fixture is None
+            or model is None
+            or not 0 <= fixture <= 55_000
+            or not 0 <= model <= 55_000
+        ):
+            return note
+        extended = f"{note} f={fixture // 100} m={model // 100}"
+        return extended if len(extended) <= 96 else note
 
     def waiting(self, timer: asyncio.Timeout) -> None:
         if self.mode == "success" and not self.saw_wait:
@@ -143,7 +168,7 @@ class HandoffDeadline:
                     if note.isascii() and len(note) <= 96:
                         if self.fixture is not None:
                             note = self.fixture.annotate(note, limit=96)
-                        self.pending = (cancelled, note)
+                        self.pending = (cancelled, self.with_progress(note))
                 except (OSError, RuntimeError, ValueError):
                     self.pending = None
             raise
@@ -160,6 +185,57 @@ async def pi_sequence_report(
     return endpoint, decoded
 
 
+@dataclass(slots=True)
+class SecondSession:
+    fixture_pid: int
+    root: Path
+    previous_runner: ProcessIdentity
+    previous_sdk: ProcessRegistration
+    fixture: socket.socket | None = None
+    sdk: ProcessRegistration | None = None
+    completed: bool = False
+
+    async def receive(
+        self,
+        endpoint: socket.socket,
+        payload: bytes,
+        timer: asyncio.Timeout,
+        deadline: HandoffDeadline,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        if payload == b"complete\n":
+            assert not self.completed
+            deadline.complete(timer)
+            await loop.sock_sendall(endpoint, b"a")
+            self.completed = True
+        else:
+            report = decode_strict_json(payload, 8192, 12)
+            assert isinstance(report, dict)
+            if "fixture" in report:
+                assert self.fixture is None
+                assert set(report) == {"fixture", "attempt", "root", "runner"}
+                assert report["fixture"] == self.fixture_pid
+                assert report["attempt"] == PI_TEXT_ATTEMPTS[1]
+                assert report["root"] == str(self.root)
+                assert isinstance(report["runner"], int)
+                assert report["runner"] != self.previous_runner.pid
+                assert_gone(self.previous_runner)
+                self.fixture = endpoint
+            else:
+                assert self.sdk is None
+                assert set(report) == {"confirmed", "sdk"}
+                assert report["confirmed"] == PI_TEXT_ATTEMPTS[1]
+                sdk = ProcessRegistration.model_validate(report["sdk"])
+                assert sdk.process != self.previous_sdk.process
+                assert (
+                    sdk.acquisition_operation_id
+                    != self.previous_sdk.acquisition_operation_id
+                )
+                self.sdk = sdk
+        if self.fixture is not None and self.completed and self.sdk is not None:
+            await loop.sock_sendall(self.fixture, b"a")
+
+
 async def observe_pi_sequence(
     reports: socket.socket,
     process: asyncio.subprocess.Process,
@@ -174,6 +250,7 @@ async def observe_pi_sequence(
     reader = NativeIdentityReader()
     endpoint, first = await pi_sequence_report(reports, finished)
     with endpoint:
+        deadline.first_fixture(timer)
         assert first["attempt"] == PI_TEXT_ATTEMPTS[0]
         runner = first["runner"]
         assert isinstance(runner, int)
@@ -247,33 +324,19 @@ async def observe_pi_sequence(
             response.set()
 
         if mode == "success":
-            started = False
-            completed = False
-            while not started or not completed or len(originals) != 2:
-                endpoint, report = await pi_sequence_report(reports, finished)
-                with endpoint:
-                    if "fixture" in report:
-                        assert report["attempt"] == PI_TEXT_ATTEMPTS[1]
-                        assert report["root"] == str(next_root)
-                        assert report["runner"] != runner
-                        assert_gone(original.identity)
-                        await loop.sock_sendall(endpoint, b"a")
-                        started = True
-                    elif "confirmed" in report:
-                        assert report["confirmed"] == PI_TEXT_ATTEMPTS[1]
-                        sdk = ProcessRegistration.model_validate(report["sdk"])
-                        assert sdk.process != originals[0].process
-                        assert (
-                            sdk.acquisition_operation_id
-                            != originals[0].acquisition_operation_id
-                        )
-                        originals.append(sdk)
-                    else:
-                        assert report == {"complete": True}
-                        if not completed:
-                            deadline.complete(timer)
-                        await loop.sock_sendall(endpoint, b"a")
-                        completed = True
+            fixture_pid = first["fixture"]
+            assert isinstance(fixture_pid, int)
+            second = SecondSession(
+                fixture_pid, next_root, original.identity, originals[0]
+            )
+            for _ in range(3):
+                endpoint, payload = await receive_staged_pi_report(reports, finished)
+                resources.enter_context(endpoint)
+                await second.receive(endpoint, payload, timer, deadline)
+            assert second.fixture is not None
+            assert second.completed
+            assert second.sdk is not None
+            originals.append(second.sdk)
     return root, next_root, tuple(originals)
 
 
@@ -400,6 +463,8 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                 pass_fds = (listener.fileno(),)
             async with server, asyncio.timeout(55) as timer:
                 fixture_observation.cutoff = timer.when()
+                if mode == "success":
+                    model.observe_request = partial(deadline.model_request, timer)
                 process = await asyncio.create_subprocess_exec(
                     *argv,
                     env=environment,
@@ -474,6 +539,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                             assert not root.exists()
                             assert not next_root.exists()
                 finally:
+                    model.observe_request = None
                     fixture_observation.stop()
                     response.set()
                     if process.returncode is None:

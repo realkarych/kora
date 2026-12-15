@@ -143,6 +143,23 @@ LAUNCH_MODULES = (
     PI_SUITE_MODULE,
     "tests/plugins/runtime/local/test_pi_native_tools.py",
 )
+INSTALLATION_CASES = (
+    f"{LAUNCH_MODULES[3]}::test_pi_installation_refuses_changed_entry[symlink]",
+    f"{LAUNCH_MODULES[3]}::test_pi_installation_refuses_changed_entry[new::mode]",
+)
+ADMISSION_CASES = tuple(
+    f"{LAUNCH_MODULES[3]}::"
+    f"test_staged_pi_intent_needs_current_registration_and_live_admission[{mode}]"
+    for mode in ("stopped", "previous")
+)
+NATIVE_NEIGHBOURS = (
+    f"{LAUNCH_MODULES[3]}::Case::test_pi_installation_refuses_changed_entry[changed]",
+    f"{LAUNCH_MODULES[3]}::"
+    "test_staged_pi_intent_needs_current_registration_and_live_admission_extra",
+)
+CLAUDE_NEIGHBOUR = (
+    f"{LAUNCH_MODULES[2]}::test_pi_installation_refuses_changed_entry[changed]"
+)
 LAUNCH_NODES = (
     f"{LAUNCH_MODULES[0]}::Case::test_param[alpha::beta/gamma]",
     f"{LAUNCH_MODULES[0]}::test_other",
@@ -154,11 +171,28 @@ LAUNCH_NODES = (
     f"{LAUNCH_MODULES[5]}::test_installed_pi_sequence_admits_after_original_settlement[success]",
     f"{LAUNCH_MODULES[-1]}::test_pi_bash_executes_exact_approved_call_once",
     INSTALLED_PI_SUITE,
+    *INSTALLATION_CASES,
+    *NATIVE_NEIGHBOURS,
+    *ADMISSION_CASES,
+    CLAUDE_NEIGHBOUR,
 )
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
-    FIRST_LAUNCH: (*LAUNCH_NODES[:3], *LAUNCH_NODES[7:9]),
-    SECOND_LAUNCH: (*LAUNCH_NODES[3:7], INSTALLED_PI_SUITE),
+    FIRST_LAUNCH: (
+        LAUNCH_NODES[4],
+        INSTALLED_PI_READ,
+        LAUNCH_NODES[7],
+        *NATIVE_NEIGHBOURS,
+    ),
+    SECOND_LAUNCH: (
+        *LAUNCH_NODES[:4],
+        LAUNCH_NODES[5],
+        LAUNCH_NODES[8],
+        INSTALLED_PI_SUITE,
+        *INSTALLATION_CASES,
+        *ADMISSION_CASES,
+        CLAUDE_NEIGHBOUR,
+    ),
 }
 MACOS_TOOL_CASES = tuple(
     f"{LAUNCH_MODULES[-1]}::test_file[{case:02d}]"
@@ -189,24 +223,18 @@ MACOS_LAUNCH_NODES = (
 )
 MACOS_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
-        LAUNCH_NODES[2],
-        LAUNCH_NODES[3],
-        MACOS_NATIVE_CASES[3],
-        MACOS_NATIVE_CASES[5],
+        LAUNCH_NODES[4],
+        *MACOS_NATIVE_CASES,
+        *NATIVE_NEIGHBOURS,
         *MACOS_TOOL_CASES[:2],
     ),
-    SECOND_LAUNCH: (
-        LAUNCH_NODES[0],
-        LAUNCH_NODES[5],
-        *MACOS_NATIVE_CASES[:2],
-        INSTALLED_PI_SUITE,
-    ),
+    SECOND_LAUNCH: (LAUNCH_NODES[3], INSTALLED_PI_SUITE, CLAUDE_NEIGHBOUR),
     MACOS_EXTRA_LAUNCH_LANE: (
-        LAUNCH_NODES[1],
-        LAUNCH_NODES[4],
-        MACOS_NATIVE_CASES[2],
-        MACOS_NATIVE_CASES[4],
+        *LAUNCH_NODES[:3],
+        LAUNCH_NODES[5],
         INSTALLED_PI_READ,
+        *INSTALLATION_CASES,
+        *ADMISSION_CASES,
     ),
     MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES[2:]),
     MACOS_PI_SEQUENCE_LANE: MACOS_SEQUENCE_CASES,
@@ -742,7 +770,11 @@ def test_macos_launcher_requires_installed_pi_read_when_inventories_agree(
         collection_files(directory, (*local_nodes("macos-15"), *altered))
         rehash(directory, ["complete.txt"])
     third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
-    without_installed = MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE][:-1]
+    without_installed = tuple(
+        node
+        for node in MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE]
+        if node != INSTALLED_PI_READ
+    )
     (third / "selection.txt").write_text(selection_text(without_installed))
     write_junit(third / "junit.xml", identities(without_installed))
     rehash(third, ["selection.txt", "junit.xml"])
@@ -777,16 +809,15 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
         pytest.param(
             {
                 SECOND_LAUNCH: (
-                    LAUNCH_NODES[0],
-                    LAUNCH_NODES[5],
-                    LAUNCH_NODES[4],
-                    *MACOS_NATIVE_CASES[:2],
-                    MACOS_NATIVE_CASES[4],
+                    LAUNCH_NODES[3],
                     INSTALLED_PI_SUITE,
+                    *INSTALLATION_CASES,
+                    *ADMISSION_CASES,
+                    CLAUDE_NEIGHBOUR,
                 ),
                 MACOS_EXTRA_LAUNCH_LANE: (
-                    LAUNCH_NODES[1],
-                    MACOS_NATIVE_CASES[2],
+                    *LAUNCH_NODES[:3],
+                    LAUNCH_NODES[5],
                     INSTALLED_PI_READ,
                 ),
             },
@@ -795,8 +826,10 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
         pytest.param(
             {
                 FIRST_LAUNCH: (
-                    *MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][:-2],
+                    LAUNCH_NODES[4],
+                    *MACOS_NATIVE_CASES,
                     MACOS_SEQUENCE_CASES[0],
+                    *NATIVE_NEIGHBOURS,
                     *MACOS_TOOL_CASES[:2],
                 ),
                 MACOS_PI_SEQUENCE_LANE: MACOS_SEQUENCE_CASES[1:],
@@ -898,12 +931,12 @@ def test_scaffold_requires_exact_launcher_selection_and_full_inventories(
     if corruption == "missing":
         selection.unlink()
     elif corruption == "inconsistent collection":
-        alternate = LAUNCH_NODES[2].replace("test_value", "test_alternate")
+        alternate = LAUNCH_NODES[3].replace("test_value", "test_alternate")
         nodes = (
             *local_nodes("macos-15"),
-            *MACOS_LAUNCH_NODES[:2],
+            *MACOS_LAUNCH_NODES[:3],
             alternate,
-            *MACOS_LAUNCH_NODES[3:],
+            *MACOS_LAUNCH_NODES[4:],
         )
         collection_files(directory, nodes)
         rehash(directory, ["complete.txt"])
@@ -985,6 +1018,66 @@ def test_native_launch_requires_the_pi_suite_success_case(
     with pytest.raises(EvidenceFailure, match="lacks the installed Pi suite"):
         write_launch_selection(collected, platform, "3.11.17", SECOND_LAUNCH, tmp_path)
     assert not (tmp_path / "selection.txt").exists()
+
+
+@pytest.mark.parametrize("platform", ["ubuntu-24.04", "macos-15"])
+@pytest.mark.parametrize(
+    "absent",
+    [INSTALLATION_CASES, ADMISSION_CASES, (*INSTALLATION_CASES, *ADMISSION_CASES)],
+)
+def test_native_launch_requires_both_top_level_native_pi_tests(
+    tmp_path: Path, platform: str, absent: tuple[str, ...]
+) -> None:
+    collected = tmp_path / "complete.txt"
+    kept = tuple(node for node in launch_nodes(platform) if node not in absent)
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    collection_files(tmp_path, (*local_nodes(platform), *kept))
+
+    with pytest.raises(EvidenceFailure, match="lacks a required native Pi test"):
+        write_launch_selection(
+            collected, platform, "3.11.17", FIRST_LAUNCH, runner_temp
+        )
+
+    assert not (tmp_path / "selection.txt").exists()
+    assert not list(runner_temp.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("platform", "previous"),
+    [
+        (
+            "ubuntu-24.04",
+            ((2, 3, 5, 6, 10, 12, 13, 15), (0, 1, 4, 7, 8, 9, 11, 14, 16)),
+        ),
+        (
+            "macos-15",
+            (
+                (1, 2, 4, 10, 11, 22, 25, 28, 29, 30),
+                (0, 3, 6, 7, 21),
+                (5, 8, 9, 12, 23, 24, 26, 27),
+                (20, *range(31, 39)),
+                tuple(range(13, 20)),
+            ),
+        ),
+    ],
+)
+def test_scaffold_rejects_previous_positional_ownership_with_complete_reports(
+    tmp_path: Path, platform: str, previous: tuple[tuple[int, ...], ...]
+) -> None:
+    pull_request_evidence(tmp_path)
+    nodes = launch_nodes(platform)
+    lanes = local_runtime_launch_lanes(platform)
+    assert sorted(i for group in previous for i in group) == list(range(len(nodes)))
+    for lane, indices in zip(lanes, previous, strict=True):
+        directory = lane_directory(tmp_path, platform, "3.11.17", lane)
+        assigned = tuple(nodes[i] for i in indices)
+        (directory / "selection.txt").write_text(selection_text(assigned))
+        write_junit(directory / "junit.xml", identities(assigned))
+        rehash(directory, ["selection.txt", "junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="differs from its ordered assignment"):
+        verify(tmp_path, event="pull_request")
 
 
 def test_native_launch_producer_preserves_existing_evidence_file(
@@ -1073,7 +1166,7 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     launch = lane_directory(tmp_path, "ubuntu-24.04", python, SECOND_LAUNCH)
     ordinary = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime")
     assigned = LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
-    pi_node = LAUNCH_NODES[4]
+    pi_node = INSTALLATION_CASES[0]
     write_junit(
         launch / "junit.xml",
         identities(tuple(node for node in assigned if node != pi_node)),

@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 from collections import deque
-from contextlib import AsyncExitStack, ExitStack
+from contextlib import AsyncExitStack, ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,7 +16,7 @@ import pytest
 
 from kora.cli.conformance import CommandResult
 from kora.conformance.controllers import duration_ns
-from kora.conformance.io_helper import InstalledIOHelperLauncher
+from kora.conformance.io_helper import InstalledIOHelperLauncher, read_journal
 from kora.conformance.journal import JournalEntry, JournalSnapshot
 from kora.conformance.lifetime import ParentLifetime
 from kora.conformance.result import ChildInput, ChildResult, InputFiles
@@ -35,6 +35,7 @@ from kora.protocols.lifetime import (
     ReservationRequest,
     ResourceKind,
     ResourceState,
+    TemporaryTreeRegistration,
     TemporaryTreeRequest,
     new_operation_id,
 )
@@ -1325,6 +1326,42 @@ def test_installed_fixture_exit_observes_exact_journal(
     )
 
 
+def assert_ordinary_session(root: Path, state_root: Path, mode: str) -> None:
+    assert root.parent.parent.parent == state_root
+    assert root.name == ("case-2" if mode == "second_pytest_exit" else "case-1")
+    with closing(DirectoryAnchor.open_path(root.parent.parent)) as invocation:
+        journal = read_journal(invocation)
+        trees = [
+            entry
+            for entry in journal.entries
+            if entry.kind is ResourceKind.TEMPORARY_TREE
+        ]
+        assert len(trees) == 2
+        startup, ordinary = trees
+        assert any(
+            entry.kind is ResourceKind.PROCESS_DOMAIN
+            and entry.parent_resource_id == startup.resource_id
+            for entry in journal.entries
+        )
+        assert ordinary.state is ResourceState.ACTIVE
+        registration = ordinary.registration
+        assert isinstance(registration, TemporaryTreeRegistration)
+        assert registration.name == root.parent.name
+        identity = DirectoryIdentity(
+            name=registration.name,
+            device=registration.device,
+            inode=registration.inode,
+            owner_uid=registration.owner_uid,
+        )
+        with closing(invocation.open_child(identity)) as tree:
+            assert os.listdir(tree.descriptor) == [root.name]
+    if mode == "partial_pytest_exit":
+        assert not list(root.iterdir())
+    else:
+        assert (root / "workspace").is_dir()
+        assert len(list(root.iterdir())) == 5
+
+
 async def installed_launching_run(
     installed: InstalledTooling, tmp_path: Path, mode: str
 ) -> tuple[CommandResult, int, Path, int, bytes]:
@@ -1412,6 +1449,8 @@ async def installed_launching_run(
                         if command_pid is not None:
                             assert isinstance(command_pid, int)
                             os.kill(command_pid, 0)
+                        if not mode.startswith("runtime_"):
+                            assert_ordinary_session(root, state_root, mode)
                         await loop.sock_sendall(connection, b"a")
                         if (
                             mode == "runtime_fixture_exit"
@@ -1447,6 +1486,9 @@ async def installed_launching_run(
                         with pytest.raises(ProcessLookupError):
                             os.kill(command_pid, 0)
                         assert not tuple(sockets.iterdir()), report
+                    if not mode.startswith("runtime_"):
+                        assert not root.parent.exists()
+                        assert not root.parent.parent.exists()
                     return report, pid, root, process.returncode, stdout + stderr
             finally:
                 await cancel_task(feedback)
@@ -1510,7 +1552,16 @@ async def test_installed_local_runtime_parent_confirms_closure(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["failure", "installed_cancel", "pytest_exit"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "failure",
+        "installed_cancel",
+        "pytest_exit",
+        "partial_pytest_exit",
+        "second_pytest_exit",
+    ],
+)
 async def test_installed_harness_releases_every_ending(
     installed_conformance: InstalledTooling, tmp_path: Path, mode: str
 ) -> None:

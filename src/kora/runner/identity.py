@@ -4,7 +4,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from io import BytesIO
 from pathlib import Path
@@ -103,12 +103,21 @@ class CommandRead(StrEnum):
         return self is CommandRead.OPAQUE and expected == current
 
 
+class CensusAmbiguity(StrEnum):
+    OVERLAP = "overlap"
+    PENDING_GROUP_AT_CUTOFF = "pending_group_at_cutoff"
+    CUTOFF_BEFORE_ABSENCE = "cutoff_before_absence"
+    ABSENCE_UNCONFIRMED = "absence_unconfirmed"
+    GROUP_AT_CONFIRMATION = "group_at_confirmation"
+
+
 @dataclass(frozen=True)
 class CommandCensus:
     members: tuple[CommandMember, ...]
     complete: bool
     ambiguous_group: bool = False
     observed: frozenset["CensusCondition"] = frozenset()
+    first_ambiguity: CensusAmbiguity | None = field(default=None, compare=False)
 
 
 class CensusCondition(StrEnum):
@@ -139,11 +148,14 @@ class CommandPIDInventory:
             observed.add(CensusCondition.CONFIRMATION_CHANGED)
         if not follow_up.complete:
             observed.add(CensusCondition.INVENTORY_INCOMPLETE)
+        complete = same and not self.original_group
+        appeared = bool(follow_up.original_group - self.original_group)
         return CommandCensus(
             (),
-            same and not self.original_group,
-            bool(follow_up.original_group - self.original_group),
+            complete,
+            appeared,
             frozenset(observed),
+            CensusAmbiguity.GROUP_AT_CONFIRMATION if appeared else None,
         )
 
 
@@ -660,6 +672,20 @@ class NativeIdentityReader:
             return CommandCensus(
                 (), False, observed=frozenset({CensusCondition.INVENTORY_UNAVAILABLE})
             )
+        return self._inspect_command_inventory(
+            census, group, marker, scan_deadline, prelaunch, known_pids, scope
+        )
+
+    def _inspect_command_inventory(
+        self,
+        census: CommandPIDInventory,
+        group: int,
+        marker: bytes,
+        scan_deadline: int,
+        prelaunch: Mapping[int, int] | None,
+        known_pids: Set[int],
+        scope: CommandScope | None,
+    ) -> CommandCensus:
         original = census.original_group
         members: list[CommandMember] = []
         complete = census.complete
@@ -667,16 +693,21 @@ class NativeIdentityReader:
         if not complete:
             observed.add(CensusCondition.INVENTORY_INCOMPLETE)
         ambiguous_group = scope is not None and scope.overlaps_group()
+        first_ambiguity = CensusAmbiguity.OVERLAP if ambiguous_group else None
         pending_group = set(original)
         opaque: dict[int, int] = {}
         for pid in (*original, *(census.listed - original)):
             if self._clock.monotonic_ns() >= scan_deadline:
                 observed.add(CensusCondition.CUTOFF)
+                if not ambiguous_group and pending_group:
+                    ambiguous_group = True
+                    first_ambiguity = CensusAmbiguity.PENDING_GROUP_AT_CUTOFF
                 return CommandCensus(
                     tuple(members),
                     False,
-                    ambiguous_group or bool(pending_group),
+                    ambiguous_group,
                     frozenset(observed),
+                    first_ambiguity,
                 )
             pending_group.discard(pid)
             if pid == self._owner:
@@ -691,13 +722,17 @@ class NativeIdentityReader:
             verified = observation is CommandRead.VERIFIED
             if member is not None:
                 members.append(member)
-                ambiguous_group = ambiguous_group or member.overlap
+                if not ambiguous_group and member.overlap:
+                    ambiguous_group = True
+                    first_ambiguity = CensusAmbiguity.OVERLAP
             elif pid in original and not verified:
-                ambiguous_group = (
-                    ambiguous_group
-                    or self._clock.monotonic_ns() >= scan_deadline
-                    or self.read(pid).state is not IdentityState.ABSENT
-                )
+                if not ambiguous_group:
+                    if self._clock.monotonic_ns() >= scan_deadline:
+                        ambiguous_group = True
+                        first_ambiguity = CensusAmbiguity.CUTOFF_BEFORE_ABSENCE
+                    elif self.read(pid).state is not IdentityState.ABSENT:
+                        ambiguous_group = True
+                        first_ambiguity = CensusAmbiguity.ABSENCE_UNCONFIRMED
             elif (
                 observation is CommandRead.OPAQUE
                 and prelaunch is not None
@@ -723,7 +758,9 @@ class NativeIdentityReader:
                     and self._darwin_unique_id(pid) == unique
                     for pid, unique in opaque.items()
                 )
-                ambiguous_group = ambiguous_group or confirmation.ambiguous_group
+                if not ambiguous_group and confirmation.ambiguous_group:
+                    ambiguous_group = True
+                    first_ambiguity = confirmation.first_ambiguity
         if complete:
             complete = self._clock.monotonic_ns() < scan_deadline
             if not complete:
@@ -733,6 +770,7 @@ class NativeIdentityReader:
             complete,
             ambiguous_group,
             frozenset(observed),
+            first_ambiguity,
         )
 
     def _command_pids(self, group: int, deadline_ns: int) -> CommandPIDInventory | None:

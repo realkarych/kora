@@ -1,6 +1,12 @@
 import re
 from datetime import datetime
 
+from kora.db.admission_reason_v1 import (
+    LIMIT_NAMES,
+    MAX_OBSERVED_COUNT,
+    MAX_REASON_BYTES,
+    MAX_REASON_NATIVE_UNITS,
+)
 from kora.db.attempt_capacity import RunRecovery
 from kora.db.identifiers import is_identifier
 from kora.db.native_values import native_value_bound
@@ -8,15 +14,14 @@ from kora.db.types import JsonObject, canonical_json, normalise_timestamp
 from kora.engine.attempt_capacity import CapacityLimit
 from kora.engine.graph_resource_references import GraphResourceScope
 
-MAX_REASON_BYTES: int = 4096
-MAX_REASON_NATIVE_UNITS: int = 16_384
-MAX_OBSERVED_COUNT: int = 2**63 - 1
-LIMIT_NAMES: dict[str, tuple[str, ...]] = {
-    "global": ("max_running_attempts",),
-    "namespace": ("max_running_attempts",),
-    "graph": ("max_running_nodes", "max_running_runs"),
-    "runtime": ("max_concurrent",),
-}
+__all__ = [
+    "AdmissionReasonRejected",
+    "LIMIT_NAMES",
+    "MAX_OBSERVED_COUNT",
+    "MAX_REASON_BYTES",
+    "MAX_REASON_NATIVE_UNITS",
+    "admission_wait_reason",
+]
 
 
 class AdmissionReasonRejected(ValueError):

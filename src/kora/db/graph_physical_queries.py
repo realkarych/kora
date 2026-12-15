@@ -1,5 +1,6 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import NamedTuple, TypeAlias
 
 from sqlalchemy import (
@@ -20,16 +21,23 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.sql import ColumnElement, Executable
+from sqlalchemy.sql import ColumnElement, CompoundSelect, Executable
 from sqlalchemy.sql.elements import TextClause
 
+from kora.db.admission_reason_query import BOUNDED, EXPANDED, REASONS
 from kora.db.admission_wait_v1 import OPEN_ROWS
 from kora.db.graph_publication_ordinal_v1 import POSITIVE_INTEGER
 from kora.db.run_input_locator_v1 import canonical_locator_key
 from kora.db.tables import FINISHED_NODE_STATUSES, NON_TERMINAL_ATTEMPT_STATUSES
 from kora.db.types import PATH_LENGTH, SQLITE, canonical_json
 
-Field: TypeAlias = ColumnElement[int] | ColumnElement[str] | ColumnElement[bytes]
+Field: TypeAlias = (
+    ColumnElement[int]
+    | ColumnElement[str]
+    | ColumnElement[bytes]
+    | ColumnElement[datetime]
+    | ColumnElement[bool]
+)
 
 
 class RunningRun(NamedTuple):
@@ -185,7 +193,12 @@ def _codes(
     return literal_column(value, Integer()).label(field)
 
 
-def _attempt_fields(sqlite: bool) -> Sequence[Field]:
+SQLITE_ID = canonical_locator_key("id")
+
+
+def _attempt_fields(
+    sqlite: bool, *, include_recovery_id: bool = False
+) -> Sequence[Field]:
     number = "number"
     recovery = "recovery_required::integer"
     if sqlite:
@@ -197,7 +210,8 @@ def _attempt_fields(sqlite: bool) -> Sequence[Field]:
             CASE WHEN typeof(recovery_required) = 'integer'
             AND recovery_required IN (0,1) THEN recovery_required END
         """
-    return (
+    flag = literal_column(recovery, Integer()).label("recovery")
+    fields = (
         literal_column(number, Integer()).label("ordinal"),
         _codes(
             "status",
@@ -208,11 +222,14 @@ def _attempt_fields(sqlite: bool) -> Sequence[Field]:
         _codes(
             "execution_state", ("unknown", "live"), ("stopped", "not_started"), sqlite
         ),
-        literal_column(recovery, Integer()).label("recovery"),
+        flag,
     )
-
-
-SQLITE_ID = canonical_locator_key("id")
+    if not include_recovery_id:
+        return fields
+    identity: ColumnElement[str] = column("id", String())
+    if sqlite:
+        identity = case((literal_column(SQLITE_ID), identity))
+    return (*fields, case((flag == 1, identity)).label("recovery_id"))
 
 
 def _node_fields(sqlite: bool) -> Sequence[Field]:
@@ -258,16 +275,19 @@ def _observed_fields(sqlite: bool) -> Sequence[Field]:
     )
 
 
+OTHER_WAIT_KINDS = ("timer", "approval", "event", "poll", "retry_backoff")
+WAIT_KINDS = (*OTHER_WAIT_KINDS, "admission")
+
+
 def _wait_fields(sqlite: bool) -> Sequence[Field]:
     identity = column("id", String())
-    kinds = ("timer", "approval", "event", "poll", "retry_backoff")
     admission = (
         "CASE WHEN kind = 'admission' AND attempt_id IS NULL THEN 1 "
-        f"WHEN kind IN {kinds} THEN 0 END"
+        f"WHEN kind IN {OTHER_WAIT_KINDS} THEN 0 END"
     )
     if sqlite:
         identity = case((literal_column(SQLITE_ID), identity)).label("wait_id")
-        width = 2 * max(map(len, kinds))
+        width = 2 * max(map(len, WAIT_KINDS))
         admission = (
             f"CASE WHEN typeof(kind) = 'text' AND octet_length(kind) <= {width} "
             f"THEN {admission} END"
@@ -283,6 +303,12 @@ class Source:
     key: str
     sqlite_fields: Sequence[Field]
     postgres_fields: Sequence[Field]
+    open_waits: bool = False
+    admission_reasons: bool = False
+
+    @property
+    def numeric_key(self) -> bool:
+        return self.key == "number"
 
 
 NODES = Source(
@@ -308,6 +334,7 @@ OPEN_WAITS = Source(
     "id",
     _wait_fields(True),
     _wait_fields(False),
+    open_waits=True,
 )
 ATTEMPTS = Source(
     text("main.attempt INDEXED BY sqlite_autoindex_attempt_2"),
@@ -317,13 +344,23 @@ ATTEMPTS = Source(
     _attempt_fields(True),
     _attempt_fields(False),
 )
+RECOVERY_ATTEMPTS = replace(
+    ATTEMPTS,
+    sqlite_fields=_attempt_fields(True, include_recovery_id=True),
+    postgres_fields=_attempt_fields(False, include_recovery_id=True),
+)
+RESERVATIONS = replace(
+    ATTEMPTS,
+    sqlite_fields=ATTEMPTS.sqlite_fields[:2],
+    postgres_fields=ATTEMPTS.postgres_fields[:2],
+)
 
 
-def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
+def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> CompoundSelect[object]:
     parent = column(source.parent, String())
     key = (
         column(source.key, Integer())
-        if source is ATTEMPTS
+        if source.numeric_key
         else column(source.key, String())
     )
     branches: list[Select[object]] = []
@@ -335,28 +372,28 @@ def _sqlite_batch(source: Source, seeks: Sequence[Seek]) -> Executable:
             .order_by(key)
             .limit(seek.limit)
         )
-        if source is OPEN_WAITS:
+        if source.open_waits:
             statement = statement.where(literal_column(OPEN_ROWS))
         if seek.after is not None:
             statement = statement.where(key > seek.after)
         branches.append(select(statement.subquery()))
-    return union_all(*branches).order_by(literal_column("1"), literal_column("2"))
+    return union_all(*branches)
 
 
-def _postgres_batch(source: Source, continued: bool) -> Executable:
+def _postgres_batch(source: Source, continued: bool) -> Select[object]:
     key = (
         column(source.key, Integer())
-        if source is ATTEMPTS
+        if source.numeric_key
         else column(source.key, String())
     )
     boundary = (
         column("boundary", Integer())
-        if source is ATTEMPTS
+        if source.numeric_key
         else column("boundary", String())
     )
     boundaries = (
         bindparam("boundaries", type_=ARRAY(Integer()))
-        if source is ATTEMPTS
+        if source.numeric_key
         else bindparam("boundaries", type_=ARRAY(String()))
     )
     selection = (
@@ -380,20 +417,16 @@ def _postgres_batch(source: Source, continued: bool) -> Executable:
         .order_by(key)
         .limit(selection.c.quota)
     )
-    if source is OPEN_WAITS:
+    if source.open_waits:
         statement = statement.where(literal_column(OPEN_ROWS))
     if continued:
         statement = statement.where(key > selection.c.boundary)
     page = statement.lateral("page")
-    return (
-        select(selection.c.owner, page)
-        .select_from(selection.join(page, true()))
-        .order_by(literal_column("1"), literal_column("2"))
-    )
+    return select(selection.c.owner, page).select_from(selection.join(page, true()))
 
 
 async def read_batch(
-    connection: AsyncConnection, source: Source, seeks: Sequence[Seek]
+    connection: AsyncConnection, source: Source, seeks: Sequence[Seek], capacity: int
 ) -> list[tuple[object, ...]]:
     parameters: dict[str, object] = {}
     if connection.dialect.name == SQLITE:
@@ -405,5 +438,17 @@ async def read_batch(
             boundaries=[seek.after for seek in seeks],
             limits=[seek.limit for seek in seeks],
         )
-    with await connection.execute(statement, parameters) as result:
+    query: Executable
+    if source.admission_reasons and connection.dialect.name != SQLITE:
+        limited = (
+            statement.limit(capacity)
+            .cte("reason_candidates")
+            .prefix_with("MATERIALIZED")
+        )
+        query = REASONS.add_cte(limited, EXPANDED, BOUNDED)
+    elif sum(seek.limit for seek in seeks) > capacity:
+        query = statement.limit(capacity)
+    else:
+        query = statement.order_by(literal_column("1"), literal_column("2"))
+    with await connection.execute(query, parameters) as result:
         return [tuple(row) for row in result]

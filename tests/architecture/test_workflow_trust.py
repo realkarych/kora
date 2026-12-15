@@ -2506,6 +2506,7 @@ def test_recovery_tables_match_the_ci_workflow() -> None:
     assert all(line in evidence_source for line in ci_recovery.EVIDENCE_LINES.values())
     assert ci_recovery.CEL_PRODUCER_STEPS <= step_names(jobs["cel-measurements"])
     assert ci_recovery.HOSTED_LABELS == runner_labels
+    assert "scripts/ci/mermaid_inputs.py" in ci_recovery.GATE_INPUTS
     assert all((ROOT / path).is_file() for path in ci_recovery.GATE_INPUTS)
 
 
