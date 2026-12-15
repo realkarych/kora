@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from kora.conformance.diagnostics import FinalRemovalObservation, HelperExit
 from kora.conformance.io_helper import (
     DESCRIPTORS_READY,
     MUTATION,
@@ -664,6 +665,36 @@ async def test_completed_helper_task_failure_keeps_remaining_cleanup(
     gc.collect()
 
     assert set(os.listdir("/dev/fd")) == baseline
+
+
+@pytest.mark.asyncio
+async def test_final_removal_signal_confirmation_belongs_to_exact_helper(
+    tmp_path: Path,
+) -> None:
+    clock = SystemClock()
+    cleanup = CleanupDeadline(clock, 5_000_000_000)
+    baseline = open_descriptors()
+    async with AsyncExitStack() as owned:
+        barrier = stall_barrier(owned.enter_context(ExitStack()), tmp_path)
+        helper = barrier.launcher().start((), clock)
+        owned.push_async_callback(stop_io_helper, helper, cleanup)
+        sibling = barrier.launcher().start((), clock)
+        owned.push_async_callback(stop_io_helper, sibling, cleanup)
+        observation = FinalRemovalObservation(clock, cleanup())
+        helper.final_removal = observation
+
+        assert sibling.signal(signal.SIGKILL, cleanup())
+        assert await sibling.settle(cleanup())
+        assert not helper.signal(signal.SIGTERM, clock.monotonic_ns())
+        helper.process.send_signal(signal.SIGTERM)
+        assert await helper.settle(cleanup())
+        assert helper.signal(signal.SIGTERM)
+
+        assert helper.process.returncode == -signal.SIGTERM
+        assert observation.helper_exit is HelperExit.TERM
+        assert not observation.owner_signal_sent
+    assert sibling.process.returncode == -signal.SIGKILL
+    assert open_descriptors() == baseline
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ import pytest
 from pydantic import StrictBool, StrictInt, StrictStr, TypeAdapter, ValidationError
 
 from kora.cli.conformance import CommandResult
-from kora.conformance.diagnostics import RemovalPhase
+from kora.conformance.diagnostics import HelperExit, RemovalPhase
 from kora.conformance.io_helper import HelperError, read_journal
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.protocols.common import BoundaryModel
@@ -75,6 +75,27 @@ class FinalRemovalLog(BoundaryModel):
         return True
 
 
+class FinalRemovalExitLog(FinalRemovalLog):
+    helper_exit: HelperExit
+    owner_signal_sent: StrictBool
+
+    def project(self) -> str:
+        return (
+            f"{super().project()}, helper_exit={self.helper_exit.value}, "
+            f"owner_signal_sent={self.owner_signal_sent}"
+        )
+
+    def credible_order(self) -> bool:
+        return (
+            self.reap
+            in (
+                RemovalPhase.NONZERO_BEFORE,
+                RemovalPhase.NONZERO_LATE,
+            )
+            and super().credible_order()
+        )
+
+
 LOG_RECORD: TypeAdapter[JsonObjectField] = TypeAdapter(JsonObjectField)
 POSITIVE_PHASES = frozenset((RemovalPhase.BEFORE, RemovalPhase.LATE))
 LATE_REPLY_PHASES = frozenset((RemovalPhase.LATE, RemovalPhase.REFUSED_LATE))
@@ -113,7 +134,10 @@ def observe_final_removal(stderr: bytes, report: CommandResult) -> str:
             record = LOG_RECORD.validate_python(payload)
             if record.get("event") != "conformance.lifetime.final_removal_unknown":
                 continue
-            observed = FinalRemovalLog.model_validate(record)
+            if "helper_exit" in record or "owner_signal_sent" in record:
+                observed = FinalRemovalExitLog.model_validate(record)
+            else:
+                observed = FinalRemovalLog.model_validate(record)
         except (ValueError, RecursionError):
             return "unavailable"
         if (
