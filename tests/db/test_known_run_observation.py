@@ -31,6 +31,7 @@ from tests.db.seed import START, Seeder
 from tests.db.test_graph_physical_work import Allowance, select_runs, snapshot
 from tests.db.test_graph_read_admission import executed_queries
 from tests.db.test_graph_run_observation import counts, follow_admission, wait_values
+from tests.db.test_known_run_usage import assert_usage_rejected
 from tests.support.databases import encoded_sqlite_settings
 
 __all__ = ["api_capture", "preparer"]
@@ -420,6 +421,10 @@ async def test_known_run_sqlite_scalar_bounds(tmp_path: Path, encoding: str) -> 
             seed = Seeder(writer)
             namespace = await seed.namespace()
             (item,) = await select_runs(seed, namespace, 1)
+            waiting = await seed.node(item.run_id, "child@1.root", "waiting", False)
+            await writer.execute(
+                insert(wait).values(**wait_values(seed, waiting), wake_at=START)
+            )
             identity = await seed.attempt(
                 await seed.node(item.run_id, "body"), "failed"
             )
@@ -430,6 +435,19 @@ async def test_known_run_sqlite_scalar_bounds(tmp_path: Path, encoding: str) -> 
         original = await inspect_run(database, namespace, item.run_id)
         assert original.recovery == RunRecovery(1, (identity,))
         assert original.target_held_since == START
+        assert original.waits.recheck_at == START
+        for change in (
+            "UPDATE wait SET wake_at=CAST(zeroblob(262144) AS TEXT)",
+            "UPDATE wait SET wake_at=zeroblob(262144)",
+            "UPDATE wait SET wake_at=CAST(X'FF' AS TEXT)",
+            "UPDATE wait SET wake_at='2026-01-01T10:00:00.000000+01:00'",
+            "UPDATE wait SET wake_at='2026-01-01T10:00:00+00:00'",
+        ):
+            async with database.transaction() as writer:
+                await writer.exec_driver_sql(change)
+            await assert_usage_rejected(database, namespace, item.run_id)
+        async with database.transaction() as writer:
+            await writer.execute(update(wait).values(wake_at=START))
         async with database.transaction() as writer:
             await writer.exec_driver_sql(
                 "UPDATE run SET started_at=CAST(zeroblob(262144) AS TEXT), "

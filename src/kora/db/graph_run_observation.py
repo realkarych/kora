@@ -1,6 +1,7 @@
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -8,6 +9,7 @@ from kora.db.graph_physical_queries import (
     NODE_STATUSES,
     OBSERVED_NODES,
     OPEN_WAITS,
+    WAIT_KINDS,
     RunningRun,
 )
 from kora.db.graph_physical_work import (
@@ -21,6 +23,7 @@ from kora.db.graph_physical_work import (
     read_batches,
     read_encoding,
 )
+from kora.db.known_run_queries import CURRENT_WAITS, run_time
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,23 +42,45 @@ class RunActivity:
     physical_work: bool
 
 
-async def _admission_waits(
+@dataclass(slots=True)
+class RunWaits:
+    counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(WAIT_KINDS, 0))
+    recheck_at: datetime | None = None
+
+    def record(self, kind: str, wake: object, unscheduled: bool, encoding: str) -> None:
+        self.counts[kind] += 1
+        if kind == "admission" and not unscheduled:
+            moment = run_time(wake, encoding)
+            if self.recheck_at is None or moment < self.recheck_at:
+                self.recheck_at = moment
+
+
+async def _current_waits(
     connection: AsyncConnection,
-    waiting: dict[str, str],
+    waiting: dict[str, tuple[str, bool]],
     counts: Counter[str],
+    waits: dict[str, RunWaits] | None,
     budget: PhysicalReadBudget,
     encoding: str,
 ) -> None:
     seen: set[str] = set()
-    async for rows in read_batches(
-        connection, OPEN_WAITS, list(waiting), budget, encoding
-    ):
-        for node, _, admission in rows:
-            if not isinstance(node, str) or node in seen or admission is None:
+    source = OPEN_WAITS if waits is None else CURRENT_WAITS
+    async for rows in read_batches(connection, source, list(waiting), budget, encoding):
+        for node, _, value, *details in rows:
+            if not isinstance(node, str) or node in seen or value is None:
                 raise PhysicalWorkRejected()
             seen.add(node)
-            if admission:
-                counts[waiting[node]] += 1
+            run_id, top = waiting[node]
+            if waits is None:
+                admission = value == 1
+            else:
+                wake, unscheduled = details
+                if not isinstance(value, str) or not isinstance(unscheduled, bool):
+                    raise PhysicalWorkRejected()
+                waits[run_id].record(value, wake, unscheduled, encoding)
+                admission = value == "admission"
+            if top and admission:
+                counts[run_id] += 1
         del rows
 
 
@@ -94,6 +119,7 @@ async def read_checked_run_activity(
     encoding: str,
     *,
     facts: dict[str, RunAttemptFacts] | None = None,
+    waits: dict[str, RunWaits] | None = None,
 ) -> dict[str, RunActivity]:
     physical = dict.fromkeys(run_ids, False)
     admissions: Counter[str] = Counter()
@@ -102,19 +128,20 @@ async def read_checked_run_activity(
         connection, OBSERVED_NODES, list(run_ids), budget, encoding
     ):
         nodes: dict[str, str] = {}
-        waiting: dict[str, str] = {}
+        waiting: dict[str, tuple[str, bool]] = {}
         for run_id, node, (top, state) in node_rows(rows):
             nodes[node] = run_id
             if top is None:
                 raise PhysicalWorkRejected()
-            if top:
+            if top or waits is not None:
                 if not isinstance(state, str):
                     raise PhysicalWorkRejected()
-                states[run_id][state] += 1
+                if top:
+                    states[run_id][state] += 1
                 if state == "waiting":
-                    waiting[node] = run_id
+                    waiting[node] = run_id, bool(top)
         del rows
-        await _admission_waits(connection, waiting, admissions, budget, encoding)
+        await _current_waits(connection, waiting, admissions, waits, budget, encoding)
         await read_attempts(connection, nodes, physical, budget, encoding, facts=facts)
     return {
         key: RunActivity(states[key], admissions[key], physical[key]) for key in run_ids

@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import event, update
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -15,7 +15,7 @@ from kora.db.known_run_observation import (
 )
 from kora.db.reads import execution_run_usage, namespace_outstanding_usage
 from kora.db.run_scope_usage import read_checked_scope_usage
-from kora.db.tables import attempt, run
+from kora.db.tables import attempt, node_instance, run, wait
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture
 from tests.db.seed import START, Seeder
@@ -37,6 +37,19 @@ async def observe(
     assert usage.graph_execution_runs_used == await execution_run_usage(
         reader, selected.graph_id
     )
+    assert usage.observation.waits.recheck_at == await reader.scalar(
+        select(wait.c.wake_at)
+        .join(node_instance)
+        .where(
+            node_instance.c.run_id == selected.run_id,
+            node_instance.c.status == "waiting",
+            wait.c.kind == "admission",
+            wait.c.status == "open",
+            wait.c.wake_at.is_not(None),
+        )
+        .order_by(wait.c.wake_at)
+        .limit(1)
+    )
     return usage
 
 
@@ -51,6 +64,11 @@ async def test_waiting_run_shares_execution_usage_across_versions(
     assert not waiting.observation.execution_reserved
     assert waiting.graph_execution_runs_used == 1
     assert waiting.namespace_outstanding_used == 2
+    assert waiting.observation.waits.counts["admission"] == 1
+    assert waiting.observation.waits.recheck_at is not None
+    for clear in (history.promoted, history.queued):
+        assert not any(clear.observation.waits.counts.values())
+        assert clear.observation.waits.recheck_at is None
     assert history.queued.observation.execution_reserved
     assert history.queued.observation.version_id == history.run.version_id
 
