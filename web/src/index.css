@@ -70,7 +70,20 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .run-timeline time { font-variant-numeric: tabular-nums; }
 .run-timeline [role="status"] { padding: 16px 0; }
 .run-timeline [role="status"] code { margin-top: 8px; }
-.run-timeline .timeline-loading { margin-top: 32px; border-top: 4px solid var(--fill-gray); }
+.run-timeline .history-notice:empty { padding: 0; }
+.timeline-loading { margin-top: 32px; border-top: 4px solid var(--fill-gray); }
+.history-failure { margin-top: 32px; }
+.history-failure h2 { padding-bottom: 12px; border-bottom: 1px solid var(--line-gray); }
+.history-failure p + p { margin-top: 8px; }
+.history-failure .history-notice code { display: inline; margin: 0; }
+.history-failure .history-notice p:first-child code {
+  display: inline-block;
+  padding: 2px 6px;
+  margin-right: 4px;
+  background: var(--fill-gray);
+}
+.history-failure .history-notice { max-width: 48rem; min-height: 84px; }
+.history-failure button { min-width: 7rem; }
 .run-timeline button {
   min-height: 40px;
   padding: 8px 12px;
