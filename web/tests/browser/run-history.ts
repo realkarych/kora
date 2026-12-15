@@ -257,7 +257,7 @@ const offlineReads = attemptHistory ? ['offline:event'] : navigating ? [] : acce
   : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? [
     'offline:event', 'offline-editor:event', 'offline-editor:access', 'offline-opener:event', 'offline-opener:access',
   ] : []
-const expectedAborts = [...offlineReads, ...(attemptHistory ? ['attempt-cancel:event'] : retryOnly ? ['paged-navigation:event'] : navigating ? [] : accessOnly ? ['no-run-sign-out:access']
+const expectedAborts = [...offlineReads, ...(attemptHistory ? ['attempt-cancel:event', 'attempt-refocus:event', 'attempt-superseded:event'] : retryOnly ? ['paged-navigation:event'] : navigating ? [] : accessOnly ? ['no-run-sign-out:access']
   : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
@@ -450,8 +450,9 @@ type Pause = {
   responseHeaders?: { name: string; value: string }[]
 }
 type Exercise = (response: Promise<PageRead>, began: number) => Promise<Response>
-type ReadPage = (exercise: Exercise, observation?: LatestReadEvidence) => Promise<void>
+type ReadPage = (exercise: Exercise, observation?: LatestReadEvidence, held?: () => Promise<void>) => Promise<void>
 type Capture = {
+  held?: () => Promise<void>
   record?: (request: Request) => void
   accept?: (event: Pause) => void
   observation?: LatestReadEvidence
@@ -485,6 +486,7 @@ async function observePageBody(
     })])
     advance('body-acquisition')
     const wire = await devtools.send('Fetch.getResponseBody', { requestId })
+    if (capture.held) await capture.held()
     advance('response-continuation')
     await devtools.send('Fetch.continueResponse', { requestId })
     advance('body-validation')
@@ -540,8 +542,9 @@ async function withPageReads(page: Page, path: string, use: (read: ReadPage) => 
     })
     assert(!refusal.signal.aborted)
     const interrupted = once(refusal.signal, 'abort').then(() => { throw new Error('Unexpected page interception') })
-    const read: ReadPage = async (exercise, observation) => {
+    const read: ReadPage = async (exercise, observation, held) => {
       assert(!refusal.signal.aborted && !capture.record && !capture.accept)
+      if (held) capture.held = held
       if (observation) {
         observations.push(observation)
         capture.observation = observation
@@ -553,6 +556,7 @@ async function withPageReads(page: Page, path: string, use: (read: ReadPage) => 
         delete capture.record
         delete capture.accept
         delete capture.observation
+        delete capture.held
       }
     }
     active = use(read)
@@ -1004,7 +1008,7 @@ async function withHeldRead(
   context: BrowserContext,
   start: () => Promise<unknown>,
   check: string,
-  use: (release: () => Promise<void>) => Promise<void>,
+  use: (release: () => Promise<void>, devtools: CDPSession) => Promise<void>,
   observation?: { delivery: HeldReadDelivery },
   path = eventPath,
   expectedStatus = 200,
@@ -1065,7 +1069,7 @@ async function withHeldRead(
         recordDelivery('deadline')
         throw new Error('Delivery deadline')
       })])
-    })
+    }, devtools)
     await devtools.send('Fetch.disable')
   } finally {
     observing = false
@@ -1931,6 +1935,8 @@ async function checkAttempt(
   await panel.waitFor()
   assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
   const status = panel.getByRole('status')
+  assert.equal(await panel.locator('h2').getAttribute('aria-describedby'), 'attempt-status')
+  assert.equal(await status.getAttribute('id'), 'attempt-status')
   assert.equal(await status.locator('strong').textContent(), first ? 'Latest page' : 'Earlier page')
   assert.deepEqual(await status.locator('span').allTextContents(), [
     matches.length === 0 ? 'No events for this attempt on this page.'
@@ -1969,6 +1975,7 @@ async function followAttempt(
 
 async function attemptPage(
   page: Page, read: ReadPage, control: Locator, expected: Document, cursor: string | null,
+  held?: () => Promise<void>,
 ): Promise<void> {
   const count = evidence.routes.event?.length ?? 0
   await read(async (observed, began) => {
@@ -1979,7 +1986,7 @@ async function attemptPage(
     await assertRenderedPage(page, body, pageItems(expected), began)
     assert.equal(evidence.routes.event?.length, count + 1)
     return response
-  })
+  }, undefined, held)
 }
 
 async function chooseAttempt(page: Page, event: Document, attempt: string): Promise<void> {
@@ -2013,23 +2020,43 @@ async function attemptAppearance(page: Page): Promise<void> {
   evidence.checks.push('attempt-widths-themes-keyboard')
 }
 
-async function cancelAttemptReturn(page: Page): Promise<void> {
-  stage('attempt-cancel')
-  const started = page.waitForRequest(request => isPageRead(request, eventPath))
-  void started.catch(() => undefined)
-  await withHeldRead(page, page.context(), () => returnEvent(page).press('Enter'), 'attempt-return', async () => {
-    const request = await started
+async function cancelAttemptReturn(page: Page, refocus = false): Promise<void> {
+  stage(refocus ? 'attempt-superseded' : 'attempt-cancel')
+  const nextRequest = () => page.waitForRequest(request => isPageRead(request, eventPath))
+  const cancellation = (request: Request, phase: string) => {
     assert.equal(new URL(request.url()).searchParams.get('cursor'), canonicalCursor)
-    expectedRequests.set(request, 'attempt-cancel:event')
+    expectedRequests.set(request, phase + ':event')
     const aborted = page.waitForEvent('requestfailed', { predicate: pending => pending === request })
     void aborted.catch(() => undefined)
+    return aborted
+  }
+  const started = nextRequest()
+  void started.catch(() => undefined)
+  await withHeldRead(page, page.context(), () => returnEvent(page).press('Enter'), evidence.stage, async (_, devtools) => {
+    let aborted = cancellation(await started, evidence.stage)
+    if (refocus) {
+      const next = nextRequest()
+      void next.catch(() => undefined)
+      const replacement = new Promise<Pause>(resolve => { devtools.once('Fetch.requestPaused', resolve) })
+      await revalidate(page)
+      await aborted
+      stage('attempt-refocus')
+      const request = await next
+      const pause = await Promise.race([replacement, once(AbortSignal.timeout(browserTimeoutMs), 'abort').then(() => {
+        throw new Error('Missing replacement response')
+      })])
+      assert.equal(pause.responseStatusCode, 200)
+      assert.equal(pause.request.url, request.url())
+      aborted = cancellation(request, evidence.stage)
+    }
     await page.keyboard.press('Escape')
     await aborted
     assert.equal(await page.locator('dialog, .selected').count(), 0)
+    if (refocus) await checkBar(page)
   })
   assert.equal(pendingReads.get(page)?.size, 0)
   await assertPageRows(page, canonicalRows, 'UTC')
-  evidence.checks.push('attempt-return-aborted')
+  evidence.checks.push(refocus ? 'attempt-refocus-aborted' : 'attempt-return-aborted')
 }
 
 async function traceAttempts(page: Page): Promise<void> {
@@ -2082,8 +2109,19 @@ async function traceAttempts(page: Page): Promise<void> {
     await attemptPage(page, read, earlier(page), end, lastCursor)
     await checkAttempt(page, second, pageItems(end), false, false)
     stage('attempt-earlier-return')
-    await attemptPage(page, read, returnEvent(page), middle, canonicalCursor)
+    await page.setViewportSize({ width: 1280, height: 660 })
+    await page.locator('#event-inspector[open]:not(:modal)').waitFor()
+    await page.evaluate(() => { window.scrollTo(0, 0) })
+    const account = page.getByRole('dialog', { name: 'Account and access' })
+    await attemptPage(page, read, returnEvent(page), middle, canonicalCursor, async () => {
+      await page.getByRole('button', { name: 'Account and access' }).press('Enter')
+      await account.waitFor()
+    })
+    assert(await account.evaluate(el => el.contains(document.activeElement)))
+    await page.keyboard.press('Escape')
+    await account.waitFor({ state: 'detached' })
     assert.equal(await page.locator('.inspected-id').textContent(), second)
+    evidence.checks.push('attempt-return-account-focus')
     assert.equal(await page.locator('.selected button').getAttribute('id'), previous.id)
     assert.equal(await page.locator('#event-inspector li:has(.source-marker) > code').textContent(), previous.id)
     assert.equal(await page.evaluate(() => scrollY), 147)
@@ -2096,6 +2134,24 @@ async function traceAttempts(page: Page): Promise<void> {
   })
   await cancelAttemptReturn(page)
   await withPageReads(page, eventPath, async read => {
+    stage('attempt-repeat-origin')
+    await attemptPage(page, read, earlier(page), middle, canonicalCursor)
+    await chooseAttempt(page, object(canonicalEarlierRows[0]), second)
+    await followAttempt(page, second, canonicalEarlierRows, false, true)
+    await attemptPage(page, read, latestEvents(page), latest, null)
+  })
+  await cancelAttemptReturn(page, true)
+  await withPageReads(page, eventPath, async read => {
+    stage('attempt-current-after-cancel')
+    await read(async (observed, began) => {
+      await revalidate(page)
+      const { response, body } = await observed
+      await assertPageResponse(response, null)
+      await assertRenderedPage(page, body, canonicalRows, began)
+      assert.equal(await page.locator('dialog, .selected').count(), 0)
+      await checkBar(page)
+      return response
+    })
     stage('attempt-displaced')
     const last = object(canonicalRows.at(-1))
     await chooseAttempt(page, last, first)
@@ -2143,7 +2199,7 @@ async function attemptJourney(): Promise<void> {
       await page.getByText('Sign in to view this run’s events.').waitFor()
       assert.deepEqual(evidence.routes.signIn, [303])
       assert.deepEqual(evidence.routes.signOut, [204])
-      assert.deepEqual(evidence.routes.event, [...Array<number>(11).fill(200), 403])
+      assert.deepEqual(evidence.routes.event, [...Array<number>(14).fill(200), 403])
       assert.equal(pendingReads.get(page)?.size, 0)
     } finally {
       await context.close()

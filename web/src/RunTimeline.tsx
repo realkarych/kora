@@ -87,7 +87,7 @@ export default function RunTimeline({
   const [selection, select] = useState<Selection | null>(null)
   const [origin, follow] = useState<Origin | null>(null)
   const returning = useRef<Origin | null>(null)
-  const moving = useRef<{ previous: string | null } | null>(null)
+  const moving = useRef<{ previous: string | null; revalidating: boolean } | null>(null)
   const owned = useRef<AbortController | null>(null)
   const requested = useRef<string | null>(null)
   const earlier = useRef<HTMLButtonElement>(null)
@@ -103,9 +103,9 @@ export default function RunTimeline({
     if (!displayed) return
     navigation.display({ cursor: displayed.cursor, selection })
     const position = restoring.current
-    if (position && view.kind === 'ready') {
+    if (position && view.kind === 'ready' && !suspended) {
       restoring.current = null
-      if (!suspended && (!position.selection || selection)) window.scrollTo(0, position.offset)
+      if (!position.selection || selection) window.scrollTo(0, position.offset)
     }
     return () => { navigation.display(null) }
   }, [displayed, view.kind, navigation, selection, suspended])
@@ -123,7 +123,8 @@ export default function RunTimeline({
     const admitted = csrfToken()
     if (admitted !== marker) { expire(); return }
     const revalidate = action === 'focus'
-    moving.current = action === 'traverse' ? { previous: requested.current } : null
+    if (action === 'traverse') moving.current = { previous: requested.current, revalidating: false }
+    if (moving.current && revalidate) moving.current.revalidating = true
     if (action === 'initial') {
       restoring.current = navigation.arrive()
       cursor = restoring.current?.cursor ?? null
@@ -209,13 +210,15 @@ export default function RunTimeline({
     follow(null)
     select(null)
     if (!moving.current) return
-    requested.current = moving.current.previous
+    const { previous, revalidating } = moving.current
+    requested.current = previous
     moving.current = null
     owned.current?.abort()
     owned.current = null
     setView(current => current.kind === 'loading' && current.displayed
       ? { kind: 'ready', displayed: current.displayed } : current)
-  }, [])
+    if (revalidating) refreshed()
+  }, [refreshed])
 
   function startFollowing() {
     if (marker !== csrfToken()) { expire(); return }

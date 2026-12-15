@@ -109,7 +109,9 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
 
   const close = () => {
     setOpen(false)
-    queueMicrotask(() => { account.current?.focus({ preventScroll: true }) })
+    queueMicrotask(() => {
+      if (!document.querySelector('#event-inspector[open]')) account.current?.focus({ preventScroll: true })
+    })
   }
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null

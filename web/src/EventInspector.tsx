@@ -37,13 +37,14 @@ export function Actor({ event: { actor } }: { event: RunEvent }) {
 
 type PanelProps = {
   title: string
+  description?: string
   identity: string
   openerId: string
   close: () => void
   children: ReactNode
 }
 
-function InspectorPanel({ title, identity, openerId, close, children }: PanelProps) {
+function InspectorPanel({ title, description, identity, openerId, close, children }: PanelProps) {
   const panel = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -95,7 +96,7 @@ function InspectorPanel({ title, identity, openerId, close, children }: PanelPro
     }}>
     <div className="inspector-content">
       <div className="inspector-heading">
-        <h2 id="inspector-heading" ref={heading} tabIndex={-1}>
+        <h2 id="inspector-heading" aria-describedby={description} ref={heading} tabIndex={-1}>
           {title}
         </h2>
         <button type="button" aria-label="Close details" onClick={close}>×</button>
@@ -138,10 +139,10 @@ export function AttemptHistory({
   run, attempt, openerId, events, latest, more, busy, loading, close, earlier, restart, returnToEvent, children,
 }: HistoryProps) {
   const matches = events.filter(event => event.run_id === run && event.attempt_id === attempt)
-  return <InspectorPanel title="Attempt history" identity={attempt} openerId={openerId} close={close}>
+  return <InspectorPanel title="Attempt history" description="attempt-status" identity={attempt} openerId={openerId} close={close}>
     <button type="button" className="return-event" aria-disabled={busy}
       onClick={() => { if (!busy) returnToEvent() }}>← Return to selected event</button>
-    <div className="attempt-status" role="status" aria-atomic="true">
+    <div id="attempt-status" className="attempt-status" role="status" aria-atomic="true">
       <strong>{latest ? 'Latest page' : 'Earlier page'}</strong>
       {matches.length > 0
         ? <span>{matches.length} {matches.length === 1 ? 'match' : 'matches'} on this page</span>
