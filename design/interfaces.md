@@ -2,9 +2,17 @@
 
 ## One operation, several clients
 
-ADR-0002 places shared operations in the HTTP API under `/api/v1`. The [Python client](../src/kora/client/) carries requests for the [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/). The web client uses the API's OpenAPI model. Keep validation, permissions, state transitions and retry semantics consistent. A CLI preflight can improve an error message. Only the service can authorize a mutation.
+ADR-0002 puts every public management operation, including administration, in the HTTP API under `/api/v1`. Each operation has a CLI command and an MCP tool. The [Python client](../src/kora/client/) carries requests for the [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/). The web client uses the API's OpenAPI model. Keep validation, permissions, state transitions and retry semantics consistent. A CLI preflight can improve an error message. Only the service can authorize a mutation.
 
 The authoring machine owns local paths. Compile a graph there, then submit its serialized definition. A remote service must not interpret a client path as a server path. Stdio tools may have local capabilities that an HTTP-mounted tool cannot have.
+
+## Operating Kora through an agent
+
+For the MVP, an authorized agent can take the [weekly report](../README.md#from-customer-feedback-to-a-weekly-report) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
+
+The API checks the managing agent's permissions on each request. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
+
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, manual starts and run events. Scheduling and full administration remain MVP targets.
 
 ## Trace a request
 
@@ -36,6 +44,6 @@ Apply namespace checks to every read, including later pages. Bind cursors to the
 
 ## Changing an operation
 
-Keep the request and response models, [API registration](../src/kora/api/application.py), client, CLI, MCP, affected console views and parity tests together. Regenerate affected clients through the existing tooling. Check both success and refusal through each public surface. Internal worker operations remain service operations.
+Keep the request and response models, [API registration](../src/kora/api/application.py), client, CLI, MCP, affected console views and [parity tests](../tests/api/test_parity.py) together. Regenerate affected clients through the existing tooling. Check both success and refusal through each public surface. Internal worker operations remain service operations.
 
 See [manual-trigger tests](../tests/api/test_trigger_route.py), [start receipts](../src/kora/engine/start_replay.py), [event queries](../src/kora/api/run_event_query.py) and [console session handling](../src/kora/api/console_sessions.py).

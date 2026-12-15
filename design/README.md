@@ -15,7 +15,7 @@ In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report),
 | What runs where? What should I install? | [Architecture and stack](architecture.md) | [Packages and providers](../pyproject.toml) |
 | Can one package import another? | [Package layers](packages.md) | [Import checks](../tests/architecture/test_import_layers.py) |
 | How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/dsl/) and [IR](../src/kora/ir/) |
-| How do clients start, find and follow work? | [Interfaces](interfaces.md) | [Routes](../src/kora/api/routes.py) |
+| How do agents and people operate Kora? | [Interfaces](interfaces.md#operating-kora-through-an-agent) | [Routes](../src/kora/api/routes.py) |
 | How does a node run? | [Graph execution](execution.md) | [Engine](../src/kora/engine/) |
 | What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
 | Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |

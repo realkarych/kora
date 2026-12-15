@@ -98,7 +98,9 @@ Use Kora when those rules need to hold across hundreds of runs. Release the grap
 
 ### 1. Use the agents you already have
 
-Run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
+Ask an agent to build the weekly report graph, test it on last week's messages and schedule it for Fridays. The agent can [operate Kora](design/interfaces.md#operating-kora-through-an-agent) through the CLI or MCP with the permissions you grant it.
+
+Within a graph, run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
 
 ### 2. See the cost of a useful result
 
@@ -136,7 +138,7 @@ From a fresh laptop, run the SQL graph with a real agent, inspect the saved patc
 
 ### A second engineer can operate it
 
-Publish the graph from Git. Have a teammate find the release in the console, run it with a new input and inspect the result without help from the author. On a personal Mac, Kora signs the owner in automatically. Teams sign in through OpenID Connect. Offer the same operations through the HTTP API, CLI and MCP so an agent can help operate Kora within its permissions.
+Publish the graph from Git. Have a teammate find the release in the console, run it with a new input and inspect the result without help from the author. On a personal Mac, Kora signs the owner in automatically. Teams sign in through OpenID Connect. Expose every public operation, including administration, through the HTTP API, CLI and MCP.
 
 ### One graph can handle 1,000 inputs
 
