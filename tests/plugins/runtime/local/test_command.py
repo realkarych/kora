@@ -33,6 +33,7 @@ from kora.plugins.runtime.local.channel import (
 from kora.plugins.runtime.local.command_stop import (
     STOP_DETAIL_FIELDS,
     CommandDomainStop,
+    ScopedAmbiguitySource,
     StopOutcome,
 )
 from kora.plugins.runtime.local.control import (
@@ -65,9 +66,12 @@ from kora.runner.filesystem import (
 )
 from kora.runner.identity import (
     SCAN_NS,
+    CensusAmbiguity,
     CensusCondition,
+    CommandCensus,
     CommandPIDInventory,
     CommandRead,
+    CommandScope,
     IdentityState,
     NativeIdentityReader,
     darwin_environment,
@@ -82,6 +86,7 @@ from kora.runner.journal import (
 )
 from kora.runner.peers import kernel_source
 from kora.runner.registry import Running, Submitter, TransitionExecutor
+from tests.plugins.runtime.local.frames_support import TickingClock
 from tests.support.local_delivery import ReapedSession
 from tests.support.local_peers import POLL_SECONDS, identity_of, until
 from tests.support.local_runners import (
@@ -1396,6 +1401,9 @@ def test_empty_command_confirmation_preserves_follow_up_group_evidence(
 
     assert confirmation.complete is complete
     assert confirmation.ambiguous_group is ambiguous
+    assert confirmation.first_ambiguity is (
+        CensusAmbiguity.GROUP_AT_CONFIRMATION if ambiguous else None
+    )
     assert confirmation.members == ()
     if follow_up is None:
         assert confirmation.observed == frozenset(
@@ -1416,6 +1424,62 @@ def test_empty_command_confirmation_preserves_follow_up_group_evidence(
         assert confirmation.observed == frozenset()
 
 
+class CommandInventoryProbe(NativeIdentityReader):
+    def inspect(self, scope: CommandScope, deadline: int) -> CommandCensus:
+        group = scope.leader.pid
+        listed = frozenset({group})
+        return self._inspect_command_inventory(
+            CommandPIDInventory(listed, listed),
+            group,
+            b"private-marker",
+            deadline,
+            None,
+            frozenset(),
+            scope,
+        )
+
+
+def test_command_census_keeps_first_ambiguity_across_cutoffs() -> None:
+    clock = TickingClock(step_ns=1)
+    reader = CommandInventoryProbe(clock=clock)
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", "import os; os.read(0, 1)"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    ) as child:
+        leader = identity_of(child.pid)
+        child.communicate(timeout=5)
+        assert child.returncode == 0
+    registration = ProcessRegistration(
+        process=leader,
+        acquisition_operation_id="1" * 32,
+        process_group_id=leader.pid,
+        session_id=leader.pid,
+    )
+    overlap = CommandScope(leader, frozenset(), (registration,))
+    scope = CommandScope(leader, frozenset(), ())
+
+    prior = reader.inspect(overlap, clock.monotonic_ns() + 1)
+    pending = reader.inspect(scope, clock.monotonic_ns() + 1)
+    expired = reader.inspect(scope, clock.monotonic_ns() + 2)
+    gone = reader.inspect(scope, clock.monotonic_ns() + 3)
+
+    assert prior == pending
+    assert prior.ambiguous_group
+    assert not prior.complete
+    assert prior.observed == frozenset({CensusCondition.CUTOFF})
+    assert prior.first_ambiguity is CensusAmbiguity.OVERLAP
+    assert pending.first_ambiguity is CensusAmbiguity.PENDING_GROUP_AT_CUTOFF
+    assert expired.ambiguous_group
+    assert not expired.complete
+    assert expired.observed == frozenset({CensusCondition.UNSTABLE})
+    assert expired.first_ambiguity is CensusAmbiguity.CUTOFF_BEFORE_ABSENCE
+    assert not gone.ambiguous_group
+    assert not gone.complete
+    assert gone.observed == expired.observed
+    assert gone.first_ambiguity is None
+
+
 def test_command_stop_diagnostics_distinguish_cutoff_before_census() -> None:
     clock = SystemClock()
     stop = CommandDomainStop(os.getpgrp(), b"private-marker", clock, lambda: None)
@@ -1429,6 +1493,7 @@ def test_command_stop_diagnostics_distinguish_cutoff_before_census() -> None:
         **{field: False for field in STOP_DETAIL_FIELDS},
         "stop_cutoff": True,
     }
+    assert stop.first_scoped_ambiguity is None
     assert "private-marker" not in repr(snapshot)
 
 
@@ -1506,6 +1571,10 @@ async def test_command_stop_protects_an_independent_registered_child() -> None:
         )
         assert not conflict.send(sibling.process)
         assert conflict.ambiguous_group
+        ambiguity = conflict.first_scoped_ambiguity
+        assert ambiguity is not None
+        assert ambiguity.source is ScopedAmbiguitySource.SIGNAL_VERIFICATION
+        assert ambiguity.census_branch is None
 
         stop = CommandDomainStop(
             owner.pid,
