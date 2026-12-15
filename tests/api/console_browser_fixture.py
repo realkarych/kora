@@ -77,6 +77,7 @@ from tests.db.test_run_event_reads import SYSTEM, EventScope, seed_event, seed_r
 from tests.plugins.authentication.support import seed_case
 from tests.support.databases import (
     copy_sqlite_template,
+    encoded_sqlite_settings,
     prepare_sqlite_template,
     sqlite_settings,
 )
@@ -592,9 +593,8 @@ async def browser_authorities(
 
 
 async def check_private_authority_failure(root: Path, data: BrowserData) -> None:
-    empty = root / "unmigrated.sqlite"
-    empty.touch(mode=0o600, exist_ok=False)
-    database = Database(sqlite_settings(empty))
+    settings = encoded_sqlite_settings(root / "unmigrated.sqlite", "UTF-8")
+    database = Database(settings)
     try:
         with pytest.raises(RuntimeError) as refused:
             await browser_authorities(database, data)
