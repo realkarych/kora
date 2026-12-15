@@ -93,6 +93,7 @@ SCAFFOLD_SUCCESS = {
     **SCOPE,
     **SCAFFOLD_IDENTITY,
     **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "success"),
+    "FOCUSED_OUTCOME": "skipped",
     "MACOS_OFFLINE_BUILD": MACOS_OFFLINE_BUILD,
     "WORKFLOW_CANCELLED": "false",
     "FULL_SCOPE": "true",
@@ -588,6 +589,8 @@ def test_editorial_scaffold_refuses_an_unexpected_offline_build(tmp_path: Path) 
     values: dict[str, str | None] = {
         **SCAFFOLD_SUCCESS,
         **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "skipped"),
+        "FOCUSED_OUTCOME": "success",
+        "EVENT_NAME": "pull_request",
         "FULL_SCOPE": "false",
     }
 
@@ -617,6 +620,8 @@ def test_editorial_statuses_require_verified_classification(
     output = tmp_path / "output"
     values: dict[str, str | None] = {
         **dict.fromkeys(EDITORIAL_INPUTS[gate], "skipped"),
+        "FOCUSED_OUTCOME": "success",
+        "EVENT_NAME": "pull_request",
         **SCOPE,
         "FULL_SCOPE": "false",
         "MACOS_OFFLINE_BUILD": "",
@@ -742,3 +747,33 @@ def test_ci_has_a_daily_schedule_and_input_free_manual_dispatch() -> None:
     assert triggers["schedule"] == [{"cron": "17 2 * * *"}]
     assert "workflow_dispatch" in triggers
     assert triggers["workflow_dispatch"] is None
+
+
+@pytest.mark.parametrize(
+    ("event", "outcome"),
+    [
+        ("push", "success"),
+        ("schedule", "success"),
+        ("pull_request", "failure"),
+        ("pull_request", "skipped"),
+        ("pull_request", "cancelled"),
+        ("pull_request", ""),
+    ],
+)
+def test_focused_checks_require_success_on_a_pull_request(
+    tmp_path: Path, event: str, outcome: str
+) -> None:
+    output = tmp_path / "proof"
+    values: dict[str, str | None] = {
+        **SCAFFOLD_SUCCESS,
+        **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "skipped"),
+        "FULL_SCOPE": "false",
+        "FOCUSED_OUTCOME": outcome,
+        "MACOS_OFFLINE_BUILD": "",
+        "EVENT_NAME": event,
+    }
+
+    result = run_gate(["scaffold-evidence"], values, output)
+
+    assert result.returncode != 0
+    assert not output.exists()

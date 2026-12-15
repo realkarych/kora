@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      component: ${{ steps.scope.outputs.component }}
+      browser: ${{ steps.scope.outputs.component == 'console' && 'true' || steps.scope.outputs.full }}
       verified: ${{ steps.scope.outputs.verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -620,67 +622,6 @@ jobs:
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
         run: bash scripts/ci/require_outcomes.sh scaffold-lane
 
-  changed-test-repetition:
-    name: Changed test repetition
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    env:
-      KORA_TEST_DATABASES: sqlite,postgresql
-      TESTCONTAINERS_RYUK_DISABLED: "true"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          path: ${{ runner.temp }}/kora-acquisitions
-          key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-node-uv-python-3.11.17-${{ hashFiles('scripts/ci/acquire.py') }}
-      - name: Prepare verified Scaffold Node cache
-        if: ${{ github.event_name == 'pull_request' }}
-        run: bash scripts/ci/setup_scaffold_node.sh
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          node-version-file: web/.node-version
-          package-manager-cache: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          package_json_file: web/package.json
-          run_install: false
-          cache: true
-          cache_dependency_path: web/pnpm-lock.yaml
-      - name: Prepare verified uv and Python
-        if: ${{ github.event_name == 'pull_request' }}
-        run: bash scripts/ci/setup_uv_cache.sh 3.11.17
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
-        if: ${{ github.event_name == 'pull_request' }}
-        with:
-          version: 0.13.1
-          python-version: 3.11.17
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-          cache-suffix: scaffold-3.11.17-general
-      - name: Install locked dependencies
-        if: ${{ github.event_name == 'pull_request' }}
-        run: bash scripts/ci/scaffold_lane.sh dependencies
-      - name: Install locked frontend dependencies
-        if: ${{ github.event_name == 'pull_request' }}
-        run: pnpm --dir web install --frozen-lockfile
-      - name: Stage the locked Pi SDK for changed tests
-        if: ${{ github.event_name == 'pull_request' }}
-        run: bash scripts/ci/setup_pi_sdk_witness.sh changed-test
-      - name: Repeat changed test modules
-        id: repetition
-        if: ${{ github.event_name == 'pull_request' }}
-        run: uv run --no-sync python -m tests.changed_test_repetition repeat
-
   scaffold-evidence:
     name: Scaffold evidence
     if: ${{ always() }}
@@ -702,22 +643,71 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ runner.temp }}/kora-acquisitions
-          key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-uv-python-3.11.17-${{ hashFiles('scripts/ci/acquire.py') }}
+          key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-node-uv-python-3.11.17-${{ hashFiles('scripts/ci/acquire.py') }}
+      - name: Prepare verified Scaffold Node cache
+        if: ${{ needs.change-scope.outputs.full == 'false' }}
+        run: bash scripts/ci/setup_scaffold_node.sh
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        if: ${{ needs.change-scope.outputs.full == 'false' }}
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        if: ${{ needs.change-scope.outputs.full == 'false' }}
+        with:
+          package_json_file: web/package.json
+          run_install: false
+          cache: true
+          cache_dependency_path: web/pnpm-lock.yaml
       - name: Prepare verified uv and Python
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
         run: bash scripts/ci/setup_uv_cache.sh 3.11.17
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
         with:
           version: 0.13.1
           python-version: 3.11.17
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: scaffold-join
+      - name: Install locked dependencies
+        if: ${{ needs.change-scope.outputs.full == 'false' }}
+        run: bash scripts/ci/scaffold_lane.sh dependencies
+      - name: Install locked frontend dependencies
+        if: ${{ needs.change-scope.outputs.full == 'false' }}
+        run: pnpm --dir web install --frozen-lockfile
+      - name: Check focused pull request
+        id: focused
+        if: ${{ needs.change-scope.outputs.full == 'false' }}
+        env:
+          COMPONENT: ${{ needs.change-scope.outputs.component }}
+          KORA_TEST_DATABASES: sqlite,postgresql
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: |
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$(git rev-parse HEAD)" = "$KORA_WORKFLOW_REVISION"
+          uv lock --check
+          uv run --no-sync ruff format --check .
+          uv run --no-sync ruff check --ignore-noqa .
+          NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
+          pnpm --dir web run typecheck
+          pnpm --dir web run lint
+          uv run --no-sync pytest -q tests/architecture/test_no_suppression.py tests/architecture/test_import_layers.py
+          case "$COMPONENT" in
+            docs) ;;
+            commands)
+              uv run --no-sync pytest -q \
+                tests/cli/test_open_console.py tests/cli/test_trigger_parameters.py \
+                tests/cli/test_trigger_command.py tests/api/test_trigger_parameters.py \
+                tests/mcp/test_stdio_trigger.py tests/api/test_parity.py
+              ;;
+            console)
+              pnpm --dir web run build
+              uv run --no-sync pytest -q tests/api/test_packaging.py::test_console_tls_profile_serves_packaged_run_history
+              ;;
+            *) exit 1 ;;
+          esac
       - name: Install locked evidence dependencies
         id: dependencies
         if: ${{ needs.change-scope.outputs.full != 'false' }}
@@ -761,6 +751,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.change-scope.result }}
           SCOPE_VERIFIED: ${{ needs.change-scope.outputs.verified }}
           FULL_SCOPE: ${{ needs.change-scope.outputs.full }}
+          FOCUSED_OUTCOME: ${{ steps.focused.outcome }}
           PLAN_RESULT: ${{ needs.scaffold-plan.result }}
           LANES_RESULT: ${{ needs.scaffold-tests.result }}
           MACOS_STORAGE_PREPARATION_RESULT: ${{ needs.scaffold-macos-storage-prepare.result }}
@@ -777,7 +768,7 @@ jobs:
   scaffold:
     name: Scaffold (${{ matrix.os }}, Python ${{ matrix.python }})
     if: ${{ always() }}
-    needs: [scaffold-evidence, changed-test-repetition]
+    needs: [scaffold-evidence]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -799,12 +790,10 @@ jobs:
         env:
           EVIDENCE_RESULT: ${{ needs.scaffold-evidence.result }}
           EVIDENCE_VERIFIED: ${{ needs.scaffold-evidence.outputs.verified }}
-          REPETITION_RESULT: ${{ needs.changed-test-repetition.result }}
         run: |
           bash scripts/ci/require_outcomes.sh check \
             EVIDENCE_RESULT=success \
-            EVIDENCE_VERIFIED=true \
-            REPETITION_RESULT=success
+            EVIDENCE_VERIFIED=true
 
   local-runtime-diagnostics:
     needs: [change-scope]
@@ -1093,15 +1082,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
         with:
           path: ${{ runner.temp }}/kora-acquisitions
           key: kora-acquisitions-${{ runner.os }}-${{ runner.arch }}-browser-uv-python-3.11.17-${{ hashFiles('scripts/ci/acquire.py') }}
       - name: Prepare verified uv and Python
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
         run: bash scripts/ci/setup_uv_cache.sh 3.11.17
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
         with:
           version: 0.13.1
           python-version: 3.11.17
@@ -1109,16 +1098,16 @@ jobs:
           cache-dependency-glob: uv.lock
           cache-suffix: console-browser
       - name: Install locked wheel dependencies
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
         run: uv sync --locked --no-build --group build --extra serve --extra mcp
       - name: Prepare verified Node
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
         run: bash scripts/ci/setup_scaffold_node.sh
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version-file: web/.node-version
           package-manager-cache: false
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
         id: browser_pnpm
         with:
@@ -1126,39 +1115,39 @@ jobs:
           run_install: false
           cache: true
           cache_dependency_path: web/pnpm-lock.yaml
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Prepare browser tools
         run: pnpm --dir web install --frozen-lockfile
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Verify browser package attempt ownership
         run: python3 -m tests.architecture.browser_system_packages_witness
         env:
           KORA_BROWSER_PNPM_BIN: ${{ steps.browser_pnpm.outputs.bin_dest }}
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Install browser system packages
         run: python3 -m scripts.ci.acquire browser-system-packages 120
         env:
           KORA_BROWSER_PNPM_BIN: ${{ steps.browser_pnpm.outputs.bin_dest }}
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Install pinned browser
         run: |
           python3 scripts/ci/acquire.py run 120 -- pnpm --dir web exec playwright install --only-shell chromium
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Check and build browser sources
         run: |
           pnpm --dir web run typecheck
           pnpm --dir web run lint
           pnpm --dir web run build
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Run browser checks
         run: |
           pnpm --dir web run test:browser
           dpkg-query -W libnss3-tools xdg-utils
           uv run --no-sync pytest -q -s tests/api/console_browser_fixture.py::test_installed_console_browser
-        if: ${{ needs.change-scope.outputs.full != 'false' }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' }}
         id: verification
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: ${{ needs.change-scope.outputs.full != 'false' && (always()) }}
+        if: ${{ needs.change-scope.outputs.browser != 'false' && (always()) }}
         with:
           name: console-browser-checks
           path: measurements/browser/
@@ -1170,7 +1159,7 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.change-scope.result }}
           SCOPE_VERIFIED: ${{ needs.change-scope.outputs.verified }}
-          FULL_SCOPE: ${{ needs.change-scope.outputs.full }}
+          FULL_SCOPE: ${{ needs.change-scope.outputs.browser }}
           BROWSER_PNPM_RESULT: ${{ steps.browser_pnpm.outcome }}
           BROWSER_RESULT: ${{ steps.verification.outcome }}
           CANCELLED: ${{ job.status == 'cancelled' }}

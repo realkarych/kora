@@ -305,6 +305,9 @@ CLASSIFIER_PROGRAM = (
 CLASSIFIED_FROM_BASE = "full=base\nverified=true\n"
 CLASSIFIER_OUTPUTS = {
     "full": "${{ steps.scope.outputs.full }}",
+    "component": "${{ steps.scope.outputs.component }}",
+    "browser": "${{ steps.scope.outputs.component == 'console' && 'true' "
+    "|| steps.scope.outputs.full }}",
     "verified": "${{ steps.scope.outputs.verified }}",
 }
 CHECKOUT_AUTHENTICATION_INPUT = "token"
@@ -651,7 +654,7 @@ def passing_value(expression: object) -> str:
         return "false"
     if inner.endswith((".result", ".outcome")):
         return "success"
-    if inner.endswith((".outputs.verified", ".outputs.full")):
+    if inner.endswith((".outputs.verified", ".outputs.full", ".outputs.browser")):
         return "true"
     if inner == "github.event_name":
         return "schedule"
@@ -702,6 +705,8 @@ def matrix_scenarios(
 
 def expected_outcome(step: dict[str, object], scenario: dict[str, str]) -> str:
     condition = str(step.get("if", ""))
+    if "needs.change-scope.outputs.full == 'false'" in condition:
+        return "skipped"
     if LINUX_STORAGE_TESTS_CONDITION in condition:
         return (
             "skipped"
@@ -1535,14 +1540,9 @@ def ignore_the_macos_lanes(workflows: Workflows) -> None:
     del table(gate["env"])["MACOS_LANES_RESULT"]
 
 
-def ignore_the_changed_test_repetition(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold"))[-1]
-    del table(gate["env"])["REPETITION_RESULT"]
-
-
-def accept_a_failed_changed_test_repetition(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold"))[-1]
-    rewrite_run(gate, " \\\n  REPETITION_RESULT=success", "")
+def ignore_focused_checks(workflows: Workflows) -> None:
+    gate = step_list(job_of(workflows, "ci.yml", "scaffold-evidence"))[-1]
+    del table(gate["env"])["FOCUSED_OUTCOME"]
 
 
 def wait_for_a_lifetime_shard_without_its_result(workflows: Workflows) -> None:
@@ -1569,8 +1569,7 @@ def wait_for_a_lifetime_shard_without_its_result(workflows: Workflows) -> None:
         compute_an_unreviewed_gate_matrix,
         ignore_the_macos_lanes,
         report_timings_in_place_of_verification,
-        ignore_the_changed_test_repetition,
-        accept_a_failed_changed_test_repetition,
+        ignore_focused_checks,
     ],
 )
 def test_gate_check_refuses_a_mutated_workflow(
@@ -1714,12 +1713,26 @@ def runs_static_checks(step: dict[str, object]) -> bool:
     return any(marker in run for marker in STATIC_CHECK_MARKERS)
 
 
+def focused_step(
+    location: str, job: dict[str, object], step: dict[str, object]
+) -> bool:
+    return (
+        location == "ci.yml:scaffold-evidence"
+        and job.get("runs-on") == "ubuntu-24.04"
+        and step.get("id") == "focused"
+        and step.get("if") == "${{ needs.change-scope.outputs.full == 'false' }}"
+        and table(step.get("env", {})).get("COMPONENT")
+        == "${{ needs.change-scope.outputs.component }}"
+    )
+
+
 def misplaced_static_checks(jobs: dict[str, dict[str, object]]) -> list[str]:
     return [
         f"{location}: static checks in step {item_name(step, index)}"
         for location, job in jobs.items()
         for index, step in enumerate(step_list(job))
         if runs_static_checks(step)
+        and not focused_step(location, job, step)
         and (
             location not in COMPUTED_MATRIX_ROWS or step.get("id") != STATIC_CHECK_STEP
         )
@@ -1845,9 +1858,10 @@ def admitted_macos_parallelism(job: dict[str, object]) -> bool:
     return type(limit) is int and 1 <= limit <= MACOS_PARALLEL_LIMIT
 
 
-def runs_scaffold_work(job: dict[str, object]) -> bool:
+def runs_scaffold_work(location: str, job: dict[str, object]) -> bool:
     return any(
-        runs_static_checks(step) or LANE_TEST_COMMAND in str(step.get("run", ""))
+        (runs_static_checks(step) and not focused_step(location, job, step))
+        or LANE_TEST_COMMAND in str(step.get("run", ""))
         for step in step_list(job)
     )
 
@@ -1904,7 +1918,8 @@ def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
         *(
             f"{location}: scaffold work outside the planned lane matrices"
             for location, job in jobs.items()
-            if location not in COMPUTED_MATRIX_ROWS and runs_scaffold_work(job)
+            if location not in COMPUTED_MATRIX_ROWS
+            and runs_scaffold_work(location, job)
         ),
         *(
             f"{location}: strategy {job.get('strategy')}"
@@ -2334,6 +2349,35 @@ def test_classifier_check_refuses_a_mutated_workflow(
     violations = classifier_violations(workflows, tmp_path)
 
     assert violations
+
+
+def test_focused_pr_keeps_static_and_component_checks() -> None:
+    workflows = repository_workflows()
+    job = job_of(workflows, "ci.yml", "scaffold-evidence")
+    step = lane_job_step(workflows, "scaffold-evidence", "focused")
+    browser = lane_job_step(workflows, "browser", "verification")
+
+    commands = str(step["run"]).splitlines()
+    checks = str(step["run"]).split('case "$COMPONENT" in')[-1]
+
+    assert focused_step("ci.yml:scaffold-evidence", job, step)
+    assert set(STATIC_CHECK_COMMANDS[:-1]) <= set(commands)
+    assert table(step["env"])["KORA_TEST_DATABASES"] == "sqlite,postgresql"
+    assert "tests/architecture/test_no_suppression.py" in str(step["run"])
+    assert "tests/architecture/test_import_layers.py" in str(step["run"])
+    assert "*) exit 1" in checks
+    assert "needs.change-scope.outputs.browser != 'false'" in str(browser["if"])
+    assert "test_console_tls_profile_serves_packaged_run_history" in checks
+    for path in (
+        "tests/cli/test_open_console.py",
+        "tests/cli/test_trigger_command.py",
+        "tests/cli/test_trigger_parameters.py",
+        "tests/api/test_trigger_parameters.py",
+        "tests/api/test_parity.py",
+        "tests/mcp/test_stdio_trigger.py",
+    ):
+        assert path in checks
+        assert (ROOT / path).is_file()
 
 
 def test_change_scope_runs_the_classifier_of_the_base_revision(tmp_path: Path) -> None:

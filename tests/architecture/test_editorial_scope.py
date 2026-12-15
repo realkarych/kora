@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.editorial_scope import MAX_DOCUMENT_BYTES, editorial, git
+from scripts.ci.editorial_scope import MAX_DOCUMENT_BYTES, git, verification_scope
 
 CLASSIFIER = Path(__file__).resolve().parents[2] / "scripts/ci/editorial_scope.py"
 
@@ -68,9 +68,9 @@ def test_editorial_scope_requires_unchanged_content(
     path.write_text(after)
     head = commit(root)
 
-    classified = editorial(root, base, head)
+    classified = verification_scope(root, base, head)
 
-    assert classified is expected
+    assert classified == ("docs" if expected else "full")
 
 
 @pytest.mark.parametrize(
@@ -102,9 +102,9 @@ def test_uncertain_or_structural_changes_require_full_ci(
         path.symlink_to("untrusted.md")
     head = commit(root)
 
-    classified = editorial(root, base, head)
+    classified = verification_scope(root, base, head)
 
-    assert classified is False
+    assert classified == "full"
 
 
 def test_missing_base_defaults_to_full_ci(tmp_path: Path) -> None:
@@ -112,7 +112,7 @@ def test_missing_base_defaults_to_full_ci(tmp_path: Path) -> None:
     _, head = document(root, "Plain prose.\n")
 
     with pytest.raises(subprocess.CalledProcessError):
-        editorial(root, "f" * 40, head)
+        verification_scope(root, "f" * 40, head)
 
 
 def scope_output(root: Path, base: str, head: str, event: str) -> str:
@@ -142,7 +142,7 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
     document(root, "Read me.\n")
     paths = [
         root / "AGENTS.md",
-        root / ".claude/skills/kora-verify/SKILL.md",
+        root / "design/interfaces.md",
         root / "design/console.md",
         root / "design/execution.md",
     ]
@@ -160,7 +160,7 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
         for event in ("pull_request", "push", "schedule", "workflow_dispatch", "")
     }
 
-    assert outputs.pop("pull_request") == "full=false\n"
+    assert outputs.pop("pull_request") == "full=false\ncomponent=docs\n"
     assert set(outputs.values()) == {"full=true\n"}
 
 
@@ -169,7 +169,6 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
     [
         "design/architecture.md",
         "design/README.md",
-        "design/packages.md",
         "design/graph.md",
         "design/trust.md",
         "docs/decisions/0026-package-layers.md",
@@ -203,9 +202,9 @@ def test_one_ineligible_edit_requires_full_ci(tmp_path: Path, name: str) -> None
     other.write_text("After\n")
     head = commit(root)
 
-    result = editorial(root, base, head)
+    result = verification_scope(root, base, head)
 
-    assert result is False
+    assert result == "full"
 
 
 @pytest.mark.parametrize(
@@ -256,7 +255,7 @@ def test_unverified_git_inputs_cannot_reduce_ci(tmp_path: Path) -> None:
     results.append(scope_output(root, head, base, "pull_request"))
     results.append(scope_output(shallow, base, head, "pull_request"))
 
-    assert complete == "full=false\n"
+    assert complete == "full=false\ncomponent=docs\n"
     assert shallow_base == base
     assert set(results) == {"full=true\n"}
 
@@ -274,6 +273,53 @@ def test_gitlink_change_cannot_hide_behind_a_document_edit(tmp_path: Path) -> No
     git(root, "commit", "-m", "update both")
     head = git(root, "rev-parse", "HEAD").decode().strip()
 
-    result = editorial(root, base, head)
+    result = verification_scope(root, base, head)
 
-    assert result is False
+    assert result == "full"
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["web/src/App.tsx", "web/src/index.css"], "console"),
+        (["web/tests/browser/run.ts"], "console"),
+        (
+            ["src/kora/cli/parameters.py", "tests/cli/test_trigger_parameters.py"],
+            "commands",
+        ),
+        (["src/kora/cli/open_console.py"], "commands"),
+        (["web/src/main.tsx", "src/kora/cli/parameters.py"], "full"),
+        (["web/src/main.tsx", "scripts/ci/editorial_scope.py"], "full"),
+        (["web/src/main.tsx", "web/src/api/client.ts"], "full"),
+        (["tests/mcp/test_stdio_deploy.py"], "full"),
+        (["src/kora/db/queries.py"], "full"),
+        (["src/kora/cli/graphs.py"], "full"),
+        (["tests/conftest.py"], "full"),
+        (["scripts/ci/lane_plan.py"], "full"),
+        (["web/src/odd\nname.ts"], "full"),
+    ],
+)
+def test_focused_selection_requires_one_known_component(
+    tmp_path: Path, files: list[str], expected: str
+) -> None:
+    root = tmp_path / "repository"
+    document(root, "Example.\n")
+    for name in files:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original\n")
+    base = commit(root)
+    for name in files:
+        (root / name).write_text("changed\n")
+    head = commit(root)
+
+    result = scope_output(root, base, head, "pull_request")
+    other = {
+        scope_output(root, base, head, event)
+        for event in ("push", "schedule", "workflow_dispatch")
+    }
+
+    assert result == (
+        "full=true\n" if expected == "full" else f"full=false\ncomponent={expected}\n"
+    )
+    assert other == {"full=true\n"}

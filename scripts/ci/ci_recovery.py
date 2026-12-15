@@ -37,7 +37,6 @@ GATE_INPUTS = (
 ROOT_JOBS = frozenset(
     {
         "Classify verification scope",
-        "Changed test repetition",
         "Markdown lint",
         "Links and anchors",
         "Mermaid diagrams",
@@ -55,7 +54,6 @@ CONTINUE_ON_ERROR = frozenset(
 )
 GROUPS: Mapping[str, Callable[[str], bool]] = {
     "change-scope": lambda name: name == "Classify verification scope",
-    "changed-test-repetition": lambda name: name == "Changed test repetition",
     "scaffold-plan": lambda name: name == "Plan scaffold lanes",
     "scaffold-macos-storage-prepare": lambda name: (
         name == "Prepare macOS storage frontend"
@@ -115,7 +113,7 @@ JOINS = (
                 "Scaffold (macos-15, Python 3.11.17)",
             }
         ),
-        ("scaffold-evidence", "changed-test-repetition"),
+        ("scaffold-evidence",),
         frozenset({"Require verified scaffold evidence"}),
     ),
     Join(

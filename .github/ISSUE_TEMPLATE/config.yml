@@ -1,5 +1,5 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Rules for issues and pull requests
-    url: https://github.com/realkarych/kora/blob/master/AGENTS.md#issues-and-pull-requests
-    about: How an issue and a pull request are written in this repository.
+  - name: Contribution guide
+    url: https://github.com/realkarych/kora/blob/master/design/contributing.md
+    about: How to propose, verify and deliver a change.
