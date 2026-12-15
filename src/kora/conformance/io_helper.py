@@ -321,6 +321,8 @@ class IOHelper:
             os.kill(self.process.pid, requested)
         except ProcessLookupError:
             return self.anchor.exited
+        if self.final_removal is not None:
+            self.final_removal.owner_signal_sent = True
         return True
 
     async def settle(self, deadline_ns: int) -> bool:

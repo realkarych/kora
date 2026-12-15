@@ -1,3 +1,4 @@
+import signal
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -53,6 +54,8 @@ FINAL_REMOVAL_UNKNOWN: EventSpec = CATALOG.register(
             "reply": FieldKind.STRING,
             "reap": FieldKind.STRING,
             "release": FieldKind.STRING,
+            "helper_exit": FieldKind.STRING,
+            "owner_signal_sent": FieldKind.BOOLEAN,
         },
     )
 )
@@ -68,6 +71,13 @@ class RemovalPhase(StrEnum):
     NONZERO_LATE = "nonzero_at_or_after_cutoff"
 
 
+class HelperExit(StrEnum):
+    NONZERO_EXIT = "nonzero_exit"
+    TERM = "term"
+    KILL = "kill"
+    OTHER_SIGNAL = "other_signal"
+
+
 @dataclass
 class FinalRemovalObservation:
     clock: Clock
@@ -75,6 +85,8 @@ class FinalRemovalObservation:
     reply: RemovalPhase = RemovalPhase.UNCONFIRMED
     reap: RemovalPhase = RemovalPhase.UNCONFIRMED
     release: RemovalPhase = RemovalPhase.UNCONFIRMED
+    helper_exit: HelperExit | None = None
+    owner_signal_sent: bool = False
 
     def observed(self, before: RemovalPhase, late: RemovalPhase) -> RemovalPhase:
         return before if self.clock.monotonic_ns() < self.deadline else late
@@ -94,6 +106,14 @@ class FinalRemovalObservation:
             self.reap = self.observed(
                 RemovalPhase.NONZERO_BEFORE, RemovalPhase.NONZERO_LATE
             )
+            if returncode > 0:
+                self.helper_exit = HelperExit.NONZERO_EXIT
+            elif returncode == -signal.SIGTERM:
+                self.helper_exit = HelperExit.TERM
+            elif returncode == -signal.SIGKILL:
+                self.helper_exit = HelperExit.KILL
+            else:
+                self.helper_exit = HelperExit.OTHER_SIGNAL
 
     def record_release(self) -> None:
         self.release = self.observed(RemovalPhase.BEFORE, RemovalPhase.LATE)
@@ -130,6 +150,12 @@ class LifetimeDiagnostics:
         observation: FinalRemovalObservation | None,
     ) -> None:
         if self.logger is not None and self.logger.is_enabled(Level.DEBUG):
+            exit_fields: dict[str, str | bool] = {}
+            if observation is not None and observation.helper_exit is not None:
+                exit_fields = {
+                    "helper_exit": observation.helper_exit.value,
+                    "owner_signal_sent": observation.owner_signal_sent,
+                }
             self.logger.emit(
                 FINAL_REMOVAL_UNKNOWN,
                 invocation_id=self.invocation_id,
@@ -144,4 +170,5 @@ class LifetimeDiagnostics:
                 release=RemovalPhase.UNCONFIRMED.value
                 if observation is None
                 else observation.release.value,
+                **exit_fields,
             )

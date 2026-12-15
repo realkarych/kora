@@ -263,7 +263,7 @@ async def follow_admission(
                 setup.clock.advance(2)
                 await refuse_claim(worker, registration.worker_id, setup.request)
                 progress.record("refused", budget)
-                restarted = first_claim_scheduler(admission, page_size=1)
+                restarted = first_claim_scheduler(admission)
                 await restarted.recover()
                 progress.record("recovered", budget)
 
@@ -305,6 +305,27 @@ async def test_graph_run_observation_preserves_pin_through_admission(
 
     history = await follow_admission(database, preparer, api_capture, observe)
 
+    records = api_capture.finish()
+    recovery = max(
+        index
+        for index, record in enumerate(records)
+        if record["event"] == "scheduler.lifecycle"
+        and record.get("outcome") == "recovered"
+    )
+    admission = [
+        (record["event"], record.get("outcome", record.get("count")))
+        for record in records[recovery + 1 :]
+        if record["event"]
+        in {
+            "engine.admission_discovery.selected",
+            "engine.admission_processing.completed",
+        }
+    ]
+    assert admission == [
+        ("engine.admission_discovery.selected", 3),
+        ("engine.admission_processing.completed", "refused"),
+        ("engine.admission_processing.completed", "queued"),
+    ]
     selected = history.run
     run_id = selected.run_id
     assert history.promoted == {

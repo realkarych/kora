@@ -91,7 +91,7 @@ TRUST_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 REDEMPTION = re.compile(r"/api/v1/auth/session/[0-9a-f]{64}")
 SECRET_PATH = re.compile(rb"/api/v1/auth/session/[0-9a-f]{64}")
 SAFE_CAPTURE = re.compile(
-    r"(?:(?:retry-)?report\.json|(?:timeline|account|interrupted|recovered)-"
+    r"(?:(?:(?:retry|navigation)-)?report\.json|(?:timeline|account|interrupted|recovered|destination)-"
     r"(?:light|dark)-(?:1280|768|375)\.png)"
 )
 OWNED_HELPERS = (
@@ -195,7 +195,7 @@ class PrivateChannels:
     stage: str = "setup"
     checks: list[str] = field(default_factory=list[str])
     owners: set[bytes] = field(default_factory=set[bytes])
-    event_output: bytes | None = None
+    event_outputs: list[bytes] = field(default_factory=list[bytes])
 
     def add_marker(self, value: str) -> None:
         assert len(value) > 16
@@ -214,7 +214,7 @@ class PrivateChannels:
             assert_private_channels(channel, b"", tuple(self.markers))
             for owner in self.owners:
                 expected = 0
-                if channel is self.event_output:
+                if any(channel is result for result in self.event_outputs):
                     page = RunEventPage.model_validate_json(channel)
                     expected = sum(
                         item.actor.owner.encode() == owner
@@ -791,7 +791,7 @@ def browser_environment(root: Path) -> dict[str, str]:
 
 async def schedule_example(
     python: Path, root: Path, channels: PrivateChannels
-) -> tuple[str, str, RunEventPage]:
+) -> tuple[str, str, RunEventPage, RunEventPage]:
     async with running(python, root, channels.captured) as (origin, child):
         cli, mcp = await read_credentials(child)
         for credential in (cli, mcp):
@@ -812,6 +812,8 @@ async def schedule_example(
                 "skeleton",
                 "--graph-version",
                 version.graph_version_id,
+                "--idempotency-key",
+                "first-browser-run",
                 "--json",
             ],
         )
@@ -834,7 +836,7 @@ async def schedule_example(
         channels.captured.extend((result.stderr, result.stdout))
         assert result.code == 0
         page = RunEventPage.model_validate_json(result.stdout)
-        channels.event_output = result.stdout
+        channels.event_outputs.append(result.stdout)
         assert page.next_cursor is None
         assert sorted(event.kind for event in page.items) == [
             "node.queued",
@@ -843,7 +845,57 @@ async def schedule_example(
             "run.started",
         ]
         assert all(event.run_id == run_id for event in page.items)
-    return cli, run_id, page
+
+        second = await installed_cli(
+            python,
+            root,
+            environment,
+            [
+                "trigger",
+                "skeleton",
+                "--graph-version",
+                version.graph_version_id,
+                "--idempotency-key",
+                "second-browser-run",
+                "--json",
+            ],
+        )
+        channels.captured.extend((second.stderr, second.stdout))
+        assert second.code == 0
+        other = AcceptedRun.model_validate_json(second.stdout).run_id
+        assert other != run_id
+        async with asyncio.timeout(SERVE_TIMEOUT):
+            while True:
+                history = await installed_cli(
+                    python, root, environment, ["events", other, "--json"]
+                )
+                channels.captured.extend((history.stderr, history.stdout))
+                assert history.code == 0
+                waiting = RunEventPage.model_validate_json(history.stdout)
+                channels.event_outputs.append(history.stdout)
+                if any(item.kind == "node.waiting" for item in waiting.items):
+                    break
+        assert waiting.next_cursor is None
+        assert sorted(item.kind for item in waiting.items) == [
+            "node.ready",
+            "node.waiting",
+            "run.created",
+            "run.started",
+        ]
+        assert all(
+            item.run_id == other and item.attempt_id is None for item in waiting.items
+        )
+        assert {item.id for item in waiting.items}.isdisjoint(
+            item.id for item in page.items
+        )
+        [node] = {
+            item.node_instance_id
+            for item in waiting.items
+            if item.kind.startswith("node.")
+        }
+        assert node is not None
+        assert all(node != item.node_instance_id for item in page.items)
+    return cli, run_id, page, waiting
 
 
 def installed_owner(root: Path, channels: PrivateChannels) -> str:
@@ -970,6 +1022,84 @@ async def inspect_account(
     channels.checks.append("no-run-session")
 
 
+async def inspect_navigation(
+    python: Path,
+    node: str,
+    root: Path,
+    material: TlsMaterial,
+    channels: PrivateChannels,
+    opener: NativeOpener,
+    cli: str,
+    original: RunEventPage,
+    waiting: RunEventPage,
+) -> None:
+    channels.stage = "navigation-listener"
+    settings = sqlite_settings(root / MAIN)
+    context = ssl.create_default_context(cafile=str(material.authority))
+    async with installed_listener(python, root, settings, material, channels) as (
+        origin,
+        server_pid,
+    ):
+        async with httpx.AsyncClient(
+            base_url=origin, verify=context, trust_env=False, timeout=SERVE_TIMEOUT
+        ) as client:
+            for expected in (original, waiting):
+                response = await client.get(
+                    f"/api/v1/namespaces/default/runs/{expected.items[0].run_id}/events",
+                    params={"limit": PAGE_SIZE},
+                    headers={"Authorization": f"Bearer {cli}"},
+                )
+                assert response.status_code == 200
+                observed = RunEventPage.model_validate_json(response.content)
+                assert observed.items == expected.items
+                assert observed.next_cursor is None
+        environment = https_client_environment(origin, cli, bundle=material.authority)
+        environment["KORA_NAMESPACE"] = "default"
+        run_id = original.items[0].run_id
+        url = await opener.open(python, root, environment, run_id, channels)
+        assert url is not None
+
+        async def exchange(
+            process: asyncio.subprocess.Process, _descriptor: int | None
+        ) -> None:
+            assert process.stdin is not None
+            assert process.stdout is not None
+            await send_json(
+                process.stdin,
+                {
+                    "journey": "navigation",
+                    "origin": origin,
+                    "url": url,
+                    "authority": str(material.authority),
+                    "root": str(root),
+                    "output": str(root / "browser-evidence"),
+                    "run_id": run_id,
+                    "namespace": "default",
+                    "page": parse_json_object(original.model_dump(mode="json")),
+                    "other_page": parse_json_object(waiting.model_dump(mode="json")),
+                },
+            )
+            message = await process.stdout.readline()
+            accept_markers(parse_json_object(json.loads(message)), channels)
+            assert await process.stdout.readline() == b'{"type":"finish"}\n'
+            assert await process.stdout.readline() == b""
+
+        channels.stage = "navigation-chromium"
+        code, stderr = await run_node(
+            node,
+            WEB_ROOT / "tests/browser/run-history.ts",
+            (),
+            root,
+            browser_environment(root),
+            exchange,
+            preserve=frozenset({server_pid}),
+        )
+        channels.captured.append(stderr)
+        assert not stderr
+        assert code == 0
+    channels.checks.append("scheduled-run-navigation")
+
+
 async def inspect_scheduled_run(
     python: Path,
     root: Path,
@@ -985,9 +1115,13 @@ async def inspect_scheduled_run(
     assert node is not None
     channels.stage = "schedule-example"
     try:
-        cli, run_id, original = await schedule_example(python, root, channels)
+        cli, run_id, original, waiting = await schedule_example(python, root, channels)
         owner = installed_owner(root, channels)
         settings = sqlite_settings(root / MAIN)
+        opener = NativeOpener.provision(root)
+        await inspect_navigation(
+            python, node, root, material, channels, opener, cli, original, waiting
+        )
         channels.stage = "reopen-example"
         async with installed_listener(python, root, settings, material, channels) as (
             origin,
@@ -1010,7 +1144,6 @@ async def inspect_scheduled_run(
                 origin, cli, bundle=material.authority
             )
             environment["KORA_NAMESPACE"] = "default"
-            opener = NativeOpener.provision(root)
             url = await opener.open(python, root, environment, run_id, channels)
             assert url is not None
             entry = await opener.open(python, root, environment, None, channels)
@@ -1026,6 +1159,9 @@ async def inspect_scheduled_run(
                     process.stdin,
                     {
                         "journey": "scheduled",
+                        "other_page": parse_json_object(
+                            waiting.model_dump(mode="json")
+                        ),
                         "owner": owner,
                         "entry": entry,
                         "origin": origin,
@@ -1102,6 +1238,192 @@ async def inspect_scheduled_run(
     finally:
         channels.publish(capture, output)
     channels.checks.append("scheduled-run-inspection")
+
+
+async def inspect_attempt_history(
+    python: Path,
+    root: Path,
+    output: Path,
+    material: TlsMaterial,
+    channels: PrivateChannels,
+    template: Path,
+) -> None:
+    channels.stage = "attempt-history"
+    root.mkdir(mode=0o700)
+    output.mkdir(mode=0o700)
+    capture = root / "browser-evidence"
+    capture.mkdir(mode=0o700)
+    node = shutil.which("node")
+    assert node is not None
+    settings = copy_sqlite_template(template, root / "attempt.sqlite")
+    database = Database(settings)
+    credential = secrets.token_hex(32)
+    digest = sha256(credential.encode()).hexdigest()
+    owner = "installed-attempt-" + secrets.token_hex(16)
+    channels.add_marker(credential)
+    channels.add_marker(digest)
+    channels.owners.add(owner.encode())
+    try:
+        principal = (await seed_case(database, TLS_EVENTS_NAMESPACE)).principal
+        namespace = principal.namespaces[0].namespace_id
+        token = principal.token_id
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(api_token)
+                .where(api_token.c.id == token)
+                .values(digest=digest, owner=owner)
+            )
+            seed = Seeder(writer)
+            graph = await seed.graph(namespace)
+            run = await seed.run(namespace, graph, await seed.graph_version(graph))
+            instance = await seed.node(run, "recorded")
+            first = EventScope(namespace, run, instance, await seed.attempt(instance))
+            second = EventScope(
+                namespace, run, instance, await seed.attempt(instance, number=2)
+            )
+            actor: JsonObject = {"kind": "user", "owner": owner, "token_id": token}
+            for index in range(1, 2 * PAGE_SIZE + 2):
+                await seed_event(
+                    writer,
+                    first if index in (1, PAGE_SIZE + 2, 2 * PAGE_SIZE + 1) else second,
+                    SYSTEM if index % 2 else actor,
+                    0,
+                    event_id=f"{index:026d}",
+                    kind="attempt.started",
+                    at=EVENT_TIME,
+                    payload={"private": PRIVATE_PAYLOAD},
+                )
+
+        run_id = f"run_{run}"
+        context = ssl.create_default_context(cafile=str(material.authority))
+        async with (
+            installed_listener(python, root, settings, material, channels) as (
+                origin,
+                server_pid,
+            ),
+            httpx.AsyncClient(
+                base_url=origin, verify=context, trust_env=False, timeout=SERVE_TIMEOUT
+            ) as client,
+        ):
+
+            async def read(cursor: str | None) -> RunEventPage:
+                return await raw_event_page(
+                    client, run_id, credential, cursor, PAGE_SIZE
+                )
+
+            latest = await read(None)
+            assert latest.next_cursor
+            middle = await read(latest.next_cursor)
+            assert middle.next_cursor
+            end = await read(middle.next_cursor)
+            assert end.next_cursor is None
+            assert [len(page.items) for page in (latest, middle, end)] == [
+                PAGE_SIZE,
+                PAGE_SIZE,
+                1,
+            ]
+            assert (
+                latest.items[0].attempt_id
+                == latest.items[-1].attempt_id
+                == end.items[0].attempt_id
+            )
+            assert latest.items[0].attempt_id != middle.items[0].attempt_id
+            assert all(
+                item.attempt_id == middle.items[0].attempt_id for item in middle.items
+            )
+            environment = https_client_environment(
+                origin, credential, bundle=material.authority
+            )
+            opener = NativeOpener.provision(root)
+            url = await opener.open(python, root, environment, run_id, channels)
+            assert url is not None
+
+            async def exchange(
+                process: asyncio.subprocess.Process, _descriptor: int | None
+            ) -> None:
+                assert process.stdin is not None
+                assert process.stdout is not None
+                await send_json(
+                    process.stdin,
+                    {
+                        "journey": "attempt",
+                        "origin": origin,
+                        "url": url,
+                        "authority": str(material.authority),
+                        "root": str(root),
+                        "output": str(capture),
+                        "run_id": run_id,
+                        "namespace": TLS_EVENTS_NAMESPACE,
+                        "page": parse_json_object(latest.model_dump(mode="json")),
+                        "earlier_page": parse_json_object(
+                            middle.model_dump(mode="json")
+                        ),
+                        "end_page": parse_json_object(end.model_dump(mode="json")),
+                        "owner": owner,
+                    },
+                )
+                accept_markers(
+                    parse_json_object(json.loads(await process.stdout.readline())),
+                    channels,
+                )
+                assert await process.stdout.readline() == b'{"type":"append-event"}\n'
+                async with database.transaction() as connection:
+                    await seed_event(
+                        connection,
+                        second,
+                        SYSTEM,
+                        0,
+                        event_id=f"{2 * PAGE_SIZE + 2:026d}",
+                        at=EVENT_TIME,
+                    )
+                changed = await read(None)
+                assert changed.items[1:] == latest.items[:-1]
+                assert changed.next_cursor
+                previous = await read(changed.next_cursor)
+                assert previous.items[0] == latest.items[-1]
+                await send_json(
+                    process.stdin,
+                    {
+                        "page": parse_json_object(changed.model_dump(mode="json")),
+                        "previous": parse_json_object(previous.model_dump(mode="json")),
+                    },
+                )
+                assert await process.stdout.readline() == b'{"type":"remove"}\n'
+                async with database.transaction() as connection:
+                    result = await connection.execute(
+                        update(api_token)
+                        .where(api_token.c.id == token)
+                        .values(namespaces=[])
+                    )
+                    assert result.rowcount == 1
+                await send_json(process.stdin, {"removed": True})
+                assert await process.stdout.readline() == b'{"type":"finish"}\n'
+                assert await process.stdout.readline() == b""
+
+            channels.stage = "attempt-chromium"
+            async with asyncio.timeout(125):
+                code, stderr = await run_node(
+                    node,
+                    WEB_ROOT / "tests/browser/run-history.ts",
+                    (),
+                    root,
+                    browser_environment(root),
+                    exchange,
+                    preserve=frozenset({server_pid}),
+                )
+            channels.captured.append(stderr)
+            assert not stderr
+            assert code == 0
+            assert (capture / "report.json").is_file()
+        channels.checks.append("attempt-history")
+    finally:
+        await database.close()
+        channels.publish(capture, output)
+    with closing(sqlite3.connect(root / "attempt.sqlite", timeout=0)) as observer:
+        assert observer.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        assert observer.execute("SELECT count(*) FROM event").fetchone() == (
+            2 * PAGE_SIZE + 2,
+        )
 
 
 async def exercise_browser(
@@ -1194,6 +1516,7 @@ async def exercise_browser(
                 "origin": origin,
                 "url": retry_url,
                 "journey": "retry",
+                "empty_run": data.empty_run,
             }
             deadline = asyncio.get_running_loop().time() + 125
             async with (
@@ -1334,6 +1657,15 @@ async def run(
         )
         await inspect_scheduled_run(
             python, root / "scheduled", output / "scheduled", material, channels
+        )
+        assert settings.sqlite_path is not None
+        await inspect_attempt_history(
+            python,
+            root / "attempt",
+            output / "attempt",
+            material,
+            channels,
+            settings.sqlite_path,
         )
         await exercise_browser(python, root, output, settings, material, channels)
     finally:

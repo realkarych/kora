@@ -185,6 +185,20 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .source-marker { margin-left: 12px; padding: 2px 6px; background: var(--fill-gray); font-size: 12px; }
 .inspector-content li { padding: 12px 0; border-top: 1px solid var(--fill-gray); }
 .inspector-content time { display: block; margin-top: 4px; }
+.inspector-content .follow-attempt { width: 100%; margin-top: 8px; font-weight: 600; }
+.inspector-content .return-event { margin: 8px 0 0 -8px; padding-inline: 8px; border-color: transparent; }
+.inspector-content .return-event:hover { text-decoration: underline; text-underline-offset: 4px; }
+.inspector-content .attempt-status {
+  margin-top: 16px;
+  padding: 12px;
+  display: grid;
+  gap: 4px;
+  background: var(--fill-gray);
+  border-radius: 6px;
+}
+.attempt-status strong { font-size: 14px; }
+.attempt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
+.attempt-actions button { flex: 1 0 auto; }
 .inspector-content .relation { width: 100%; text-align: left; margin-top: 8px; padding: 12px; }
 @media (max-width: 1279px) {
   .run-timeline dialog[open] { position: fixed; inset: 0 0 0 auto; height: 100dvh; }
@@ -283,3 +297,39 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .account-dialog .session-panel { padding: 12px 16px 24px; }
   .themes label { padding-right: 12px; }
 }
+
+.run-timeline .open-run {
+  margin: 8px 0 0 -8px;
+  padding-inline: 8px;
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.run-destination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 36rem;
+  margin-top: 16px;
+  font: 14px/20px var(--font-sans);
+}
+.run-destination label, .run-destination p { flex-basis: 100%; }
+.run-destination label { font-weight: 700; }
+.run-destination label code { display: inline; margin: 0; font-size: 14px; }
+.run-destination textarea {
+  flex: 1 1 19rem;
+  min-width: 0;
+  height: 44px;
+  padding: 10px 12px;
+  resize: none;
+  color: var(--text);
+  background: var(--canvas);
+  font: 14px/20px var(--font-mono);
+  border: 1px solid var(--line-gray);
+  border-radius: 6px;
+}
+.run-destination div { display: flex; gap: 8px; }
+.run-destination button { min-height: 44px; }
+.run-destination button[type="submit"] { color: var(--canvas); background: var(--text); }
+.run-destination p:empty { margin-top: -8px; }
