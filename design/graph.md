@@ -2,7 +2,7 @@
 
 ## Author, compile, release
 
-Version the graph, test cases and checks together in Git. Supply task data at run time. A graph can work entirely on data or services without checking out a target repository. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
+Version the graph, test cases and checks together in Git. Supply task data at run time. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
@@ -10,7 +10,7 @@ The authoring tool lowers supported Python syntax into intermediate representati
 
 ## Choosing a step
 
-An agent step specifies the task, available tools and expected outputs. The agent chooses how to do the work through its harness. A run can end with an answer, a saved artifact or an action in another system. A checkout, patch, approval or pull request belongs only to a graph that calls for it.
+An agent step specifies the task, available tools and expected outputs. The agent chooses how to do the work through its harness. A run can end with an answer, a saved artifact or an action in another system.
 
 | When the workflow needs | Intended IR construct |
 | --- | --- |

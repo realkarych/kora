@@ -6,7 +6,7 @@ Rules for every coding agent and human contributor in this repository. They take
 
 The project owners are `realkarych` and `klukashka`, with equal approval rights; approvals recorded by either owner are valid.
 
-Kora runs team-owned graphs of agent sessions. A graph defines the task and expected result. Assume a target repository or pull request only when the workflow calls for one. The [README](README.md) defines the MVP. Start each task with the [design index](design/README.md). Read the applicable contract sections and their governing decisions before implementation. Follow a reference when it affects the task. Keep the [trust boundaries](design/trust.md) in scope for affected operations. Decisions govern conflicting specifications. Escalate unresolved conflicts with code or product scope to an owner.
+Kora runs team-owned graphs of agent sessions. Each graph defines its inputs, steps and expected results. The [README](README.md) defines the MVP. Start each task with the [design index](design/README.md). Read the applicable contract sections and their governing decisions before implementation. Follow a reference when it affects the task. Keep the [trust boundaries](design/trust.md) in scope for affected operations. Decisions govern conflicting specifications. Escalate unresolved conflicts with code or product scope to an owner.
 
 ## Issues and pull requests
 

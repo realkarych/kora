@@ -2,7 +2,7 @@
 
 **Your team defines the workflow. Agents handle the parts that need judgment.**
 
-Kora is an open-source orchestrator for recurring work your team delegates to agents. Write the workflow as a Python graph, review it in Git and release it for the team. Each agent decides how to carry out its task using the tools you allow. The graph connects the steps and defines what counts as a useful result.
+Kora is an open-source orchestrator for recurring team workflows. Design a graph in Python by combining agents, commands and human decisions. You choose how the steps connect and what counts as a successful result. Each agent decides how to carry out its task using the tools you allow. Review the graph in Git and release it for your team.
 
 ## From customer feedback to a weekly report
 
@@ -10,7 +10,7 @@ Every Friday your team reads hundreds of support messages to find out which prob
 
 A reviewer spots 30 messages from a single customer about one late delivery. The team changes the script to count distinct customers per problem, adds the case to the tests and releases the new graph. **One review becomes a check the whole team can reuse.**
 
-Each Friday the graph now turns a file of messages into a report. Git holds the workflow definition. The agent needs only the input file and a place to write its results.
+The weekly report now ranks problems by how many customers they affect. Each count links back to the original messages.
 
 ## Which work belongs in a graph?
 
@@ -126,9 +126,9 @@ Start on macOS or Linux with SQLite and local files. A small team can use Docker
 
 ### One person can finish a real task
 
-A graph can finish with a result its caller can use directly. In the feedback example, open the saved report and trace a count back to its source messages. This task needs no target repository, code change or manual approval.
+Run the feedback graph on a file of support messages. Open the saved report and trace a customer count back to the messages behind it.
 
-The Git integration has a separate demonstration. From a fresh laptop, run the SQL graph with a real agent, inspect the saved patch, review the checks and publish one approved draft PR.
+From a fresh laptop, run the SQL graph with a real agent, inspect the saved patch, review the checks and publish one approved draft PR.
 
 ### A second engineer can operate it
 

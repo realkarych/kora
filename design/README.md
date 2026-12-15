@@ -32,7 +32,7 @@ A section describing the design states intended behavior. A link to code locates
 
 ## Where to resume development
 
-Use the feedback example to check that a graph can run on data alone. For the installed Git example, inspect the saved result from a real worker, then prove the command, approval and draft PR path. Reject a result that changed after approval.
+For the feedback graph, trace the customer counts in the saved report to the input file. For the SQL graph, inspect the saved result from a real worker, then prove the command, approval and draft PR path. Reject a result that changed after approval.
 
 A successful private Mac run proves that installation only. The controlled Linux Git and Codex exercise separately requires SQL equivalence, a rejected candidate, a subgraph retry with lineage and content-bound approval. It cannot qualify a different harness or the team deployment. Git is the MVP version control provider. An adapter for a specific organization's job system or a different code host requires separate integration evidence.
 

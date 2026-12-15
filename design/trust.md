@@ -2,7 +2,7 @@
 
 ## Who can act on a result?
 
-Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent reads messages from a file. It needs no access to the live support system. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
+Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent gets read access to the exported messages. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
 
 ### Starting the run
 
