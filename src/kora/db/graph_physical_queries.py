@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import ColumnElement, CompoundSelect, Executable
 from sqlalchemy.sql.elements import TextClause
 
+from kora.db.admission_reason_query import BOUNDED, EXPANDED, REASONS
 from kora.db.admission_wait_v1 import OPEN_ROWS
 from kora.db.graph_publication_ordinal_v1 import POSITIVE_INTEGER
 from kora.db.run_input_locator_v1 import canonical_locator_key
@@ -303,6 +304,7 @@ class Source:
     sqlite_fields: Sequence[Field]
     postgres_fields: Sequence[Field]
     open_waits: bool = False
+    admission_reasons: bool = False
 
     @property
     def numeric_key(self) -> bool:
@@ -436,9 +438,17 @@ async def read_batch(
             boundaries=[seek.after for seek in seeks],
             limits=[seek.limit for seek in seeks],
         )
-    if sum(seek.limit for seek in seeks) > capacity:
-        statement = statement.limit(capacity)
+    query: Executable
+    if source.admission_reasons and connection.dialect.name != SQLITE:
+        limited = (
+            statement.limit(capacity)
+            .cte("reason_candidates")
+            .prefix_with("MATERIALIZED")
+        )
+        query = REASONS.add_cte(limited, EXPANDED, BOUNDED)
+    elif sum(seek.limit for seek in seeks) > capacity:
+        query = statement.limit(capacity)
     else:
-        statement = statement.order_by(literal_column("1"), literal_column("2"))
-    with await connection.execute(statement, parameters) as result:
+        query = statement.order_by(literal_column("1"), literal_column("2"))
+    with await connection.execute(query, parameters) as result:
         return [tuple(row) for row in result]

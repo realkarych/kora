@@ -3,6 +3,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.admission_reasons import AdmissionReasons
 from kora.db.attempt_capacity import RECOVERY_SAMPLE_SIZE, RunRecovery
 from kora.db.graph_physical_work import (
     OWNER_ROWS,
@@ -61,6 +62,8 @@ async def read_known_run_observation(
     namespace_id: str,
     run_id: str,
     budget: PhysicalReadBudget,
+    *,
+    include_admission_reasons: bool = False,
 ) -> KnownRunObservation | None:
     check_budget(budget)
     if not is_identifier(namespace_id) or not is_identifier(run_id):
@@ -106,6 +109,9 @@ async def read_known_run_observation(
     target_held_since = None if unheld else run_time(held, encoding)
     facts = RunAttemptFacts()
     waits = RunWaits()
+    reasons = (
+        AdmissionReasons(namespace_id, graph_id) if include_admission_reasons else None
+    )
     activity = await read_checked_run_activity(
         connection,
         (run_id,),
@@ -113,7 +119,10 @@ async def read_known_run_observation(
         encoding,
         facts={run_id: facts},
         waits={run_id: waits},
+        reasons=reasons,
     )
+    if reasons is not None:
+        waits.admission_reasons = reasons.counts
     check_budget(budget)
     return KnownRunObservation(
         namespace_id,
@@ -146,8 +155,16 @@ async def read_known_run_usage(
     namespace_id: str,
     run_id: str,
     budget: PhysicalReadBudget,
+    *,
+    include_admission_reasons: bool = False,
 ) -> KnownRunUsage | None:
-    saved = await read_known_run_observation(connection, namespace_id, run_id, budget)
+    saved = await read_known_run_observation(
+        connection,
+        namespace_id,
+        run_id,
+        budget,
+        include_admission_reasons=include_admission_reasons,
+    )
     if saved is None:
         return None
     usage = await read_checked_scope_usage(connection, (saved,), budget)
