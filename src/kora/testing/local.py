@@ -15,6 +15,7 @@ from kora.ir.cost import PriceRevision
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.plugins.harness.fake import CallScope, FakeHarness
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout
+from kora.plugins.runtime.local.channel import delivery_error
 from kora.plugins.runtime.local.runtime import (
     LocalRuntime,
     LocalRuntimeConfiguration,
@@ -206,7 +207,7 @@ class TestingLocal:
         if self._closing:
             raise refusal("runtime_closed")
         if self._unresolved:
-            raise refusal("workload_busy")
+            raise delivery_error("workload_busy")
         if expired(self.ctx.deadline, self.ctx.clock.now()):
             raise refusal("deadline_expired")
         self.seed_checkout.require_plan_source(
@@ -218,7 +219,7 @@ class TestingLocal:
         self._check_seed()
         owner = asyncio.current_task()
         if owner is None or owner.cancelling() or self._preparation is not None:
-            raise refusal("workload_busy")
+            raise delivery_error("workload_busy")
         self._preparation = owner
         try:
             yield
