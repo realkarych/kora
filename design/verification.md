@@ -1,0 +1,84 @@
+# Development and verification
+
+## Local checks
+
+Start from [the compiler example](../README.md#try-the-compiler). For development use the pinned [Python version](../.python-version), [Node version](../web/.node-version), pnpm version in the [web manifest](../web/package.json) and the checked-in lockfiles. Select dependencies for the component you are changing. From the repository root, these commands exercise the documentation readers and Python checks with the development environment installed.
+
+```sh
+uv sync --locked --all-extras
+uv run --no-sync ruff check --ignore-noqa .
+uv run --no-sync ruff format --check .
+uv run --no-sync pyright
+uv run --no-sync pytest tests/architecture/test_documentation_budget.py \
+  tests/architecture/test_import_layers.py tests/architecture/test_editorial_scope.py \
+  tests/cel/test_cel_cost_regression.py tests/plugins/policy/test_tool_policy_layers.py \
+  tests/ir/test_ir_schema_generation.py
+```
+
+For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`, `typecheck` and `build` scripts. Use the [CI workflow](../.github/workflows/ci.yml) for browser dependencies, host fixtures, database services, the exact environment of each platform and the jobs required on the final revision.
+
+## Source checks and distributions
+
+[Contributor rules](../AGENTS.md) and [kora-verify](../.claude/skills/kora-verify/SKILL.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
+
+Retain the exact approved exceptions for the launch gate and adverse-outcome fixtures. Keep functional checks on Linux and macOS, integration parity on SQLite and PostgreSQL, and real provider conformance. A fake that passes the provider contract can test scheduling. It cannot establish native isolation or behavior on a real code host. Ordinary tests use local inputs, isolated services and explicit synchronization. Preserve cleanup after success, failure, cancellation and shutdown.
+
+### Documentation inputs
+
+Five paths are read directly by tests. The index has a character budget. The architecture chapter and package table supply import invariants. The graph chapter states CEL limits. The trust chapter supplies the shell-policy vocabulary. Treat changes to any of these as full CI inputs. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) decides when an editorial PR qualifies for the smaller set. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
+
+Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
+
+## Component checklist
+
+Use the applicable rows with the actual diff and the [review profiles](../.claude/skills/kora-verify/references/). A workload in this table identifies a risk to cover when affected. Its presence here does not convert diagnostic timing into a pass threshold.
+
+| Component family | Check focus | Performance and resource-lifetime workload |
+| --- | --- | --- |
+| DSL/compiler/presets | Determinism, precedence, source locations, client-side Python execution and IR/schema agreement | Compile increasing graph/preset sizes repeatedly. Measure CPU, peak/retained memory, temporary structures and bounded caches. |
+| IR/CEL/Jinja/graph validation | Types, cycles, references, bounded evaluation, fan-out/subgraphs and hostile input | Validate/evaluate increasing node/edge/expression sizes, including the NFR-3 workload. Track native/Python allocations, compiled-expression/template caches and failure cleanup. |
+| Metadata/state/lineage/retention/cost | Both databases, immutable history, result authority, usage completeness/deltas, retention and arithmetic | Exercise read/write/retention and retry cycles on both databases. Count queries, pool checkouts, sessions/cursors and retained objects. Separate required durable history from disposable state. |
+| Scheduler/admission/triggers/waits/retries | Idempotency, locks, capacity/target holds, stale observations, deadlines, recovery and provider-stall fairness | Measure admission/scheduling latency and incremental work. Repeat waits, cancellation, stale-result and recovery cycles. Count tasks, timers, dispatcher slots and correctly retained/released reservations. |
+| API/shared Python client/CLI/MCP/generated TypeScript | Operation/schema parity, structured errors, auth, idempotency, pagination, streaming and noninteractive use | Split the surfaces: API pagination/stream/disconnect load, Python client close/cancellation, CLI/MCP repeated invocation and shutdown, generated-client stream aborts. Track buffers, sockets, descriptors and tasks. |
+| Product harness skills/shared references | Generation drift, every operation/example and error/recovery hint. Installation in user sessions | Check generated reference/context size and repeated load/lookup work. Runtime measurements apply to an implemented generator or consumer, not to Markdown itself. |
+| Worker/supervisor | Epoch fencing, original-domain adoption, checkpoints, journal authority, descendant shutdown and disconnected operation | Split worker and supervisor lifecycles: submit/recover/cancel/finalize and shutdown. Measure relay memory, tasks, pipes, descendants, journals and unresolved handles without premature release. |
+| Runtime protocol/local/Docker | Shared conformance, lifecycle, deadlines, idempotency/recovery and actual protected-runtime evidence | Repeat local/Docker create/start/stop/release and recovery paths. Confirm actual descendant/container termination, workspace/volume cleanup, descriptor counts and startup latency separately. |
+| Harness adapter protocol/fake/Claude/Codex | Recorded SDK streams, normalization, usage/liveness, version compatibility, hermetic configuration and policy interception | Replay bounded SDK event workloads incrementally. Reconnect/cancel/close and count retained messages, tasks, callbacks and harness/MCP processes. Recorded streams do not prove live compatibility. |
+| VCS protocol/Git/other providers | Unchanged canonical graph, inspected revision/destination, history, response-loss reconciliation and no unintended overwrite | Use real local Git operations and disposable remotes. Repeat checkout/seal/publish failure/reconciliation and track processes, pack/temporary storage and response buffers. |
+| Approval-channel protocol | Bound content, invalidation, permissions, expiry, durable delivery and uncertain cleanup | Repeat delivery, expiry, invalidation and uncertain cleanup. Measure response bounds, tasks, client connections and retained form payloads versus required compact delivery metadata. |
+| Secrets protocol | Namespace rights, minimal environments, redaction, phase-limited credentials and no stored resolved values | Resolve/rotate/release credentials through configured providers. Measure registrations, bounded caches, file handles and redaction matching cost without exposing secret values in evidence. |
+| Artifact-storage protocol | Digests, integrity/size bounds, upload/download, retention/failures and local/S3-compatible behavior | Exercise bounded upload/download/cancel/failure and retention. Measure streaming throughput/memory, open files/connections and partial-upload/temporary-storage cleanup. |
+| Artifact-type protocol | Schema closure, saved semantics, validation/summaries, compatibility and malicious payloads | Validate and summarize increasing payloads. Measure CPU/peak memory, schema caches and failed-validation cleanup while preserving saved semantics. |
+| Observability-exporter protocol | Correlation, bounded buffering, outage independence, drop metrics and redaction | Measure event/redaction cost, queue bytes and sustained slow/broken sinks. Verify bounded loss and shutdown. Include process/pipe/merger memory and continued core progress. |
+| Authentication protocol | Namespace/object access, user/service separation, approve/platform/transcripts, cookies/CSRF and tokens | Repeat login/validate/logout/expiry/denial. Measure validation/query work and bounded token/session/cache retention with real API/provider integration. |
+| Sensor protocol | Duplicate events, bounded polling, expiry/cancellation, stale ownership and outage isolation | Repeat polling, timeout, duplicate delivery, cancellation and stale-owner results. Measure polling cost, pending tasks/connections and payload cleanup. |
+| Policy protocol | Deny precedence, argv indirection, declared tool coverage, protected paths and capability refusal | Evaluate growing rule/argument sets and repeated allow/deny decisions. Measure hook latency, caches/registrations and cancellation cleanup, with real supported interception where required. |
+| Provider registry/configuration/distribution | Installed local third-party fixture, `kora.provider` discovery/metadata/configuration, plugin listing and external conformance without core imports | Load/configure/close an installed third-party fixture repeatedly. Measure discovery cost, module/provider caches and owned clients/threads/tasks. Unload only where the protocol promises it. |
+| Console | Changed journeys, two pilots, four mutations, unknown/partial/stale states, reconnect/login, keyboard/accessibility, responsive design and tokens | Repeat navigation, graph/log updates, reconnect and unmount under fixed data sizes. Measure interaction/layout cost, heap retainers, DOM nodes, listeners, subscriptions, timers and bounded query caches. |
+| Packaging/deployment/migrations | Wheel/web assets, install/start/doctor, deployment/standalone, active-run upgrades, health/readiness and backup/restore | Repeat install/build/start/stop/upgrade/backup/restore as applicable. Measure time/space and temporary files, connections and surviving processes against the lifecycle contract. |
+| Development configuration/CI/skills | Discovery/dispatch, policy consistency, permissions, pinned tools, secret-free evidence and preserved checks | Check routing/assignment completeness and workflow duration. Inspect helper/process cleanup if executable tooling changes. Instruction-only edits need methodology review, not fabricated runtime samples. |
+
+## Performance requirements
+
+NFR-3 retains three separate obligations. Measure scheduling from dependencies satisfied to runtime submission at tens of concurrent nodes. The MVP target is under five seconds. Attribute runtime startup, checkout and command input preparation separately. Relay session events incrementally so operators see activity and budgets can act mid-session. Validate graphs of 1,000 materialized nodes and advance readiness incrementally. This workload is independent of the product exercise with 1,000 separate runs.
+
+## Measurements and qualification
+
+Keep numerical checks in their approved categories. A bounded queue, byte cap, physical release, cancellation deadline or other blocking condition stays blocking. Report process-wide deltas and diagnostic elapsed time separately, including failures to meet a target. Do not average away a violation.
+
+- The pricing 256-second and metadata 120-second comparisons are diagnostic. Keep all 63 pricing cases, 18 parent resource identities, child and cleanup limits, byte limits and job deadlines. Preserve the 60-second cooperative cleanup default outside the shorter adverse test.
+- Preserve [CEL logical budgets](graph.md#data-bounds-cost-and-evaluation) and the compact protocol. Historical calibration work does not introduce a new test run.
+- Keep the 240-cycle instrumented study in [conformance lifetime qualification](../.github/workflows/conformance-lifetime.yml) and the release-specific storage checks in [storage qualification](../.github/workflows/storage.yml). Ordinary lifecycle, cancellation, storage integrity and resource closure regressions remain required.
+- [CI](../.github/workflows/ci.yml) owns the changed test repetition job and per-platform lanes. The [daily lanes](../.github/workflows/daily-lanes.yml) own the general macOS suite. A successful final-head CI run does not waive a missing targeted regression, release requirement or independent conclusion.
+
+### Browser benchmark exclusion
+
+The experimental browser loading and memory comparison and its calibration are retired. Preserve production and development smoke, readiness deadlines, the six failure cases, cancellation including forced and report-collision cases, exact process, descriptor, proxy and temporary storage cleanup, network restrictions and safe bounded artifacts. The affected [console journeys](console.md#review-and-recovery) require real browser evidence. Complete both operator scenarios before claiming console readiness.
+
+### Prompt-cache lifetime
+
+Use the host's evidence at the time of a reassessment. The previous local review sample recorded five minutes for Claude Code reviewers and an hour for coordinators. It established no Codex cache lifetime. Follow the [reviewer return conditions](../.claude/skills/kora-verify/SKILL.md#dispatch-and-collect-evidence) for unknown lifetimes and compacted contexts.
+
+## Daily master mutation audit
+
+Inspect relevant findings from the [daily audit](../.github/workflows/mutation.yml) during planning or requested triage. Match the audited master SHA and its contract. Separate real defects, test gaps, equivalent changes and inconclusive evidence. Search for the owning issue and consolidate duplicate findings. Confirm fixes with ordinary regression evidence and the next applicable audit. A stale or missing report, a survivor or a score alone adds neither a merge gate nor an extra campaign.

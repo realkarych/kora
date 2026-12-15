@@ -1,0 +1,65 @@
+# Architecture and stack
+
+## Processes
+
+The API, scheduler and worker describe roles. In the current checkout there is no standalone `src/kora/worker` package. Follow the [embedded worker](../src/kora/standalone/_embedded_worker.py), [claim endpoint](../src/kora/api/worker_claims_route.py) and [engine](../src/kora/engine/) to inspect the existing boundary.
+
+Kora owns scheduling because an agent can leave behind a running process, an unreported bill, a partially published change or all three. The scheduler must decide what is safe to repeat from durable state. An HTTP request, an open browser and an agent conversation can all end before that decision.
+
+| Owner | Owns | Does not decide |
+| --- | --- | --- |
+| [API](../src/kora/api/) | Authentication, input validation, durable requests, projections, worker operations | Whether an agent's claims count as evidence |
+| [Scheduler](../src/kora/scheduler/) | Bounded passes over ready work, waits, admission, timeouts and recovery | How to launch a vendor process |
+| [Engine](../src/kora/engine/) | Transitions, attempt ownership, capacity and acceptance of results | HTTP presentation or UI state |
+| Worker and [runner](../src/kora/runner/) | Execution under a grant, with one supervisor responsible for the attempt lifecycle | Graph-wide state transitions |
+| [Providers](../src/kora/plugins/) | Integration with a particular runtime, harness, store or code host | Permission to expand the caller's authority |
+
+ADR-0001 and ADR-0003 separate the API, scheduler and workers. Local composition can host several roles together. The metadata database coordinates scheduling and API transitions. Workers use the worker protocol to obtain work and submit results. An external executor needs no direct access to the control-plane database.
+
+A **runtime** decides where an attempt executes. A **harness** operates one coding agent. A **runner** supervises an attempt in its execution environment. Choosing Codex does not determine whether that environment is a laptop or a remote job.
+
+## Deployment choices
+
+| Use | Target arrangement | State to protect |
+| --- | --- | --- |
+| Individual | macOS or Linux, SQLite, local artifact storage and local execution | Database, artifact root, control registry and recovery journal |
+| Small team | Docker Compose, PostgreSQL, S3-compatible storage and Docker workers | Shared metadata, object versions, service identities and worker grants |
+| Existing infrastructure | A runtime adapter submits jobs over the organization's API | Stable job identity, lookup, cancellation and proof of termination |
+
+These are deployment targets. Check [installed provider declarations](../pyproject.toml) separately. A source module or test fixture alone does not make a backend selectable in an installation. [Standalone composition](../src/kora/standalone/) owns the local wiring.
+
+## Stack
+
+ADR-0013 defines the stack. Use [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock), [web/package.json](../web/package.json) and [pnpm-lock.yaml](../web/pnpm-lock.yaml) for the exact versions and enabled extras.
+
+| Area | Choice | Reason |
+| --- | --- | --- |
+| Control plane | Python 3.11+, asyncio, FastAPI, Starlette, Pydantic | Share validated types between operations while keeping I/O explicit |
+| Persistence | SQLAlchemy async, Alembic, SQLite and PostgreSQL | Run locally and on a shared service with the same transition rules |
+| Client surfaces | HTTPX, Typer, optional MCP SDK, OpenAPI-derived TypeScript client | Share the operations and error contract |
+| Expressions and documents | CEL checking and evaluation, JSON Schema, versioned IR | Decide branches on data and validate outputs without executing graph-author code on the server |
+| Observability | Structured logging and OpenTelemetry APIs | Correlate work by identity while keeping retained content out of diagnostics |
+| Console | Strict TypeScript, React, Vite, CSS and Playwright | Inspect live and historical work with browser-level checks |
+| Toolchain | uv, pnpm, Ruff, Pyright, ESLint, pytest | Reproduce the reviewed dependency graph and enforce strict checks |
+
+The installed serving profile (ADR-0029) keeps Uvicorn and CEL support in the optional `serve` extra. Kora owns startup, the ASGI lifespan and shutdown. The ordinary local profile uses a foreground loopback server and checks the prepared schema before accepting requests. A local server configuration does not establish the readiness of an externally reachable team installation.
+
+## Provider choices
+
+ADR-0004 and ADR-0005 separate vendor behavior from scheduling. Each integration exposes its supported operations and configuration through a [protocol](../src/kora/protocols/). Validate selected capabilities before granting work. Exercise real providers and protocol fakes against the same [conformance contracts](../src/kora/conformance/). Keep provider code and optional dependencies out of clients that only inspect declarations.
+
+- **Claude Code** uses the optional Claude Agent SDK integration (ADR-0028). Import operational dependencies on the execution side. Kora's HTTP client remains independent of the vendor client.
+- **Codex** has a dedicated [app-server adapter](../src/kora/plugins/harness/codex/). Its tool decisions, session events and reported usage pass through the provider boundary.
+- **Pi** uses a pinned Node.js SDK bridge in a candidate process (ADR-0030). The bridge, runtime, dependency closure and selected model profile must qualify together. See the [release question](README.md#decisions-to-confirm).
+- Git, artifact storage, artifact types, policy, secrets and authentication have their own contracts. Preserve the boundaries for approvals, sensors and exporters even where implementation is pending. Check the [package table](packages.md) before adding an import.
+
+## Import boundaries
+
+ADR-0026 keeps clients and execution packages independent of server internals. The [import test](../tests/architecture/test_import_layers.py) reads the following sets and the [package table](packages.md). A new dependency must satisfy the direct edges and their transitive closure.
+
+- The **server-free set** is `observability`, `cel`, `ir`, `protocols`, `models`, `client`, `executor`, `runner`, `worker`, `dsl`, `cli`, `mcp`, `mcp.stdio`, `plugins.runtime`, `plugins.harness`, `plugins.vcs`, `plugins.policy` and `plugins.secrets`.
+- The **server set** is `db`, `engine`, `api`, `scheduler`, `cel_eval`, `plugins.authentication` and `plugins.approval`.
+
+**Composition roots.** `kora.__main__`, `kora.standalone`, `kora.testing` and `kora.conformance` may import anything. No package imports a root.
+
+Only the CLI and stdio MCP authoring paths may reach the DSL. Keep compiler imports out of control-plane code. Production modules cannot select testing fakes through incidental imports. Test composition and conformance roots opt into them explicitly.

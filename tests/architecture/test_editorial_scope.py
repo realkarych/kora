@@ -84,7 +84,7 @@ def test_uncertain_or_structural_changes_require_full_ci(
     path, base = document(root, "Plain prose.\n")
     if change in {"contract", "code", "classifier"}:
         name = {
-            "contract": "knowledge/specs/example.md",
+            "contract": "design/example.md",
             "code": "example.py",
             "classifier": "scripts/ci/editorial_scope.py",
         }[change]
@@ -143,8 +143,8 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
     paths = [
         root / "AGENTS.md",
         root / ".claude/skills/kora-verify/SKILL.md",
-        root / "docs/decisions/0015-web-console-design.md",
-        root / "knowledge/specs/scheduler.md",
+        root / "design/console.md",
+        root / "design/execution.md",
     ]
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -167,6 +167,11 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
 @pytest.mark.parametrize(
     "name",
     [
+        "design/architecture.md",
+        "design/README.md",
+        "design/packages.md",
+        "design/graph.md",
+        "design/trust.md",
         "docs/decisions/0026-package-layers.md",
         "knowledge/architecture/current.md",
         "knowledge/architecture/detailed.md",
@@ -179,6 +184,8 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
         ".github/pull_request_template.md",
         ".github/workflows/ci.yml",
         "scripts/ci/editorial_scope.py",
+        "design/script.py",
+        "design/strange\nname.md",
         "docs/script.py",
         "docs/strange\nname.md",
     ],
@@ -214,7 +221,7 @@ def test_one_ineligible_edit_requires_full_ci(tmp_path: Path, name: str) -> None
 def test_both_document_blobs_must_qualify(tmp_path: Path, content: bytes) -> None:
     root = tmp_path / "repository"
     document(root, "Read me.\n")
-    path = root / "docs/guide.md"
+    path = root / "design/guide.md"
     path.parent.mkdir()
     path.write_text("Guide\n")
     base = commit(root)
@@ -257,13 +264,13 @@ def test_unverified_git_inputs_cannot_reduce_ci(tmp_path: Path) -> None:
 def test_gitlink_change_cannot_hide_behind_a_document_edit(tmp_path: Path) -> None:
     root = tmp_path / "repository"
     path, initial = document(root, "Two\nwords\n")
-    git(root, "update-index", "--add", "--cacheinfo", f"160000,{initial},docs/ref.md")
+    git(root, "update-index", "--add", "--cacheinfo", f"160000,{initial},design/ref.md")
     git(root, "commit", "-m", "record gitlink")
     base = git(root, "rev-parse", "HEAD").decode().strip()
     git(root, "config", "diff.ignoreSubmodules", "all")
     path.write_text("Two words\n")
     git(root, "add", "README.md")
-    git(root, "update-index", "--cacheinfo", f"160000,{base},docs/ref.md")
+    git(root, "update-index", "--cacheinfo", f"160000,{base},design/ref.md")
     git(root, "commit", "-m", "update both")
     head = git(root, "rev-parse", "HEAD").decode().strip()
 

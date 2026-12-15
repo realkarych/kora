@@ -26,7 +26,7 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
 
 Expect JSON with three nodes named `agent`, `gate` and `approve`. No agent runs.
 
-[Apache License 2.0](https://github.com/realkarych/kora/blob/master/LICENSE)
+[Engineering design](design/README.md) · [Apache License 2.0](LICENSE)
 
 ## From an issue to a pull request
 

@@ -1,0 +1,52 @@
+# Data and evidence
+
+## Which identity answers the question?
+
+| Question | Identity | Lifetime |
+| --- | --- | --- |
+| Have we already accepted this delivery? | Idempotency key within its request scope | The receipt survives a lost response |
+| Which procedure did we use? | Graph version and frozen contracts | Fixed for the run |
+| Which query or repository are we working on? | Target key within the graph's scope | At most one binding per run |
+| Which invocation is this? | Run ID | All work for one accepted invocation |
+| Which branch or item? | Node instance within the run | Includes expansion and subgraph context |
+| Which execution consumed resources? | Attempt ID | One submission, including its failed or uncertain outcome |
+| Which bytes were checked? | Artifact version, type revision, producer and digest | Immutable once accepted |
+| Who can act now? | Principal and current grant | Can expire or be revoked without changing history |
+
+ADR-0014 and ADR-0019 allow multiple runs for one target. A run can bind its key at start or from a designated output. Validate a present value, distinguish an absent optional key and never reassign a bound key. For output binding, accept the complete output set and target together. A failed validation cannot leave a half-published result. The key supports navigation and grouping. It does not authorize reads or deduplicate starts.
+
+## What survives a restart
+
+The metadata database holds graph versions, runs, instances, attempts, bindings, transitions, receipts, approvals and accounting. The artifact store holds retained content. The execution registry and supervisor journal describe physical work that may still be running. Recover each from its owning source. Diagnostic logs are insufficient to reconstruct any of them.
+
+ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
+
+### Artifact handling
+
+The [artifact documents](../knowledge/specs/artifacts/) include machine-readable revisions, schemas, examples and comparison vectors. Use them with the [artifact type providers](../src/kora/plugins/artifact_type/).
+
+| Value | Use |
+| --- | --- |
+| `VcsRef` | Identify the repository and concrete revision. Preserve the original push result separately from later PR observations |
+| `CommandResult` | Record the executed check and its exit status. Report the revision and protected inputs it verified |
+| `StructuredOutput` | Check the value against the saved effective schema before a downstream expression can consume it |
+| `AgentSession` | Retain provider and session evidence subject to content permissions and capture limits |
+| `PreviousAttempt` | Identify prior evidence for a retry without changing or taking ownership of the original |
+
+Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. Losing a response after sealing requires recovering the original reference. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
+
+### Ordering and migration
+
+A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
+
+ADR-0031 reserves one controlled maintenance window for the ordinary migration from `first_claim_catalog_0035` to `run_event_position_0036`. The [migration tree](../src/kora/db/migrations/versions/) contains the former at this baseline. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
+
+## Cost of one useful change
+
+ADR-0010 records usage per attempt and model. Include discarded alternatives, failures, retries and superseded work. Preserve fresh input, cache reads, cache writes and output separately when supplied. Normalize counters that already include cache reads before adding them. For resumed sessions report the delta of whole-session counters. Record complete, partial or unavailable coverage. A missing observation remains unknown. Retain the known subtotal and label incomplete coverage. Keep subscription consumption distinct from token counts and API price estimates.
+
+A dollar estimate is a soft limit. Account for reporting delay and the configured overshoot allowance. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
+
+Snapshot the usage that was available at approval time and show its coverage. Later reports can improve totals without silently rewriting what the reviewer saw. Preserve the distinction between an empty history, a known zero, an unsettled execution and a provider that supplies no monetary rate. See [approval cost tests](../tests/engine/test_approval_cost.py).
+
+For a pilot, divide total engineer time including maintenance, review and recovery by the number of accepted changes. If none qualify, report the count and total effort without a ratio. Compare acceptance, regressions and spend under the same checks. The [pilot](../README.md#a-real-team-saves-time) is an experiment. No automated ROI dashboard is assumed.
