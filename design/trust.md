@@ -94,7 +94,7 @@ Verify the selected installation, native artifacts and actual inputs of the runn
 
 ### Diagnostics
 
-[Issue #91](https://github.com/realkarych/kora/issues/91) owns unassigned rows of the [component activation inventory](https://github.com/realkarych/kora/blob/1b5483f73145fff73cd55ca650e1f77c3555a534/knowledge/specs/observability.md#7-component-coverage-and-activation). Before implementation, the component issue takes ownership of its row or adds one for a new component. Record the event catalog, safe fields, commands and named tests. Ship diagnostics and their evidence with the component.
+[Issue #91](https://github.com/realkarych/kora/issues/91) owns unassigned rows of the [component activation inventory](https://github.com/realkarych/kora/blob/1b5483f73145fff73cd55ca650e1f77c3555a534/knowledge/specs/observability.md#7-component-coverage-and-activation). The implementing change owns its component’s row and adds one for a new component. Record the event catalog, safe fields, commands and named tests. Ship diagnostics and their evidence with the component.
 
 Operational logs, durable events and retained payloads have separate owners. Use [structured diagnostics](../src/kora/observability/) with safe, bounded event names, levels, codes and verified correlation fields. Keep raw prompts, tool arguments, transcript text, credentials, local paths and arbitrary exception details out of logs. DEBUG has the same content limits. Redaction of known secrets alone cannot make arbitrary user content safe.
 

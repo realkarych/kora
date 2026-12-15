@@ -87,6 +87,8 @@ require_scaffold_evidence() {
   test "$SCOPE_VERIFIED" = true
   test "$WORKFLOW_CANCELLED" = false
   if test "$FULL_SCOPE" = false; then
+    test "$EVENT_NAME" = pull_request
+    test "$FOCUSED_OUTCOME" = success
     test "$PLAN_RESULT" = skipped
     test "$LANES_RESULT" = skipped
     test "$MACOS_STORAGE_PREPARATION_RESULT" = skipped
@@ -100,6 +102,7 @@ require_scaffold_evidence() {
     exit 0
   fi
   test "$FULL_SCOPE" = true
+  test "$FOCUSED_OUTCOME" = skipped
   test "$PLAN_RESULT" = success
   test "$LANES_RESULT" = success
   test "$MACOS_STORAGE_PREPARATION_RESULT" = success

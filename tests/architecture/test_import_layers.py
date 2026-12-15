@@ -18,8 +18,6 @@ from tests.support.ast_modules import (
 
 REPOSITORY_ROOT: Path = Path(__file__).resolve().parents[2]
 SOURCE_ROOT: Path = REPOSITORY_ROOT / "src"
-LAYER_DOCUMENT: Path = REPOSITORY_ROOT / "design" / "packages.md"
-LAYER_SECTION_HEADING: str = "## Package layers"
 DECISION_RECORD: Path = REPOSITORY_ROOT / "design" / "architecture.md"
 
 ROOT_PACKAGE: str = "kora"
@@ -443,17 +441,6 @@ def backticked_names(cell: str) -> frozenset[str]:
     return frozenset(re.findall(r"`([a-z_.]+)`", cell))
 
 
-def documented_layers(document: str) -> dict[str, frozenset[str]]:
-    section = document.split(f"\n{LAYER_SECTION_HEADING}\n", 1)[1].split("\n## ", 1)[0]
-    rows = [line for line in section.splitlines() if line.startswith("| `")]
-    layers: dict[str, frozenset[str]] = {}
-    for row in rows:
-        packages_cell, _, allowed_cell = row.strip("|").split(" | ")
-        for package in backticked_names(packages_cell):
-            layers[package] = backticked_names(allowed_cell)
-    return layers
-
-
 def decision_record_set(document: str, label: str) -> frozenset[str]:
     line = next(line for line in document.splitlines() if f"**{label}**" in line)
     return backticked_names(line.split(" is ", 1)[1])
@@ -481,12 +468,10 @@ def test_source_tree_respects_package_layers() -> None:
     assert describe_all(violations, source_root) == []
 
 
-def test_layer_table_matches_documentation() -> None:
-    document = LAYER_DOCUMENT.read_text(encoding="utf-8")
+def test_allowed_imports_name_known_layers() -> None:
+    targets = {target for allowed in LAYERS.values() for target in allowed}
 
-    layers = documented_layers(document)
-
-    assert layers == LAYERS
+    assert targets <= LAYERS.keys()
 
 
 def test_invariant_sets_match_the_decision_record() -> None:

@@ -51,11 +51,11 @@ Claude Code, Codex and Pi are the three required MVP harnesses. ADR-0004 and ADR
 - **Claude Code** uses the optional Claude Agent SDK integration (ADR-0028). Import operational dependencies on the execution side. Kora's HTTP client remains independent of the vendor client.
 - **Codex** has a dedicated [app-server adapter](../src/kora/plugins/harness/codex/). Its tool decisions, session events and reported usage pass through the provider boundary.
 - **Pi** uses a pinned [Node.js SDK bridge](../src/kora/plugins/harness/pi/bridge/) in a candidate process (ADR-0030). The bridge, runtime, dependency closure and selected model profile must qualify together.
-- Git, artifact storage, artifact types, policy, secrets and authentication have their own contracts. Preserve the boundaries for approvals, sensors and exporters even where implementation is pending. Check the [package table](packages.md) before adding an import.
+- Git, artifact storage, artifact types, policy, secrets and authentication have their own contracts. Preserve the boundaries for approvals, sensors and exporters even where implementation is pending. Check the [allowed imports](../tests/architecture/test_import_layers.py) before adding a dependency.
 
 ## Import boundaries
 
-ADR-0026 keeps clients and execution packages independent of server internals. The [import test](../tests/architecture/test_import_layers.py) reads the following sets and the [package table](packages.md). A new dependency must satisfy the direct edges and their transitive closure.
+ADR-0026 keeps clients and execution packages independent of server internals. The [import test](../tests/architecture/test_import_layers.py) owns the direct import rules in `LAYERS` and checks the following invariants. Packages outside a declared layer or composition root are rejected. A new dependency must satisfy the direct edges and their transitive closure.
 
 - The **server-free set** is `observability`, `cel`, `ir`, `protocols`, `models`, `client`, `executor`, `runner`, `worker`, `dsl`, `cli`, `mcp`, `mcp.stdio`, `plugins.runtime`, `plugins.harness`, `plugins.vcs`, `plugins.policy` and `plugins.secrets`.
 - The **server set** is `db`, `engine`, `api`, `scheduler`, `cel_eval`, `plugins.authentication` and `plugins.approval`.

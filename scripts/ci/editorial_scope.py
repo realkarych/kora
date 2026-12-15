@@ -4,12 +4,18 @@ import shutil
 import subprocess
 from pathlib import Path
 
-INSTRUCTION_PATHS = frozenset({"AGENTS.md", ".claude/skills/kora-verify/SKILL.md"})
+COMMAND_FILES = frozenset(
+    {
+        "tests/cli/test_open_console.py",
+        "tests/cli/test_trigger_command.py",
+        "tests/cli/test_trigger_parameters.py",
+    }
+)
+CONSOLE_FILE = re.compile(r"web/src/[A-Za-z0-9_-]+\.(?:ts|tsx|css)")
 TEST_INPUTS = frozenset(
     {
         "design/architecture.md",
         "design/README.md",
-        "design/packages.md",
         "design/graph.md",
         "design/trust.md",
     }
@@ -69,32 +75,39 @@ def fingerprint(text: str) -> tuple[str, ...]:
     )
 
 
-def document_edit(repository: Path, header: str, path: str) -> bool:
+def component(repository: Path, header: str, path: str) -> str:
     change = TEXT_EDIT.fullmatch(header)
     if change is None or change[1] == change[2]:
-        return False
-    if path not in INSTRUCTION_PATHS and path != "README.md":
-        if not DOCUMENT.fullmatch(path):
-            return False
-        if path in TEST_INPUTS:
-            return False
+        return "full"
+    if path in COMMAND_FILES:
+        return "commands"
+    if path == "src/kora/cli/open_console.py" or CONSOLE_FILE.fullmatch(path):
+        return "console"
+    if path not in {"AGENTS.md", "README.md"} and (
+        not DOCUMENT.fullmatch(path) or path in TEST_INPUTS
+    ):
+        return "full"
     before = document_text(repository, change[1])
     after = document_text(repository, change[2])
     if path == "README.md":
-        return fingerprint(before) == fingerprint(after)
-    return all("ir.schema.json#/$defs/" not in text for text in (before, after))
+        return "docs" if fingerprint(before) == fingerprint(after) else "full"
+    return (
+        "docs"
+        if all("ir.schema.json#/$defs/" not in text for text in (before, after))
+        else "full"
+    )
 
 
-def editorial(repository: Path, base: str, head: str) -> bool:
+def verification_scope(repository: Path, base: str, head: str) -> str:
     for revision in (base, head):
         if SHA.fullmatch(revision) is None:
-            return False
+            return "full"
         if git(repository, "cat-file", "-t", revision) != b"commit\n":
-            return False
+            return "full"
     if git(repository, "rev-parse", "--is-shallow-repository") != b"false\n":
-        return False
+        return "full"
     if git(repository, "merge-base", "--all", base, head) != f"{base}\n".encode():
-        return False
+        return "full"
     delta = git(
         repository,
         "diff",
@@ -111,25 +124,29 @@ def editorial(repository: Path, base: str, head: str) -> bool:
     )
     changes = delta.decode().split("\0")
     if changes.pop() or not changes or len(changes) % 2:
-        return False
-    return all(
-        document_edit(repository, changes[index], changes[index + 1])
+        return "full"
+    selected = {
+        component(repository, changes[index], changes[index + 1])
         for index in range(0, len(changes), 2)
-    )
+    }
+    return selected.pop() if len(selected) == 1 else "full"
 
 
 def main() -> None:
-    full = True
-    try:
-        full = os.environ.get("KORA_EVENT_NAME") != "pull_request" or not editorial(
-            Path.cwd(),
-            os.environ.get("KORA_BASE_REVISION", ""),
-            os.environ.get("KORA_HEAD_REVISION", ""),
-        )
-    except (OSError, ValueError, subprocess.SubprocessError):
-        full = True
+    scope = "full"
+    if os.environ.get("KORA_EVENT_NAME") == "pull_request":
+        try:
+            scope = verification_scope(
+                Path.cwd(),
+                os.environ.get("KORA_BASE_REVISION", ""),
+                os.environ.get("KORA_HEAD_REVISION", ""),
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            scope = "full"
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-        output.write(f"full={str(full).lower()}\n")
+        output.write(f"full={str(scope == 'full').lower()}\n")
+        if scope != "full":
+            output.write(f"component={scope}\n")
 
 
 if __name__ == "__main__":

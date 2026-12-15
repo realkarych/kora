@@ -13,16 +13,16 @@ In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report),
 | Question | Read | Start in the repository |
 | --- | --- | --- |
 | What runs where? What should I install? | [Architecture and stack](architecture.md) | [Packages and providers](../pyproject.toml) |
-| Can one package import another? | [Package layers](packages.md) | [Import checks](../tests/architecture/test_import_layers.py) |
+| Can one package import another? | [Import boundaries](architecture.md#import-boundaries) | [Import checks](../tests/architecture/test_import_layers.py) |
 | How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/dsl/) and [IR](../src/kora/ir/) |
 | How do agents and people operate Kora? | [Interfaces](interfaces.md#operating-kora-through-an-agent) | [Routes](../src/kora/api/routes.py) |
 | How does a node run? | [Graph execution](execution.md) | [Engine](../src/kora/engine/) |
 | What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
 | Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |
-| How do I verify a change? | [Development and verification](verification.md) | [Verification skill](../.claude/skills/kora-verify/SKILL.md) |
+| How do I verify a change? | [Development and verification](verification.md) | [Continuous integration](../.github/workflows/ci.yml) |
 
-For issue plans, labels, CI failure handling and narrowly approved exceptions, see [contribution rules](contributing.md).
+For pull requests, CI failures and narrow code exceptions, see [contribution rules](contributing.md).
 
 ## What exists
 

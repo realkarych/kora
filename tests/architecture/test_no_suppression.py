@@ -292,7 +292,7 @@ BANNED_API: dict[str, dict[str, str]] = {
     "pytest.mark.skipif": {"msg": "AGENTS.md Testing: no skipped tests"},
     "pytest.mark.xfail": {"msg": "AGENTS.md Testing: no expected failures"},
     "pytest.mark.filterwarnings": {"msg": "AGENTS.md Testing: warnings are errors"},
-    "pytest.MonkeyPatch": {"msg": "AGENTS.md Testing: no mocks or patching"},
+    "pytest.MonkeyPatch": {"msg": "AGENTS.md Testing: no patching"},
     "_pytest": {"msg": "AGENTS.md Testing: no pytest internals"},
     "unittest.SkipTest": {"msg": "AGENTS.md Testing: no skipped tests"},
     "unittest.case": {"msg": "AGENTS.md Testing: no skipped tests"},
@@ -300,7 +300,7 @@ BANNED_API: dict[str, dict[str, str]] = {
     "unittest.skipIf": {"msg": "AGENTS.md Testing: no skipped tests"},
     "unittest.skipUnless": {"msg": "AGENTS.md Testing: no skipped tests"},
     "unittest.expectedFailure": {"msg": "AGENTS.md Testing: no expected failures"},
-    "unittest.mock": {"msg": "AGENTS.md Testing: no mocks"},
+    "unittest.mock.patch": {"msg": "Inject external clients without patching"},
     "mock": {"msg": "AGENTS.md Testing: no mocks"},
     "pytest_mock": {"msg": "AGENTS.md Testing: no mocks"},
     "warnings.filterwarnings": {"msg": "AGENTS.md Testing: warnings are errors"},
@@ -938,11 +938,101 @@ def adverse_fixture_violations(
             yield Violation(source.relative, node.lineno, "adverse reference")
 
 
+def public_docstrings(source: SourceFile, tree: ast.Module) -> set[ast.stmt]:
+    allowed: set[ast.stmt] = set()
+    if not source.relative.startswith("src/kora/"):
+        return allowed
+    if any(
+        part.startswith("_") and part != "__init__"
+        for part in Path(source.relative).with_suffix("").parts
+    ):
+        return allowed
+    for node in tree.body:
+        if not isinstance(
+            node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+        ) or node.name.startswith("_"):
+            continue
+        if ast.get_docstring(node) is not None:
+            allowed.add(node.body[0])
+        if isinstance(node, ast.ClassDef):
+            for method in node.body:
+                if (
+                    isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef)
+                    and not method.name.startswith("_")
+                    and ast.get_docstring(method) is not None
+                ):
+                    allowed.add(method.body[0])
+    return allowed
+
+
+def mock_violations(source: SourceFile, tree: ast.Module) -> Iterator[Violation]:
+    clients: set[str] = set()
+    shadowed: set[str] = set()
+    factories: set[ast.Name] = set()
+    calls: list[ast.Call] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            for name, alias in imported_names(node):
+                local = alias or name.split(".")[-1]
+                if node in tree.body and name in {
+                    "httpx.Client",
+                    "httpx.AsyncClient",
+                    "claude_agent_sdk.ClaudeSDKClient",
+                }:
+                    clients.add(local)
+                else:
+                    shadowed.add(local)
+                if name == "unittest.mock" or name.startswith("unittest.mock."):
+                    if not (
+                        source.relative.startswith("tests/")
+                        and name == "unittest.mock.create_autospec"
+                        and alias is None
+                        and node in tree.body
+                    ):
+                        yield Violation(
+                            source.relative,
+                            node.lineno,
+                            "only external client autospecs are allowed",
+                        )
+        elif isinstance(node, ast.arg):
+            shadowed.add(node.arg)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            shadowed.add(node.name)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            shadowed.add(node.name)
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Store):
+                shadowed.add(node.id)
+            elif node.id == "create_autospec":
+                factories.add(node)
+        elif isinstance(node, ast.Call) and call_name(node) == "create_autospec":
+            calls.append(node)
+        elif binding := expression_bound_name(node):
+            shadowed.add(binding)
+    for call in calls:
+        if isinstance(call.func, ast.Name):
+            factories.discard(call.func)
+        if (
+            not isinstance(call.func, ast.Name)
+            or not call.args
+            or not isinstance(call.args[0], ast.Name)
+            or call.args[0].id not in clients - shadowed
+        ):
+            yield Violation(
+                source.relative, call.lineno, "mock requires an external client"
+            )
+    for factory in factories:
+        yield Violation(source.relative, factory.lineno, "use create_autospec directly")
+
+
 def python_violations(source: SourceFile, text: str) -> Iterator[Violation]:
     tree = ast.parse(text, filename=source.relative)
     yield from python_comment_violations(source, text)
+    if "mock" in text or "create_autospec" in text:
+        yield from mock_violations(source, tree)
+    docstrings = public_docstrings(source, tree)
     for node in ast.walk(tree):
-        if is_string_statement(node):
+        if is_string_statement(node) and node not in docstrings:
             yield Violation(source.relative, node.lineno, "string statement")
         if (
             isinstance(node, ast.Attribute)
@@ -1410,6 +1500,59 @@ def test_checker_flags_directives_in_every_language(tmp_path: Path) -> None:
     ]
 
 
+def test_public_documentation_and_injected_external_clients(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        "src/kora/public.py",
+        "class Client:\n"
+        "    'Public client.'\n"
+        "    async def send(self):\n"
+        "        'Send a request.'\n",
+    )
+    write(
+        tmp_path,
+        "tests/test_adapter.py",
+        "from httpx import AsyncClient\n"
+        "from unittest.mock import create_autospec\n"
+        "client = create_autospec(AsyncClient, instance=True)\n",
+    )
+    write(tmp_path, "src/kora/_private.py", "def run():\n    'Hidden.'\n")
+    write(
+        tmp_path,
+        "tests/test_internal.py",
+        "from kora.client import KoraClient\n"
+        "from unittest.mock import create_autospec, patch\n"
+        "client = create_autospec(KoraClient)\n",
+    )
+
+    violations = source_violations(tmp_path)
+
+    assert violations == [
+        "src/kora/_private.py:2: string statement",
+        "tests/test_internal.py:2: only external client autospecs are allowed",
+        "tests/test_internal.py:3: mock requires an external client",
+    ]
+
+
+def test_mock_factory_and_external_client_must_be_unambiguous(tmp_path: Path) -> None:
+    write(
+        tmp_path,
+        "tests/test_external.py",
+        "from httpx import Client\n"
+        "from unittest.mock import create_autospec\n"
+        "factory = create_autospec\n"
+        "def substitute(Client):\n"
+        "    return create_autospec(Client)\n",
+    )
+
+    violations = source_violations(tmp_path)
+
+    assert violations == [
+        "tests/test_external.py:3: use create_autospec directly",
+        "tests/test_external.py:5: mock requires an external client",
+    ]
+
+
 def test_checker_flags_comments_docstrings_and_mock_fixtures(tmp_path: Path) -> None:
     write(
         tmp_path,
@@ -1558,11 +1701,9 @@ def test_checker_flags_comments_docstrings_and_mock_fixtures(tmp_path: Path) -> 
         "src/kora/__main__.py:1: 2 blind exception handlers, 1 allowed",
         "src/kora/module.py:1: string statement",
         "src/kora/module.py:5: comment",
-        "src/kora/module.py:7: string statement",
         "src/kora/module.py:9: string statement",
         "src/kora/module.py:10: mock fixture mocker",
         "src/kora/module.py:10: mock fixture monkeypatch",
-        "src/kora/module.py:11: string statement",
         "src/kora/module.py:12: string statement",
         "src/kora/module.py:15: blind exception handler",
         "src/kora/module.py:23: blind exception handler",

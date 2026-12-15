@@ -19,15 +19,19 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 ## Source checks and distributions
 
-[Contributor rules](../AGENTS.md) and [kora-verify](../.claude/skills/kora-verify/SKILL.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
+[Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
 
 Retain the exact approved exceptions for the launch gate and adverse-outcome fixtures. Keep functional checks on Linux and macOS, integration parity on SQLite and PostgreSQL, and real provider conformance. A fake that passes the provider contract can test scheduling. It cannot establish native isolation or behavior on a real code host. Ordinary tests use local inputs, isolated services and explicit synchronization. Preserve cleanup after success, failure, cancellation and shutdown.
+
+A narrow configuration exception must name the affected check and location, preserve the checks elsewhere, and explain the reason in the PR. Keep the matching [configuration regression](../tests/architecture/test_no_suppression.py) current. If the exception cannot be isolated, fix the source. Never suppress a check inline or turn it off globally.
+
+Use real components and conformance-tested fakes for internal behavior. At an external service boundary a test may inject a mock of the remote client. Use `create_autospec` with an explicitly imported external client class. The checker recognizes HTTPX clients and the Claude SDK client. Do not patch internals, modules or environment variables. Do not contact real providers in deterministic tests. Test metadata behavior on SQLite and PostgreSQL.
 
 ### Scanner coverage
 
 [CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness and CI locks. Full scans cover the five locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
 
-Run the full dependency and history checks locally.
+To run the full dependency and history checks locally with the scanners installed, use these commands.
 
 ```sh
 osv-scanner --lockfile=uv.lock --lockfile=web/pnpm-lock.yaml \
@@ -41,13 +45,19 @@ gitleaks git --redact
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Five paths are read directly by tests. The index has a character budget. The architecture chapter and package table supply import invariants. The graph chapter states CEL limits. The trust chapter supplies the shell-policy vocabulary. Treat changes to any of these as full CI inputs. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) decides when an editorial PR qualifies for the smaller set. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
+Four paths are read directly by tests. The index has a character budget. The architecture chapter supplies import invariants. The graph chapter states CEL limits. The trust chapter supplies the shell-policy vocabulary. Treat changes to any of these as full CI inputs. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) selects the checks. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
 
 Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
 
+## Pull request checks
+
+[CI](../.github/workflows/ci.yml) checks types, formatting, lint, source policy and package boundaries on pull requests. The trusted classifier inspects the entire Git change. The fast path covers eligible Markdown, top-level console views, the console opener and isolated CLI tests. The console path exercises the installed UI, opener and browser. The command test path covers the CLI, API and MCP on both metadata databases. Browser tooling and trigger parsing have additional consumers and require full CI. A change to shared code, the database, dependencies, CI or an unknown path runs the full suite. When adding a consumer outside a focused group, widen the group or return its paths to full CI. Never infer success from a missing check.
+
+Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Preserve release qualification independently.
+
 ## Component checklist
 
-Use the applicable rows with the actual diff and the [review profiles](../.claude/skills/kora-verify/references/). A workload in this table identifies a risk to cover when affected. Its presence here does not convert diagnostic timing into a pass threshold.
+Use the applicable rows with the actual diff. A workload in this table identifies a risk to cover when affected. Its presence here does not convert diagnostic timing into a pass threshold.
 
 | Component family | Check focus | Performance and resource-lifetime workload |
 | --- | --- | --- |
@@ -72,7 +82,7 @@ Use the applicable rows with the actual diff and the [review profiles](../.claud
 | Provider registry/configuration/distribution | Installed local third-party fixture, `kora.provider` discovery/metadata/configuration, plugin listing and external conformance without core imports | Load/configure/close an installed third-party fixture repeatedly. Measure discovery cost, module/provider caches and owned clients/threads/tasks. Unload only where the protocol promises it. |
 | Console | Changed journeys, two operator scenarios, four mutations, unknown/partial/stale states, reconnect/login, keyboard/accessibility, responsive design and tokens | Repeat navigation, graph/log updates, reconnect and unmount under fixed data sizes. Measure interaction/layout cost, heap retainers, DOM nodes, listeners, subscriptions, timers and bounded query caches. |
 | Packaging/deployment/migrations | Wheel/web assets, install/start/doctor, deployment/standalone, active-run upgrades, health/readiness and backup/restore | Repeat install/build/start/stop/upgrade/backup/restore as applicable. Measure time/space and temporary files, connections and surviving processes against the lifecycle contract. |
-| Development configuration/CI/skills | Discovery/dispatch, policy consistency, permissions, pinned tools, secret-free evidence and preserved checks | Check routing/assignment completeness and workflow duration. Inspect helper/process cleanup if executable tooling changes. Instruction-only edits need methodology review, not fabricated runtime samples. |
+| Development configuration and CI | Test selection, policy consistency, permissions, pinned tools, secret-free evidence and preserved checks | Check selected coverage and workflow duration. Inspect helper/process cleanup if executable tooling changes. Review instructions against the approved base. |
 
 ## Performance requirements
 
@@ -85,18 +95,8 @@ Keep numerical checks in their approved categories. A bounded queue, byte cap, p
 - The pricing 256-second and metadata 120-second comparisons are diagnostic. Keep all 63 pricing cases, 18 parent resource identities, child and cleanup limits, byte limits and job deadlines. Preserve the 60-second cooperative cleanup default outside the shorter adverse test.
 - Preserve [CEL logical budgets](graph.md#data-bounds-cost-and-evaluation) and the compact protocol. Historical calibration work does not introduce a new test run.
 - Keep the 240-cycle instrumented study in [conformance lifetime qualification](../.github/workflows/conformance-lifetime.yml) and the release-specific storage checks in [storage qualification](../.github/workflows/storage.yml). Ordinary lifecycle, cancellation, storage integrity and resource closure regressions remain required.
-- [CI](../.github/workflows/ci.yml) owns the changed test repetition job and per-platform lanes. The [daily lanes](../.github/workflows/daily-lanes.yml) own the general macOS suite. A successful final-head CI run does not waive a missing targeted regression, release requirement or independent conclusion.
-
 Before publishing local tooling or storage, the release owner must inspect complete, successful qualification evidence for the exact release revision for each included component. Missing, skipped, incomplete, cancelled or failed checks cannot qualify a release. Each supported harness version also needs a documented live compatibility check outside deterministic CI.
 
 ### Browser benchmark exclusion
 
 The experimental browser loading and memory comparison and its calibration are retired. Preserve production and development smoke, readiness deadlines, the six failure cases, cancellation including forced and report-collision cases, exact process, descriptor, proxy and temporary storage cleanup, network restrictions and safe bounded artifacts. The affected [console journeys](console.md#inbox) require real browser evidence. Complete both [operator scenarios](console.md#operator-scenarios) before claiming console readiness.
-
-### Prompt-cache lifetime
-
-Use the host's evidence at the time of a reassessment. The previous local review sample recorded five minutes for Claude Code reviewers and an hour for coordinators. It established no Codex cache lifetime. Follow the [reviewer return conditions](../.claude/skills/kora-verify/SKILL.md#dispatch-and-collect-evidence) for unknown lifetimes and compacted contexts.
-
-## Daily master mutation audit
-
-Inspect relevant findings from the [daily audit](../.github/workflows/mutation.yml) during planning or requested triage. Match the audited master SHA and its contract. Separate real defects, test gaps, equivalent changes and inconclusive evidence. Search for the owning issue and consolidate duplicate findings. Confirm fixes with ordinary regression evidence and the next applicable audit. A stale or missing report, a survivor or a score alone adds neither a merge gate nor an extra campaign.
