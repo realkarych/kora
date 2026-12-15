@@ -88,11 +88,13 @@ const accessOnly = bootstrap.journey === 'access'
 const namespace = accessOnly ? undefined : string(bootstrap.namespace)
 const run = accessOnly ? undefined : string(bootstrap.run_id)
 const scheduled = bootstrap.journey === 'scheduled'
-const empty = scheduled || accessOnly ? undefined : string(bootstrap.empty_run)
-const denied = scheduled || accessOnly ? undefined : string(bootstrap.denied_run)
+const retryOnly = bootstrap.journey === 'retry'
+const singleRun = scheduled || retryOnly
+const empty = singleRun || accessOnly ? undefined : string(bootstrap.empty_run)
+const denied = singleRun || accessOnly ? undefined : string(bootstrap.denied_run)
 const timeline = accessOnly ? '/console/session' : `/console/runs/${string(namespace)}/${string(run)}`
 const eventPath = accessOnly ? '' : `/console/api/v1/namespaces/${string(namespace)}/runs/${string(run)}/events`
-const knownScopes = namespace === undefined || run === undefined ? [] : scheduled ? [[namespace, run] as const] : [
+const knownScopes = namespace === undefined || run === undefined ? [] : singleRun ? [[namespace, run] as const] : [
   [namespace, run], [namespace, string(empty)], ['installed_browser_denied', string(denied)],
   [namespace, 'run_00000000000000000000000000'],
 ] as const
@@ -232,8 +234,8 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
   }
 }
 
-const expectedRefusals = accessOnly ? ['stale-grants:access:422'] : scheduled ? [
-  'grant-focus:event:403', 'grant-reload:event:403',
+const expectedRefusals = retryOnly ? [] : accessOnly ? ['stale-grants:access:422'] : scheduled ? [
+  'grant-focus:event:403', 'grant-recheck:event:403', 'grant-reload:event:403',
 ] : [
   'native-sign-in:signIn:401',
   'native-sign-in:canonical:401',
@@ -243,8 +245,10 @@ const expectedRefusals = accessOnly ? ['stale-grants:access:422'] : scheduled ? 
   'revoked-authority:event:401',
 ].sort()
 const accessPath = '/api/v1/auth/current-session'
-const expectedAborts = accessOnly ? ['no-run-sign-out:access', 'offline:access']
-  : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event']
+const offlineReads = accessOnly ? ['offline:access']
+  : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? ['offline:event'] : []
+const expectedAborts = [...offlineReads, ...(retryOnly ? [] : accessOnly ? ['no-run-sign-out:access']
+  : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
 const requestAborts = new Set<string>()
@@ -320,9 +324,9 @@ function watchSafeDiagnostics(page: Page): void {
     const route = routeClass(message.location().url)
     const status = [401, 403, 404, 422].find(value =>
       message.text().startsWith(`Failed to load resource: the server responded with a status of ${String(value)} (`))
-    if (type === 'error' && evidence.stage === 'offline' && route === 'access'
+    if (type === 'error' && offlineReads.includes(`${evidence.stage}:${route ?? 'other'}`)
       && message.text() === 'Failed to load resource: net::ERR_INTERNET_DISCONNECTED') {
-      remember(consoleRefusals, 'offline:access')
+      remember(consoleRefusals, `${evidence.stage}:${route ?? 'other'}`)
       return
     }
     const receipt = `${evidence.stage}:${route ?? 'other'}:${String(status ?? 0)}`
@@ -357,9 +361,9 @@ function watchSafeDiagnostics(page: Page): void {
     if (evidence.stage === 'native-sign-in' && route === 'event') evidence.nativeSignIn.eventFailed = true
     const receipt = expectedRequests.get(request)
     const status = responseStatuses.get(request)
-    if (evidence.stage === 'offline' && route === 'access' && status === undefined
+    if (offlineReads.includes(`${evidence.stage}:${route ?? 'other'}`) && status === undefined
       && request.failure()?.errorText === 'net::ERR_INTERNET_DISCONNECTED') {
-      remember(requestAborts, 'offline:access')
+      remember(requestAborts, `${evidence.stage}:${route ?? 'other'}`)
     } else if ((route !== 'event' && route !== 'access') || request.failure()?.errorText !== 'net::ERR_ABORTED') {
       rejectDiagnostic('request-failure', route, status)
     } else if (receipt !== undefined) {
@@ -386,7 +390,7 @@ function checkDiagnostics(): void {
   assert.equal(evidence.sessionReads.started, evidence.sessionReads.settled)
   assert.equal(evidence.sessionReads.confirmed + (accessOnly ? 2 : 0), evidence.sessionReads.started)
   assert.deepEqual([...httpRefusals].sort(), expectedRefusals)
-  assert.deepEqual([...consoleRefusals].sort(), accessOnly ? ['offline:access', ...expectedRefusals] : expectedRefusals)
+  assert.deepEqual([...consoleRefusals].sort(), [...offlineReads, ...expectedRefusals].sort())
   assert.deepEqual([...requestAborts].sort(), expectedAborts)
   evidence.checks.push('expected-browser-diagnostics')
 }
@@ -701,10 +705,13 @@ async function signIn(
   })
 }
 
-async function captureHistory(page: Page, theme: Theme, width: number, fullPage = false): Promise<void> {
+async function captureHistory(
+  page: Page, theme: Theme, width: number, fullPage = false,
+  name: 'timeline' | 'interrupted' | 'recovered' = 'timeline',
+): Promise<void> {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
   await page.screenshot({
-    path: join(output, `timeline-${theme}-${String(width)}.png`), timeout: 5000, fullPage,
+    path: join(output, `${name}-${theme}-${String(width)}.png`), timeout: 5000, fullPage,
     mask: [page.locator('.event-actor:has(code), [data-personal], .run-brand code')],
     maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
   })
@@ -741,6 +748,122 @@ async function appearance(page: Page): Promise<void> {
       await captureHistory(page, theme, width)
     }
   }
+}
+
+const retryPage = (page: Page) => page.getByRole('button', { name: 'Retry page' })
+
+async function recoveryAppearance(page: Page, phase: 'interrupted' | 'recovered'): Promise<void> {
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    for (const width of [1280, 768, 375]) {
+      await page.setViewportSize({ width, height: 900 })
+      if (phase === 'interrupted') {
+        const fits = await page.evaluate(() => {
+          const notice = document.querySelector('.history-notice')?.getBoundingClientRect()
+          if (!notice || notice.top < 0 || notice.bottom > innerHeight) return false
+          const actions = document.querySelectorAll('.timeline-actions button, .history-failure button')
+          return actions.length === 3 && [...actions].every(button => {
+            const box = button.getBoundingClientRect()
+            return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth
+              && (innerWidth >= 768 || (box.height >= 44 && box.width >= 44))
+              && (box.top >= notice.bottom || box.bottom <= notice.top)
+              && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+          })
+        })
+        assert(fits)
+        assert(await retryPage(page).evaluate(element => element === document.activeElement))
+      }
+      await captureHistory(page, theme, width, false, phase)
+    }
+  }
+}
+
+async function interruptPage(page: Page, phase: 'offline' | 'offline-grant' = 'offline'): Promise<void> {
+  stage(phase)
+  const control = scheduled ? refresh(page) : earlier(page)
+  const status = page.locator('.history-notice')
+  const region = await status.elementHandle()
+  await control.focus()
+  const failure = page.waitForEvent('requestfailed', { predicate: request => isPageRead(request, eventPath) })
+  void failure.catch(() => undefined)
+  await page.context().setOffline(true)
+  try {
+    await page.keyboard.press('Enter')
+    const request = await failure
+    const query = new URL(request.url()).searchParams
+    assert(query.get('limit') === '20' && query.get('cursor') === canonicalCursor)
+    await status.getByText('CLT001').waitFor()
+    assert.equal(await page.getByRole('status').count(), 1)
+    assert.equal(await status.getAttribute('aria-atomic'), 'true')
+    assert(await status.evaluate((node, before) => node === before, region))
+    assert.deepEqual(await status.locator('p').allTextContents(), [
+      'CLT001 The API connection could not be established.', 'Delivery unknown.',
+    ])
+    assert.equal(await rows(page).count(), 0)
+    assert.equal(await page.locator('#event-inspector').count(), 0)
+    assert(await retryPage(page).evaluate(element => element === document.activeElement))
+    assert(await refresh(page).isEnabled())
+    assert(await signOut(page).isEnabled())
+  } finally {
+    await page.context().setOffline(false)
+    await region.dispose()
+  }
+  stage('retry-page')
+}
+
+async function retryEarlier(page: Page): Promise<void> {
+  await interruptPage(page)
+  await recoveryAppearance(page, 'interrupted')
+  await checkPageRead(page, async (observed, began) => {
+    await page.keyboard.press('Enter')
+    const { response, body } = await observed
+    await assertPageResponse(response, canonicalCursor)
+    await assertRenderedPage(page, body, canonicalEarlierRows, began)
+    assert.equal(await retryPage(page).count(), 0)
+    assert.equal(await page.locator('.history-notice').textContent(), '')
+    assert(await page.getByRole('heading', { name: 'Events', exact: true })
+      .evaluate(element => element === document.activeElement))
+    return response
+  })
+  await recoveryAppearance(page, 'recovered')
+  await checkPageRead(page, async (observed, began) => {
+    await refresh(page).click()
+    const read = await observed
+    await latest(page, read, began)
+    return read.response
+  })
+  evidence.checks.push('earlier-retry-then-latest')
+}
+
+async function retryScheduled(page: Page): Promise<void> {
+  await interruptPage(page)
+  let started = 0
+  const record = (request: Request) => { if (isPageRead(request, eventPath)) started++ }
+  page.on('request', record)
+  try {
+    const read = waitEventPage(page)
+    void read.catch(() => undefined)
+    await withHeldRead(page, page.context(), () => page.keyboard.press('Enter'), 'retry', async release => {
+      assert(await retryPage(page).isDisabled())
+      await page.keyboard.press('Enter')
+      await page.getByRole('button', { name: 'Account and access' }).click()
+      const panel = page.getByRole('dialog', { name: 'Account and access' })
+      await panel.waitFor()
+      await release()
+      const response = await read
+      await assertPageResponse(response, null)
+      await page.locator('.history-list ol[aria-busy=false]').waitFor()
+      assert(await panel.evaluate(element => element.contains(document.activeElement)))
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'detached' })
+      await assertPageRows(page, canonicalRows, 'UTC')
+      validatedReads.add(response.request())
+      assert.equal(started, 1)
+    })
+  } finally {
+    page.off('request', record)
+  }
+  evidence.checks.push('scheduled-retry-once-account-focus')
 }
 
 async function paginate(page: Page): Promise<void> {
@@ -935,7 +1058,12 @@ async function checkRefusal(page: Page, ns: string, runId: string, status: numbe
   } else await open()
   const refused = await response
   assert.equal(refused.status(), status)
-  await page.getByRole('status').filter({ hasText: message }).waitFor()
+  const notice = page.getByRole('status').filter({ hasText: message })
+  await notice.waitFor()
+  await notice.getByText(status === 403 ? 'API005' : 'API001', { exact: true }).waitFor()
+  const correlation = string(await refused.headerValue('x-request-id'))
+  assert((await notice.innerText()).includes(correlation))
+  assert.equal(await retryPage(page).count(), 0)
   assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(await rows(page).count(), 0)
   validatedReads.add(refused.request())
@@ -1100,7 +1228,7 @@ async function longIdentity(page: Page, context: BrowserContext): Promise<void> 
   validatedReads.add(response.request())
 }
 
-async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Promise<void> {
+async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promise<void> {
   const observer = await page.context().newCDPSession(page)
   const active = new Map<number, number>()
   const counters = evidence.timers
@@ -1113,7 +1241,7 @@ async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Pr
       if (event.name === 'TimerInstall') {
         if (data.timeout !== 15_000 && data.timeout !== 1000) continue
         if (active.size >= 128 || active.has(id)) {
-          rejectDiagnostic('timer-overlap', 'access')
+          rejectDiagnostic('timer-overlap', retryOnly ? 'event' : 'access')
           continue
         }
         active.set(id, data.timeout)
@@ -1139,12 +1267,15 @@ async function checkSessionTimers(page: Page, exercise: () => Promise<void>): Pr
     await observer.send('Tracing.end')
     assert(await Promise.race([complete, once(AbortSignal.timeout(browserTimeoutMs), 'abort').then(() => false)]))
     counters.remaining = active.size
-    assert.equal(counters.deadlines, 9)
+    assert.equal(counters.deadlines, retryOnly ? 3 : 9)
     assert.equal(counters.removed, counters.deadlines)
-    assert(counters.loading > 0 && counters.fired > 0)
+    if (retryOnly) {
+      assert.equal(counters.loading, 3)
+      assert.equal(pendingReads.get(page)?.size, 0)
+    } else assert(counters.loading > 0 && counters.fired > 0)
     assert.equal(active.size, 0)
     assert(!pendingAccess.has(page))
-    evidence.checks.push('session-timers-released')
+    evidence.checks.push(retryOnly ? 'retry-timers-released' : 'session-timers-released')
   } finally {
     await observer.detach()
   }
@@ -1251,7 +1382,7 @@ async function accessJourney(): Promise<void> {
         assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).color),
           colorScheme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
       }
-      await checkSessionTimers(page, () => accessChanges(page, context))
+      await checkReadTimers(page, () => accessChanges(page, context))
     } finally {
       await context.close()
     }
@@ -1319,10 +1450,15 @@ async function bookmarkJourney(browser: Browser): Promise<void> {
   }
 }
 
-async function assertGrantRevoked(page: Page, observed: Promise<Response>): Promise<void> {
+async function assertGrantRevoked(page: Page, observed: Promise<Response>, focused?: Locator): Promise<void> {
   const response = await observed
   assert.equal(response.status(), 403)
-  await page.getByRole('status').filter({ hasText: 'You don’t have access' }).waitFor()
+  const notice = page.getByRole('status').filter({ hasText: 'You don’t have access' })
+  await notice.getByText(string(await response.headerValue('x-request-id')), { exact: true }).waitFor()
+  if (focused) assert(await focused.evaluate(element => element === document.activeElement))
+  assert.equal(await retryPage(page).count(), 0)
+  assert.equal(await refresh(page).count(), 0)
+  assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(await rows(page).count(), 0)
   validatedReads.add(response.request())
   await page.getByRole('button', { name: 'Account and access' }).click()
@@ -1334,16 +1470,18 @@ async function assertGrantRevoked(page: Page, observed: Promise<Response>): Prom
 }
 
 async function changeGrants(context: BrowserContext, peer: Page): Promise<void> {
-  stage('grant-focus')
+  stage('grant-setup')
   const manual = await context.newPage()
   watchSafeDiagnostics(manual)
   await openCurrentRun(manual)
   await openCurrentRun(peer)
+  await interruptPage(peer, 'offline-grant')
+  stage('grant-focus')
   const started = peer.waitForRequest(request => isPageRead(request, eventPath))
   void started.catch(() => undefined)
   const denied = peer.waitForResponse(response => isPageRead(response.request(), eventPath) && response.status() === 403)
   void denied.catch(() => undefined)
-  await withHeldRead(peer, context, () => refresh(peer).click(), 'grant-focus', async () => {
+  await withHeldRead(peer, context, () => retryPage(peer).click(), 'grant-focus', async () => {
     const request = await started
     expectedRequests.set(request, 'grant-focus:event')
     send({ type: 'remove' })
@@ -1357,8 +1495,24 @@ async function changeGrants(context: BrowserContext, peer: Page): Promise<void> 
   stage('grant-reload')
   const refused = waitEventPage(manual)
   void refused.catch(() => undefined)
-  await refresh(manual).click()
-  await assertGrantRevoked(manual, refused)
+  const heading = manual.getByRole('heading', { name: 'Events', exact: true })
+  await withHeldRead(manual, context, () => refresh(manual).click(), 'grant-reload', async release => {
+    await heading.focus()
+    await release()
+  }, undefined, eventPath, 403)
+  await assertGrantRevoked(manual, refused, heading)
+  await manual.keyboard.press('Escape')
+  stage('grant-recheck')
+  const exit = signOut(manual)
+  await exit.focus()
+  const repeated = waitEventPage(manual)
+  void repeated.catch(() => undefined)
+  await withHeldRead(manual, context, () => revalidate(manual), 'grant-recheck', async release => {
+    assert(await exit.evaluate(element => element === document.activeElement))
+    await release()
+  }, undefined, eventPath, 403)
+  await assertGrantRevoked(manual, repeated, exit)
+  evidence.checks.push('grant-refusal-focus-preserved')
   await manual.close()
   stage('revoked-grant-sign-out')
   const panel = peer.getByRole('dialog', { name: 'Account and access' })
@@ -1387,6 +1541,7 @@ async function scheduledJourney(): Promise<void> {
       assert.equal(ready.attempt_id, null)
       assert.equal(canonicalRows.length, 4)
       assert.equal(await rows(page).getByRole('button').count(), 2)
+      await retryScheduled(page)
       const opener = page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` })
       let requests = 0
       page.on('request', () => { requests++ })
@@ -1503,6 +1658,44 @@ async function scheduledJourney(): Promise<void> {
   } finally {
     checkCleanup(await owner.close())
   }
+}
+
+async function retryJourney(): Promise<void> {
+  const owner = await profile('retry-chromium', true)
+  try {
+    const browser = await owner.startBrowser()
+    const context = await historyContext(browser, 'UTC')
+    try {
+      stage('retry-sign-in')
+      const page = await context.newPage()
+      watchSafeDiagnostics(page)
+      await signIn(page, context, string(bootstrap.url), 'UTC')
+      assert.deepEqual(await receive(), { authorized: true })
+      await checkReadTimers(page, () => retryEarlier(page))
+      stage('retry-sign-out')
+      const logout = page.waitForResponse(response => response.url() === origin + '/api/v1/auth/session'
+        && response.request().method() === 'DELETE')
+      await signOut(page).click()
+      const response = await logout
+      assert.equal(response.status(), 204)
+      assert.equal(await response.request().headerValue('origin'), origin)
+      assert.match(string(await response.request().headerValue('x-csrf-token')), /^[0-9a-f]{64}$/u)
+      await page.getByRole('status').filter({ hasText: 'Sign in to view this run’s events.' }).waitFor()
+      assert.equal(await rows(page).count(), 0)
+      assert.equal(await retryPage(page).count(), 0)
+      assert.equal(await refresh(page).count(), 0)
+      assert(!(await context.cookies(origin)).some(cookie => cookie.name.startsWith('__Host-kora_')))
+      assert.deepEqual(evidence.routes.signIn, [303])
+      assert.deepEqual(evidence.routes.event, [200, 200, 200])
+      assert.deepEqual(evidence.routes.signOut, [204])
+    } finally {
+      await context.close()
+    }
+    checkDiagnostics()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+  send({ type: 'finish' })
 }
 
 async function trustedJourney(): Promise<void> {
@@ -1652,6 +1845,8 @@ try {
     await accessJourney()
   } else if (scheduled) {
     await scheduledJourney()
+  } else if (retryOnly) {
+    await retryJourney()
   } else {
     await checkUntrustedCertificate()
     stage('proxy-destination')
@@ -1673,7 +1868,7 @@ try {
     evidence.status = 'failed'
     process.exitCode = 1
   }
-  await writeFile(join(output, 'report.json'), JSON.stringify(evidence, null, 2))
+  await writeFile(join(output, retryOnly ? 'retry-report.json' : 'report.json'), JSON.stringify(evidence, null, 2))
   process.removeListener('SIGTERM', stop)
   process.removeListener('SIGINT', stop)
 }

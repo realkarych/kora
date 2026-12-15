@@ -876,7 +876,6 @@ def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
         for step in step_list(job)
         if prepare in str(step.get("run", "")).splitlines()
     ]
-    mermaid = step_list(job_of(workflows, "ci.yml", "mermaid"))
     teardown = next(
         str(step["run"]) for step in linux_steps if step.get("id") == "teardown"
     )
@@ -889,11 +888,6 @@ def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
         ("ci.yml:scaffold-tests-macos", "preparation"),
         ("ci.yml:scaffold-tests-macos-general", "preparation"),
     }
-    assert any(
-        step.get("run")
-        == f"{BUDGET_PRESERVING_SUDO}bash scripts/ci/apt_install.sh ripgrep"
-        for step in mermaid
-    )
     assert 'prepare:Linux) prepare_common; prepare_linux "$@" ;;' in fixture_script
     assert 'apt_install.sh" "$@" nfs-kernel-server' in fixture_script
     assert "if [[ ${1:-} == --runner-ubuntu-apt ]]; then" in apt_script
@@ -908,6 +902,48 @@ def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
     assert "--cleanup-nfs || status=1" in teardown
     assert f"sudo {fixture} teardown || status=1" in teardown
     assert 'exit "$status"' in teardown
+
+
+def test_mermaid_uses_only_verified_node_and_local_discovery() -> None:
+    job = job_of(repository_workflows(), "ci.yml", "mermaid")
+    selector = "python3 -I -B scripts/ci/mermaid_inputs.py"
+    renderer = ".github/mermaid/node_modules/.bin/mmdc"
+
+    steps = step_list(job)
+    commands = [step["run"] for step in steps if "run" in step]
+
+    assert job["timeout-minutes"] == 10
+    assert not any("if" in step or "continue-on-error" in step for step in steps)
+    assert commands == [
+        "bash scripts/ci/setup_scaffold_node.sh",
+        "python3 scripts/ci/acquire.py run 90 -- bash scripts/ci/install_mermaid.sh",
+        "\n".join(
+            [
+                "set -euo pipefail",
+                'KORA_DOC_FILES="$(mktemp)"',
+                "git ls-files --cached --others --exclude-standard -z -- '*.md'"
+                ' > "$KORA_DOC_FILES"',
+                'test -s "$KORA_DOC_FILES"',
+                'KORA_MERMAID_FILES="$(mktemp)"',
+                f'{selector} --paths < "$KORA_DOC_FILES" |',
+                f'  xargs -0 {selector} -- > "$KORA_MERMAID_FILES"',
+                'test -s "$KORA_MERMAID_FILES"',
+                f'expected="$({selector} --count < "$KORA_MERMAID_FILES")"',
+                'test "$expected" -gt 0',
+                'out="$(mktemp -d)"',
+                "rendered=0",
+                "while IFS= read -r -d '' file; do",
+                f"  {renderer} --quiet \\",
+                "    --puppeteerConfigFile .github/puppeteer-config.json \\",
+                r'    --input "./$file" --output "$out/${file//\//_}"'
+                ' --artefacts "$out" < /dev/null',
+                "  rendered=$((rendered + 1))",
+                'done < "$KORA_MERMAID_FILES"',
+                'test "$rendered" -eq "$expected"',
+                "",
+            ]
+        ),
+    ]
 
 
 def test_every_job_acquisition_worst_case_fits_its_deadline() -> None:

@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import math
 import os
 import sqlite3
 import subprocess
@@ -653,6 +654,170 @@ async def test_custody_sqlite_witnesses_guard_the_original_root(
     assert_released(root, metadata)
 
 
+def reset_clock() -> float | None:
+    try:
+        return asyncio.get_running_loop().time()
+    except (OSError, RuntimeError):
+        return None
+
+
+@dataclass(slots=True, repr=False)
+class ResetObservation:
+    reference: float | None = None
+    first_reset: float | None = None
+    timeout: TimeoutError | None = None
+    checkout: bool = False
+    reset: bool = False
+    done: bool = False
+
+    @contextmanager
+    def waiting(
+        self, pool: PoolObservations, at_reset: asyncio.Event, task: asyncio.Future[int]
+    ) -> Generator[None]:
+        self.reference = reset_clock()
+        try:
+            yield
+        except TimeoutError as error:
+            self.checkout = any(
+                isinstance(driver, CustodyDriverConnection)
+                for driver in pool.checked_out
+            )
+            self.reset = at_reset.is_set()
+            self.done = task.done()
+            self.timeout = error
+            raise
+
+    def offset(self) -> str:
+        if self.reference is None or self.first_reset is None:
+            return "missing"
+        deadline = self.reference + CONDITION_DEADLINE_SECONDS
+        milliseconds = (self.first_reset - deadline) * 1000
+        if not math.isfinite(milliseconds) or abs(milliseconds) > 999999:
+            return "overflow"
+        return f"{int(milliseconds):+d}"
+
+    def annotate(self, error: TimeoutError) -> None:
+        if error is not self.timeout:
+            return
+        try:
+            note = (
+                f"checkout={int(self.checkout)} reset={int(self.reset)} "
+                f"done={int(self.done)} first_reset_ms={self.offset()}"
+            )
+            if len(note.encode("ascii")) <= 96:
+                error.add_note(note)
+        except (ArithmeticError, TypeError, ValueError):
+            return
+
+
+@contextmanager
+def observe_reset_timeout() -> Generator[ResetObservation]:
+    observed = ResetObservation()
+    try:
+        yield observed
+    except TimeoutError as error:
+        observed.annotate(error)
+        raise
+    finally:
+        observed.timeout = None
+
+
+def test_reset_observation_bounds_signed_offsets() -> None:
+    observed = ResetObservation(reference=0.0)
+    samples = (None, 9.875, 10.0, 10.125, 10.0009, 9.9991, 1009.999, 1010.0)
+
+    offsets: list[str] = []
+    for sample in samples:
+        observed.first_reset = sample
+        offsets.append(observed.offset())
+
+    assert offsets == [
+        "missing",
+        "-125",
+        "+0",
+        "+125",
+        "+0",
+        "+0",
+        "+999999",
+        "overflow",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reset_timeout_freezes_progress_before_late_reset() -> None:
+    pool = PoolObservations()
+    at_reset = asyncio.Event()
+    result: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    original = TimeoutError()
+
+    def reset_during_cleanup() -> None:
+        with observe_reset_timeout() as observed:
+            try:
+                with observed.waiting(pool, at_reset, result):
+                    raise original
+            finally:
+                assert not hasattr(original, "__notes__")
+                assert observed.reference is not None
+                observed.reference = 0.0
+                observed.first_reset = 10.125
+                at_reset.set()
+                result.set_result(1)
+
+    with pytest.raises(TimeoutError) as escaped:
+        reset_during_cleanup()
+
+    assert escaped.value is original
+    assert original.__notes__ == ["checkout=0 reset=0 done=0 first_reset_ms=+125"]
+    assert len(original.__notes__[0].encode("ascii")) <= 96
+
+
+@pytest.mark.asyncio
+async def test_reset_observation_preserves_cleanup_and_later_failures() -> None:
+    pool = PoolObservations()
+    at_reset = asyncio.Event()
+    at_reset.set()
+    result: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    result.set_result(1)
+    original = TimeoutError()
+    cleanup = TimeoutError()
+    later = TimeoutError()
+    cancelled = asyncio.CancelledError()
+
+    def fail_cleanup() -> None:
+        with observe_reset_timeout() as observed:
+            try:
+                with observed.waiting(pool, at_reset, result):
+                    raise original
+            except TimeoutError as error:
+                assert observed.reset
+                assert observed.done
+                raise cleanup from error
+
+    def fail_after_reset() -> None:
+        with observe_reset_timeout() as observed:
+            with observed.waiting(pool, at_reset, result):
+                assert at_reset.is_set()
+            raise later
+
+    with pytest.raises(TimeoutError) as replaced:
+        fail_cleanup()
+    with pytest.raises(TimeoutError) as second:
+        fail_after_reset()
+    with (
+        pytest.raises(asyncio.CancelledError) as stop,
+        observe_reset_timeout() as observed,
+    ):
+        with observed.waiting(pool, at_reset, result):
+            raise cancelled
+
+    assert replaced.value is cleanup
+    assert second.value is later
+    assert stop.value is cancelled
+    assert all(
+        not hasattr(exc, "__notes__") for exc in (original, cleanup, later, cancelled)
+    )
+
+
 @pytest.mark.asyncio
 async def test_journal_settles_only_after_exact_writer_release_and_durable_compaction(
     writer_owners: WriterOwners,
@@ -671,16 +836,23 @@ async def test_journal_settles_only_after_exact_writer_release_and_durable_compa
         state: PoolResetState,
     ) -> None:
         if isinstance(record.driver_connection, CustodyDriverConnection):
+            if not at_reset.is_set():
+                observed.first_reset = reset_clock()
             at_reset.set()
             await_(release.wait())
 
-    with observe_pool() as pool, observe_writer() as native:
+    with (
+        observe_reset_timeout() as observed,
+        observe_pool() as pool,
+        observe_writer() as native,
+    ):
         event.listen(Pool, "reset", before_checkin)
         task = asyncio.create_task(
             database.run(LocalSQLiteWriterUnit(entry, owners.tokens[0]))
         )
         try:
-            await asyncio.wait_for(at_reset.wait(), CONDITION_DEADLINE_SECONDS)
+            with observed.waiting(pool, at_reset, task):
+                await asyncio.wait_for(at_reset.wait(), CONDITION_DEADLINE_SECONDS)
             assert pool.checked_out == pool.opened
             assert len(pool.checked_out) == 1
             assert not pool.checked_in

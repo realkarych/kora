@@ -43,6 +43,8 @@ The editorial path is deliberately conservative. Approved-base classifier code c
 
 Trivial editorial corrections may use a PR without a separate issue. Code, contracts, settings and substantive changes retain issues and approved plans. The 1,000-line business-logic cap remains; only a prior explicit owner decision may permit a demonstrated indivisible exception with complete tests, documentation, parity and review.
 
+The [15 December 2026 amendment](markdown-pr-scope-2026-12-15.md) revises which existing Markdown edits qualify for this path. It preserves the protected status checks and full verification on master.
+
 ## Secret-scanner integrity and coverage
 
 Gitleaks 8.30.1 runs directly rather than through the wrapper's truncated PR-commit API request. PR scanning binds the checkout to the actual head and scans all commits introduced after the base, with full history, side-parent traversal and first-parent merge patches. Missing revisions, shallow history and mismatched heads refuse. Push ranges and scheduled/manual full-history scans remain.

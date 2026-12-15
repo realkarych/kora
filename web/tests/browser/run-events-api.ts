@@ -432,19 +432,42 @@ function abortAfter(milliseconds: number): Promise<never> {
 
 async function withIncompleteResponse(
   initialBody: string,
-  exercise: (origin: string) => Promise<void>,
+  exercise: (origin: string, disconnect: () => void) => Promise<void>,
 ): Promise<void> {
   const closed = deferred<boolean>()
+  let pending: ServerResponse | undefined
   await withListener((request, response) => {
+    pending = response
     request.resume()
     response.once('close', () => { closed.resolve(response.writableEnded) })
     response.writeHead(200, { 'Content-Type': 'application/json', 'X-Request-ID': requestId })
     response.flushHeaders()
     response.write(initialBody)
   }, async (origin) => {
-    await exercise(origin)
+    await exercise(origin, () => {
+      assert(pending?.headersSent)
+      pending.destroy()
+    })
     const ended = await Promise.race([closed.promise, abortAfter(3_000)])
     assert.equal(ended, false)
+  })
+}
+
+async function loseBodyAfterHeaders(): Promise<void> {
+  await withIncompleteResponse(page.slice(0, 12), async (origin, disconnect) => {
+    const received: Response[] = []
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const response = await globalThis.fetch(input, init)
+      assert.equal(response.headers.get('x-request-id'), requestId)
+      received.push(response)
+      disconnect()
+      return response
+    }
+    const outcome = await readRunEvents({ ...wireOptions(origin), fetch })
+
+    assert.deepEqual(outcome, { kind: 'client-error', code: 'CLT004', reason: 'stream', requestId })
+    assert.equal(received.length, 1)
+    assert.equal(received[0]?.body?.locked, false)
   })
 }
 
@@ -534,6 +557,8 @@ async function wire(): Promise<void> {
   await oversized(200, true)
   failureStage = 'error-response-limit'
   await oversized(409, false)
+  failureStage = 'interrupted-response'
+  await loseBodyAfterHeaders()
   failureStage = 'caller-cancellation'
   await cancelPendingRead()
   failureStage = 'operation-deadline'

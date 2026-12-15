@@ -15,6 +15,7 @@ from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
     CHILDREN,
     EXTRA_RUNTIME_LANE,
+    LOCAL_RUNTIME_LAUNCH_LANES,
     MACOS_EXTRA_LAUNCH_LANE,
     MACOS_ONLY_LAUNCH_LANES,
     MACOS_PI_SEQUENCE_LANE,
@@ -61,6 +62,9 @@ STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
+LAUNCHER_MODULE = f"{LOCAL_RUNTIME_PATH}/test_launcher.py"
+BOUND_NATIVE_LAUNCH_MODULE = f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py"
+CLAUDE_LAUNCHER_MODULE = f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py"
 PI_NATIVE_LAUNCH_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_native_launch.py"
 PI_NATIVE_TOOLS_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_native_tools.py"
 INSTALLED_PI_READ_MODULE = f"{LOCAL_RUNTIME_PATH}/test_pi_installed_read.py"
@@ -73,9 +77,9 @@ INSTALLED_PI_MODULES = (
     PI_SUITE_MODULE,
 )
 LOCAL_RUNTIME_LAUNCH_MODULES = (
-    f"{LOCAL_RUNTIME_PATH}/test_launcher.py",
-    f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py",
-    f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py",
+    LAUNCHER_MODULE,
+    BOUND_NATIVE_LAUNCH_MODULE,
+    CLAUDE_LAUNCHER_MODULE,
     PI_NATIVE_LAUNCH_MODULE,
     *INSTALLED_PI_MODULES,
     PI_NATIVE_TOOLS_MODULE,
@@ -115,7 +119,12 @@ INSTALLED_PI_READ = (
     f"{INSTALLED_PI_READ_MODULE}"
     "::test_installed_pi_read_closes_the_original_sdk_and_file_helper"
 )
-MACOS_LAUNCH_POSITIONS = (0, 0, 1, 1, 2)
+PI_LAUNCH_EXCEPTIONS = frozenset(
+    {
+        "test_pi_installation_refuses_changed_entry",
+        "test_staged_pi_intent_needs_current_registration_and_live_admission",
+    }
+)
 SELECTION_FILE = "selection.txt"
 SELECTION_ARGUMENT = f"@{SELECTION_FILE}"
 FLOOR_INSTALLED_LANES = ("storage", STORAGE_EXTRA_INSTALLED_LANE)
@@ -494,43 +503,48 @@ def local_runtime_partition(
             node for node in broad_nodes if module_of(node) in extra
         ),
     }
-    lanes = local_runtime_launch_lanes(operating_system)
-    ordered = sorted(launch_nodes)
-    positions = (0, 1)
-    if INSTALLED_PI_SUITE not in ordered:
+    macos = operating_system == MACOS
+    if INSTALLED_PI_SUITE not in launch_nodes:
         raise EvidenceFailure("launcher collection lacks the installed Pi suite")
-    owners = {node: 1 for node in ordered if module_of(node) == PI_SUITE_MODULE}
-    ordered = [node for node in ordered if node not in owners]
-    if operating_system == MACOS:
-        if INSTALLED_PI_READ not in ordered:
-            raise EvidenceFailure(
-                "macOS launcher collection lacks the installed Pi Read test"
-            )
-        owners[INSTALLED_PI_READ] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
-        tools_lane = lanes.index(MACOS_PI_TOOLS_LANE)
-        tools = (node for node in ordered if module_of(node) == PI_NATIVE_TOOLS_MODULE)
-        for position, node in enumerate(tools, start=1):
-            owners[node] = 0 if position % 5 == 0 else tools_lane
-        ordered = [node for node in ordered if node not in owners]
-        positions = MACOS_LAUNCH_POSITIONS
-    owners.update(
-        (node, positions[index % len(positions)]) for index, node in enumerate(ordered)
-    )
-    if operating_system == MACOS:
-        second_native = (
-            node
-            for node in ordered
-            if owners[node] == 1 and module_of(node) == PI_NATIVE_LAUNCH_MODULE
+    if macos and INSTALLED_PI_READ not in launch_nodes:
+        raise EvidenceFailure(
+            "macOS launcher collection lacks the installed Pi Read test"
         )
-        for position, node in enumerate(second_native, start=1):
-            if position % 2:
-                owners[node] = lanes.index(MACOS_EXTRA_LAUNCH_LANE)
-        sequence_lane = lanes.index(MACOS_PI_SEQUENCE_LANE)
-        for node in ordered:
-            if module_of(node) == INSTALLED_PI_SEQUENCE_MODULE:
-                owners[node] = sequence_lane
-    for index, lane in enumerate(lanes):
-        partition[lane] = tuple(node for node in launch_nodes if owners[node] == index)
+    first, second = LOCAL_RUNTIME_LAUNCH_LANES
+    extra_lane = MACOS_EXTRA_LAUNCH_LANE if macos else second
+    module_lanes = {
+        LAUNCHER_MODULE: extra_lane,
+        BOUND_NATIVE_LAUNCH_MODULE: extra_lane,
+        CLAUDE_LAUNCHER_MODULE: second,
+        PI_NATIVE_LAUNCH_MODULE: first,
+        INSTALLED_PI_READ_MODULE: MACOS_EXTRA_LAUNCH_LANE if macos else first,
+        INSTALLED_PI_SEQUENCE_MODULE: MACOS_PI_SEQUENCE_LANE if macos else first,
+        PI_SUITE_MODULE: second,
+        PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else second,
+    }
+    shared_tools: set[str] = set()
+    if macos:
+        tools = sorted(
+            node for node in launch_nodes if module_of(node) == PI_NATIVE_TOOLS_MODULE
+        )
+        shared_tools.update(tools[4::5])
+    missing = set(PI_LAUNCH_EXCEPTIONS)
+    assigned: dict[str, list[str]] = {
+        lane: [] for lane in local_runtime_launch_lanes(operating_system)
+    }
+    for node in launch_nodes:
+        module = module_of(node)
+        name = selection_test_name(node, LOCAL_RUNTIME_LAUNCH_MODULES)
+        lane = module_lanes[module]
+        if module == PI_NATIVE_LAUNCH_MODULE and name in PI_LAUNCH_EXCEPTIONS:
+            lane = extra_lane
+            missing.discard(name)
+        elif node in shared_tools:
+            lane = first
+        assigned[lane].append(node)
+    if missing:
+        raise EvidenceFailure("launcher collection lacks a required native Pi test")
+    partition.update((lane, tuple(selected)) for lane, selected in assigned.items())
     return partition
 
 
