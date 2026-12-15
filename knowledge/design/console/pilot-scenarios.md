@@ -4,7 +4,7 @@ Status: design detail behind [docs/console.md](../../../docs/console.md), writte
 
 ## Installed coverage
 
-Both pilots can start with one-time sign-in, checking current namespace permissions and opening a known run. The installed checks cover the finite timeline, its recorded node and attempt links, navigation between two known runs in one namespace, returning to a selected event after a fresh read, and sign-out. Graph discovery, live state, actions and the complete engineer and operator journeys below remain pending.
+Both pilots can start with one-time sign-in, checking current namespace permissions and opening a known run. The installed checks cover the finite timeline, its recorded node and attempt links, following one attempt through pages with and without matches, navigation between two known runs in one namespace, returning to a selected event after a fresh read, and sign-out. Graph discovery, live state, actions and the complete engineer and operator journeys below remain pending.
 
 ## Bounded read acceptance
 

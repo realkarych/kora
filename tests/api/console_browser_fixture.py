@@ -1240,6 +1240,192 @@ async def inspect_scheduled_run(
     channels.checks.append("scheduled-run-inspection")
 
 
+async def inspect_attempt_history(
+    python: Path,
+    root: Path,
+    output: Path,
+    material: TlsMaterial,
+    channels: PrivateChannels,
+    template: Path,
+) -> None:
+    channels.stage = "attempt-history"
+    root.mkdir(mode=0o700)
+    output.mkdir(mode=0o700)
+    capture = root / "browser-evidence"
+    capture.mkdir(mode=0o700)
+    node = shutil.which("node")
+    assert node is not None
+    settings = copy_sqlite_template(template, root / "attempt.sqlite")
+    database = Database(settings)
+    credential = secrets.token_hex(32)
+    digest = sha256(credential.encode()).hexdigest()
+    owner = "installed-attempt-" + secrets.token_hex(16)
+    channels.add_marker(credential)
+    channels.add_marker(digest)
+    channels.owners.add(owner.encode())
+    try:
+        principal = (await seed_case(database, TLS_EVENTS_NAMESPACE)).principal
+        namespace = principal.namespaces[0].namespace_id
+        token = principal.token_id
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(api_token)
+                .where(api_token.c.id == token)
+                .values(digest=digest, owner=owner)
+            )
+            seed = Seeder(writer)
+            graph = await seed.graph(namespace)
+            run = await seed.run(namespace, graph, await seed.graph_version(graph))
+            instance = await seed.node(run, "recorded")
+            first = EventScope(namespace, run, instance, await seed.attempt(instance))
+            second = EventScope(
+                namespace, run, instance, await seed.attempt(instance, number=2)
+            )
+            actor: JsonObject = {"kind": "user", "owner": owner, "token_id": token}
+            for index in range(1, 2 * PAGE_SIZE + 2):
+                await seed_event(
+                    writer,
+                    first if index in (1, PAGE_SIZE + 2, 2 * PAGE_SIZE + 1) else second,
+                    SYSTEM if index % 2 else actor,
+                    0,
+                    event_id=f"{index:026d}",
+                    kind="attempt.started",
+                    at=EVENT_TIME,
+                    payload={"private": PRIVATE_PAYLOAD},
+                )
+
+        run_id = f"run_{run}"
+        context = ssl.create_default_context(cafile=str(material.authority))
+        async with (
+            installed_listener(python, root, settings, material, channels) as (
+                origin,
+                server_pid,
+            ),
+            httpx.AsyncClient(
+                base_url=origin, verify=context, trust_env=False, timeout=SERVE_TIMEOUT
+            ) as client,
+        ):
+
+            async def read(cursor: str | None) -> RunEventPage:
+                return await raw_event_page(
+                    client, run_id, credential, cursor, PAGE_SIZE
+                )
+
+            latest = await read(None)
+            assert latest.next_cursor
+            middle = await read(latest.next_cursor)
+            assert middle.next_cursor
+            end = await read(middle.next_cursor)
+            assert end.next_cursor is None
+            assert [len(page.items) for page in (latest, middle, end)] == [
+                PAGE_SIZE,
+                PAGE_SIZE,
+                1,
+            ]
+            assert (
+                latest.items[0].attempt_id
+                == latest.items[-1].attempt_id
+                == end.items[0].attempt_id
+            )
+            assert latest.items[0].attempt_id != middle.items[0].attempt_id
+            assert all(
+                item.attempt_id == middle.items[0].attempt_id for item in middle.items
+            )
+            environment = https_client_environment(
+                origin, credential, bundle=material.authority
+            )
+            opener = NativeOpener.provision(root)
+            url = await opener.open(python, root, environment, run_id, channels)
+            assert url is not None
+
+            async def exchange(
+                process: asyncio.subprocess.Process, _descriptor: int | None
+            ) -> None:
+                assert process.stdin is not None
+                assert process.stdout is not None
+                await send_json(
+                    process.stdin,
+                    {
+                        "journey": "attempt",
+                        "origin": origin,
+                        "url": url,
+                        "authority": str(material.authority),
+                        "root": str(root),
+                        "output": str(capture),
+                        "run_id": run_id,
+                        "namespace": TLS_EVENTS_NAMESPACE,
+                        "page": parse_json_object(latest.model_dump(mode="json")),
+                        "earlier_page": parse_json_object(
+                            middle.model_dump(mode="json")
+                        ),
+                        "end_page": parse_json_object(end.model_dump(mode="json")),
+                        "owner": owner,
+                    },
+                )
+                accept_markers(
+                    parse_json_object(json.loads(await process.stdout.readline())),
+                    channels,
+                )
+                assert await process.stdout.readline() == b'{"type":"append-event"}\n'
+                async with database.transaction() as connection:
+                    await seed_event(
+                        connection,
+                        second,
+                        SYSTEM,
+                        0,
+                        event_id=f"{2 * PAGE_SIZE + 2:026d}",
+                        at=EVENT_TIME,
+                    )
+                changed = await read(None)
+                assert changed.items[1:] == latest.items[:-1]
+                assert changed.next_cursor
+                previous = await read(changed.next_cursor)
+                assert previous.items[0] == latest.items[-1]
+                await send_json(
+                    process.stdin,
+                    {
+                        "page": parse_json_object(changed.model_dump(mode="json")),
+                        "previous": parse_json_object(previous.model_dump(mode="json")),
+                    },
+                )
+                assert await process.stdout.readline() == b'{"type":"remove"}\n'
+                async with database.transaction() as connection:
+                    result = await connection.execute(
+                        update(api_token)
+                        .where(api_token.c.id == token)
+                        .values(namespaces=[])
+                    )
+                    assert result.rowcount == 1
+                await send_json(process.stdin, {"removed": True})
+                assert await process.stdout.readline() == b'{"type":"finish"}\n'
+                assert await process.stdout.readline() == b""
+
+            channels.stage = "attempt-chromium"
+            async with asyncio.timeout(125):
+                code, stderr = await run_node(
+                    node,
+                    WEB_ROOT / "tests/browser/run-history.ts",
+                    (),
+                    root,
+                    browser_environment(root),
+                    exchange,
+                    preserve=frozenset({server_pid}),
+                )
+            channels.captured.append(stderr)
+            assert not stderr
+            assert code == 0
+            assert (capture / "report.json").is_file()
+        channels.checks.append("attempt-history")
+    finally:
+        await database.close()
+        channels.publish(capture, output)
+    with closing(sqlite3.connect(root / "attempt.sqlite", timeout=0)) as observer:
+        assert observer.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        assert observer.execute("SELECT count(*) FROM event").fetchone() == (
+            2 * PAGE_SIZE + 2,
+        )
+
+
 async def exercise_browser(
     python: Path,
     root: Path,
@@ -1471,6 +1657,15 @@ async def run(
         )
         await inspect_scheduled_run(
             python, root / "scheduled", output / "scheduled", material, channels
+        )
+        assert settings.sqlite_path is not None
+        await inspect_attempt_history(
+            python,
+            root / "attempt",
+            output / "attempt",
+            material,
+            channels,
+            settings.sqlite_path,
         )
         await exercise_browser(python, root, output, settings, material, channels)
     finally:
