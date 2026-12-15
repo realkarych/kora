@@ -7,6 +7,7 @@ import socket
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -84,6 +85,8 @@ class HandoffDeadline:
     wait_ms: int | None = None
     done_ms: int | None = None
     saw_wait: bool = False
+    first_fixture_ms: int | None = None
+    first_model_ms: int | None = None
     pending: tuple[asyncio.CancelledError, str] | None = None
     fixture: FixtureObservation | None = None
 
@@ -106,6 +109,27 @@ class HandoffDeadline:
                 error.add_note(pending[1])
             except TypeError:
                 return
+
+    def first_fixture(self, timer: asyncio.Timeout) -> None:
+        if self.mode == "success":
+            self.first_fixture_ms = remaining_ms(timer)
+
+    def model_request(self, timer: asyncio.Timeout, index: int) -> None:
+        if index == 0:
+            self.first_model_ms = remaining_ms(timer)
+
+    def with_progress(self, note: str) -> str:
+        fixture = self.first_fixture_ms
+        model = self.first_model_ms
+        if (
+            fixture is None
+            or model is None
+            or not 0 <= fixture <= 55_000
+            or not 0 <= model <= 55_000
+        ):
+            return note
+        extended = f"{note} f={fixture // 100} m={model // 100}"
+        return extended if len(extended) <= 96 else note
 
     def waiting(self, timer: asyncio.Timeout) -> None:
         if self.mode == "success" and not self.saw_wait:
@@ -144,7 +168,7 @@ class HandoffDeadline:
                     if note.isascii() and len(note) <= 96:
                         if self.fixture is not None:
                             note = self.fixture.annotate(note, limit=96)
-                        self.pending = (cancelled, note)
+                        self.pending = (cancelled, self.with_progress(note))
                 except (OSError, RuntimeError, ValueError):
                     self.pending = None
             raise
@@ -226,6 +250,7 @@ async def observe_pi_sequence(
     reader = NativeIdentityReader()
     endpoint, first = await pi_sequence_report(reports, finished)
     with endpoint:
+        deadline.first_fixture(timer)
         assert first["attempt"] == PI_TEXT_ATTEMPTS[0]
         runner = first["runner"]
         assert isinstance(runner, int)
@@ -438,6 +463,8 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                 pass_fds = (listener.fileno(),)
             async with server, asyncio.timeout(55) as timer:
                 fixture_observation.cutoff = timer.when()
+                if mode == "success":
+                    model.observe_request = partial(deadline.model_request, timer)
                 process = await asyncio.create_subprocess_exec(
                     *argv,
                     env=environment,
@@ -512,6 +539,7 @@ async def test_installed_pi_sequence_admits_after_original_settlement(
                             assert not root.exists()
                             assert not next_root.exists()
                 finally:
+                    model.observe_request = None
                     fixture_observation.stop()
                     response.set()
                     if process.returncode is None:
