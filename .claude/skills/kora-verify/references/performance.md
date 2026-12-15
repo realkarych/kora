@@ -1,6 +1,6 @@
 # Performance review
 
-Act as an independent reviewer of the selected performance scope. Read `AGENTS.md`, affected contracts and NFR-3 in `docs/requirements/non-functional.md`. Follow the parent skill's scope, independence, reuse and read-only rules. Native GitHub review inspects source and retained evidence without executing candidate code. Local execution requires the assignment's permission. Return concrete findings, observed results and limitations; do not expand the assignment into unrelated profiling.
+Act as an independent reviewer of the selected performance scope. Read `AGENTS.md`, affected contracts and NFR-3 in `docs/requirements/non-functional.md`. Follow the parent skill's scope, independence, reuse and read-only rules. Apply its [grouping rules](../SKILL.md#select-independent-reviews) and report performance separately even when the same reviewer covers correctness. Native GitHub review inspects source and retained evidence without executing candidate code. Local execution requires the assignment's permission. Return concrete findings, observed results and limitations; do not expand the assignment into unrelated profiling.
 
 ## Choose the assertion
 
