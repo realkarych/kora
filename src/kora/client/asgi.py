@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from kora.models.worker_claims import WorkerClaimRequest
+from kora.models.request_uploads import RequestUploadRequest
+from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 
 Message = MutableMapping[str, object]
 Scope = MutableMapping[str, object]
@@ -23,11 +24,15 @@ class AsgiResponseIncomplete(RuntimeError):
 
 @dataclass(slots=True, repr=False)
 class EmbeddedClaimCall:
-    worker_id: str
-    body: WorkerClaimRequest
+    target: str
+    body: WorkerClaimRequest | RequestUploadRequest
     deadline: float
     child: asyncio.Task[object] | None = None
     entered: bool = False
+    admitted: Callable[[], bool] | None = None
+
+    def payload_allowed(self) -> bool:
+        return self.admitted is not None and self.admitted()
 
     def current(self) -> bool:
         return (
@@ -49,9 +54,23 @@ class EmbeddedClaimApplication:
         self._live = live
         self._dispatch = dispatch
         self._active: EmbeddedClaimCall | None = None
+        self._grant: tuple[str, str, int] | None = None
+
+    def record(self, claim: WorkerClaim | None) -> None:
+        if claim is not None:
+            self._grant = (
+                (claim.attempt_id, claim.dispatcher_id, claim.lease_epoch)
+                if claim.mode == "execute"
+                and claim.grant_history.count == 1
+                and claim.execution_request is None
+                and "seal_request" in claim.permitted_actions
+                else None
+            )
 
     def prepare(
-        self, claim: tuple[str, WorkerClaimRequest] | None, deadline: float
+        self,
+        claim: tuple[str, WorkerClaimRequest | RequestUploadRequest] | None,
+        deadline: float,
     ) -> EmbeddedClaimCall | None:
         if (
             claim is None
@@ -60,7 +79,14 @@ class EmbeddedClaimApplication:
             or not self._live()
         ):
             return None
-        return EmbeddedClaimCall(*claim, deadline)
+        target, body = claim
+        if not isinstance(body, WorkerClaimRequest) and self._grant != (
+            target,
+            body.dispatcher_id,
+            body.lease_epoch,
+        ):
+            return None
+        return EmbeddedClaimCall(target, body, deadline)
 
     def start(self, call: EmbeddedClaimCall, child: asyncio.Task[object]) -> None:
         call.child = child
@@ -68,6 +94,7 @@ class EmbeddedClaimApplication:
 
     def finish(self) -> None:
         if self._active is not None:
+            self._active.admitted = None
             self._active.child = None
             self._active = None
 

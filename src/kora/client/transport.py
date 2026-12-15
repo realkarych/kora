@@ -5,6 +5,7 @@ import re
 import ssl
 import stat
 from collections.abc import Callable
+from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +39,11 @@ from kora.client.errors import (
 )
 from kora.client.history_admission import HistoryAdmission
 from kora.client.network import DirectTransport, UnixDestination
+from kora.client.request_uploads import (
+    RequestSourceOwner,
+    RequestUploadBody,
+    RequestUploadStreamIncomplete,
+)
 from kora.ir.cost import UsageCoverage
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import (
@@ -54,6 +60,7 @@ from kora.models.console import (
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
+from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.worker_claims import (
@@ -284,6 +291,7 @@ class Exchange:
     status: int | None = None
     tls_failed: bool = False
     sending: bool = False
+    source_released: bool = True
 
     def mark_sending(self) -> None:
         self.sending = True
@@ -366,6 +374,7 @@ class KoraClient:
         )
         self._private = _unix is not None or self._embedded is not None
         self._active: dict[asyncio.Task[object], CancelScope] = {}
+        self._upload: RequestSourceOwner | None = None
         self._history_admission = HistoryAdmission(max_connections)
         self._closing: asyncio.Task[None] | None = None
 
@@ -504,7 +513,7 @@ class KoraClient:
         if re.fullmatch(r"[!-~]{1,255}", worker_id) is None:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         segment = quote(worker_id, safe="").replace(".", "%2E")
-        return await self._request_json(
+        result = await self._request_json(
             "POST",
             f"/api/v1/workers/{segment}/claims",
             decoded_claim,
@@ -512,6 +521,10 @@ class KoraClient:
             claim=(worker_id, request),
             body=parse_json_object(request.model_dump(mode="json")),
         )
+
+        if self._embedded is not None:
+            self._embedded.record(result.claim)
+        return result
 
     async def grant_history(
         self, attempt_id: str, query: WorkerHistoryQuery
@@ -563,6 +576,18 @@ class KoraClient:
             ),
         )
 
+    def _require_available(self) -> None:
+        if self._closing is not None:
+            raise RuntimeError("The API client is closed.")
+        if self._private and (
+            self._active
+            or self._upload is not None
+            and self._upload.closing is not None
+        ):
+            refused = ClientError(Failure.POOL, Outcome.NOT_SENT)
+            self._report("client_error", refused.correlation, refused.code)
+            raise refused
+
     async def _request_json(
         self,
         method: str,
@@ -570,19 +595,14 @@ class KoraClient:
         decode: Callable[[JsonObject], T],
         *,
         response_limit: int,
-        body: JsonObject | None = None,
+        body: JsonObject | RequestUploadBody | None = None,
         success: frozenset[int] = OK,
         headers: tuple[tuple[str, str], ...] = (),
         query: tuple[tuple[str, str], ...] = (),
         history: bool = False,
-        claim: tuple[str, WorkerClaimRequest] | None = None,
+        claim: tuple[str, WorkerClaimRequest | RequestUploadRequest] | None = None,
     ) -> T:
-        if self._closing is not None:
-            raise RuntimeError("The API client is closed.")
-        if self._private and self._active:
-            refused = ClientError(Failure.POOL, Outcome.NOT_SENT)
-            self._report("client_error", refused.correlation, refused.code)
-            raise refused
+        self._require_available()
         if (
             not path.startswith("/")
             or path.startswith("//")
@@ -600,6 +620,8 @@ class KoraClient:
                 refused = exchange.failure(Failure.DESTINATION_POLICY)
                 self._report("client_error", refused.correlation, refused.code)
                 raise refused
+            if isinstance(body, RequestUploadBody):
+                body.bind(call.payload_allowed)
         task = asyncio.create_task(
             self._exchange(
                 method,
@@ -626,14 +648,18 @@ class KoraClient:
                     if loop.time() >= deadline:
                         raise exchange.failure(Failure.DEADLINE) from None
                     result = task.result()
+                    if not exchange.source_released:
+                        raise exchange.failure(Failure.STREAM)
             except TimeoutError:
-                exchange.scope.cancel()
-                await settle(asyncio.gather(task, return_exceptions=True))
+                await self._cancel_exchange(exchange, task)
+                if embedded is not None:
+                    await checkpoint_if_cancelled()
                 raise exchange.failure(Failure.DEADLINE) from None
         except asyncio.CancelledError:
-            exchange.scope.cancel()
-            await settle(asyncio.gather(task, return_exceptions=True))
-            self._report("cancelled", Correlation(exchange.request_id))
+            try:
+                await self._cancel_exchange(exchange, task)
+            finally:
+                self._report("cancelled", Correlation(exchange.request_id))
             raise
         except ClientError as error:
             self._report("client_error", error.correlation, error.code)
@@ -650,6 +676,13 @@ class KoraClient:
                 embedded.finish()
             del self._active[task]
 
+    async def _cancel_exchange(
+        self, exchange: Exchange, task: asyncio.Task[object]
+    ) -> None:
+        exchange.scope.cancel()
+        with CancelScope(shield=True) if self._embedded is not None else nullcontext():
+            await settle(asyncio.gather(task, return_exceptions=True))
+
     async def _exchange(
         self,
         method: str,
@@ -657,35 +690,47 @@ class KoraClient:
         decode: Callable[[JsonObject], T],
         response_limit: int,
         payload: tuple[
-            JsonObject | None, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]
+            JsonObject | RequestUploadBody | None,
+            tuple[tuple[str, str], ...],
+            tuple[tuple[str, str], ...],
         ],
         success: frozenset[int],
         exchange: Exchange,
         history: bool,
     ) -> T:
         body, headers, query = payload
-        request = httpx.Request(
-            method,
-            self._origin.copy_with(path=path),
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-                **dict(headers),
-            },
-            json=body,
-            params=query,
-            extensions={"trace": exchange.observe},
-        )
-        with exchange.scope, exchange.handoff:
-            async with self._history_admission.enter(exchange.scope, history=history):
-                status, content = await self._receive(
-                    request, response_limit, success, exchange
-                )
-                return self._decode_response(
-                    content, status, decode, response_limit, success, exchange
-                )
-        raise asyncio.CancelledError
+        try:
+            request = httpx.Request(
+                method,
+                self._origin.copy_with(path=path),
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Accept": "application/json",
+                    "Accept-Encoding": "identity",
+                    **dict(headers),
+                },
+                json=None if isinstance(body, RequestUploadBody) else body,
+                content=body if isinstance(body, RequestUploadBody) else None,
+                params=query,
+                extensions={"trace": exchange.observe},
+            )
+            with exchange.scope, exchange.handoff:
+                async with self._history_admission.enter(
+                    exchange.scope, history=history
+                ):
+                    status, content = await self._receive(
+                        request, response_limit, success, exchange
+                    )
+                    return self._decode_response(
+                        content, status, decode, response_limit, success, exchange
+                    )
+            raise asyncio.CancelledError
+        finally:
+            if isinstance(body, RequestUploadBody):
+                body.unbind()
+                if body.owner is not None:
+                    with CancelScope(shield=True):
+                        exchange.source_released = await settle(body.owner.close())
 
     async def _receive(
         self,
@@ -712,7 +757,7 @@ class KoraClient:
                     await response.aclose()
         except AsgiResponseLimit:
             raise exchange.failure(Failure.RESPONSE_LIMIT) from None
-        except AsgiResponseIncomplete:
+        except (AsgiResponseIncomplete, RequestUploadStreamIncomplete):
             raise exchange.failure(Failure.STREAM) from None
         except httpcore.ConnectError:
             reason = Failure.TLS if exchange.tls_failed else Failure.CONNECTION
