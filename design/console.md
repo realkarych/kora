@@ -1,0 +1,58 @@
+# Console experience
+
+## The operator's question
+
+What did the run produce, and why? Open a feedback report and trace a count to the messages behind it. For a query that dropped rows, find the failed check, identify the dataset and compare both patches. Keep the selected run and target across reloads.
+
+ADR-0015 makes the graph the primary inspection view. Authors edit the graph in Git. The console is for finding work, following it, understanding a decision and intervening when required. Give each screen one primary task and reveal details on request.
+
+## Current surface
+
+The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx), a [known-run page](../web/src/RunPage.tsx), a [timeline](../web/src/RunTimeline.tsx) and an [event inspector](../web/src/EventInspector.tsx). These locate the implemented views. The wider navigation and decision flow below are design targets.
+
+## Navigation and actions
+
+| View | Primary question | Content and next action |
+| --- | --- | --- |
+| Graphs | What can our team run? | Namespace, graph, release and latest activity. Select a graph and inspect its required inputs |
+| Graph | Where is work blocked? | Stable left-to-right layout, selected version and run. Open a node for inputs, checks, attempts, artifacts and spend |
+| Runs | Which invocation matters? | Filter by graph, target, state and time. Show the initiator and graph service account separately. Keep the selection when returning from a run |
+| Target | What has happened to this target? | Runs across releases for one target. Retain separate attempts and links to any external changes |
+| [Inbox](#inbox) | Which runs need my input? | Open a pending request, inspect its context and respond |
+| Cost | Where did the budget go? | Totals by run and attempt, failed branches, model, cache coverage and unknown amounts |
+| System | Why is eligible work waiting? | Worker availability, limits, queue and recovery state at the permitted scope |
+
+The console supports four actions. Start a run on the latest active version using the graph's parameter form, answer an Inbox request, retry a failed node or cancel a run or node. Before retry or cancellation, preview affected nodes and attempts with exact counts and paged details. Show the selected retry strategy when applicable. The API rechecks permissions and state when applying the action.
+
+A run URL identifies the namespace and run. Never put credentials or unbounded payloads into a link. Preserve the user's focus and scroll position when opening details. Keep the selected run stable when a newer one starts. An empty graph definition, no runs, no matching filter, inaccessible data and a connection error need different messages and recovery actions.
+
+## State and motion
+
+| Meaning | Color and shape | What the reader needs |
+| --- | --- | --- |
+| Not started or inactive | Gray dash, skip or cancellation symbol | Why there is no active attempt |
+| Running or waiting on a system | Blue dot | Active step, queue reason, backoff or deadline |
+| Waiting for a person | Amber ring | Requested input, deadline and link to the Inbox item |
+| Succeeded | Green check | Result, evidence and next step |
+| Failed | Red cross | Cause and available recovery action |
+
+Always pair color with a shape and a state word. Preserve the underlying reason. A cancelled run can still have work awaiting cleanup. Show it. Keep node locations steady while events arrive. Avoid blinking indicators, layout jumps and animations that suggest progress when a worker is waiting.
+
+Use IBM Plex Sans for interface facts, Mono for commands, IDs and revisions, and Serif for model prose. Retain a textual distinction between evidence and narrative even when fonts fail. Support light and dark appearances, keyboard navigation, visible focus and readable contrast. Consult the [stylesheet](../web/src/index.css) for active tokens and the [browser suite](../web/tests/browser/) for current behavior.
+
+Distinguish a cancellation request from confirmed resource release. Mark stale data while reconnecting. Distinguish access loss, a failed read and a missing artifact.
+
+## Inbox
+
+The Inbox lists pending `human_input` requests the signed-in person may see. Each item shows the question, graph, run, step and time remaining. Opening it from the queue or the waiting node shows the same request. An authorized person can answer, choose an option, provide missing data or approve or reject an action with feedback.
+
+For approvals, show the proposed action, saved result, measurements, costs and missing evidence before the agent's explanation. For code changes, show the commit and link to its exact diff on the code host. Show failed alternatives alongside the selected one. In the SQL example, the reviewer can see the 13 missing rows even though the selected patch passed.
+
+If the result or evidence changes, mark the request stale and require a [matching approval](trust.md#approving-the-actual-result). Keep the earlier decision attached to the original inputs.
+
+## Operator scenarios
+
+- Using the console alone, explain which checks passed, where a run waited and why a decision became stale when the result changed.
+- Use public operations to inspect a stopped run, identify its last confirmed result and check the status of any external action.
+
+For the Git integration, verify the displayed revision and protected checks, show why a later push invalidated approval, and check the draft PR status.

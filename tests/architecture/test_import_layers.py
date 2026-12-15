@@ -18,11 +18,9 @@ from tests.support.ast_modules import (
 
 REPOSITORY_ROOT: Path = Path(__file__).resolve().parents[2]
 SOURCE_ROOT: Path = REPOSITORY_ROOT / "src"
-LAYER_DOCUMENT: Path = REPOSITORY_ROOT / "knowledge" / "architecture" / "detailed.md"
+LAYER_DOCUMENT: Path = REPOSITORY_ROOT / "design" / "packages.md"
 LAYER_SECTION_HEADING: str = "## Package layers"
-DECISION_RECORD: Path = (
-    REPOSITORY_ROOT / "docs" / "decisions" / "0026-package-layers.md"
-)
+DECISION_RECORD: Path = REPOSITORY_ROOT / "design" / "architecture.md"
 
 ROOT_PACKAGE: str = "kora"
 PYTHON_SOURCES: tuple[str, ...] = (".py", ".pyi")

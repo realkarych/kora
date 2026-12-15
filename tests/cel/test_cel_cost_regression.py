@@ -11,8 +11,8 @@ from tests.measurements.cel_cost_smoke import TARGET_NS
 
 MEBIBYTE = 1024 * 1024
 NANOSECONDS_PER_MILLISECOND = 1_000_000
-SPECIFICATION = Path(__file__).parents[2] / "knowledge/specs/ir.md"
-COST_SECTION = "### 7.6 Data bounds, cost and evaluation"
+SPECIFICATION = Path(__file__).parents[2] / "design/graph.md"
+COST_SECTION = "### Data bounds, cost and evaluation"
 GROUPED = r"(\d{1,3}(?:,\d{3})*)"
 
 

@@ -1,0 +1,101 @@
+# Trust and permissions
+
+## Who can act on a result?
+
+Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent gets read access to the exported messages. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
+
+### Namespace roles
+
+A namespace groups a team's graphs, runs and results. In the MVP, Kora signs the owner in automatically on a personal Mac. Teams use OpenID Connect (OIDC) for sign-in and assign roles within each namespace.
+
+| Role | Responsibility |
+| --- | --- |
+| Viewer | Inspect graphs, runs and permitted results |
+| Operator | Start and manage runs |
+| Editor | Create graphs and publish versions |
+| Admin | Manage access, secrets and limits on tools and resources |
+
+Grant approval rights separately. For example, an operator can start the SQL graph while a maintainer approves the resulting patch.
+
+Check the caller's access within the namespace on every lookup, even with an exact run ID. Check the operation and current ownership before accepting a change. A worker can report a result only for an attempt it currently owns. Its grant cannot stand in for a user's approval. Authenticate the caller before returning receipts or sensitive inputs.
+
+The four roles and team OIDC extend ADR-0011 for the MVP. Both remain to be implemented. The current [static token provider](../src/kora/plugins/authentication/) uses [namespace grants and individual flags](../src/kora/protocols/authentication.py). [Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
+
+### Graph service accounts
+
+Each graph has its own service account. A user, agent, schedule or webhook needs permission to start that graph. All four use the same account for execution. Starting a run grants the caller no direct access to the account or its secrets.
+
+On a personal Mac, Kora sets up the account automatically. In a team namespace, an admin controls its permissions. A graph author can narrow those permissions for each step. The account cannot approve work on a person's behalf.
+
+Graph accounts are an MVP design target. The current [service principal](../src/kora/protocols/authentication.py) identifies a worker. Its grant authorizes work on a specific attempt.
+
+### Tools and isolation
+
+Apply restrictions from the graph, preset and node together. A denial at any level takes precedence. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
+
+Treat repository files, prompts, model output and tool requests as untrusted. The current deployment profile rejects `trust_repo_config: true` (ADR-0009).
+
+Use the runtime to isolate workloads and the harness to enforce tool policy. The [shell filter](#shell-policy-input) remains in force while its role is reassessed.
+
+### Secrets
+
+Give each step only the secrets it needs, scoped to its operation and destination. Resolve them through the configured provider and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
+
+### Checking results
+
+Keep the evaluation criteria and check outside the agent's control. For checks in the target repository, revision verification covers only the declared protected paths. Assess the independence of the check separately. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.
+
+The trusted supervisor controls process lifetime (ADR-0016). Run code and checks within the selected execution environment. Check the process group and storage owners before releasing authority. A separate local process alone cannot isolate hostile code.
+
+## Approving the actual result
+
+A graph author can insert a `human_input` step wherever a person needs to decide. Record the response with the exact inputs shown. For approval, show the result, supporting checks and action the person would authorize. In the SQL graph the maintainer approves opening a draft PR for the patch that scanned 72 GB and preserved every row. The usual merge process still applies.
+
+Bind the approval to the bundle version, digests of the reviewed facts and, for a version-controlled change, the exact commit (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. The agent's explanation cannot certify its own result.
+
+If the result or evidence changes, require a new review. Reject a response for different facts and keep the matching request pending. Ignore duplicate responses.
+
+### Publishing a Git change
+
+For a code-host approval, check the namespace's approver list when configured. Exclude the change author and every automation account used for this binding, including previous accounts, by stable host identity. Count a merge as approval only when `accept_merged_as_approval` is enabled. It defaults to false.
+
+If the branch advances, invalidate the old request, fail the approval node and regenerate the evidence for the new commit. Check the approved commit again before starting downstream work.
+
+Give the publication step the credentials it needs for the approved repository and destination. Keep publication credentials and signing keys away from the code under review (ADR-0023).
+
+A request for review on the code host grants no approval (ADR-0025). Request reviewers only when the provider supports it and the recipient IDs are valid. With no named reviewers, leave routing to the host. Report delivery failures separately from the outcome of the work.
+
+## Threat scenarios and controls
+
+| ID | Affected boundary | Required result |
+| --- | --- | --- |
+| TM-01 | Identity and namespace | Reject cross-namespace access, confused principal types and obsolete worker grants |
+| TM-02 | Webhooks and browser sessions | Authenticate deliveries, constrain replay and require the intended browser origin for mutations |
+| TM-03 | Tools, checkout and protected checks | Apply the effective policy and verify the protected source before trusting a check |
+| TM-04 | Graph parsing and evaluation | Treat documents as bounded data. Constrain schemas, references, templates, expression cost and output |
+| TM-05 | Candidate and supervisor | Keep lifecycle and publication authority separate. Verify process termination and the actual checkout |
+| TM-06 | Secrets and outbound calls | Limit destinations, credentials, payloads and redirect behavior to the selected integration |
+| TM-07 | Transcripts, projections and UI | Authorize each content read, render untrusted content safely and keep it out of diagnostic fields |
+| TM-08 | Evidence and reviewer | Bind approval to independently collected facts and the current revision |
+| TM-09 | Delayed work and recovery | Check the grant, deadline, observation identity and execution status before applying late results |
+| TM-10 | Capacity and release | Bound queue, expansion, concurrent reads, temporary storage and retained work. Account until release is verified |
+| TM-11 | Storage identity | Bind named content to the exact store, immutable version and owner. Refuse alias substitution and changed replay |
+| TM-12 | Supply chain, installation and CI | Use trusted check selection, pinned inputs and verified distribution identity. Do not execute proposed agent instructions as review authority |
+
+### Shell policy input
+
+The [policy test](../tests/plugins/policy/test_tool_policy_layers.py) reads the following canonical set of first words. The [policy provider](../src/kora/plugins/policy/) must apply the same restrictions even when a shell request is allowed in general.
+
+- a first word whose case-folded basename is a shell (`sh`, `bash`, `zsh`, `dash`, `ksh`, `fish`, `csh`, `tcsh`, `ash`, `mksh`, with an optional `r` prefix and version suffix, such as `rbash` or `zsh-5.9`), a builtin that evaluates an argument such as an array subscript (`let`, `declare`, `typeset`, `local`, `export`, `readonly`, `read`, `printf`, `print`, `unset`, `test`, `[`, `mapfile`, `readarray`, `wait`, `getopts`, `integer`, `float`, `vared`, `exit`, `return`, `shift`, `break`, `continue`, `logout`, `bye`, `compgen`, `complete`, `ulimit`, `jobs`), a wrapper or launcher (`env`, `xargs`, `eval`, `exec`, `source`, `.`, `command`, `builtin`, `sudo`, `doas`, `nohup`, `timeout`, `nice`, `time`, `stdbuf`, `setsid`, `busybox`, `awk` with an optional `g`, `m` or `n` prefix, `osascript`, `uv`, `uvx`, `npx`, `bunx`, `pnpm`, `poetry`, `watch`, `caffeinate`, `arch`, `script`, `flock`, `chroot`, `ionice`, `taskset`, `chrt`, `unbuffer`, `parallel`, `su`, `runuser`, `strace`, `ltrace`, `gdb`, `ssh`, `tmux`, `screen`, `nix-shell`), `apply_patch` or `applypatch`, a reserved word or modifier (`!`, `coproc`, `trap`, `noglob`, `nocorrect`, `if`, `while`, `until`, `for`, `case`, `select`, `function`, `then`, `do`, `[[`, `repeat`, `foreach`), or starts with `python`, `pypy`, `perl`, `ruby`, `node`, `bun`, `deno`, `php`, `lua`, `tclsh` or `pwsh`.
+
+### Installed execution
+
+Verify the selected installation, native artifacts and actual inputs of the running process. An archive digest alone cannot establish which files or database the process opened. The trusted generation, live worker binding and committed grant must agree before execution. A copied fixture or an isolated registration check does not qualify the private Mac installation. Use [installation checks](../src/kora/standalone/agent_installation.py), the [private worker channel](../src/kora/standalone/private_worker_unix.py) and [SQLite binding](../src/kora/sqlite/) for the exact platform rules.
+
+### Diagnostics
+
+[Issue #91](https://github.com/realkarych/kora/issues/91) owns unassigned rows of the [component activation inventory](https://github.com/realkarych/kora/blob/1b5483f73145fff73cd55ca650e1f77c3555a534/knowledge/specs/observability.md#7-component-coverage-and-activation). Before implementation, the component issue takes ownership of its row or adds one for a new component. Record the event catalog, safe fields, commands and named tests. Ship diagnostics and their evidence with the component.
+
+Operational logs, durable events and retained payloads have separate owners. Use [structured diagnostics](../src/kora/observability/) with safe, bounded event names, levels, codes and verified correlation fields. Keep raw prompts, tool arguments, transcript text, credentials, local paths and arbitrary exception details out of logs. DEBUG has the same content limits. Redaction of known secrets alone cannot make arbitrary user content safe.
+
+Bound queues and writes, account for drops and preserve the ability to stop the sink. Diagnostic failure must not block scheduling, confer authority or change the result of an operation. Loggers belong to their component. Entry points own configuration. Keep CLI and MCP stdout usable by their clients. Test failure behavior at the actual process or runtime boundary before claiming isolation.

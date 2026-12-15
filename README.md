@@ -1,20 +1,24 @@
 # kora
 
-**Build, release and run coding agent workflows as a team.**
+**Your team defines the workflow. Agents handle the parts that need judgment.**
 
-Imagine your team has 300 slow SQL queries. A coding agent can help fix the first one. By the tenth, you're explaining the same constraints, setting up the same benchmarks and checking for the same mistakes.
+Kora is an open-source orchestrator for recurring team workflows. Design a graph in Python by combining agents, commands and human decisions. You choose how the steps connect and what counts as a successful result. Each agent decides how to carry out its task using the tools you allow. Review the graph in Git and release it for your team.
 
-Kora is an open-source orchestrator for coding agents. Your team writes a workflow as a Python graph, reviews it in Git and releases it for anyone on the team to run. The graph defines what agents do, how to check their work and where a person makes the call.
+## From customer feedback to a weekly report
 
-Suppose a reviewer spots a query that drops orders with no customer ID. They add that case to the graph's test data. After the next release, the graph checks for the same mistake on every remaining query. **One review becomes a check the whole team can reuse.**
+Every Friday your team reads hundreds of support messages to find out which problems affect the most customers. An agent groups related complaints and links them to the original messages. A script checks those links and ranks the problems by message count.
+
+A reviewer spots 30 messages from a single customer about one late delivery. The team changes the script to count distinct customers per problem, adds the case to the tests and releases the new graph. **One review becomes a check the whole team can reuse.**
+
+The weekly report now ranks problems by how many customers they affect. Each count links back to the original messages.
 
 ## Which work belongs in a graph?
 
-Look for engineering toil where the procedure repeats, the solution varies and the result can be tested. Query tuning, dependency upgrades and migrations across repositories are good candidates. Keep using a local agent for exploration. If a script can do the whole job reliably, use the script.
+Look for toil where the procedure repeats, the solution varies and the result can be checked. A graph might classify incoming requests, reconcile invoices or tune SQL queries. Keep using a local agent for exploration. If a script can do the whole job reliably, use the script.
 
 ## Try the compiler
 
-**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The workflows below describe the intended MVP. The complete issue-to-PR path still needs to be demonstrated.
+**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The report and SQL workflows illustrate the intended MVP. The end-to-end demonstrations below are still pending.
 
 From the repository root on macOS or Linux with `uv` installed, compile the [example graph](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 
@@ -24,9 +28,9 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
   examples/walking-skeleton/graph.py --format json
 ```
 
-Expect JSON with three nodes named `agent`, `gate` and `approve`. No agent runs.
+Expect JSON with three nodes named `agent`, `gate` and `approve`. No agent runs. The [current compiler](design/graph.md#author-compile-release) accepts only this narrow graph shape.
 
-[Apache License 2.0](https://github.com/realkarych/kora/blob/master/LICENSE)
+[Engineering design](design/README.md) · [Apache License 2.0](LICENSE)
 
 ## From an issue to a pull request
 
@@ -62,7 +66,7 @@ A command tests each patch. The graph rejects changed results and savings below 
 | New join | 54 GB | 13 rows missing | Reject |
 | Earlier filter | 72 GB | Exact match | Send for review |
 
-The new join drops 13 orders with missing customer IDs. The filter saves 28% and preserves every row in the snapshot. If both patches fail, the graph allows one more attempt before reporting the failures.
+The new join drops 13 orders with missing customer IDs. The filter saves 28% and preserves every row in the snapshot.
 
 ### Review the exact patch
 
@@ -70,13 +74,14 @@ A maintainer reviews the diff, benchmark and cost of both attempts, then approve
 
 ## Where Kora fits
 
-**Why adopt another orchestrator?** Consider what happens when a generated change breaks a build two weeks later. Can you find the exact graph version, the checks the reviewer saw and the cost of every attempt from a single run record?
+**Why adopt another orchestrator?** When a teammate questions a result two weeks later, can you trace it to the exact graph version, inputs, checks and cost of every attempt from a single run record?
 
 Several tools already solve parts of this problem. Start with the one closest to your work.
 
 | What you need | Consider |
 | --- | --- |
 | An issue-to-PR workflow | [Archon](https://github.com/coleam00/Archon) can take an issue through to a pull request using a choice of coding agents. |
+| A team workflow where an agent interprets the routing rules | [Warp Factories](https://docs.warp.dev/factories/blueprints/routes/) lets you describe the conditions for moving between stages in plain language. |
 | Workflows shared through your code host | [GitHub Agentic Workflows](https://github.github.com/gh-aw/guides/sharing-workflows/) lets teams share workflows across repositories. [GitLab Duo](https://docs.gitlab.com/user/duo_agent_platform/ai_catalog/) lets projects pin shared flows to a version. |
 | Agent steps in a pipeline you already operate | [Airflow](https://airflow.apache.org/docs/apache-airflow-providers-common-ai/stable/frameworks/index.html) offers experimental integrations with agent frameworks. [Dagu](https://docs.dagu.sh/step-types/harness/) can run coding agents as workflow steps. |
 | Data pipelines | [Dagster](https://dagster.io/docs/guides/build/assets) tracks dependencies between data assets. |
@@ -85,62 +90,58 @@ Several tools already solve parts of this problem. Start with the one closest to
 
 ### The case for Kora
 
-A prompt library can share the instructions for tuning a query. A team also needs to share the benchmark, the approval policy and the recovery procedure when a worker disappears halfway through a run.
+Agents can group complaints or rewrite a join. Counting distinct customers and comparing query results take no model calls. The team can change the agent without changing those rules.
 
-Kora's bet is that teams will want to release those decisions together in Git, run them on their own infrastructure and inspect the evidence in one place. If your existing pipeline already does that well, keep it.
+Use Kora when those rules need to hold across hundreds of runs. Release the graph and its checks together in Git. Run the whole system on your own infrastructure and inspect the evidence behind each decision. If your existing pipeline already does that well, keep it.
 
 ## How a team runs a graph
 
-Seven capabilities shape the first release, in priority order.
+### 1. Use the agents you already have
 
-### 1. Use the coding agents you already have
+Ask an agent to build the weekly report graph, test it on last week's messages and schedule it for Fridays. In the MVP, authorized agents can [operate Kora](design/interfaces.md#operating-kora-through-an-agent) through the HTTP API, CLI or MCP. All three cover every public operation, including administration.
 
-Run Claude Code and Codex sessions alongside Python functions, shell commands and human decisions. Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph. Put a limit on every retry loop.
+The MVP requires support for Claude Code, Codex and Pi. Choose a harness for each agent step. Run Python functions and scripts on a worker through a [command step](design/graph.md#choosing-a-step). Pass typed outputs between steps. Branch on a check, run alternatives in parallel or reuse a subgraph.
 
-### 2. Recover interrupted work
-
-Save completed steps and their outputs. After a restart, resume from the last known outcome. If a worker may have opened a pull request before it lost contact, check the code host before trying again. Surface any unresolved outcome for a person to inspect.
-
-### 3. See the cost of a useful result
+### 2. See the cost of a useful result
 
 Count failed attempts and discarded branches. Separate fresh input, cached input and output tokens. Show price estimates only when rates are known. Keep subscription usage separate and mark unavailable figures as unknown.
 
-### 4. Inspect any attempt
+### 3. Start runs and inspect attempts
 
-Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped and which steps a retry would repeat. Keep the evidence after temporary workspaces are removed.
+Start runs on demand, on a schedule or by webhook. Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. Saved results follow the [retention policy](design/data.md#artifact-handling) after workspace cleanup.
 
-### 5. Release workflows like code
+### 4. Release workflows like code
 
 Write the graph in Python, review it in Git and publish a versioned YAML or JSON definition. Pin each run to one release. Rolling back changes the default for future runs while work in progress keeps its version.
 
-### 6. Keep people in control
+### 5. Keep people in control
 
-Restrict who can publish, run and approve graphs in each namespace. Graph authors can further restrict the tools available to an agent. Reject a run if its restrictions cannot be enforced. Bind each approval to the revision and evidence shown.
+Assign [roles](design/trust.md#namespace-roles) to control who can start each graph. Every graph runs under its own [service account](design/trust.md#graph-service-accounts). The weekly report has the same access to support data whether a teammate starts it or a schedule does.
 
-### 7. Choose where work runs
+Administrators set limits on tools and resources. Graph authors can narrow those limits and give each step the secrets it needs. Kora refuses work when it cannot enforce the restrictions.
 
-Start on macOS or Linux with SQLite and local files. A small team can use Docker Compose, PostgreSQL, S3-compatible storage and Docker workers. An organization can submit work to its existing execution service over an API. Keep credentials in the execution environment or a secrets provider.
+Use the [Inbox](design/console.md#inbox) to answer questions, choose an option, supply missing information or approve an action across your workflows. Each approval covers the result and evidence shown.
+
+### 6. Choose where work runs
+
+Start on macOS or Linux with SQLite and local files. On a personal Mac, Kora signs the owner in automatically. Teams can use Docker Compose, PostgreSQL, S3-compatible storage and Docker workers. Team members sign in through OpenID Connect. An organization can submit work to its existing execution service over an API. Keep credentials in the execution environment or a secrets provider.
 
 ## What the MVP must prove
 
-**Measure engineer hours per accepted change.** Include the work of building the graph, keeping it current and fixing bad results.
+### Personal use
 
-### One developer can finish a real task
+On a clean MacBook, install Kora and ask an agent to create a graph for a real task. Run it with a real agent, open the saved result and check it against the task's success criteria.
 
-From a fresh laptop, run the issue-to-PR example with a real agent. Restart Kora after a step finishes. Recover the saved result under the same run and attempt IDs, inspect it and publish one approved draft PR.
+### Team use
 
-### A second engineer can operate it
+Publish a version of the graph from Git. A teammate finds that release in the console, runs it with a new input and inspects the result without help from the author.
 
-Publish the graph from Git. Have a teammate find the release in the console, run it with a new input and inspect the result without help from the author. Support local sign-in and team sign-in through OpenID Connect. Offer the same operations through the HTTP API, CLI and MCP so an agent can help operate Kora within its permissions.
+### Scale
 
-### One graph can handle 1,000 inputs
+Submit 1,000 independent runs of one graph version, one per target. Verify that concurrent work stays within the configured limits and available worker capacity. A failure in one run leaves the others and their results intact. A test harness can supply the agent responses for this exercise.
 
-Submit 1,000 independent runs of one version, one per target. Accept runs on demand, on a schedule or by webhook. Limit concurrency to available workers. Resubmit a request with the same key after a lost response and get the original run back.
+## Does Kora save the team time?
 
-Interrupt a worker, cancel one run and retry a failed target. Preserve the results of unaffected runs. A test harness can exercise scheduling and recovery at this scale without paying for 1,000 live sessions.
+After technical acceptance, run a pilot with 20 to 30 comparable tasks from the team's backlog. Split them between Kora and the current process. Apply the same quality checks and performance targets to both groups.
 
-### A real team saves time
-
-For a pilot, split 20 to 30 comparable SQL tuning tasks between Kora and the team's current process. Use the same correctness checks and performance targets.
-
-Compare hours per accepted change, acceptance rate, regressions and agent spend. The pilot succeeds if human effort falls, acceptance and quality hold up, and spend stays within the team's budget.
+Measure human time per accepted result, including time spent building and maintaining the graph, reviewing outputs and fixing mistakes. Compare acceptance rates, regressions and agent spend. The pilot succeeds if human effort falls, quality and acceptance hold up, and spend stays within the team's budget.

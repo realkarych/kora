@@ -1,0 +1,23 @@
+# Graph execution
+
+Each run uses one graph version. The scheduler selects ready nodes, a worker claims an attempt and the engine saves the verified result before advancing dependent nodes. Completed results survive service restarts.
+
+## Scheduling
+
+The [scheduler](../src/kora/scheduler/) repeatedly finds bounded sets of eligible work. The [engine](../src/kora/engine/) commits changes under the owning transaction. Concurrent schedulers must agree on one winning owner. A request waiting for capacity stays distinguishable from a failed launch.
+
+ADR-0020 separates accepted backlog, logical run state and physical work. Count physical attempts until their execution actually ends. Waiting without an active workload consumes no worker slot. Track any outstanding acceptance and target hold separately. Count a run only once against its graph's running-run limit even when several branches execute concurrently. Apply the graph limit across versions. Refuse excess backlog. Keep capacity charged during uncertain cancellation and cleanup. Do not hold a database transaction while waiting on an agent or a code host.
+
+ADR-0021 splits an external observation into three steps. Capture the subject, inputs, current owner and observation token in a short transaction. Call the provider outside it. Apply the result in another short transaction only if the original subject and token are still current. Discard late results that no longer match.
+
+## Attempts
+
+One attempt represents one runtime submission and one unit of usage accounting (ADR-0007). Record its inputs, owner, deadline, result and usage. The engine accepts updates only under the current grant for the assigned execution domain (ADR-0017).
+
+The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). The original deadline sets the nominal time to request interruption and, 30 seconds later, forced termination. Actual termination can occur later. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
+
+## Implementation anchors
+
+- [Run promotion](../src/kora/engine/run_promotion.py), [attempt claims](../src/kora/engine/attempt_claims.py), [lease recovery](../src/kora/engine/lease_recovery.py), [completion](../src/kora/engine/completion.py) and [retry policies](../src/kora/engine/graph_retry_policies.py).
+- [Local supervisor](../src/kora/plugins/runtime/local/supervisor.py), [registry](../src/kora/runner/registry.py) and [GitHub integration](../src/kora/plugins/vcs/git/github.py).
+- [Claim test](../tests/engine/test_first_grant_and_replay_are_complete_and_replay_is_read_only.py) and [publication refusal tests](../tests/plugins/vcs/test_github_change_request_refusals.py).

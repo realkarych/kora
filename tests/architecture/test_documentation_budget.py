@@ -1,7 +1,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CURRENT_ARCHITECTURE = ROOT / "knowledge" / "architecture" / "current.md"
+CURRENT_ARCHITECTURE = ROOT / "design" / "README.md"
 CURRENT_ARCHITECTURE_CHARACTER_BUDGET = 60_000
 
 

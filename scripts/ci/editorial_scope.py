@@ -7,16 +7,15 @@ from pathlib import Path
 INSTRUCTION_PATHS = frozenset({"AGENTS.md", ".claude/skills/kora-verify/SKILL.md"})
 TEST_INPUTS = frozenset(
     {
-        "docs/decisions/0026-package-layers.md",
-        "knowledge/architecture/current.md",
-        "knowledge/architecture/detailed.md",
-        "knowledge/specs/ir.md",
-        "knowledge/specs/protocols.md",
+        "design/architecture.md",
+        "design/README.md",
+        "design/packages.md",
+        "design/graph.md",
+        "design/trust.md",
     }
 )
-SCHEMA_TREES = ("knowledge/specs/artifacts/", "knowledge/specs/examples/")
 DOCUMENT = re.compile(
-    r"(?:docs|knowledge)/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.md"
+    r"design/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.md"
 )
 MAX_DOCUMENT_BYTES = 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -77,7 +76,7 @@ def document_edit(repository: Path, header: str, path: str) -> bool:
     if path not in INSTRUCTION_PATHS and path != "README.md":
         if not DOCUMENT.fullmatch(path):
             return False
-        if path in TEST_INPUTS or path.startswith(SCHEMA_TREES):
+        if path in TEST_INPUTS:
             return False
     before = document_text(repository, change[1])
     after = document_text(repository, change[2])

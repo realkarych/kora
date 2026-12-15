@@ -89,7 +89,7 @@ def test_ir_repository_schema_fragment_links_resolve() -> None:
     schema = generate_ir_schema()
     references = [
         reference
-        for directory in (ROOT / "docs", ROOT / "knowledge")
+        for directory in (ROOT / "design", ROOT / "docs", ROOT / "knowledge")
         for path in directory.rglob("*.md")
         for reference in re.findall(
             r"ir\.schema\.json(\#/\$defs/[^)\s]+)", path.read_text()

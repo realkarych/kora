@@ -1,0 +1,53 @@
+# Interfaces
+
+## One operation, several clients
+
+ADR-0002 puts every public management operation, including administration, in the HTTP API under `/api/v1`. Each operation has a CLI command and an MCP tool. The [Python client](../src/kora/client/) carries requests for the [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/). The web client uses the API's OpenAPI model. Keep validation, permissions, state transitions and retry semantics consistent. A CLI preflight can improve an error message. Only the service can authorize a mutation.
+
+The authoring machine owns local paths. Compile a graph there, then submit its serialized definition. A remote service must not interpret a client path as a server path. Stdio tools may have local capabilities that an HTTP-mounted tool cannot have.
+
+## Operating Kora through an agent
+
+For the MVP, an authorized agent can take the [weekly report](../README.md#from-customer-feedback-to-a-weekly-report) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
+
+The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
+
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, manual starts and run events. Scheduling and full administration remain MVP targets.
+
+## Trace a request
+
+Use the [route declarations](../src/kora/api/routes.py) and the registered application as the inventory for a given build. A route in the source can still be unavailable in a particular installation.
+
+| Intent | Boundary | Behavior to preserve |
+| --- | --- | --- |
+| Probe the service | `/healthz` | Report service health without exposing protected data |
+| Inspect the schema | `/api/v1/openapi.json` | Respect the installation's access policy |
+| Register a graph version | `/api/v1/namespaces/{ns}/graphs/{graph}/versions` | Validate, freeze and identify the accepted version |
+| Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
+| Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
+| Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
+| Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
+
+### Run identity
+
+A request key identifies a delivery. A target key identifies the thing being worked on. A release identifies the graph to use. These values have different lifetimes.
+
+Before starting work or returning a receipt, check the caller or configured trigger against the namespace and graph permissions. Resolve the [execution account](trust.md#graph-service-accounts) from the graph. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
+
+Apply overlap and backlog limits to interactive submissions, schedules and webhooks. Each target has its own run.
+
+### Errors and read projections
+
+Use the [structured error models](../src/kora/models/errors.py). Retain the machine-readable code, safe details and applicable request identity. Separate invalid input, denied access, conflicts, overload and an unknown outcome. A client must not present unavailable evidence as an empty successful result.
+
+Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
+
+## Notifications
+
+A namespace can subscribe to approval requests, invalidations, expirations, run failures and requests for intervention (ADR-0025). Record a delivery for each matching subscription in the event transaction. Deliver at least once by signed JSON webhook or one-way Slack or Telegram message. Link to the console and any change request. Exclude secrets, transcripts and artifact content. Notifications carry no approval authority.
+
+## Changing an operation
+
+Keep the request and response models, [API registration](../src/kora/api/application.py), client, CLI, MCP, affected console views and [parity tests](../tests/api/test_parity.py) together. Regenerate affected clients through the existing tooling. Check both success and refusal through each public surface. Internal worker operations remain service operations.
+
+See [manual-trigger tests](../tests/api/test_trigger_route.py), [start receipts](../src/kora/engine/start_replay.py), [event queries](../src/kora/api/run_event_query.py) and [console session handling](../src/kora/api/console_sessions.py).

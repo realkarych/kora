@@ -292,9 +292,7 @@ def test_tool_policy_layers_leave_ordinary_quoted_dollars_allowed(
     assert allowed.allow
 
 
-SPECIFICATION: Final[Path] = (
-    Path(__file__).parents[3] / "knowledge" / "specs" / "protocols.md"
-)
+SPECIFICATION: Final[Path] = Path(__file__).parents[3] / "design" / "trust.md"
 FIRST_WORD_BULLET: Final[str] = "- a first word whose case-folded basename is a shell"
 
 
