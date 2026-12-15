@@ -5,6 +5,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.admission_reasons import AdmissionReasons
 from kora.db.graph_physical_queries import (
     NODE_STATUSES,
     OBSERVED_NODES,
@@ -23,7 +24,7 @@ from kora.db.graph_physical_work import (
     read_batches,
     read_encoding,
 )
-from kora.db.known_run_queries import CURRENT_WAITS, run_time
+from kora.db.known_run_queries import CURRENT_WAITS, EXPLAINED_WAITS, run_time
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,7 @@ class RunActivity:
 class RunWaits:
     counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(WAIT_KINDS, 0))
     recheck_at: datetime | None = None
+    admission_reasons: dict[str, int] | None = None
 
     def record(self, kind: str, wake: object, unscheduled: bool, encoding: str) -> None:
         self.counts[kind] += 1
@@ -60,11 +62,14 @@ async def _current_waits(
     waiting: dict[str, tuple[str, bool]],
     counts: Counter[str],
     waits: dict[str, RunWaits] | None,
+    reasons: AdmissionReasons | None,
     budget: PhysicalReadBudget,
     encoding: str,
 ) -> None:
     seen: set[str] = set()
     source = OPEN_WAITS if waits is None else CURRENT_WAITS
+    if reasons is not None:
+        source = EXPLAINED_WAITS
     async for rows in read_batches(connection, source, list(waiting), budget, encoding):
         for node, _, value, *details in rows:
             if not isinstance(node, str) or node in seen or value is None:
@@ -74,11 +79,13 @@ async def _current_waits(
             if waits is None:
                 admission = value == 1
             else:
-                wake, unscheduled = details
+                wake, unscheduled, *reason = details
                 if not isinstance(value, str) or not isinstance(unscheduled, bool):
                     raise PhysicalWorkRejected()
                 waits[run_id].record(value, wake, unscheduled, encoding)
                 admission = value == "admission"
+                if admission and reasons is not None:
+                    reasons.record(reason[0], encoding)
             if top and admission:
                 counts[run_id] += 1
         del rows
@@ -120,6 +127,7 @@ async def read_checked_run_activity(
     *,
     facts: dict[str, RunAttemptFacts] | None = None,
     waits: dict[str, RunWaits] | None = None,
+    reasons: AdmissionReasons | None = None,
 ) -> dict[str, RunActivity]:
     physical = dict.fromkeys(run_ids, False)
     admissions: Counter[str] = Counter()
@@ -141,7 +149,9 @@ async def read_checked_run_activity(
                 if state == "waiting":
                     waiting[node] = run_id, bool(top)
         del rows
-        await _current_waits(connection, waiting, admissions, waits, budget, encoding)
+        await _current_waits(
+            connection, waiting, admissions, waits, reasons, budget, encoding
+        )
         await read_attempts(connection, nodes, physical, budget, encoding, facts=facts)
     return {
         key: RunActivity(states[key], admissions[key], physical[key]) for key in run_ids

@@ -85,7 +85,12 @@ async def test_graph_run_observation_releases_snapshot(
 
 
 async def exercise_release(
-    database: Database, ending: str, table: BlockedTable, *, usage: bool = False
+    database: Database,
+    ending: str,
+    table: BlockedTable,
+    *,
+    usage: bool = False,
+    include_admission_reasons: bool = False,
 ) -> None:
     async with database.transaction() as writer:
         seed = Seeder(writer)
@@ -149,7 +154,11 @@ async def exercise_release(
                 budget = Allowance(100_000, deadline)
                 if usage and table in ("attempt", "wait"):
                     await read_known_run_usage(
-                        connection, namespace, runs[0].run_id, budget
+                        connection,
+                        namespace,
+                        runs[0].run_id,
+                        budget,
+                        include_admission_reasons=include_admission_reasons,
                     )
                 elif usage:
                     assert checked is not None
