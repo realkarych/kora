@@ -35,6 +35,7 @@ from kora.api.routes import (
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
+from kora.api.team_routes import TeamRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
@@ -127,7 +128,13 @@ class ApiDispatch:
             return
         exchange = current_exchange()
         matched = self.catalog.match(scope)
-        if matched is not None and matched.name in CONSOLE_ROUTES:
+        if matched is not None and (
+            matched.name in CONSOLE_ROUTES
+            or (
+                self.console is not None
+                and self.console.authenticate_browser is not None
+            )
+        ):
             console = self.console
             if console is None:
                 raise RuntimeError("The console is not configured.")
@@ -283,7 +290,37 @@ def create_application(
     admission_initialization: AdmissionInitialization | None = None,
     single_claim: bool = False,
     console: ConsoleRoutes | None = None,
+    team: TeamRoutes | None = None,
 ) -> ApiExchange:
+    if team is not None:
+        if (
+            console is not None
+            or authenticator is not team.authenticator
+            or team.console.sessions.clock is not clock
+            or any(
+                route is not None and route.database is not team.console.database
+                for route in (deployment, run_events, run_result)
+            )
+            or (deployment is not None and deployment.selection.personal_codex)
+            or any(
+                route is not None
+                for route in (
+                    worker_registration,
+                    worker_claims,
+                    worker_history,
+                    worker_usage,
+                    agent_transition,
+                    worker_heartbeat,
+                    admission_initialization,
+                )
+            )
+        ):
+            raise ValueError("Team sign-in requires a separate application.")
+        console = team.console
+    elif authenticator.name == "team" or (
+        console is not None and console.authenticate_browser is not None
+    ):
+        raise ValueError("Team authentication requires explicit team routes.")
     private = worker_registration.private if worker_registration is not None else None
     if private is not None and any(
         value is not None
@@ -312,6 +349,8 @@ def create_application(
         finally:
             if console is not None:
                 console.sessions.close()
+            if team is not None:
+                team.close()
 
     framework = FastAPI(
         lifespan=lifespan,
@@ -351,7 +390,7 @@ def create_application(
     if deployment is not None:
         framework.add_api_route(
             RouteName.GRAPH_VERSIONS.value,
-            deployment_handler(deployment, clock),
+            deployment_handler(deployment, clock, team=team is not None),
             methods=["POST"],
             operation_id="deploy_graph",
             status_code=201,
@@ -376,7 +415,7 @@ def create_application(
 
         framework.add_api_route(
             RouteName.GRAPH_RUNS.value,
-            trigger_handler(deployment, clock),
+            trigger_handler(deployment, clock, team=team is not None),
             methods=["POST"],
             operation_id="trigger_run",
             status_code=201,
@@ -552,6 +591,8 @@ def create_application(
         )
     if console is not None:
         console.register(framework, run_events, run_result)
+    if team is not None:
+        team.register(framework)
     framework.add_exception_handler(HTTPException, framework_error)
     framework.add_exception_handler(RequestValidationError, validation_error)
     framework.add_exception_handler(Exception, unexpected_error)
@@ -565,4 +606,6 @@ def create_application(
         private_registration=private,
         console=console,
     )
-    return ApiExchange(framework, diagnostics, request_id)
+    return ApiExchange(
+        framework, diagnostics, request_id, redact_queries=team is not None
+    )

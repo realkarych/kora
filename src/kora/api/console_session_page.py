@@ -21,6 +21,7 @@ from kora.db.connection import (
     complete,
 )
 from kora.db.namespace_reads import InvalidNamespaceName, granted_namespace_names
+from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.models.console import CurrentSessionPage, SessionNamespace
 from kora.models.errors import ApiErrorCode, WireRecord
 from kora.models.run_events import (
@@ -145,6 +146,19 @@ async def project_session(
 ) -> CurrentSessionPage:
     session, principal = access
     grants = principal.namespaces
+    if principal.team_grants:
+        if len(principal.team_grants) > WORK_LIMIT:
+            raise SessionWorkExhausted()
+        visible = frozenset(
+            authorized_namespace_ids(principal, NamespaceOperation.READ)
+        )
+        grants = tuple(
+            NamespaceGrant(
+                namespace_id=grant.namespace_id, transcripts=grant.transcripts
+            )
+            for grant in principal.team_grants
+            if grant.namespace_id in visible
+        )
     try:
         limit, position = session_query(raw, session.page_tag)
         start, stop, remaining = grant_window(grants, position)

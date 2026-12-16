@@ -4,12 +4,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from secrets import token_hex
 
+from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.models.console import LoginTarget
 from kora.protocols.time import Clock
 
 CAPACITY = 128
 LINK_LIFETIME = timedelta(seconds=60)
 SESSION_LIFETIME = timedelta(hours=8)
+TEAM_SESSION_LIFETIME = timedelta(minutes=15)
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +19,12 @@ class Credential:
     digest: str = field(repr=False)
     token_id: str
     owner: str
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserIdentity:
+    owner: str
+    token_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +36,7 @@ class LoginLink:
 
 @dataclass(frozen=True, slots=True)
 class ConsoleSession:
-    credential: Credential
+    credential: Credential | BrowserIdentity
     csrf: str = field(repr=False)
     expires: datetime
     page_tag: str = field(default_factory=lambda: token_hex(16), repr=False)
@@ -74,17 +82,34 @@ class ConsoleSessions:
             self.reserved.discard(code)
 
     def start(
-        self, link: LoginLink, now: datetime
+        self, link: LoginLink, now: datetime, *, team: bool = False
+    ) -> tuple[str, ConsoleSession] | None:
+        if now >= link.expires:
+            return None
+        lifetime = TEAM_SESSION_LIFETIME if team else SESSION_LIFETIME
+        return self._start(link.credential, now, lifetime)
+
+    def start_team(self, owner: str) -> tuple[str, ConsoleSession] | None:
+        if type(owner) is not str or not is_identifier(owner):
+            return None
+        identity = BrowserIdentity(owner, IdentifierGenerator(self.clock.now).new())
+        return self._start(identity, self.clock.now(), TEAM_SESSION_LIFETIME)
+
+    def _start(
+        self,
+        credential: Credential | BrowserIdentity,
+        now: datetime,
+        lifetime: timedelta,
     ) -> tuple[str, ConsoleSession] | None:
         self.sessions = {
             key: value for key, value in self.sessions.items() if value.expires > now
         }
-        if self.closed or now >= link.expires or len(self.sessions) >= CAPACITY:
+        if self.closed or len(self.sessions) >= CAPACITY:
             return None
         key = token_hex(32)
         if key in self.sessions:
             raise RuntimeError("A browser session collision occurred.")
-        session = ConsoleSession(link.credential, token_hex(32), now + SESSION_LIFETIME)
+        session = ConsoleSession(credential, token_hex(32), now + lifetime)
         self.sessions[key] = session
         return key, session
 

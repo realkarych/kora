@@ -19,7 +19,7 @@ Assign roles explicitly. A teammate who needs to inspect and start a graph needs
 
 Check the caller's access within the namespace on every lookup, even with an exact run ID. Check the operation and current ownership before accepting a change. A worker can report a result only for an attempt it currently owns. Its grant cannot stand in for a user's approval. Authenticate the caller before returning receipts or sensitive inputs.
 
-The [authorization checks](../src/kora/engine/authorization.py) implement these role combinations. The API requests current authority when admitting publication, manual starts including receipt replay, event history and saved results. [Local test identities](../tests/api/test_namespace_authorization.py) exercise the team checks. Team OIDC and membership storage remain pending.
+The [authorization checks](../src/kora/engine/authorization.py) implement these role combinations. The API requests current authority when admitting publication, manual starts including receipt replay, event history and saved results. [Local test identities](../tests/api/test_namespace_authorization.py) exercise the team checks. The installed service still uses personal credentials.
 
 The installed [static token provider](../src/kora/plugins/authentication/) retains the [personal grants and flags](../src/kora/protocols/authentication.py) from ADR-0011. A personal namespace grant permits publication, manual starts and history reads. Results also require `transcripts` in that namespace. Neither `approve` nor `platform` substitutes for a missing grant.
 
@@ -27,13 +27,34 @@ The installed [static token provider](../src/kora/plugins/authentication/) retai
 
 The [personal HTTPS console](interfaces.md#open-a-saved-run-on-a-personal-mac) uses the same login link and secure session cookies. The bearer token stays with the CLI. A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
 
+### Team sign-in
+
+The optional `team` extra supplies PyJWT and cryptography for the [OpenID Connect code exchange](../src/kora/plugins/authentication/oidc.py). The internal client uses configured HTTPS endpoints, a fixed redirect URI and an RSA public key for RS256. Each pending sign-in holds a single-use state, browser binding, nonce and PKCE verifier. A callback must match the browser that began the sign-in. The client uses S256 and checks the signed ID token against the issuer, client ID, nonce and validity interval. The [offline checks](../tests/plugins/authentication/test_oidc.py) use a local signing key and simulated provider responses.
+
+Only the exact issuer and case-sensitive subject identify a team user. The issuer is an ASCII HTTPS URL of up to 2,048 bytes without a query or fragment. The subject contains 1 to 255 ASCII characters and excludes NUL. Login state expires after five minutes. The client clears expired entries when the next login begins and clears all pending entries on shutdown. Discard provider tokens after validation. Email and provider role claims confer no authority.
+
+The internal [team credentials provider](../src/kora/plugins/authentication/team_credentials.py) requires a preconfigured, enabled owner for the issuer and subject. It issues distinct random Kora tokens for CLI and MCP and stores only SHA-256 digests of their values. Revocation affects the selected token. Each request reads the enabled owner and current memberships together. Refuse the entire request if the owner has more than 10,000 memberships. Kora tokens expire after eight hours. The caller cannot select a different lifetime.
+
+The [team application](../src/kora/standalone/team_authentication.py) requires an explicit HTTPS origin and a callback URI on that origin. It has no worker routes and uses a separate credential provider from the personal service. The installation does not select this profile automatically. The [browser tests](../tests/team_authorization/test_team_browser.py) run the following operations with an offline provider.
+
+| Operation | Access and effect |
+| --- | --- |
+| `GET /api/v1/auth/oidc/login` | Redirect to the configured provider. Bind the attempt to a secure, HTTP-only, SameSite=Lax cookie for five minutes. |
+| `GET /api/v1/auth/oidc/callback` | Check the code, state and browser binding. Resolve the enabled owner and redirect to `/console/session` with a fresh session. |
+| `POST /api/v1/auth/tokens` | Accept a JSON object with `purpose` set to `cli` or `mcp`. Return `token_id`, `purpose`, `expires_at` and the one-time value `token` with status 201. |
+| `DELETE /api/v1/auth/tokens/{token_id}` | Revoke the current owner's matching token. Return 204 without disclosing whether the ID exists. |
+
+Only a direct OIDC session can issue or revoke tokens. Both operations require the same origin, a matching CSRF header and cookie, and no bearer header. The responses forbid caching. Keep callback query strings out of access logs. Supply the CLI token through `KORA_TOKEN` and the MCP token through `KORA_MCP_TOKEN`. Neither client manages browser credentials.
+
+An OIDC [console session](../src/kora/api/console_sessions.py) keeps the owner ID and a separate audit ID in server memory. Team sessions expire after 15 minutes without renewal. A session opened with a team CLI link also rechecks its original token. The [session page](../tests/api/test_team_sessions.py) shows only namespaces where the user has Viewer. Its transcripts flag reflects the current grant. A namespace approval grant never enables the global approval flag.
+
 ### Graph service accounts
 
 Each graph has its own service account. A user, agent, schedule or webhook needs permission to start that graph. All four use the same account for execution. Starting a run grants the caller no direct access to the account or its secrets.
 
 On a personal Mac, Kora sets up the account automatically. In a team namespace, an admin controls its permissions. A graph author can narrow those permissions for each step. The account cannot approve work on a person's behalf.
 
-Graph accounts are an MVP design target. The current [service principal](../src/kora/protocols/authentication.py) identifies a worker. Its grant authorizes work on a specific attempt.
+The team application rechecks Editor in the transaction that publishes a version. The [start checks](../tests/team_authorization/test_team_starts.py) verify that all team triggers are refused, even for Operator. This profile cannot create a run or bind one to an account. The current [service principal](../src/kora/protocols/authentication.py) identifies a worker. Its grant authorizes work on a specific attempt.
 
 ### Tools and isolation
 
@@ -105,6 +126,8 @@ The only command in this mode runs the [installed report module](../src/kora/sta
 For this ephemeral Codex session and the checked report process the local registry records the grant, process and closure. After shutdown the worker attests to the leader and process group only. This cannot detect a descendant that detached from the group. Kora does not inspect other processes' environments in this mode. A proven failure before launch can close a failed attempt. Unconfirmed shutdown keeps capacity charged. Other runtimes retain their existing evidence requirements.
 
 ### Diagnostics
+
+The team credentials provider emits `authentication.team.outcome` at DEBUG with the operation and a bounded outcome. Login identifiers, token values and digests stay out of the event. The [OIDC tests](../tests/plugins/authentication/test_oidc.py) and [session tests](../tests/api/test_team_sessions.py) run with `uv run --no-sync pytest tests/plugins/authentication/test_oidc.py tests/api/test_team_sessions.py`.
 
 [Issue #91](https://github.com/realkarych/kora/issues/91) owns unassigned rows of the [component activation inventory](https://github.com/realkarych/kora/blob/1b5483f73145fff73cd55ca650e1f77c3555a534/knowledge/specs/observability.md#7-component-coverage-and-activation). The implementing change owns its component’s row and adds one for a new component. Record the event catalog, safe fields, commands and named tests. Ship diagnostics and their evidence with the component.
 
