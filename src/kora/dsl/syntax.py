@@ -8,6 +8,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT
+from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, HarnessName, NodeId
 from kora.ir.text import PLACEHOLDERS, utf8_length
@@ -60,12 +61,19 @@ class GraphSyntax:
 
 
 @dataclass(frozen=True, slots=True)
-class SingleAgentGraph:
+class Report:
+    name: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterGraph:
     name: str
     namespace: str
     agent: Agent
     output_schema: JsonObject
     line: int
+    report: Report | None
 
 
 def preflight(source: str) -> None:
@@ -225,18 +233,22 @@ def node_call(
     )
 
 
+def declares_output(output: ast.expr, name: str, type_name: str) -> bool:
+    return (
+        isinstance(output, ast.Dict)
+        and len(output.keys) == 1
+        and literal(output.keys[0], output.lineno) == name
+        and is_name(output.values[0], type_name)
+    )
+
+
 def agent(
     call: ast.Call, config: dict[str, ast.expr], *, commit_reference: bool
 ) -> Agent:
     output = config["output"]
     output_name = "change" if commit_reference else "summary"
     output_type = "VcsRef" if commit_reference else "StructuredOutput"
-    if not (
-        isinstance(output, ast.Dict)
-        and len(output.keys) == 1
-        and literal(output.keys[0], output.lineno) == output_name
-        and is_name(output.values[0], output_type)
-    ):
+    if not declares_output(output, output_name, output_type):
         if commit_reference:
             raise SourceRefusal(
                 "Declare the agent change as VcsRef.", output.lineno, "DSL003"
@@ -283,12 +295,51 @@ def schema_literal(value: ast.expr) -> JsonValue:
     return literal(value, value.lineno)
 
 
-def single_agent_graph(
+def feedback_report(
+    statement: ast.stmt, reserved_names: frozenset[str], binding: str, producer: Agent
+) -> Report:
+    _, source = assignment(statement, reserved_names | {binding})
+    call = node_call(source, "command", statement.lineno)
+    name = ir_literal(call.args[0], NODE_ID)
+    if name == producer.name:
+        raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL002")
+    config = fields(call, {"cmd", "inputs", "output", "output_file"})
+    cmd = config["cmd"]
+    if (
+        not isinstance(cmd, ast.List)
+        or tuple(literal(item, item.lineno) for item in cmd.elts) != FEEDBACK_COMMAND
+    ):
+        raise SourceRefusal("Use the installed feedback report command.", cmd.lineno)
+    fixed_value(config["output_file"], REPORT_FILE)
+    output = config["output"]
+    if not declares_output(output, "report", "StructuredOutput"):
+        raise SourceRefusal("Declare the report as StructuredOutput.", output.lineno)
+    inputs = config["inputs"]
+    if isinstance(inputs, ast.Dict) and len(inputs.keys) == 2:
+        refs = {
+            literal(key, inputs.lineno): item
+            for key, item in zip(inputs.keys, inputs.values, strict=True)
+        }
+        groups = refs.get("groups")
+        if (
+            "data" in refs
+            and literal(refs["data"], inputs.lineno) == "$params"
+            and isinstance(groups, ast.Attribute)
+            and is_name(groups.value, binding)
+            and groups.attr == "summary"
+        ):
+            return Report(name, call.lineno)
+    raise SourceRefusal(
+        "Bind data to $params and groups to the agent summary.", inputs.lineno, "DSL003"
+    )
+
+
+def parameter_graph(
     function: ast.FunctionDef, decorator: ast.Call, reserved_names: frozenset[str]
-) -> SingleAgentGraph:
+) -> ParameterGraph:
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016")
     fixed_value(graph["runtime"], "local")
-    _, source = assignment(function.body[0], reserved_names)
+    binding, source = assignment(function.body[0], reserved_names)
     call = node_call(source, "agent", source.lineno)
     config = fields(call, {"harness", "prompt", "inputs", "output", "output_schema"})
     fixed_value(config["harness"], "codex")
@@ -308,12 +359,17 @@ def single_agent_graph(
             "Declare a literal JSON schema object.", schema.lineno
         ) from None
     output_schema.setdefault("$schema", SCHEMA_DIALECT)
-    return SingleAgentGraph(
+    producer = agent(call, config, commit_reference=False)
+    report = None
+    if len(function.body) == 2:
+        report = feedback_report(function.body[1], reserved_names, binding, producer)
+    return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
-        agent(call, config, commit_reference=False),
+        producer,
         output_schema,
         function.lineno,
+        report,
     )
 
 
@@ -474,13 +530,13 @@ def fixed_value(value: ast.expr, expected: str) -> None:
 
 
 def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
-    single = (
+    parameterized = (
         len(module.body) == 3
         and isinstance(module.body[2], ast.FunctionDef)
-        and len(module.body[2].body) == 1
+        and len(module.body[2].body) in (1, 2)
     )
     allowed = {
-        "kora": {"graph", "node"} if single else {"approval", "graph", "node"},
+        "kora": {"graph", "node"} if parameterized else {"approval", "graph", "node"},
         "kora.artifacts": {"StructuredOutput"},
     }
     commit_reference = False
@@ -494,7 +550,7 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
                 and (
                     imported == names
                     or (
-                        not single
+                        not parameterized
                         and statement.module == "kora.artifacts"
                         and imported == {"VcsRef"}
                     )
@@ -520,7 +576,7 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
     return function, commit_reference
 
 
-def graph_syntax(source: str) -> GraphSyntax | SingleAgentGraph:
+def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
     preflight(source)
     try:
         module = ast.parse(source, filename="<graph-source>")
@@ -566,8 +622,8 @@ def graph_syntax(source: str) -> GraphSyntax | SingleAgentGraph:
         raise SourceRefusal(
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
-    if len(function.body) == 1:
-        return single_agent_graph(function, decorator, reserved_names)
+    if len(function.body) in (1, 2):
+        return parameter_graph(function, decorator, reserved_names)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
     fixed_value(config["runtime"], "local")
     fixed_value(config["vcs"], "git")

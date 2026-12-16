@@ -4,6 +4,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import artifact_version, attempt, attempt_dispatcher, node_instance
 from kora.db.types import normalise_timestamp
 from kora.engine.completion import decide_attempt_completion
@@ -15,6 +16,11 @@ from kora.engine.completion_models import (
     ClosureFacts,
     RecordedReportFacts,
 )
+from kora.engine.dependency_settlement import (
+    DependencySettlementFailed,
+    DependencySettlementState,
+    settle_dependencies,
+)
 from kora.engine.expiry import observe_attempt_expiry
 from kora.engine.expiry_context import (
     ExpiryContext,
@@ -22,10 +28,16 @@ from kora.engine.expiry_context import (
     ExpiryState,
     bounded_json,
 )
+from kora.engine.graph_version_identity import (
+    GraphVersionIdentityLimits,
+    GraphVersionPin,
+    read_graph_version_identity,
+)
 from kora.engine.heartbeat_context import HeartbeatContext
 from kora.engine.heartbeat_evidence import accept_heartbeat_evidence
 from kora.engine.locks import LockError
 from kora.engine.outcome_records import prepare_outcome_record, receipt_document
+from kora.engine.readiness import version_readiness
 from kora.engine.run_settlement import (
     RunSettlementFailed,
     RunSettlementState,
@@ -103,7 +115,9 @@ def _checked_grant(current: HeartbeatContext, now: datetime) -> GrantBinding:
     return binding
 
 
-def _report(current: HeartbeatContext, error: ErrorClass | None) -> TerminalReport:
+def _report(
+    current: HeartbeatContext, error: ErrorClass | None, kind: str
+) -> TerminalReport:
     saved, grant = current.attempt, current.grant
     recovery = None if saved.recovery is None else saved.recovery.worker
     if (
@@ -123,9 +137,10 @@ def _report(current: HeartbeatContext, error: ErrorClass | None) -> TerminalRepo
     if runtime is None:
         raise AgentCompletionRefused()
     if runtime.scope == EvidenceScope.NO_RUNNER_STARTED:
-        if (
-            not isinstance(runtime, TerminationReceipt)
-            or error is not ErrorClass.HARNESS_ERROR
+        if not isinstance(runtime, TerminationReceipt) or error not in (
+            (ErrorClass.HARNESS_ERROR,)
+            if kind == "agent"
+            else (ErrorClass.COMMAND_FAILED, ErrorClass.ARTIFACT_INVALID)
         ):
             raise AgentCompletionRefused()
     elif runtime.scope not in (
@@ -164,6 +179,7 @@ async def _outputs(
     authority: ExpiryContext,
     current: HeartbeatContext,
     source: str | None,
+    kind: str,
 ) -> None:
     item = artifact_version.c
     selection = item.node_instance_id == current.node.id
@@ -183,17 +199,82 @@ async def _outputs(
         item.validation_result["outcome"].as_string() == "valid",
         item.validation_result["source_binding_digest"].as_string() == source,
     )
+    first, second, receipt = (
+        ("summary", "session", "AgentSession")
+        if kind == "agent"
+        else ("report", "result", "CommandResult")
+    )
     statement = select(
         func.count(),
         func.count().filter(
-            valid, item.output_name == "summary", item.type_name == "StructuredOutput"
+            valid, item.output_name == first, item.type_name == "StructuredOutput"
         ),
         func.count().filter(
-            valid, item.output_name == "session", item.type_name == "AgentSession"
+            valid, item.output_name == second, item.type_name == receipt
         ),
     ).where(selection)
     if (await authority.connection.execute(statement)).one() != (2, 1, 1):
         raise AgentCompletionRefused()
+
+
+async def _advance_report(
+    authority: ExpiryContext,
+    agent: str,
+    pin: GraphVersionPin,
+    limits: GraphVersionIdentityLimits,
+    success: bool,
+) -> bool:
+    scope = authority.scope
+    stored = await acquire_graph_version(
+        authority.connection,
+        scope.namespace_id,
+        scope.graph_id,
+        scope.version_id,
+        max_encoded_bytes=limits.max_encoded_bytes,
+    )
+    if stored is None:
+        raise AgentCompletionRefused()
+    checked = read_graph_version_identity(stored, pin, limits=limits)
+    readiness = version_readiness(
+        scope, pin, checked.canonical_ir, limits.max_encoded_bytes
+    )
+    if len(readiness.nodes) == 1:
+        return False
+    if len(readiness.nodes) != 2:
+        raise AgentCompletionRefused()
+    first, command = readiness.nodes
+    if (
+        first.path != agent
+        or command.kind != "command"
+        or command.required_predecessors != (agent,)
+    ):
+        raise AgentCompletionRefused()
+    node = node_instance.c
+    found = (
+        await authority.connection.scalars(
+            select(node.id)
+            .where(
+                node.run_id == authority.run_id,
+                node.node_path == command.path,
+                node.kind == "command",
+                node.status == "pending",
+                node.top_level.is_(True),
+            )
+            .limit(2)
+        )
+    ).all()
+    if len(found) != 1:
+        raise AgentCompletionRefused()
+    state = await settle_dependencies(authority, pin, readiness, found[0], command.path)
+    if state != (
+        DependencySettlementState.UNCHANGED
+        if success
+        else DependencySettlementState.SETTLED
+    ):
+        raise AgentCompletionRefused()
+    if success:
+        await authority.mark(authority.clock())
+    return success
 
 
 async def _finish(
@@ -202,6 +283,8 @@ async def _finish(
     request_digest: str,
     source_binding_digest: str | None,
     error: ErrorClass | None,
+    kind: str,
+    graph: tuple[GraphVersionPin, GraphVersionIdentityLimits] | None,
 ) -> None:
     connection = authority.connection
     saved, node, grant = current.attempt, current.node, current.grant
@@ -230,10 +313,10 @@ async def _finish(
         or request.payload_state != "present"
     ):
         raise AgentCompletionRefused()
-    await _outputs(authority, current, source_binding_digest)
+    await _outputs(authority, current, source_binding_digest, kind)
     now = normalise_timestamp(authority.clock())
     binding = _checked_grant(current, now)
-    report = _report(current, error)
+    report = _report(current, error, kind)
     outcome = prepare_outcome_record(
         authority.scope.namespace_id, saved.id, binding, report, saved.desired_state
     )
@@ -309,7 +392,7 @@ async def _finish(
         .where(
             node_instance.c.id == node.id,
             node_instance.c.run_id == authority.run_id,
-            node_instance.c.kind == "agent",
+            node_instance.c.kind == kind,
             node_instance.c.status == "queued",
             node_instance.c.current_attempt_id == saved.id,
         )
@@ -332,6 +415,12 @@ async def _finish(
         node.id,
         saved.id,
     )
+    if (
+        kind == "agent"
+        and graph is not None
+        and await _advance_report(authority, node.node_path, *graph, error is None)
+    ):
+        return
     if await settle_run(authority) is not RunSettlementState.SETTLED:
         raise AgentCompletionRefused()
 
@@ -343,8 +432,25 @@ async def finish_agent(
     request_digest: str,
     source_binding_digest: str | None,
     error: ErrorClass | None,
+    kind: str = "agent",
+    graph: tuple[GraphVersionPin, GraphVersionIdentityLimits] | None = None,
 ) -> None:
     try:
-        await _finish(authority, current, request_digest, source_binding_digest, error)
-    except (ValueError, SQLAlchemyError, LockError, ExpiryFailed, RunSettlementFailed):
+        await _finish(
+            authority,
+            current,
+            request_digest,
+            source_binding_digest,
+            error,
+            kind,
+            graph,
+        )
+    except (
+        ValueError,
+        SQLAlchemyError,
+        LockError,
+        ExpiryFailed,
+        RunSettlementFailed,
+        DependencySettlementFailed,
+    ):
         raise_safe(AgentCompletionRefused())

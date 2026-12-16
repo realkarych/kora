@@ -28,6 +28,7 @@ from kora.db.grant_history import (
 from kora.db.tables import attempt, attempt_dispatcher, event, namespace
 from kora.db.types import POSTGRESQL, normalise_timestamp
 from kora.db.worker_claims import claim_row, worker_slot_available
+from kora.engine.attempt_publication import inputs_current
 from kora.engine.claim_context import (
     ClaimAccessRejected,
     ClaimIncarnation,
@@ -497,6 +498,10 @@ async def _claim(
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if prepared.snapshot.sources.binding != target.binding():
         raise ClaimSourcesRejected()
+    if not await inputs_current(
+        connection, parent.id, prepared.snapshot.material.published_inputs
+    ):
+        return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if not await recheck_claim_sources(
         connection, context.locks, prepared.snapshot.sources, limits
     ) or not await claim_policy_current(

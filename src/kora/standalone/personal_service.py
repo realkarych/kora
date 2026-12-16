@@ -69,6 +69,7 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.personal_installation import verify_personal_installation
 from kora.standalone.personal_worker import PersonalWorker
+from kora.standalone.report_result import accepts_report_params
 
 
 class PersonalService:
@@ -102,6 +103,7 @@ class PersonalService:
         self.selection = replace(
             deployment_selection(CodexHarness.name, self.capabilities),
             personal_codex=True,
+            accepts_report_params=accepts_report_params,
         )
         admission = installed_root_admission(
             database,
@@ -204,7 +206,7 @@ class PersonalService:
                     database, runtimes, clock, limits, self.profile.uncertainty
                 ),
                 AgentExecution(database, clock, ids, limits, self.records),
-                self.records.storage,
+                self.records,
                 installation,
                 channel,
                 credential.principal,

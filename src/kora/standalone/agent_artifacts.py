@@ -14,18 +14,30 @@ from kora.ir.agent_session import (
     parse_agent_session_json,
 )
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
-from kora.ir.graph_json import GraphValueRejected, TextBudget, render_object
+from kora.ir.command_result import (
+    CommandResult,
+    CommandResultValidationError,
+    parse_command_result_json,
+)
+from kora.ir.graph_json import (
+    GraphValueRejected,
+    ObjectReader,
+    TextBudget,
+    render_object,
+)
 from kora.ir.json import JsonObject
 from kora.ir.standard_output_preparation import StandardOutputInput
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import (
     StructuredOutputValidationError,
+    parse_structured_output,
     parse_structured_output_json,
     same_descriptor,
 )
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.artifact_type.agent_session import AgentSessionArtifactType
+from kora.plugins.artifact_type.command_result import CommandResultArtifactType
 from kora.plugins.artifact_type.structured_output import StructuredOutputArtifactType
 from kora.plugins.artifact_type.structured_output_bindings import (
     effective_behavior_bindings,
@@ -369,7 +381,7 @@ class AgentArtifacts:
             ctx.namespace_id != claim.namespace_id
             or ctx.run_id != claim.run_id
             or ctx.attempt_id != claim.attempt_id
-            or claim.execution_context.kind != "agent"
+            or claim.execution_context.kind not in ("agent", "command")
         ):
             raise AgentArtifactError()
         digest = "sha256:" + sha256(payload).hexdigest()
@@ -419,7 +431,8 @@ class AgentArtifacts:
         source_binding_digest: str,
     ) -> tuple[AgentArtifact, AgentArtifact]:
         if (
-            len(claim.output_contract) != 2
+            claim.execution_context.kind != "agent"
+            or len(claim.output_contract) != 2
             or type(summary) is not dict
             or ctx.request_digest is None
         ):
@@ -448,11 +461,72 @@ class AgentArtifacts:
         ):
             raise AgentArtifactError() from None
 
+        return await self._save_pair(
+            ctx,
+            claim,
+            {"model": model},
+            ("summary", "StructuredOutput", summary_contract, summary_bytes),
+            ("session", "AgentSession", session_contract, session_bytes),
+        )
+
+    async def save_report(
+        self,
+        ctx: ProtocolContext,
+        claim: WorkerClaim,
+        report: JsonObject,
+        receipt: JsonObject,
+        revision: str,
+    ) -> tuple[AgentArtifact, AgentArtifact]:
+        if (
+            claim.execution_context.kind != "command"
+            or len(claim.output_contract) != 2
+            or ctx.request_digest is None
+        ):
+            raise AgentArtifactError()
+        structured, report_contract = _contract(claim, "report", "StructuredOutput")
+        native, result_contract = _contract(claim, "result", "CommandResult")
+        output = StructuredOutputArtifactType({}, _binding(structured))
+        command = CommandResultArtifactType({}, _binding(native))
+        if (
+            structured.get("inline_schema") is not None
+            or native.get("inline_schema") is not None
+            or output.validate(report, ctx)
+            or output.digest_fields(report, ctx) != [""]
+            or command.validate(receipt, ctx)
+            or command.digest_fields(receipt, ctx) != [""]
+        ):
+            raise AgentArtifactError()
+        return await self._save_pair(
+            ctx,
+            claim,
+            {"script_revision": revision},
+            (
+                "report",
+                "StructuredOutput",
+                report_contract,
+                parse_structured_output(report).canonical_bytes(),
+            ),
+            (
+                "result",
+                "CommandResult",
+                result_contract,
+                CommandResult(receipt).canonical_bytes(),
+            ),
+        )
+
+    async def _save_pair(
+        self,
+        ctx: ProtocolContext,
+        claim: WorkerClaim,
+        metadata: JsonObject,
+        first: tuple[str, str, str, bytes],
+        second: tuple[str, str, str, bytes],
+    ) -> tuple[AgentArtifact, AgentArtifact]:
         execution = claim.execution_context
         producer: JsonObject = {
             "execution_contract_digest": execution.execution_contract_digest,
             "worker_id": claim.current_grant.worker_id,
-            "model": model,
+            **metadata,
         }
 
         async def store(
@@ -472,16 +546,11 @@ class AgentArtifacts:
                 storage_ref=content.canonical_bytes().decode("ascii"),
                 validation_result={"outcome": "valid", **producer},
                 digest_selection={"fields": [""]},
-                session_payload=payload if name == "session" else None,
+                session_payload=payload if name in ("session", "result") else None,
             )
 
         async with self._lock:
-            return (
-                await store(
-                    "summary", "StructuredOutput", summary_contract, summary_bytes
-                ),
-                await store("session", "AgentSession", session_contract, session_bytes),
-            )
+            return await store(*first), await store(*second)
 
     async def read(
         self,
@@ -502,6 +571,7 @@ class AgentArtifacts:
         limit = {
             "StructuredOutput": MAX_JSON_BYTES,
             "AgentSession": MAX_LOGICAL_BYTES,
+            "CommandResult": 8192,
         }.get(type_name)
         if limit is None or type(size) is not int or not 0 < size <= limit:
             raise AgentArtifactError()
@@ -515,6 +585,48 @@ class AgentArtifacts:
             or content.canonical_bytes().decode("ascii") != storage_ref
         ):
             raise AgentArtifactError()
+        payload = await self._content(ctx, content, size, payload_digest)
+        try:
+            parsed = (
+                parse_agent_session_json(payload)
+                if type_name == "AgentSession"
+                else parse_command_result_json(payload)
+                if type_name == "CommandResult"
+                else parse_structured_output_json(payload)
+            )
+            if parsed.canonical_bytes() != payload:
+                raise AgentArtifactError()
+            return _object(parsed.value)
+        except (
+            AgentSessionValidationError,
+            StructuredOutputValidationError,
+            CommandResultValidationError,
+        ):
+            raise AgentArtifactError() from None
+
+    async def read_request(
+        self, ctx: ProtocolContext, descriptor: ClaimRequestDescriptor
+    ) -> JsonObject:
+        size = descriptor.storage_ref.total_size
+        if (
+            not 0 < size <= MAX_JSON_BYTES
+            or descriptor.digest != descriptor.storage_ref.address.payload_digest
+        ):
+            raise AgentArtifactError()
+        raw = await self._content(
+            ctx, descriptor.storage_ref, size, descriptor.digest.removeprefix("sha256:")
+        )
+        try:
+            document = ObjectReader(raw.decode("utf-8")).object()
+            if canonical_bytes(document) != raw:
+                raise AgentArtifactError()
+            return document
+        except (UnicodeError, GraphValueRejected, RecursionError):
+            raise AgentArtifactError() from None
+
+    async def _content(
+        self, ctx: ProtocolContext, content: ContentRef, size: int, payload_digest: str
+    ) -> bytes:
         data = bytearray()
         async with self._lock, self._open() as storage:
             if storage.identity() != content.address.storage_identity:
@@ -526,15 +638,4 @@ class AgentArtifacts:
                     data.extend(chunk)
         if len(data) != size or sha256(data).hexdigest() != payload_digest:
             raise AgentArtifactError()
-        payload = bytes(data)
-        try:
-            parsed = (
-                parse_agent_session_json(payload)
-                if type_name == "AgentSession"
-                else parse_structured_output_json(payload)
-            )
-            if parsed.canonical_bytes() != payload:
-                raise AgentArtifactError()
-            return _object(parsed.value)
-        except (AgentSessionValidationError, StructuredOutputValidationError):
-            raise AgentArtifactError() from None
+        return bytes(data)

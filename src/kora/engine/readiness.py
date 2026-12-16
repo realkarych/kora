@@ -81,8 +81,10 @@ class PreparedReadiness:
         )
 
 
-def _prepare(checked: CheckedExecutionContract, maximum: int) -> PreparedReadiness:
-    document = read_document(checked.canonical_ir, TextBudget(maximum))
+def version_readiness(
+    scope: GraphResourceScope, pin: GraphVersionPin, canonical_ir: str, maximum: int
+) -> PreparedReadiness:
+    document = read_document(canonical_ir, TextBudget(maximum))
     if not validate_first_slice_configuration(
         document
     ).authored_configuration_supported:
@@ -126,7 +128,6 @@ def _prepare(checked: CheckedExecutionContract, maximum: int) -> PreparedReadine
                 tuple(inputs),
             )
         )
-    scope, pin = checked.scope, checked.pin
     return PreparedReadiness(
         (
             scope.namespace_id,
@@ -142,7 +143,9 @@ def prepare_readiness(
     checked: CheckedExecutionContract, *, max_ir_bytes: int
 ) -> PreparedReadiness:
     try:
-        prepared = _prepare(checked, max_ir_bytes)
+        prepared = version_readiness(
+            checked.scope, checked.pin, checked.canonical_ir, max_ir_bytes
+        )
     except (GraphValueRejected, ReadinessRejected):
         del checked, max_ir_bytes
         raise_safe(ReadinessRejected())

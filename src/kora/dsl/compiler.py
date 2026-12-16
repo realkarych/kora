@@ -3,11 +3,12 @@ from hashlib import sha256
 from pathlib import Path
 
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal, decode_source, read_source
-from kora.dsl.syntax import GraphSyntax, SingleAgentGraph, graph_syntax
+from kora.dsl.syntax import GraphSyntax, ParameterGraph, graph_syntax
 from kora.ir.deployment_checks import check_authored_document
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.document import GraphDocument
 from kora.ir.export import export_ir, render_ir_json
+from kora.ir.feedback import feedback_node
 from kora.ir.json import JsonObject
 
 BUILTIN_TYPES = ("AgentSession", "CommandResult", "StructuredOutput")
@@ -110,8 +111,8 @@ def chain_nodes(syntax: GraphSyntax) -> JsonObject:
     }
 
 
-def lower(syntax: GraphSyntax | SingleAgentGraph, source: bytes) -> GraphDocument:
-    if isinstance(syntax, SingleAgentGraph):
+def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
+    if isinstance(syntax, ParameterGraph):
         agent = syntax.agent
         types: tuple[str, ...] = ("AgentSession", "StructuredOutput")
         params: JsonObject = {"type": "object"}
@@ -132,6 +133,12 @@ def lower(syntax: GraphSyntax | SingleAgentGraph, source: bytes) -> GraphDocumen
                 },
             }
         }
+        if syntax.report is not None:
+            types = BUILTIN_TYPES
+            nodes[syntax.report.name] = {
+                **feedback_node(agent.name),
+                "source": location(syntax.report.line),
+            }
     else:
         types = (*BUILTIN_TYPES, "VcsRef") if syntax.commit_reference else BUILTIN_TYPES
         params = {"type": "object", "properties": {}, "additionalProperties": False}

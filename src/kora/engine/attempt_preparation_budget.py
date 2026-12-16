@@ -61,29 +61,32 @@ def attempt_preparation_reservation(
         or ir > limits.graph.resources.logical.ir_bytes
     ):
         raise ClaimWireRejected()
-    return _reservation(ir, contract, limits, inputs, reconstruct_params)
+    count = len(inputs)
+    if count and 32 * (count + 1) ** 2 > limits.work_units:
+        raise ClaimWireRejected()
+    text_width = sum(len(entry.name) + len(entry.path or "") for entry in inputs)
+    return _reservation(ir, contract, limits, count, text_width, reconstruct_params)
 
 
-def initial_root_preparation_reservation(
-    limits: AttemptPreparationLimits,
+def installed_preparation_reservation(
+    limits: AttemptPreparationLimits, *, personal_codex: bool
 ) -> AttemptPreparationReservation:
     execution_contract_read_reservation(limits.graph)
     canonical = limits.graph.identity.max_encoded_bytes
     ir = min(canonical, limits.graph.resources.logical.ir_bytes)
-    return _reservation(ir, canonical, limits, (), True)
+    count = 2 if personal_codex else 0
+    return _reservation(ir, canonical, limits, count, 64 * count, True)
 
 
 def _reservation(
     ir: int,
     contract: int,
     limits: AttemptPreparationLimits,
-    inputs: tuple[ReadinessInput, ...],
+    count: int,
+    text_width: int,
     reconstruct_params: bool,
 ) -> AttemptPreparationReservation:
-    count = len(inputs)
     input_work = 32 * (count + 1) ** 2 if count else 0
-    if input_work > limits.work_units:
-        raise ClaimWireRejected()
     namespace = NAMESPACE_POLICY_NATIVE_LIMIT
     node = MAX_NODE_POLICY_BYTES
     immutable = MAX_IMMUTABLE_BYTES
@@ -91,8 +94,7 @@ def _reservation(
     params = MAX_PARAMS_BYTES
     price = PriceRevision.byte_limit
     logical_input, input_storage, source_wrapper = 2, 25, 37
-    if inputs:
-        text_width = sum(len(entry.name) + len(entry.path or "") for entry in inputs)
+    if count:
         logical_input = 2 + 128 * count + 6 * text_width
         input_storage = logical_input + 23 + 7 * count
         source_wrapper = 6 * input_storage + 8
@@ -120,7 +122,7 @@ def _reservation(
         namespace,
         source_wrapper,
         immutable + policy,
-    ) + ((logical_input,) if inputs else ())
+    ) + ((logical_input,) if count else ())
     encodings = (
         params,
         logical_input,

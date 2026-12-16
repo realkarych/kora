@@ -7,6 +7,7 @@ from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
+from kora.ir.feedback import valid_feedback_node
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.topology import Graph, Node
@@ -154,10 +155,21 @@ class ConfigurationChecks:
 
     def topology(self, graph: Graph) -> None:
         names = {node.kind: name for name, node in graph.nodes.items()}
-        sequence = ("agent",) if len(graph.nodes) == 1 else KINDS
-        if len(graph.nodes) != len(sequence) or set(names) != set(sequence):
+        sequence = KINDS[: len(graph.nodes)]
+        if (
+            not sequence
+            or len(graph.nodes) != len(sequence)
+            or set(names) != set(sequence)
+            or (
+                len(sequence) == 2
+                and not valid_feedback_node(
+                    graph.nodes[names["command"]], names["agent"]
+                )
+            )
+        ):
             self.refuse(
-                "Declare one agent or an agent, command and human-input chain.",
+                "Declare one agent, an agent with the feedback report command, "
+                "or an agent, command and human-input chain.",
                 ("graph", "nodes"),
                 graph.source,
             )
@@ -176,7 +188,7 @@ class ConfigurationChecks:
             for input_name, value in node.inputs.items():
                 producer = value.from_
                 if producer == "$params":
-                    if len(sequence) == 1 and (
+                    if len(sequence) <= 2 and (
                         value.type != "StructuredOutput"
                         or value.output is not MISSING
                         or value.optional is True
