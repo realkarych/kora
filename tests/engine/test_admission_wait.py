@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import insert, select, update
 
 from kora.db.connection import Database, Dialect
 from kora.db.identifiers import IdentifierGenerator
@@ -20,6 +20,7 @@ from tests.db.seed import START, fixed_randomness
 from tests.engine.admission_wait_support import INTERVAL, LIMITS, admission_case
 from tests.engine.expiry_support import expiry_context
 from tests.engine.lock_support import DEADLINE, DeliberateRollback, lock_inventory
+from tests.support.database_cases import WRITER_MODE_SQL, WRITER_MODES
 
 
 @pytest.mark.asyncio
@@ -254,7 +255,7 @@ async def test_admission_wait_requires_original_writer_and_runtime_scopes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["readonly", "repeatable"])
+@pytest.mark.parametrize(("database_kind", "mode"), WRITER_MODES)
 async def test_admission_wait_refuses_unsupported_writer_mode(
     database: Database, mode: str
 ) -> None:
@@ -263,13 +264,7 @@ async def test_admission_wait_refuses_unsupported_writer_mode(
 
     async with database.transaction() as writer:
         if database.dialect is Dialect.POSTGRESQL:
-            await writer.execute(
-                text(
-                    "SET TRANSACTION READ ONLY"
-                    if mode == "readonly"
-                    else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-                )
-            )
+            await writer.execute(WRITER_MODE_SQL[mode])
         result = await save_admission_wait(
             await case.context(writer),
             case.binding,

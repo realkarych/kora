@@ -23,6 +23,7 @@ from kora.db.tables import attempt_dispatcher
 from tests.db.closing import close_idle_sqlite_connections
 from tests.db.test_db_upgrade_process import events, records, upgrade
 from tests.engine.test_grant_history import legacy, seed
+from tests.support.database_cases import database_cases
 from tests.support.observability import run_python
 
 
@@ -214,26 +215,20 @@ async def test_run_event_upgrade_refuses_exact_private_0034_and_preserves_databa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("sqlite", "postgresql"),
-    [
-        (
+    ("database_kind", "statement"),
+    database_cases(
+        sqlite=("ALTER TABLE event DROP COLUMN actor", None),
+        postgresql=(
             "ALTER TABLE event DROP COLUMN actor",
-            "ALTER TABLE event DROP COLUMN actor",
-        ),
-        (
-            "DROP INDEX ix_event_run_page_bounded",
             "DROP INDEX ix_event_run_id_id",
-        ),
-        (
-            "DROP INDEX ix_event_run_page_bounded",
             "ALTER TABLE event DROP CONSTRAINT ck_event_namespace_scope",
         ),
-    ],
+    ),
+    ids=lambda value: "drop-page-index" if value is None else None,
 )
 async def test_run_event_successor_claim_refuses_wrong_native_shape(
     database: Database,
-    sqlite: str,
-    postgresql: str,
+    statement: str | None,
 ) -> None:
     async with database.read_snapshot() as reader:
         assert await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
@@ -241,10 +236,8 @@ async def test_run_event_successor_claim_refuses_wrong_native_shape(
     async with database.transaction() as writer:
         if database.dialect is Dialect.SQLITE:
             await writer.execute(text("DROP INDEX ix_event_run_page_bounded"))
-        if database.dialect is Dialect.POSTGRESQL or sqlite.startswith("ALTER"):
-            await writer.execute(
-                text(sqlite if database.dialect is Dialect.SQLITE else postgresql)
-            )
+        if statement is not None:
+            await writer.execute(text(statement))
 
     async with database.read_snapshot() as reader:
         with pytest.raises(ClaimSourcesRejected, match="claim sources are unavailable"):

@@ -13,10 +13,11 @@ from tests.db.cancel_cause_support import migration_lock_count
 from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.engine.test_run_queue import queue_case
+from tests.support.database_cases import RETAINED_INDEX_CASES
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retained_index", ["invalid", "valid"])
+@pytest.mark.parametrize(("database_kind", "retained_index"), RETAINED_INDEX_CASES)
 async def test_pending_discovery_migration_recovers_without_backfill(
     empty_database_settings: DatabaseSettings, retained_index: str
 ) -> None:

@@ -24,6 +24,7 @@ from tests.db.closing import (
 )
 from tests.db.seed import predecessor_snapshot, seed_predecessor
 from tests.db.test_migrations import differences_ignoring_expression_indexes
+from tests.support.database_cases import database_cases
 
 
 async def encoding_predecessor(database: Database) -> CausePredecessor:
@@ -316,7 +317,12 @@ async def test_graph_value_migration_failure_preserves_history_and_recovers(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("constraint", ["absent", "unvalidated", "validated"])
+@pytest.mark.parametrize(
+    ("database_kind", "constraint"),
+    database_cases(
+        sqlite=("absent",), postgresql=("absent", "unvalidated", "validated")
+    ),
+)
 async def test_graph_value_migration_handles_prepared_schema(
     empty_database_settings: DatabaseSettings, constraint: str
 ) -> None:

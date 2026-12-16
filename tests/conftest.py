@@ -8,6 +8,7 @@ import pytest_asyncio
 
 from kora.cel_eval.binding import Binding, load_binding
 from kora.db.connection import Database, DatabaseSettings
+from tests.support.database_cases import SELECTED_DATABASES
 from tests.support.databases import (
     EMPTY_TEMPLATE,
     RYUK_VARIABLE,
@@ -16,13 +17,10 @@ from tests.support.databases import (
     PostgresServer,
     copy_sqlite_template,
     prepare_sqlite_template,
-    selected_databases,
     sqlite_settings,
     start_postgres,
 )
 
-SELECTED_DATABASES: tuple[DatabaseKind, ...] = selected_databases(os.environ)
-DATABASE_KIND_FIXTURE: str = "database_kind"
 DATABASE_NUMBERS: Iterator[int] = itertools.count(1)
 
 
@@ -31,13 +29,11 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
     return [f"kora test databases: {names}"]
 
 
-def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    if DATABASE_KIND_FIXTURE in metafunc.fixturenames:
-        metafunc.parametrize(
-            DATABASE_KIND_FIXTURE,
-            list(SELECTED_DATABASES),
-            ids=[kind.value for kind in SELECTED_DATABASES],
-        )
+@pytest.fixture(params=SELECTED_DATABASES)
+def database_kind(request: pytest.FixtureRequest) -> DatabaseKind:
+    kind: object = request.param
+    assert isinstance(kind, DatabaseKind)
+    return kind
 
 
 @pytest.fixture(scope="session")
