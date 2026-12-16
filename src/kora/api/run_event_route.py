@@ -1,10 +1,13 @@
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 
 from anyio import CancelScope
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -12,6 +15,7 @@ from kora.api.errors import MESSAGES
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.responses import error_response
+from kora.api.routes import RouteName
 from kora.api.run_event_query import (
     RunEventPosition,
     decode_event_position,
@@ -117,7 +121,13 @@ def decode_run_event(row: NativeRunEvent, run: str) -> RunEvent:
 def refusal(
     code: ApiErrorCode, details: ConflictDetails | ReadProjectionDetails | None = None
 ) -> Response:
-    message = MESSAGES[code] if details is None else "Reduce the page limit and retry."
+    message = MESSAGES[code]
+    if details is not None:
+        message = (
+            "The saved result exceeded the read limit."
+            if current_exchange().route == RouteName.RUN_RESULT
+            else "Reduce the page limit and retry."
+        )
     error = ApiError(
         code=code,
         message=message,
@@ -126,6 +136,31 @@ def refusal(
         request_id=current_exchange().request_id,
     )
     return error_response(ApiErrorEnvelope(error=error), method="GET")
+
+
+async def authorized_run(
+    connection: AsyncConnection, ns: str, run: str, *, require_transcripts: bool
+) -> tuple[str, str] | Response:
+    principal = current_exchange().principal
+    if principal is None:
+        raise RuntimeError("an admitted personal principal is required")
+    namespace = await granted_namespace_id(
+        connection,
+        ns,
+        tuple(
+            grant.namespace_id
+            for grant in principal.namespaces
+            if not require_transcripts or grant.transcripts
+        ),
+    )
+    if namespace is None:
+        return refusal(ApiErrorCode.FORBIDDEN)
+    if re.fullmatch(f"run_{ULID_PATTERN}", run) is None:
+        return refusal(ApiErrorCode.VALIDATION)
+    run_id = run[4:]
+    if not await run_event_scope(connection, namespace, run_id):
+        return refusal(ApiErrorCode.NOT_FOUND)
+    return namespace, run_id
 
 
 async def watch_request(
@@ -145,65 +180,75 @@ async def watch_request(
     return ApiErrorCode.UNAVAILABLE
 
 
+async def bounded_run_read(
+    request: Request,
+    finished: EventSpec,
+    load: Callable[
+        [float, asyncio.Event, asyncio.Future[bool]], Awaitable[tuple[Response, int]]
+    ],
+) -> Response:
+    exchange = current_exchange()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + 5
+    rows = size = 0
+    scoped = asyncio.Event()
+    body: asyncio.Future[bool] = loop.create_future()
+
+    async def read() -> tuple[Response, int]:
+        nonlocal deadline
+        if (authorize := exchange.authorize_run_events) is not None:
+            if (rejected := await authorize()) is not None:
+                return rejected, 0
+            deadline = loop.time() + 5
+        return await load(deadline, scoped, body)
+
+    page = asyncio.create_task(read())
+    ingress = asyncio.create_task(watch_request(request, scoped, body))
+    try:
+        try:
+            await asyncio.wait((page, ingress), return_when=asyncio.FIRST_COMPLETED)
+            if ingress.done():
+                return refusal(ingress.result())
+            response, rows = page.result()
+            if response.status_code == 200 and not body.done():
+                await asyncio.wait(
+                    (body, ingress),
+                    timeout=deadline - loop.time(),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if ingress.done():
+                    response, rows = refusal(ingress.result()), 0
+        finally:
+            for task in (page, ingress):
+                task.cancel()
+            with CancelScope(shield=True):
+                await complete(asyncio.gather(page, ingress, return_exceptions=True))
+        if response.status_code == 200:
+            if not body.done() or loop.time() >= deadline:
+                rows = 0
+                return refusal(ApiErrorCode.CONFLICT, READ_BUDGET)
+            size = len(response.body)
+        return response
+    finally:
+        exchange.logger.emit(
+            finished,
+            code=exchange.code,
+            rows=rows,
+            bytes=size,
+            duration_ms=int((loop.time() - started) * 1000),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class RunEventRoute:
     database: Database
     clock: Clock
 
     async def __call__(self, ns: str, run: str, request: Request) -> Response:
-        exchange = current_exchange()
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        deadline = started + 5
-        rows = size = 0
-        scoped = asyncio.Event()
-        body: asyncio.Future[bool] = loop.create_future()
-
-        async def read() -> tuple[Response, int]:
-            nonlocal deadline
-            if (authorize := exchange.authorize_run_events) is not None:
-                if (rejected := await authorize()) is not None:
-                    return rejected, 0
-                deadline = loop.time() + 5
-            return await self.page(ns, run, request, deadline, scoped, body)
-
-        page = asyncio.create_task(read())
-        ingress = asyncio.create_task(watch_request(request, scoped, body))
-        try:
-            try:
-                await asyncio.wait((page, ingress), return_when=asyncio.FIRST_COMPLETED)
-                if ingress.done():
-                    return refusal(ingress.result())
-                response, rows = page.result()
-                if response.status_code == 200 and not body.done():
-                    await asyncio.wait(
-                        (body, ingress),
-                        timeout=deadline - loop.time(),
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if ingress.done():
-                        response, rows = refusal(ingress.result()), 0
-            finally:
-                for task in (page, ingress):
-                    task.cancel()
-                with CancelScope(shield=True):
-                    await complete(
-                        asyncio.gather(page, ingress, return_exceptions=True)
-                    )
-            if response.status_code == 200:
-                if not body.done() or loop.time() >= deadline:
-                    rows = 0
-                    return refusal(ApiErrorCode.CONFLICT, READ_BUDGET)
-                size = len(response.body)
-            return response
-        finally:
-            exchange.logger.emit(
-                FINISHED,
-                code=exchange.code,
-                rows=rows,
-                bytes=size,
-                duration_ms=int((loop.time() - started) * 1000),
-            )
+        return await bounded_run_read(
+            request, FINISHED, partial(self.page, ns, run, request)
+        )
 
     async def page(
         self,
@@ -214,24 +259,14 @@ class RunEventRoute:
         scoped: asyncio.Event,
         body: asyncio.Future[bool],
     ) -> tuple[Response, int]:
-        principal = current_exchange().principal
-        if principal is None:
-            raise RuntimeError("an admitted personal principal is required")
-
         try:
             async with self.database.read_snapshot(deadline=deadline) as connection:
-                namespace = await granted_namespace_id(
-                    connection,
-                    ns,
-                    tuple(grant.namespace_id for grant in principal.namespaces),
+                target = await authorized_run(
+                    connection, ns, run, require_transcripts=False
                 )
-                if namespace is None:
-                    return refusal(ApiErrorCode.FORBIDDEN), 0
-                if re.fullmatch(f"run_{ULID_PATTERN}", run) is None:
-                    return refusal(ApiErrorCode.VALIDATION), 0
-                run_id = run[4:]
-                if not await run_event_scope(connection, namespace, run_id):
-                    return refusal(ApiErrorCode.NOT_FOUND), 0
+                if isinstance(target, Response):
+                    return target, 0
+                namespace, run_id = target
                 scoped.set()
                 if body.done() and not body.result():
                     return refusal(ApiErrorCode.VALIDATION), 0

@@ -32,6 +32,7 @@ from kora.api.routes import (
     RouteName,
 )
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
@@ -43,6 +44,7 @@ from kora.engine.worker_claim_poll import ClaimOverloaded
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.run_events import RunEventPage, RunEventsQuery
+from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaimRequest, WorkerClaimResponse
 from kora.models.worker_history import WorkerHistoryQuery
@@ -162,6 +164,7 @@ class ApiDispatch:
                 in (
                     RouteName.WORKER_CLAIMS,
                     RouteName.RUN_EVENTS,
+                    RouteName.RUN_RESULT,
                     RouteName.LOGIN_LINKS,
                 ),
             )
@@ -247,6 +250,7 @@ def create_application(
     deployment: GraphServices | None = None,
     *,
     run_events: RunEventRoute | None = None,
+    run_result: RunResultRoute | None = None,
     worker_registration: WorkerRegistrationRoute | None = None,
     worker_claims: WorkerClaimsRoute | None = None,
     worker_history: WorkerHistoryRoute | None = None,
@@ -261,6 +265,7 @@ def create_application(
         value is not None
         for value in (
             deployment,
+            run_result,
             worker_claims,
             worker_history,
             worker_usage,
@@ -414,6 +419,18 @@ def create_application(
                     }
                     for name in RunEventsQuery.model_fields
                 ]
+            },
+        )
+    if run_result is not None:
+        framework.add_api_route(
+            RouteName.RUN_RESULT.value,
+            run_result,
+            methods=["GET"],
+            operation_id="get_run_result",
+            response_model=RunResult,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
             },
         )
     if worker_history is not None:

@@ -1280,6 +1280,18 @@ def compose_application(
             as_json,
         )
 
+    @app.command(name="result", help="Read a successful run's saved JSON output.")
+    def result(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(
+            False, "--json", help="Include run identity and usage."
+        ),
+    ) -> None:
+        from kora.cli.events import result_command
+
+        result_command(environment, diagnostics, run, namespace, as_json)
+
     @app.command(name="events", help="Read a finite page of saved run events.")
     def events(
         run: str,
