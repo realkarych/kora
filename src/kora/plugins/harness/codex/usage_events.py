@@ -46,12 +46,14 @@ class CodexUsageEvents:
         next_stamp: Callable[[], UsageStamp],
         check_deadline: Callable[[], None] | None = None,
         billing_class: Literal["api_key", "subscription"] = "api_key",
+        model: str | None = None,
     ) -> None:
         try:
             self._message_id = MESSAGE_ID.validate_python(message_id)
         except ValidationError:
             raise UsageEventRefused(UsageEventFailure.INVALID_OBSERVATION) from None
         self._billing_class: Literal["api_key", "subscription"] = billing_class
+        self._model = model
         self._sink = sink
         self._next_stamp = next_stamp
         self._check_deadline = check_deadline
@@ -80,6 +82,7 @@ class CodexUsageEvents:
                 observation_sequence=stamp.sequence,
                 observed_at=observation.observed_at,
                 message_id=self._message_id,
+                model=self._model,
                 input_tokens=tokens[0],
                 cached_input_tokens=tokens[1],
                 cache_creation_tokens=tokens[2],
@@ -96,7 +99,7 @@ class CodexUsageEvents:
                     observation_sequence=stamp.sequence,
                     observed_at=observation.observed_at,
                     completeness="partial",
-                    attribution_gap=True,
+                    attribution_gap=self._model is None,
                     observation_gap=observation.observation_gap,
                 ),
             )

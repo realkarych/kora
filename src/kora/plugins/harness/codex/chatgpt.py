@@ -236,6 +236,7 @@ async def run_chatgpt_turn(
         next_stamp=next_usage_stamp,
         check_deadline=lambda: rpc.check_deadline(deadline),
         billing_class="subscription",
+        model=model,
     )
     session = AppServerTurnSession(thread_id, max_messages=8, max_tools=1)
     await session.run(

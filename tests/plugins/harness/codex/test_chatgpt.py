@@ -24,6 +24,7 @@ from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.codex.usage_events import UsageStamp
 from kora.protocols.harness import UsageEvent
 from kora.runner.identity import NativeIdentityReader
+from kora.runner.usage import UsageLedger
 from tests.plugins.harness.codex.live_chatgpt import (
     CheckFailed,
     checked_report,
@@ -185,6 +186,7 @@ async def begin(connection: Wire) -> None:
 @pytest.mark.asyncio
 async def test_chatgpt_accepts_one_checked_result_and_subscription_usage() -> None:
     sink = ConformanceSink(32, Trace())
+    ledger = UsageLedger()
     usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
     tokens = frame({"method": usage.method, "params": usage.params})
     answer = terminal_frame(terminal_params([item(TAGS)], thread=THREAD_ID, turn=TURN))
@@ -195,6 +197,13 @@ async def test_chatgpt_accepts_one_checked_result_and_subscription_usage() -> No
         await connection.send(tokens, tokens, answer)
         turn = await task
         report = checked_report(turn, sink)
+    (event,) = sink.events
+    assert isinstance(event, UsageEvent)
+    ledger.observe(event.data)
+    ledger.close(event.data.message_id)
+    ledger.observe(event.data)
+    (row,) = ledger.rows()
+    coverage = ledger.coverage(result_seen=True)
 
     assert report["distinct_customers"] == {"delivery": 2, "billing": 1}
     assert report["tokens"] == {
@@ -204,11 +213,14 @@ async def test_chatgpt_accepts_one_checked_result_and_subscription_usage() -> No
         "output": 10,
         "reasoning": 4,
     }
-    (event,) = sink.events
-    assert isinstance(event, UsageEvent)
-    assert event.data.billing_class == "subscription"
-    assert event.data.input_tokens == 50
-    assert event.data.reported_usd is None
+    assert row.billing_class == "subscription"
+    assert row.model == turn.model == "fixture"
+    assert row.input_tokens == 50
+    assert (row.cached_input_tokens, row.cache_creation_tokens) == (20, 30)
+    assert (row.output_tokens, row.reasoning_tokens) == (10, 4)
+    assert row.reported_usd is None
+    assert not coverage.attribution_gap
+    assert coverage.completeness == "partial"
     assert PRIVATE_CANARY not in str(report)
 
 
