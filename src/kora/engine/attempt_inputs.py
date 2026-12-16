@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from kora.db.identifiers import is_identifier
+from kora.engine.run_input_reads import ReadRunInput
 from kora.ir.graph_json import (
     GraphValueRejected,
     ObjectReader,
@@ -19,6 +20,36 @@ MAX_INPUT_NATIVE_UNITS: int = 64 + 12 * MAX_INPUT_DOCUMENT_BYTES
 class AttemptInputsRejected(ValueError):
     def __init__(self) -> None:
         super().__init__("immutable attempt inputs are unavailable")
+
+
+def split_attempt_inputs(
+    declared: JsonObject, params: ReadRunInput
+) -> tuple[JsonObject, JsonObject]:
+    artifacts: JsonObject = {}
+    parameters: JsonObject = {}
+    for name, declaration in declared.items():
+        if not isinstance(declaration, dict):
+            raise AttemptInputsRejected()
+        if declaration.get("from") != "$params":
+            artifacts[name] = declaration
+            continue
+        path = declaration.get("path")
+        if (
+            declaration.get("type") != "StructuredOutput"
+            or declaration.get("output") is not None
+            or declaration.get("optional") is True
+            or (
+                path is not None
+                and (not isinstance(path, str) or not path or path not in params.value)
+            )
+        ):
+            raise AttemptInputsRejected()
+        parameters[name] = {
+            "source": "run_parameter",
+            "run_id": params.binding.run_id,
+            "path": [] if path is None else [path],
+        }
+    return artifacts, parameters
 
 
 @dataclass(frozen=True, slots=True, repr=False)

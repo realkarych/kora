@@ -36,7 +36,7 @@ from kora.db.run_input_reads import (
     RunInputReadLimits,
     acquire_run_input_on_connection,
 )
-from kora.engine.attempt_inputs import read_attempt_inputs
+from kora.engine.attempt_inputs import read_attempt_inputs, split_attempt_inputs
 from kora.engine.claim_material import (
     PreparedClaimMaterial,
     RuntimeSelector,
@@ -298,11 +298,18 @@ def _prepare_claim_snapshot(
     node = nodes.get(binding.node_path)
     if not isinstance(node, dict):
         raise ClaimSourcesRejected()
-    inputs = read_attempt_inputs(
-        sources.values["input_bindings"], cast(JsonObject, node.get("inputs", {}))
+    artifacts, parameters = split_attempt_inputs(
+        cast(JsonObject, node.get("inputs", {})), params
     )
+    inputs = read_attempt_inputs(sources.values["input_bindings"], artifacts)
     material = prepare_claim_material(
-        checked, params, binding.node_path, inputs.claim_map(), price, selection, basis
+        checked,
+        params,
+        binding.node_path,
+        inputs.claim_map() | parameters,
+        price,
+        selection,
+        basis,
     )
     if acquired.policy is not None:
         policy_revision = acquired.policy.revision

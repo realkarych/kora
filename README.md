@@ -28,7 +28,7 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
   examples/walking-skeleton/graph.py --format json
 ```
 
-Expect JSON with three nodes named `agent`, `gate` and `approve`. No agent runs. The [current compiler](design/graph.md#author-compile-release) accepts only this narrow graph shape.
+Expect JSON with three nodes named `agent`, `gate` and `approve`. To compile the [single Codex step](examples/feedback/graph.py), use `examples/feedback/graph.py` in the same command. Its `triage` node takes customer messages at run time and declares the expected JSON response. Compilation does not run an agent.
 
 [Engineering design](design/README.md) · [Apache License 2.0](LICENSE)
 

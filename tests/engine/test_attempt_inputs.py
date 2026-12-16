@@ -2,13 +2,16 @@ import pytest
 from sqlalchemy import select, update
 
 from kora.db.connection import Database
+from kora.db.run_input_reads import RunInputBinding, RunInputField
 from kora.db.tables import attempt, node_instance
 from kora.engine.attempt_inputs import (
     AttemptInputsRejected,
     admit_input_document,
     prepare_attempt_inputs,
     read_attempt_inputs,
+    split_attempt_inputs,
 )
+from kora.engine.run_input_reads import ReadRunInput
 from kora.ir.graph_json import TextBudget, render_object
 from kora.ir.json import JsonObject
 from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
@@ -19,6 +22,31 @@ DECLARED: JsonObject = {
     "candidate": {"path": '.["世界\\u0000"]', "optional": False},
     "feedback": {"optional": True},
 }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"type": "AgentSession"},
+        {"optional": True},
+        {"path": "missing"},
+        {"path": ""},
+        {"path": "value.nested"},
+        {"output": "summary"},
+    ],
+)
+def test_parameters_refuse_unavailable_bindings(change: JsonObject) -> None:
+    params = ReadRunInput(
+        RunInputBinding("ns", "graph", "version", "run"),
+        RunInputField.PARAMS,
+        {"value": {"nested": "private-input"}},
+    )
+    declaration: JsonObject = {"from": "$params", "type": "StructuredOutput"}
+
+    with pytest.raises(AttemptInputsRejected) as refused:
+        split_attempt_inputs({"data": declaration | change}, params)
+
+    assert "private-input" not in str(refused.value)
 
 
 @pytest.mark.asyncio

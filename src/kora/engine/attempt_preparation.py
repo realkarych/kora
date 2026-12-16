@@ -5,7 +5,7 @@ from kora.db.claim_sources import ClaimSourceBinding, ClaimSourceReadLimits
 from kora.db.claim_sources_v1 import SOURCE_FIELDS
 from kora.db.run_input_reads import RunInputField
 from kora.engine.attempt_admission import PreparedAttemptAdmission
-from kora.engine.attempt_inputs import prepare_attempt_inputs
+from kora.engine.attempt_inputs import prepare_attempt_inputs, split_attempt_inputs
 from kora.engine.attempt_preparation_budget import (
     AttemptPreparationLimits,
     admit_attempt_preparation,
@@ -118,7 +118,8 @@ def prepare_attempt_admission(
                 decode_run_input_value(params, max_bytes=MAX_PARAMS_BYTES),
             )
         if any(
-            not entry.optional or entry.producer not in node.predecessors
+            entry.producer != "$params"
+            and (not entry.optional or entry.producer not in node.predecessors)
             for entry in node.inputs
         ):
             raise ClaimWireRejected()
@@ -131,11 +132,15 @@ def prepare_attempt_admission(
             IDENTIFIER.validate_python(identifier)
         value = policy.value()
         _compatible(checked, value, installation)
-        inputs = prepare_attempt_inputs(
-            node.declared_inputs(), {entry.name: None for entry in node.inputs}
-        )
+        artifacts, parameters = split_attempt_inputs(node.declared_inputs(), params)
+        inputs = prepare_attempt_inputs(artifacts, dict.fromkeys(artifacts))
         material = prepare_claim_material(
-            checked, params, binding.node_path, inputs.claim_map(), price, selection
+            checked,
+            params,
+            binding.node_path,
+            inputs.claim_map() | parameters,
+            price,
+            selection,
         )
         prepare_claim_policy(value, policy.revision, material.node_policy)
         prepared_sources = prepare_claim_sources(

@@ -3,7 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal, decode_source, read_source
-from kora.dsl.syntax import GraphSyntax, graph_syntax
+from kora.dsl.syntax import GraphSyntax, SingleAgentGraph, graph_syntax
 from kora.ir.deployment_checks import check_authored_document
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.document import GraphDocument
@@ -40,12 +40,9 @@ def location(line: int) -> JsonObject:
     return {"file": SOURCE_LABEL, "line": line}
 
 
-def lower(syntax: GraphSyntax, source: bytes) -> GraphDocument:
+def chain_nodes(syntax: GraphSyntax) -> JsonObject:
     agent, command, approval = syntax.agent, syntax.command, syntax.approval
     workspace: JsonObject = {"repo": syntax.repo, "rev": syntax.rev}
-    type_contracts: JsonObject = {
-        name: {"builtin_revision": "1"} for name in BUILTIN_TYPES
-    }
     agent_config: JsonObject = {
         "harness": agent.harness,
         "prompt": agent.prompt,
@@ -81,7 +78,6 @@ def lower(syntax: GraphSyntax, source: bytes) -> GraphDocument:
             "from": agent.name,
             "output": "change",
         }
-        type_contracts["VcsRef"] = {"builtin_revision": "1"}
         agent_config["trust_repo_config"] = False
         agent_outputs["change"] = {"type": "VcsRef"}
         command_config["workspace"] = {
@@ -96,6 +92,51 @@ def lower(syntax: GraphSyntax, source: bytes) -> GraphDocument:
         }
     else:
         agent_outputs["summary"] = {"type": "StructuredOutput"}
+    return {
+        agent.name: {
+            "kind": "agent",
+            "source": location(agent.line),
+            "config": agent_config,
+            "outputs": agent_outputs,
+        },
+        command.name: command_node,
+        approval.name: {
+            "kind": "human_input",
+            "source": location(approval.line),
+            "inputs": approval_inputs,
+            "config": approval_config,
+            "outputs": {"response": {"type": "StructuredOutput"}},
+        },
+    }
+
+
+def lower(syntax: GraphSyntax | SingleAgentGraph, source: bytes) -> GraphDocument:
+    if isinstance(syntax, SingleAgentGraph):
+        agent = syntax.agent
+        types: tuple[str, ...] = ("AgentSession", "StructuredOutput")
+        params: JsonObject = {"type": "object"}
+        nodes: JsonObject = {
+            agent.name: {
+                "kind": "agent",
+                "source": location(agent.line),
+                "inputs": {"data": {"type": "StructuredOutput", "from": "$params"}},
+                "config": {
+                    "harness": agent.harness,
+                    "prompt": agent.prompt,
+                    "workspace": {"repo": "local"},
+                    "output_schema": syntax.output_schema,
+                },
+                "outputs": {
+                    "session": {"type": "AgentSession"},
+                    "summary": {"type": "StructuredOutput"},
+                },
+            }
+        }
+    else:
+        types = (*BUILTIN_TYPES, "VcsRef") if syntax.commit_reference else BUILTIN_TYPES
+        params = {"type": "object", "properties": {}, "additionalProperties": False}
+        nodes = chain_nodes(syntax)
+    type_contracts: JsonObject = {name: {"builtin_revision": "1"} for name in types}
     return GraphDocument.model_validate(
         {
             "ir_version": "1.0",
@@ -108,28 +149,9 @@ def lower(syntax: GraphSyntax, source: bytes) -> GraphDocument:
                 "id": syntax.name,
                 "namespace": syntax.namespace,
                 "source": location(syntax.line),
-                "params": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": False,
-                },
+                "params": params,
                 "triggers": [{"kind": "manual"}],
-                "nodes": {
-                    agent.name: {
-                        "kind": "agent",
-                        "source": location(agent.line),
-                        "config": agent_config,
-                        "outputs": agent_outputs,
-                    },
-                    command.name: command_node,
-                    approval.name: {
-                        "kind": "human_input",
-                        "source": location(approval.line),
-                        "inputs": approval_inputs,
-                        "config": approval_config,
-                        "outputs": {"response": {"type": "StructuredOutput"}},
-                    },
-                },
+                "nodes": nodes,
             },
             "runtime": {"runtime": "local", "vcs": "git"},
         }

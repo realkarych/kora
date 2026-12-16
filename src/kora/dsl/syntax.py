@@ -7,6 +7,8 @@ from typing import TypeGuard, cast
 from pydantic import TypeAdapter, ValidationError
 
 from kora.dsl.source import SourceRefusal
+from kora.ir.contracts import SCHEMA_DIALECT
+from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, HarnessName, NodeId
 from kora.ir.text import utf8_length
 
@@ -58,6 +60,15 @@ class GraphSyntax:
     commit_reference: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SingleAgentGraph:
+    name: str
+    namespace: str
+    agent: Agent
+    output_schema: JsonObject
+    line: int
+
+
 def preflight(source: str) -> None:
     closing: list[str] = []
     count = 0
@@ -89,6 +100,7 @@ def preflight(source: str) -> None:
                     )
             elif kind not in (
                 tokenize.NAME,
+                tokenize.NUMBER,
                 tokenize.NEWLINE,
                 tokenize.INDENT,
                 tokenize.DEDENT,
@@ -214,11 +226,9 @@ def node_call(
     )
 
 
-def agent(call: ast.Call, *, commit_reference: bool) -> Agent:
-    required = {"harness", "prompt", "output"}
-    if commit_reference:
-        required.add("trust_repo_config")
-    config = fields(call, required)
+def agent(
+    call: ast.Call, config: dict[str, ast.expr], *, commit_reference: bool
+) -> Agent:
     output = config["output"]
     output_name = "change" if commit_reference else "summary"
     output_type = "VcsRef" if commit_reference else "StructuredOutput"
@@ -245,6 +255,66 @@ def agent(call: ast.Call, *, commit_reference: bool) -> Agent:
         ir_literal(config["harness"], HARNESS_NAME),
         literal(config["prompt"], call.lineno),
         call.lineno,
+    )
+
+
+def schema_literal(value: ast.expr) -> JsonValue:
+    if isinstance(value, ast.Dict):
+        result: JsonObject = {}
+        for key, item in zip(value.keys, value.values, strict=True):
+            name = literal(key, value.lineno)
+            if name in result:
+                raise SourceRefusal("Use each schema key once.", item.lineno)
+            result[name] = schema_literal(item)
+        return result
+    if isinstance(value, ast.List):
+        return [schema_literal(item) for item in value.elts]
+    if isinstance(value, ast.Constant):
+        scalar: object = value.value
+        if scalar is None or isinstance(scalar, bool | int | float):
+            return scalar
+    if (
+        isinstance(value, ast.UnaryOp)
+        and isinstance(value.op, ast.USub)
+        and isinstance(value.operand, ast.Constant)
+    ):
+        number: object = value.operand.value
+        if type(number) is int or type(number) is float:
+            return -number
+    return literal(value, value.lineno)
+
+
+def single_agent_graph(
+    function: ast.FunctionDef, decorator: ast.Call, reserved_names: frozenset[str]
+) -> SingleAgentGraph:
+    graph = fields(decorator, {"namespace", "runtime"}, "DSL016")
+    fixed_value(graph["runtime"], "local")
+    _, source = assignment(function.body[0], reserved_names)
+    call = node_call(source, "agent", source.lineno)
+    config = fields(call, {"harness", "prompt", "inputs", "output", "output_schema"})
+    fixed_value(config["harness"], "codex")
+    inputs = config["inputs"]
+    if not (
+        isinstance(inputs, ast.Dict)
+        and len(inputs.keys) == 1
+        and literal(inputs.keys[0], inputs.lineno) == "data"
+        and literal(inputs.values[0], inputs.lineno) == "$params"
+    ):
+        raise SourceRefusal("Bind data to $params.", inputs.lineno, "DSL003")
+    schema = config["output_schema"]
+    try:
+        output_schema = parse_json_object(schema_literal(schema))
+    except JsonShapeError:
+        raise SourceRefusal(
+            "Declare a literal JSON schema object.", schema.lineno
+        ) from None
+    output_schema.setdefault("$schema", SCHEMA_DIALECT)
+    return SingleAgentGraph(
+        ir_value(function.name, NODE_ID, function.lineno),
+        ir_literal(graph["namespace"], NODE_ID),
+        agent(call, config, commit_reference=False),
+        output_schema,
+        function.lineno,
     )
 
 
@@ -405,8 +475,13 @@ def fixed_value(value: ast.expr, expected: str) -> None:
 
 
 def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
+    single = (
+        len(module.body) == 3
+        and isinstance(module.body[2], ast.FunctionDef)
+        and len(module.body[2].body) == 1
+    )
     allowed = {
-        "kora": {"approval", "graph", "node"},
+        "kora": {"graph", "node"} if single else {"approval", "graph", "node"},
         "kora.artifacts": {"StructuredOutput"},
     }
     commit_reference = False
@@ -419,7 +494,11 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
                 and len(statement.names) == len(names)
                 and (
                     imported == names
-                    or (statement.module == "kora.artifacts" and imported == {"VcsRef"})
+                    or (
+                        not single
+                        and statement.module == "kora.artifacts"
+                        and imported == {"VcsRef"}
+                    )
                 )
                 and all(alias.asname is None for alias in statement.names)
             ):
@@ -442,7 +521,7 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
     return function, commit_reference
 
 
-def graph_syntax(source: str) -> GraphSyntax:
+def graph_syntax(source: str) -> GraphSyntax | SingleAgentGraph:
     preflight(source)
     try:
         module = ast.parse(source, filename="<graph-source>")
@@ -488,6 +567,8 @@ def graph_syntax(source: str) -> GraphSyntax:
         raise SourceRefusal(
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
+    if len(function.body) == 1:
+        return single_agent_graph(function, decorator, reserved_names)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
     fixed_value(config["runtime"], "local")
     fixed_value(config["vcs"], "git")
@@ -508,7 +589,12 @@ def graph_syntax(source: str) -> GraphSyntax:
         raise SourceRefusal(
             "Use distinct local bindings for the agent and command.", second.lineno
         )
-    agent_node = agent(agent_call, commit_reference=commit_reference)
+    required = {"harness", "prompt", "output"}
+    if commit_reference:
+        required.add("trust_repo_config")
+    agent_node = agent(
+        agent_call, fields(agent_call, required), commit_reference=commit_reference
+    )
     command_node = command(command_call, command_input, agent_binding)
     control_edge(edge, agent_binding, command_binding)
     approval_node = approval(
