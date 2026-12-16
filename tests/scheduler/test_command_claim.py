@@ -14,6 +14,7 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.db.reads import MarkedRunSweep
 from kora.db.tables import artifact_version, attempt, node_instance, run
 from kora.engine.attempt_admission import AttemptAdmissionState
 from kora.engine.staging_maintenance import StagingMaintenance, admit_staging_inventory
@@ -276,13 +277,10 @@ async def test_admission_rechecks_the_publication_under_the_run_lock(
     assert current is None
 
 
-@pytest.mark.asyncio
-async def test_expired_two_step_run_releases_undispatched_command(
-    command_case: CommandCase, database: Database
-) -> None:
+@pytest.fixture
+def maintenance(command_case: CommandCase, database: Database) -> StagingMaintenance:
     admission = command_case.setup.processor
-    run_id = command_case.agent.run_id
-    maintenance = StagingMaintenance(
+    return StagingMaintenance(
         database,
         admission.limits.promotion,
         admission.limits.sources.attempt_row,
@@ -291,6 +289,14 @@ async def test_expired_two_step_run_releases_undispatched_command(
         admission.selection.runtime,
         personal_codex=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_expired_two_step_run_releases_undispatched_command(
+    command_case: CommandCase, database: Database, maintenance: StagingMaintenance
+) -> None:
+    admission = command_case.setup.processor
+    run_id = command_case.agent.run_id
     assert (
         await process(admission, command_case.command_id)
         is AttemptAdmissionState.QUEUED
@@ -317,3 +323,67 @@ async def test_expired_two_step_run_releases_undispatched_command(
         "agent": "succeeded",
         "command": "cancelled",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "remaining"),
+    [
+        ("succeeded", None),
+        ("failed", None),
+        ("cancelled", None),
+        ("cancelled", "node"),
+        ("failed", "recovery"),
+        ("failed", "attempt"),
+        ("cancelled", "target"),
+    ],
+)
+async def test_terminal_sweep_keeps_only_runs_with_outstanding_work(
+    command_case: CommandCase,
+    database: Database,
+    maintenance: StagingMaintenance,
+    status: str,
+    remaining: str | None,
+) -> None:
+    run_id = command_case.agent.run_id
+    now = command_case.setup.clock.now()
+    query = select(run).where(run.c.id == run_id)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run)
+            .where(run.c.id == run_id)
+            .values(
+                status=status,
+                finished_at=now,
+                needs_scheduling=True,
+                target_key="held" if remaining == "target" else None,
+                target_held_since=now if remaining == "target" else None,
+            )
+        )
+        if remaining != "node":
+            await writer.execute(
+                update(node_instance)
+                .where(node_instance.c.id == command_case.command_id)
+                .values(status=status)
+            )
+        if remaining in ("attempt", "recovery"):
+            await writer.execute(
+                update(attempt)
+                .where(attempt.c.id == command_case.agent.attempt_id)
+                .values(
+                    status="finishing" if remaining == "attempt" else "failed",
+                    recovery_required=remaining == "recovery",
+                )
+            )
+        before = (await writer.execute(query)).mappings().one()
+
+    changed = await maintenance.settle_marked(
+        run_id, deadline=asyncio.get_running_loop().time() + 10, stopped=lambda: False
+    )
+    async with database.read_transaction() as reader:
+        after = (await reader.execute(query)).mappings().one()
+        page = await MarkedRunSweep().next_page(reader)
+
+    assert not changed
+    assert dict(after) == {**before, "needs_scheduling": remaining is not None}
+    assert (run_id in page.run_ids) is (remaining is not None)
