@@ -31,7 +31,9 @@ from kora.db.tables import (
     wait,
 )
 from kora.db.types import PATH_LENGTH, normalise_timestamp
+from kora.engine.cancellation import CancellationOutcome, read_pending_state
 from kora.engine.claim_context import ClaimRun, claim_record
+from kora.engine.completion_models import REPORT_OUTCOMES
 from kora.engine.expiry import observe_attempt_expiry, record_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
@@ -119,7 +121,7 @@ async def retire_scheduling_mark(context: ExpiryContext) -> None:
     pending = select(1).where(
         attempt.c.node_instance_id.in_(nodes),
         or_(
-            attempt.c.status.not_in(("succeeded", "failed", "cancelled")),
+            attempt.c.status.not_in(REPORT_OUTCOMES),
             attempt.c.execution_state.not_in(("stopped", "not_started")),
             attempt.c.recovery_required,
         ),
@@ -211,8 +213,14 @@ class StagingMaintenance:
                 scope = GraphResourceScope(
                     parent.namespace_id, parent.graph_id, parent.graph_version_id
                 )
+                cancelled_early = (
+                    parent.status == "cancelled"
+                    and parent.started_at is None
+                    and attempt_id is None
+                    and observed_at is None
+                )
                 if not lease:
-                    if not await admit_staging_inventory(
+                    if not cancelled_early and not await admit_staging_inventory(
                         writer, run_id, personal_codex=self.personal_codex
                     ):
                         return False
@@ -224,6 +232,17 @@ class StagingMaintenance:
                     )
                     await locks.acquire_scopes(scopes, deadline=deadline)
                 if stopped():
+                    return False
+                if cancelled_early:
+                    saved = await read_pending_state(
+                        writer, parent.namespace_id, parent.graph_id, run_id
+                    )
+                    if saved and saved.outcome() is CancellationOutcome.UNCHANGED:
+                        await writer.execute(
+                            update(run)
+                            .where(run.c.id == run_id, run.c.needs_scheduling)
+                            .values(needs_scheduling=False)
+                        )
                     return False
                 context = ExpiryContext(
                     writer,

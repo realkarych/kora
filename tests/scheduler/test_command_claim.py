@@ -35,6 +35,7 @@ from tests.api.support import api_capture, client_for
 from tests.api.worker_support import CAPABILITIES
 from tests.cli.test_compile_command import compile_json
 from tests.engine.admission_processing_support import process
+from tests.engine.cancellation_support import pending_cancellation
 
 __all__ = ["api_capture", "preparer"]
 
@@ -332,6 +333,7 @@ async def test_expired_two_step_run_releases_undispatched_command(
         ("succeeded", None),
         ("failed", None),
         ("cancelled", None),
+        ("failed", "lost"),
         ("cancelled", "node"),
         ("failed", "recovery"),
         ("failed", "attempt"),
@@ -366,12 +368,12 @@ async def test_terminal_sweep_keeps_only_runs_with_outstanding_work(
                 .where(node_instance.c.id == command_case.command_id)
                 .values(status=status)
             )
-        if remaining in ("attempt", "recovery"):
+        if remaining in ("attempt", "recovery", "lost"):
             await writer.execute(
                 update(attempt)
                 .where(attempt.c.id == command_case.agent.attempt_id)
                 .values(
-                    status="finishing" if remaining == "attempt" else "failed",
+                    status="finishing" if remaining == "attempt" else "lost",
                     recovery_required=remaining == "recovery",
                 )
             )
@@ -385,5 +387,37 @@ async def test_terminal_sweep_keeps_only_runs_with_outstanding_work(
         page = await MarkedRunSweep().next_page(reader)
 
     assert not changed
-    assert dict(after) == {**before, "needs_scheduling": remaining is not None}
-    assert (run_id in page.run_ids) is (remaining is not None)
+    marked = remaining not in (None, "lost")
+    assert dict(after) == {**before, "needs_scheduling": marked}
+    assert (run_id in page.run_ids) is marked
+
+
+@pytest.mark.asyncio
+async def test_scheduler_consumes_cancellation_before_promotion(
+    database: Database,
+) -> None:
+    case = await pending_cancellation(database)
+    profile = installed_worker_profile("2000", heartbeat=True)
+    assert profile is not None
+    maintenance = StagingMaintenance(
+        database,
+        profile.limits.expiry,
+        profile.limits.snapshot.sources.attempt_row,
+        case.clock.now,
+        case.identifiers(),
+        "local",
+    )
+    await case.apply()
+    before, events, receipts = await case.snapshot()
+
+    changed = await maintenance.settle_marked(
+        case.run_id,
+        deadline=asyncio.get_running_loop().time() + 10,
+        stopped=lambda: False,
+    )
+    after = await case.snapshot()
+
+    assert not changed
+    assert before["status"] == "cancelled"
+    assert before["needs_scheduling"] is True
+    assert after == (before | {"needs_scheduling": False}, events, receipts)
