@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import type { Page, Route } from 'playwright'
+import type { Page, Request, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
@@ -100,6 +100,15 @@ export async function runResultChecks(directory: string) {
     const browser = await owner.startBrowser()
     const context = await contextFor(browser, origin, diagnostics)
     const page = await context.newPage()
+    const failed: Request[] = []
+    const settled = new WeakSet<Request>()
+    const changes = new EventTarget()
+    const settle = (request: Request) => {
+      settled.add(request)
+      changes.dispatchEvent(new Event('settled'))
+    }
+    page.on('requestfailed', request => { failed.push(request); settle(request) })
+    page.on('requestfinished', settle)
     const summary = page.getByRole('region', { name: 'Run summary' })
     const reload = page.getByRole('button', { name: 'Reload latest' })
     const output = summary.locator('pre')
@@ -166,9 +175,9 @@ export async function runResultChecks(directory: string) {
     transcripts = true
     const pending = page.waitForRequest(origin + path + first + '/result')
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await pending
+    const held = await pending
     await summary.getByText('Loading saved result…').waitFor()
-    const stopped = page.waitForEvent('requestfailed', { predicate: request => request.url().endsWith('/result') })
+    const stopped = page.waitForEvent('requestfailed', { predicate: request => request === held })
     await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
     await page.getByLabel('Run ID in default').fill(second)
     await page.keyboard.press('Enter')
@@ -210,16 +219,26 @@ export async function runResultChecks(directory: string) {
     assert(await summary.evaluate(element => document.activeElement === element))
 
     finished = true
-    for (const invalid of [single, { ...saved, output: { large: 'x'.repeat(1024 * 1024) } },
+    const oversized = { ...saved, output: { large: 'x'.repeat(1024 * 1024) } }
+    const expectedAborts = [held]
+    for (const invalid of [single, oversized,
       { ...saved, usage: [{ ...saved.usage[0], source: { raw: 'private' } }] }]) {
       respond = route => route.fulfill({ json: invalid })
       const response = page.waitForResponse(origin + path + first + '/result')
 
       await reload.click()
-      await response
+      const received = await response
+      const request = received.request()
+      const signal = AbortSignal.timeout(10000)
+      while (!settled.has(request)) await once(changes, 'settled', { signal })
       await summary.getByText(/CLT003/u).waitFor()
 
+      assert.equal(received.status(), 200)
       assert.equal(await output.count(), 0)
+      if (invalid === oversized && request.failure()) {
+        assert.equal(request.failure()?.errorText, 'net::ERR_ABORTED')
+        expectedAborts.push(request)
+      } else assert.equal(request.failure(), null)
     }
 
     for (const [status, code] of [[404, 'API001'], [403, 'API005'], [401, 'API009']] as const) {
@@ -233,8 +252,10 @@ export async function runResultChecks(directory: string) {
       assert.equal(await page.getByText('private error details').count(), 0)
       assert.equal(await page.locator('.history-list').count(), status === 401 ? 0 : 1)
     }
+    assert.equal(failed.length, expectedAborts.length)
+    expectedAborts.forEach((request, index) => { assert.equal(failed[index], request) })
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
-      'requestfailed', 'http', 'console', 'http', 'console', 'http', 'console',
+      ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
     ])
     await context.close()
   } finally {
