@@ -28,6 +28,8 @@ A **runtime** decides where an attempt executes. A **harness** runs an agent ses
 
 These are deployment targets. Check [installed provider declarations](../pyproject.toml) separately. A source module or test fixture alone does not make a backend selectable in an installation. [Standalone composition](../src/kora/standalone/) owns the local wiring.
 
+Concurrent [SQLite upgrades](../src/kora/db/migrations/__init__.py) of one absolute path on the same event loop take turns from the first catalog check through connection close. Waiting uses the SQLite busy timeout. Native database locks still govern other loops and processes.
+
 ## Stack
 
 ADR-0013 defines the stack. Use [pyproject.toml](../pyproject.toml), [uv.lock](../uv.lock), [web/package.json](../web/package.json) and [pnpm-lock.yaml](../web/pnpm-lock.yaml) for the exact versions and enabled extras.
