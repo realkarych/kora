@@ -1532,7 +1532,7 @@ async def test_transfer_removes_placement_when_journal_refuses(
 @pytest.mark.host_fixture
 @pytest.mark.parametrize("failure", ["open", "body"])
 async def test_fenced_journal_refuses_transfer(
-    tmp_path: Path, kora_capture: Capture, failure: str
+    kora_capture: Capture, failure: str
 ) -> None:
     payload = b"x" * (SECTION_FRAME_BYTES + 1)
     item = input_item("payload", payload)

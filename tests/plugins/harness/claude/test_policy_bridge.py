@@ -25,8 +25,6 @@ from tests.plugins.harness.claude.test_replay_events import (
     claude_capture as claude_capture,
 )
 
-PENDING_LEGS = {"codex": "#772 Codex adapter exception order"}
-
 
 def hook_input(tool: str, agent_id: str | None = None) -> PreToolUseHookInput:
     value: PreToolUseHookInput = {
@@ -221,6 +219,15 @@ async def test_adapter_exception_order(
     assert len(calls) == 1
     assert sum(event.kind == "turn" for event in sink.events) == events.turns == 1
     assert calls[0].data.output_channel is allowed
+    denials = [event.data for event in sink.events if event.kind == "permission_denied"]
+    if allowed:
+        assert denials == []
+    else:
+        assert denials == [
+            PermissionDeniedData(
+                tool=tool, tool_use_id="call", source="policy", code="not_allowed"
+            )
+        ]
     assert not events.bypass_confirmed
     assert stops == []
     if decisions:

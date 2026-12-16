@@ -810,9 +810,7 @@ async def test_darwin_probe_reports_reapability_without_consuming_status() -> No
 
 
 @pytest.mark.asyncio
-async def test_command_preserves_complete_during_child_reapability_transition(
-    tmp_path: Path,
-) -> None:
+async def test_command_preserves_complete_during_child_reapability_transition() -> None:
     from kora.cli import CLI_COMPONENT
     from kora.conformance.capture import captured
     from kora.conformance.command import ConformanceCommand

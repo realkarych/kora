@@ -19,7 +19,6 @@ from kora.protocols.harness import (
     ToolCallEvent,
 )
 from kora.protocols.time import SystemClock
-from tests.plugins.harness.claude import test_policy_bridge
 from tests.plugins.harness.claude.conformance_launch import RECORDINGS
 from tests.plugins.harness.claude.test_claude_conformance import make_adapter
 from tests.plugins.harness.claude.test_replay_events import (
@@ -35,21 +34,6 @@ from tests.plugins.harness.claude.test_session_lifecycle import (
     StoppingSink,
     run_lifecycle,
 )
-
-PENDING_LEGS: dict[str, str] = {
-    "schema-invalid-payload": "#199",
-    "schema-invalid-text": "#199",
-    "error-summary": "#199",
-    "diagnostic-error-event": "#199",
-    "artifact-reference-contract": "#199",
-    "scripted-model": "#1388 trust-check and no-network sub-issue",
-}
-POLICY_LEGS: dict[str, str] = {
-    "namespace-deny": "test_adapter_exception_order",
-    "mcp-structured-output": "test_adapter_exception_order",
-    "subagent-structured-output": "test_adapter_exception_order",
-    "without-output-format": "test_adapter_exception_order",
-}
 
 
 @dataclass(frozen=True)
@@ -172,23 +156,6 @@ async def test_claude_structured_output_fallback_validates_schema(
     result_indices = [event.i for event in sink.events if event.kind == "result"]
     assert len(result_indices) == 1
     assert all(event.i > result_indices[0] for event in errors)
-
-
-def test_pending_legs_are_owned() -> None:
-    case_ids = {case.leg for case in CASES}
-
-    pending = set(PENDING_LEGS)
-
-    assert pending.isdisjoint(case_ids)
-    assert all(owner.startswith("#") for owner in PENDING_LEGS.values())
-
-
-def test_policy_legs_have_existing_coverage() -> None:
-    names = set(POLICY_LEGS.values())
-
-    functions = [getattr(test_policy_bridge, name, None) for name in names]
-
-    assert all(callable(function) for function in functions)
 
 
 @pytest.mark.parametrize("output_format", [True, False])

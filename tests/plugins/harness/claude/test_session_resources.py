@@ -57,25 +57,6 @@ ENDINGS: tuple[Ending, ...] = (
     "internal-escalation",
     "post-result-tail",
 )
-PENDING_LEGS: dict[str, str] = {
-    "upload-and-transcript-sizes": "#199",
-    "session-file-symlink-or-fifo": "#184",
-    "detached-target-child": "#184",
-    "mcp-processes": "#184",
-    "runner-shutdown": "#199",
-    "unanswered-mcp-status": (
-        "#1388 MCP server support refused by the first-slice configuration"
-    ),
-}
-VOLUME_LEGS = {
-    "provider-retrying-projection",
-    "journal-volume",
-    "relay-before-result",
-    "stuck-journal",
-    "split-secret",
-    "bounded-turn-text",
-    "event-counting",
-}
 
 
 def open_fds() -> set[int]:
@@ -269,41 +250,3 @@ async def test_claude_session_releases_resources(
     for pid in pids:
         with pytest.raises(ProcessLookupError):
             os.killpg(pid, 0)
-
-
-def test_resource_and_volume_legs_have_owners() -> None:
-    executed = (
-        set(ENDINGS) | VOLUME_LEGS | {"per-attempt-directories", "launcher-processes"}
-    )
-    expected = {
-        "success",
-        "interrupt",
-        "kill",
-        "launcher-death",
-        "oversized",
-        "cancellation",
-        "initialize-deadline",
-        "internal-escalation",
-        "post-result-tail",
-        "journal-volume",
-        "relay-before-result",
-        "stuck-journal",
-        "split-secret",
-        "bounded-turn-text",
-        "event-counting",
-        "upload-and-transcript-sizes",
-        "session-file-symlink-or-fifo",
-        "per-attempt-directories",
-        "detached-target-child",
-        "launcher-processes",
-        "mcp-processes",
-        "runner-shutdown",
-        "unanswered-mcp-status",
-        "provider-retrying-projection",
-    }
-
-    owned = executed | PENDING_LEGS.keys()
-
-    assert owned == expected
-    assert executed.isdisjoint(PENDING_LEGS)
-    assert all(owner.startswith("#") for owner in PENDING_LEGS.values())

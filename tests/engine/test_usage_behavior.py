@@ -26,7 +26,10 @@ from tests.engine.test_usage_acceptance import usage
 from tests.engine.worker_usage_support import submit_usage, usage_case, usage_snapshot
 
 
-async def recheck_grant_after_waiting_for_run_lock(database: Database) -> None:
+@pytest.mark.asyncio
+async def test_usage_rechecks_grant_after_waiting_for_run_lock(
+    database: Database,
+) -> None:
     case = await usage_case(database)
     ready, release = asyncio.Event(), asyncio.Event()
     ledger = ConnectionLedger(database)
@@ -65,7 +68,11 @@ async def recheck_grant_after_waiting_for_run_lock(database: Database) -> None:
     assert ledger.outstanding == database.units_in_flight() == 0
 
 
-async def refuse_changed_prepared_scope(database: Database, binding: str) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binding", ["namespace", "graph", "node", "digest", "version"])
+async def test_usage_refuses_changed_prepared_scope(
+    database: Database, binding: str
+) -> None:
     case = await usage_case(database)
     fields = {
         "namespace": "namespace_id",
@@ -85,7 +92,21 @@ async def refuse_changed_prepared_scope(database: Database, binding: str) -> Non
     assert after == before
 
 
-async def refuse_current_grant_change_without_writes(
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "epoch",
+        "dispatcher",
+        "domain",
+        "expiry",
+        "incarnation",
+        "retained_domain",
+        "worker",
+        "token",
+    ],
+)
+async def test_usage_refuses_current_grant_changes_without_writes(
     database: Database, changed: str
 ) -> None:
     case = await usage_case(database)
@@ -130,7 +151,11 @@ async def refuse_current_grant_change_without_writes(
     assert after == before
 
 
-async def read_exact_saved_contract(database: Database, resources: bool) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resources", [False, True])
+async def test_usage_preparation_reads_the_exact_saved_contract(
+    database: Database, resources: bool
+) -> None:
     case = await usage_case(database, resources=resources)
     ledger = ConnectionLedger(database)
 
@@ -149,7 +174,11 @@ async def read_exact_saved_contract(database: Database, resources: bool) -> None
     assert database.units_in_flight() == 0
 
 
-async def keep_historical_resource_metadata(database: Database, state: str) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["expiring", "expired", "missing"])
+async def test_usage_preparation_keeps_historical_resource_metadata(
+    database: Database, state: str
+) -> None:
     case = await usage_case(database, resources=True)
     async with database.transaction() as connection:
         await connection.execute(
@@ -169,7 +198,9 @@ async def keep_historical_resource_metadata(database: Database, state: str) -> N
     assert context == case.context
 
 
-async def check_stale_grant_before_saved_material(
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["ir", "resources"])
+async def test_usage_preparation_checks_stale_grant_before_saved_material(
     database: Database, field: str
 ) -> None:
     case = await usage_case(database)
@@ -203,7 +234,9 @@ async def check_stale_grant_before_saved_material(
     assert database.units_in_flight() == 0
 
 
-async def charge_resources_and_owners_together(
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resources", [False, True])
+async def test_usage_preparation_charges_resources_and_owners_together(
     database: Database, resources: bool
 ) -> None:
     case = await usage_case(database, resources=resources)
@@ -251,7 +284,10 @@ async def charge_resources_and_owners_together(
     assert overflow.value.reason is GraphValueFailure.BUDGET
 
 
-async def refuse_stale_write_authority(database: Database) -> None:
+@pytest.mark.asyncio
+async def test_usage_preparation_does_not_preserve_stale_write_authority(
+    database: Database,
+) -> None:
     case = await usage_case(database)
     context = await read_usage_context(
         database,

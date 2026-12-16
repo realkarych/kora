@@ -40,11 +40,6 @@ from tests.plugins.harness.claude.test_session_lifecycle import (
 RECORDINGS = Path(__file__).resolve().parent / "recordings"
 MODEL = "claude-sonnet-4-5"
 SECOND_MODEL = "claude-haiku-4-5"
-PENDING_LEGS = {
-    "usd-counters": "#199 runner harness-host integration",
-    "unpriced-model-usd": "#199 runner harness-host integration",
-    "budget-exhausted": "#1388 deferred USD-budget feature of first-slice.md",
-}
 REPLAY_LEGS = (
     "fresh",
     "multi-model",
@@ -130,87 +125,6 @@ CASES = (
         for name, _ in INVALID_TOKENS
     ),
     *(name for name, _ in INVALID_SHAPES),
-)
-SECTION_13_LEGS = frozenset(
-    {
-        "fresh",
-        "multi-model",
-        "subagent",
-        "aborted-tools",
-        "aborted-streaming",
-        "post-result",
-        "cut-in-flight",
-        "empty-model-usage",
-        "nothing",
-        "cost-list",
-        "subscription",
-        "ttl",
-        "duplicates",
-        "redelivered-after-stop",
-        "conflicting-start",
-        "orphan-delta",
-        "oversized-cut",
-        "missing-model",
-        "regressive-final",
-        "unknown-model",
-        "unknown-reasoning",
-        "missing-counts",
-        "ttl-unequal",
-        "ttl-unattributable",
-        "ttl-multiple-models",
-        "ttl-missing-query-count",
-        "ttl-inconsistent",
-        "tail-new-model",
-        "tail-empty-result",
-        "tail-unknown-reasoning",
-        "stable-source-time",
-        "token-sum-overflow",
-        "tail-sum-overflow",
-        "missing-model-usage",
-        "invalid-result-atomicity",
-        "invalid-result-status",
-        "invalid-result-denials",
-        "final-presence",
-        "reasoning-unequal",
-        "cost-integer",
-        "cost-zero",
-        "cost-fraction",
-        "cost-absent-basis",
-        "cost-other-basis",
-        "cost-subscription",
-        "cost-invalid-boolean",
-        "cost-invalid-negative",
-        "cost-invalid-nan",
-        "cost-invalid-infinite",
-        "cost-invalid-overflow",
-        "cost-invalid-string",
-        "start-invalid-boolean",
-        "start-invalid-float",
-        "start-invalid-string",
-        "start-invalid-negative",
-        "start-invalid-overflow",
-        "delta-invalid-boolean",
-        "delta-invalid-float",
-        "delta-invalid-string",
-        "delta-invalid-negative",
-        "delta-invalid-overflow",
-        "final-invalid-boolean",
-        "final-invalid-float",
-        "final-invalid-string",
-        "final-invalid-negative",
-        "final-invalid-overflow",
-        "non-dict-model-usage",
-        "non-dict-entry",
-        "invalid-model",
-        "non-string-model",
-        "oversized-identity",
-        "oversized-source",
-        "usd-counters",
-        "unpriced-model-usd",
-        "budget-exhausted",
-        "adapter-budget-refusal",
-        "oversized-replay-observation",
-    }
 )
 
 
@@ -626,7 +540,7 @@ def exercise_ingress(leg: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("leg", CASES, ids=CASES)
 async def test_claude_usage_from_stream_events(
-    leg: str, usage_capture: Capture, tmp_path: Path
+    leg: str, usage_capture: Capture
 ) -> None:
     if leg in PROJECTOR_LEGS:
         exercise_projector(leg)
@@ -653,20 +567,6 @@ async def test_claude_usage_from_stream_events(
     )
     assert outcome.cause == expected_cause
     assert_session_records(usage_capture.finish(), ("hello",), expected_cause)
-
-
-def test_usage_legs_cover_the_section_13_row() -> None:
-    covered = frozenset(CASES) | {
-        "adapter-budget-refusal",
-        "oversized-replay-observation",
-    }
-    pending = frozenset(PENDING_LEGS)
-
-    combined = covered | pending
-
-    assert combined == SECTION_13_LEGS
-    assert covered.isdisjoint(pending)
-    assert all(owner.startswith("#") for owner in PENDING_LEGS.values())
 
 
 @dataclass

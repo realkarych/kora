@@ -95,7 +95,7 @@ async def test_snapshot_cancellation_settles_before_connection_reuse(
 
 @pytest.mark.asyncio
 async def test_snapshot_preserves_tighter_native_timeout(
-    database_settings: DatabaseSettings, database: Database
+    database_settings: DatabaseSettings,
 ) -> None:
     async with owned_reader(database_settings) as reader:
         if reader.dialect is Dialect.SQLITE:

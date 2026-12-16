@@ -142,6 +142,7 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
     document(root, "Read me.\n")
     paths = [
         root / "AGENTS.md",
+        root / "design/README.md",
         root / "design/interfaces.md",
         root / "design/console.md",
         root / "design/execution.md",
@@ -168,7 +169,6 @@ def test_markdown_pr_uses_verified_commits_and_keeps_other_events_full(
     "name",
     [
         "design/architecture.md",
-        "design/README.md",
         "design/graph.md",
         "design/trust.md",
         "docs/decisions/0026-package-layers.md",

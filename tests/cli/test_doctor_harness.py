@@ -203,7 +203,6 @@ def test_doctor_reports_harness_installation(
 
 
 def test_doctor_stdout_survives_noisy_providers(
-    database_kind: DatabaseKind,
     database_settings: DatabaseSettings,
     doctor_provider: Path,
     tmp_path: Path,
@@ -232,7 +231,6 @@ def test_doctor_stdout_survives_noisy_providers(
 
 
 def test_doctor_closed_stdout_routes_provider_output_to_stderr(
-    database_kind: DatabaseKind,
     database_settings: DatabaseSettings,
     doctor_provider: Path,
     tmp_path: Path,
