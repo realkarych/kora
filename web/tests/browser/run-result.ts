@@ -39,7 +39,7 @@ const single = {
 function events(run: string, finished: boolean) {
   const rows = run === first
     ? finished ? [['run.succeeded'], ['node.succeeded', final], ['node.queued', final], ['node.succeeded', earlier]]
-      : [['node.waiting', final], ['run.started']]
+      : [['run.succeeded', earlier], ['node.waiting', final], ['run.started']]
     : [['run.succeeded'], ['node.succeeded', earlier]]
   const items = rows.map(([kind, attempt], index) => ({
     id: 'event_01JCE8H63M86YBS2P0NN4R3JD' + String(9 - index), kind, run_id: run, at: observed,
@@ -199,6 +199,8 @@ export async function runResultChecks(directory: string) {
 
     assert.equal(await output.count(), 0)
     assert.equal(reads, before)
+    assert(await summary.getByText(/Run started/u).isVisible())
+    assert.equal(await summary.getByText(/Run succeeded/u).count(), 0)
     assert.equal(await summary.getByText('report', { exact: true }).count(), 0)
 
     await summary.getByRole('button', { name: 'Check for result' }).press('Enter')

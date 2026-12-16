@@ -163,13 +163,16 @@ function Failure({ read }: { read: Exclude<ResultRead, Saved | { kind: 'cancelle
   return <p><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
 }
 
+function runEvent(events: RunEvent[]) {
+  return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
+}
+
 function Summary({ events, saved, children }: {
   events: RunEvent[]
   saved?: Saved
   children?: React.ReactNode
 }) {
-  const event = events.find(item => item.kind.startsWith('run.'))
-  const state = saved?.result.status ?? event?.kind.slice('run.'.length)
+  const state = saved?.result.status ?? runEvent(events)?.kind.slice('run.'.length)
   return <section className="run-summary" aria-label="Run summary" tabIndex={-1}>
     <div className="run-output">
       <div className="result-status">
@@ -183,7 +186,7 @@ function Summary({ events, saved, children }: {
 }
 
 function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
-  const [revision, check] = useState(() => events.some(item => item.kind === 'run.succeeded') ? 1 : 0)
+  const [revision, check] = useState(() => runEvent(events)?.kind === 'run.succeeded' ? 1 : 0)
   const [read, setRead] = useState<ResultRead | null>(null)
   const button = useRef<HTMLButtonElement>(null)
 
