@@ -3,9 +3,9 @@ import os
 import stat
 from dataclasses import dataclass, replace
 from threading import Event
-from typing import Final, Literal
+from typing import Final, Literal, Self
 
-from pydantic import ValidationError
+from pydantic import ValidationError, model_validator
 
 from kora.ir.cost import Identifier as CostIdentifier
 from kora.ir.scalars import Digest
@@ -73,8 +73,14 @@ class FinalizationOrigin(BoundaryModel):
 
 
 class FinalizationImplementation(BoundaryModel):
-    name: Literal["fake"]
-    version: Literal["fake-1"]
+    name: Literal["fake", "codex"]
+    version: Literal["fake-1", "0.178.0"]
+
+    @model_validator(mode="after")
+    def paired_version(self) -> Self:
+        if (self.name == "fake") != (self.version == "fake-1"):
+            raise ValueError("the harness version does not match its name")
+        return self
 
 
 class FinalizationFacts(FinalizationOrigin):

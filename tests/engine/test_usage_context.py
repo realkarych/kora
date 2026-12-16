@@ -103,3 +103,31 @@ async def test_usage_corrupt_saved_coverage_is_a_stored_state_refusal(
     after = await usage_snapshot(database, case)
 
     assert before == after
+
+
+@pytest.mark.asyncio
+async def test_codex_subscription_replay_preserves_one_observation(
+    database: Database,
+) -> None:
+    case = await usage_case(database, harness="codex")
+    rows = (usage(billing_class="subscription", model="unpriced", input_tokens=17),)
+
+    first = await submit_usage(database, case, rows)
+    before = await usage_snapshot(database, case)
+    replay = await submit_usage(database, case, rows)
+    after = await usage_snapshot(database, case)
+
+    assert len(first.changed_rows) == 1
+    assert not replay.changed_rows
+    assert before == after
+
+
+@pytest.mark.asyncio
+async def test_fake_cannot_report_subscription(database: Database) -> None:
+    case = await usage_case(database, harness="fake")
+    rows = (usage(billing_class="subscription"),)
+
+    with pytest.raises(UsageRejected) as refused:
+        await submit_usage(database, case, rows)
+
+    assert refused.value.reason is UsageRefusal.MAPPING

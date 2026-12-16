@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Literal
 
@@ -41,8 +41,8 @@ from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
-from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
-from kora.models.graphs import DeployRequest, DeployResponse
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
+from kora.models.graphs import DeployRequest, DeployResponse, Sha256Hex
 from kora.models.run_events import RunEventPage, RunEventsQuery
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
@@ -56,6 +56,11 @@ from kora.protocols.history import GrantHistoryPage
 from kora.protocols.identity import Identifier
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
+
+
+class AgentTransition(WireRecord):
+    phase: Literal["seal", "complete"]
+    request_digest: Sha256Hex
 
 
 class Health(BaseModel):
@@ -156,6 +161,7 @@ class ApiDispatch:
                     RouteName.WORKER_CLAIMS,
                     RouteName.WORKER_HISTORY,
                     RouteName.HEARTBEAT,
+                    RouteName.AGENT,
                     RouteName.USAGE,
                 )
                 else "user",
@@ -207,6 +213,7 @@ class ApiDispatch:
             RouteName.WORKER_CLAIMS,
             RouteName.USAGE,
             RouteName.HEARTBEAT,
+            RouteName.AGENT,
         ):
             body = bytearray()
             try:
@@ -255,6 +262,8 @@ def create_application(
     worker_claims: WorkerClaimsRoute | None = None,
     worker_history: WorkerHistoryRoute | None = None,
     worker_usage: WorkerUsageRoute | None = None,
+    agent_transition: Callable[[str, AgentTransition], Awaitable[Response]]
+    | None = None,
     worker_heartbeat: WorkerHeartbeatRoute | None = None,
     admission_initialization: AdmissionInitialization | None = None,
     single_claim: bool = False,
@@ -269,6 +278,7 @@ def create_application(
             worker_claims,
             worker_history,
             worker_usage,
+            agent_transition,
             worker_heartbeat,
             admission_initialization,
             console,
@@ -482,6 +492,18 @@ def create_application(
             methods=["POST"],
             operation_id="heartbeat_attempt",
             response_model=HeartbeatResponse,
+        )
+    if agent_transition is not None:
+
+        async def transition(att: Identifier, body: AgentTransition) -> Response:
+            return await agent_transition(att, body)
+
+        framework.add_api_route(
+            RouteName.AGENT.value,
+            transition,
+            methods=["POST"],
+            operation_id="transition_agent",
+            include_in_schema=False,
         )
     if console is not None:
         console.register(framework)

@@ -32,6 +32,7 @@ class RouteName(StrEnum):
     WORKER_CLAIMS = "/api/v1/workers/{worker_id:path}/claims"
     WORKER_HISTORY = "/api/v1/attempts/{att}/grants"
     USAGE = "/api/v1/attempts/{att}/usage"
+    AGENT = "/api/v1/attempts/{att}/agent"
     HEARTBEAT = "/api/v1/attempts/{att}/heartbeat"
 
 
@@ -56,6 +57,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.WORKER_CLAIMS: frozenset({"POST"}),
     RouteName.WORKER_HISTORY: frozenset({"GET"}),
     RouteName.USAGE: frozenset({"POST"}),
+    RouteName.AGENT: frozenset({"POST"}),
     RouteName.HEARTBEAT: frozenset({"POST"}),
     **CONSOLE_ROUTES,
 }
@@ -73,6 +75,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.WORKER_HISTORY,
         RouteName.USAGE,
         RouteName.HEARTBEAT,
+        RouteName.AGENT,
     }
 )
 

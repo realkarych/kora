@@ -1,0 +1,179 @@
+import asyncio
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+from kora.api.agent_execution import AgentExecutionRefused
+from kora.client import KoraClient
+from kora.db.identifiers import IdentifierGenerator
+from kora.ir import ErrorClass
+from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
+from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
+from kora.models.worker_usage import UsageReport
+from kora.models.workers import WorkerRegistration
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.personal import (
+    PersonalClosure,
+    PersonalTurnError,
+    run_personal_turn,
+)
+from kora.plugins.harness.codex.personal_result import (
+    PersonalResult,
+    PersonalResultError,
+    PersonalUsageSink,
+    prepare_personal_result,
+)
+from kora.protocols.deadline_records import parsed_instant
+from kora.protocols.time import Clock
+from kora.protocols.worker_heartbeats import WorkerHeartbeat
+from kora.standalone.personal_exchange import (
+    PersonalChannel,
+    PersonalClient,
+    TurnDelivery,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PersonalWorker:
+    executable: Path
+    registry: Path
+    installation: FirstAgentInstallation
+    registration: WorkerRegistration
+    channel: PersonalChannel
+    clock: Clock
+    identifiers: IdentifierGenerator
+    stop: asyncio.Event
+
+    turn = staticmethod(run_personal_turn)
+
+    async def run(self, client: PersonalClient, claims: KoraClient) -> None:
+        identity = self.registration
+        worker = await client.register_worker(identity)
+        if (
+            worker.worker_id != identity.name
+            or worker.incarnation_id != identity.incarnation_id
+        ):
+            raise AgentExecutionRefused()
+        while not self.stop.is_set():
+            response = await claims.claim_worker(
+                worker.worker_id,
+                WorkerClaimRequest(
+                    runtime=identity.runtime,
+                    incarnation_id=identity.incarnation_id,
+                    execution_domain_id=identity.execution_domain_id,
+                    max=1,
+                    claim_id=self.identifiers.new(),
+                ),
+            )
+            if response.claim is not None:
+                await self.execute(client, response.claim)
+            else:
+                try:
+                    async with asyncio.timeout(0.5):
+                        await self.stop.wait()
+                except TimeoutError:
+                    pass
+
+    async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+        grant = claim.current_grant
+        if (
+            grant.worker_id != self.registration.name
+            or grant.incarnation_id != self.registration.incarnation_id
+            or grant.process != self.registration.process
+            or grant.execution_domain_id != self.installation.execution_domain_id
+            or grant.dispatcher_id != claim.dispatcher_id
+            or grant.lease_epoch != claim.lease_epoch
+        ):
+            raise AgentExecutionRefused()
+        request = prepare_personal_request(
+            claim, self.installation, version=CODEX_VERSION
+        )
+        attempt = claim.attempt_id
+        await client.transition(attempt, "seal", request.payload)
+        digest = "sha256:" + sha256(request.payload).hexdigest()
+        heartbeat = WorkerHeartbeat(
+            lease_epoch=grant.lease_epoch, dispatcher_id=grant.dispatcher_id
+        )
+        lease = await client.heartbeat_attempt(attempt, heartbeat)
+        if lease.desired_state != "run" or lease.mode != "execute":
+            raise AgentExecutionRefused()
+        closure = PersonalClosure(
+            registry=self.registry,
+            grant=grant,
+            history=claim.grant_history,
+            attempt_id=attempt,
+        )
+        sink = PersonalUsageSink()
+        now = self.clock.now()
+        budget = min(90.0, (lease.lease_until - now).total_seconds() - 15)
+        stall = claim.limits.get("stall_after_us")
+        if isinstance(stall, str) and stall.isdecimal():
+            budget = min(budget, int(stall) / 1_000_000)
+        if claim.deadline.value is not None:
+            deadline = claim.deadline.value
+            budget = min(
+                budget,
+                (parsed_instant(deadline.at) - now).total_seconds()
+                - int(deadline.clock_uncertainty_us) / 1_000_000,
+            )
+        started = self.clock.monotonic_ns()
+        outcome: PersonalResult | ErrorClass
+        try:
+            turn = await self.turn(
+                executable=self.executable,
+                prompt=request.prompt,
+                output_schema=request.schema,
+                sink=sink,
+                deadline=asyncio.get_running_loop().time() + budget,
+                stop=self.stop,
+                closure=closure,
+            )
+            outcome = prepare_personal_result(
+                turn,
+                sink.ledger,
+                attempt_id=attempt,
+                node_path=claim.node_path,
+                worker_id=grant.worker_id,
+                price=claim.price_table,
+                duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
+                request_digest=digest,
+            )
+        except PersonalTurnError:
+            outcome = ErrorClass.HARNESS_ERROR
+        except PersonalResultError:
+            outcome = ErrorClass.ARTIFACT_INVALID
+        if isinstance(outcome, PersonalResult):
+            rows, coverage = outcome.usage, outcome.usage_coverage
+        else:
+            rows = sink.ledger.rows()
+            coverage = sink.ledger.coverage(result_seen=False)
+        await client.report_usage(
+            attempt,
+            UsageReport(
+                lease_epoch=grant.lease_epoch,
+                dispatcher_id=grant.dispatcher_id,
+                rows=rows,
+                coverage=coverage,
+            ),
+        )
+        if closure.evidence is None:
+            raise AgentExecutionRefused()
+        closed = await client.heartbeat_attempt(
+            attempt,
+            WorkerHeartbeat(
+                lease_epoch=grant.lease_epoch,
+                dispatcher_id=grant.dispatcher_id,
+                evidence=closure.evidence,
+                grant_history_complete=claim.grant_history,
+            ),
+        )
+        if (
+            closed.desired_state != "run"
+            or closed.grant_history_verified != claim.grant_history
+        ):
+            raise AgentExecutionRefused()
+        self.channel.delivery = TurnDelivery(attempt, digest, outcome)
+        try:
+            await client.transition(attempt, "complete", request.payload)
+        finally:
+            self.channel.delivery = None

@@ -3,10 +3,11 @@ from hashlib import sha256
 from threading import Event
 
 from kora.ir.cost import PriceRevision
-from kora.ir.structured_output import StructuredOutput
 from kora.plugins.runtime.local.runtime import SessionFinalizationRead
 from kora.protocols.agent_session_snapshot import (
     AgentSessionSourceMismatch,
+    StructuredCandidateMissing,
+    checked_structured_output,
     prepare_agent_session_snapshot,
 )
 from kora.protocols.runtime import Workload
@@ -17,11 +18,6 @@ from kora.runner.session_result_encoding import (
     encode_finalization,
     encode_observation,
 )
-
-
-class StructuredCandidateMissing(ValueError):
-    def __init__(self) -> None:
-        super().__init__("the checked result has no structured output")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -48,10 +44,17 @@ class AgentOutputSources:
 
 def _check_original_read(read: SessionFinalizationRead, workload: Workload) -> None:
     facts = read.facts
+    spec = workload.session_spec
+    result = read.observation.result
     if (
         facts.submitter.dispatcher_id != workload.dispatcher_id
         or facts.submitter.process != workload.dispatcher_process
         or facts.origin() != read.receipt.origin
+        or spec is None
+        or facts.implementation.name != result.harness
+        or facts.implementation.version != result.installed_version
+        or spec.harness != result.harness
+        or spec.adapter_version != result.installed_version
     ):
         raise AgentSessionSourceMismatch()
     references = read.receipt.references
@@ -84,9 +87,9 @@ def prepare_agent_output_sources(
     worker_id: str,
 ) -> AgentOutputSources:
     _check_original_read(read, workload)
-    candidate = read.observation.result.output
-    if candidate is None or candidate.source != "structured_output":
+    if read.observation.cause not in (None, "completed"):
         raise StructuredCandidateMissing()
+    candidate = checked_structured_output(read.observation.result)
     snapshot = prepare_agent_session_snapshot(
         read, workload, price, worker_id=worker_id, image_digest=None
     )
@@ -94,6 +97,6 @@ def prepare_agent_output_sources(
         snapshot.attempt_id,
         snapshot.node_path,
         snapshot.source_binding_digest,
-        AgentOutputSource(StructuredOutput(candidate.value).canonical_bytes()),
+        AgentOutputSource(candidate.canonical_bytes()),
         AgentOutputSource(snapshot.logical_bytes),
     )

@@ -31,6 +31,7 @@ def evidence_refused() -> PydanticCustomError:
 class EvidenceScope(StrEnum):
     SUBREAPER_LEADER_GROUP_ENV_SWEEP = "subreaper+leader_group+env_sweep"
     LEADER_GROUP_ENV_SWEEP = "leader_group+env_sweep"
+    LEADER_GROUP = "leader_group"
     ENV_SWEEP = "env_sweep"
     NO_RUNNER_STARTED = "no_runner_started"
     FAKE_RUNTIME = "fake_runtime"

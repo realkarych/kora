@@ -482,6 +482,7 @@ def test_evidence_scopes_are_the_closed_local_set() -> None:
     assert scopes == {
         "subreaper+leader_group+env_sweep",
         "leader_group+env_sweep",
+        "leader_group",
         "env_sweep",
         "no_runner_started",
         "fake_runtime",

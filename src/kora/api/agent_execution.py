@@ -1,0 +1,295 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Protocol
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from kora.api.run_result_route import RunResultUnavailable
+from kora.db.claim_source_values import prepare_claim_sources
+from kora.db.claim_sources import acquire_claim_sources
+from kora.db.claim_sources_v1 import SOURCE_FIELDS
+from kora.db.connection import (
+    WRITER_ENTRY_NATIVE_ERRORS,
+    Database,
+    DatabaseWriterRejected,
+    Dialect,
+)
+from kora.db.first_claim_basis import (
+    first_claim_basis_available,
+    read_first_claim_basis,
+)
+from kora.db.identifiers import IdentifierGenerator
+from kora.engine.agent_completion import finish_agent
+from kora.engine.claim_context import ClaimTarget
+from kora.engine.claim_sources import (
+    DecodedClaimSources,
+    decode_claim_sources,
+    update_claim_sources,
+)
+from kora.engine.expiry_context import ExpiryContext
+from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.heartbeat_context import (
+    HeartbeatContext,
+    admit_heartbeat,
+    heartbeat_actions,
+    heartbeat_context,
+    require_heartbeat_lease,
+)
+from kora.engine.heartbeat_preparation import heartbeat_parent
+from kora.engine.locks import LockError, TransitionLocks
+from kora.engine.worker_claim_poll import ClaimPollLimits
+from kora.ir import ErrorClass
+from kora.ir.json import JsonObject
+from kora.models.worker_claims import WorkerClaim
+from kora.observability.errors import raise_safe
+from kora.protocols.authentication import Principal
+from kora.protocols.time import Clock
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
+from kora.protocols.worker_heartbeats import WorkerHeartbeat
+
+
+class AgentExecutionRefused(ValueError):
+    def __init__(self) -> None:
+        super().__init__("agent execution was refused")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class AgentArtifact:
+    run_id: str
+    attempt_id: str
+    output_name: str
+    type_name: str
+    contract_digest: str
+    digest: str
+    payload_digest: str
+    size: int
+    storage_ref: str
+    validation_result: JsonObject
+    digest_selection: JsonObject
+    session_payload: bytes | None = None
+
+
+class AgentPublisher(Protocol):
+    async def publish(
+        self,
+        connection: AsyncConnection,
+        claim: WorkerClaim,
+        artifacts: tuple[AgentArtifact, AgentArtifact],
+        *,
+        source_binding_digest: str,
+    ) -> None: ...
+
+
+def _check_identity(claim: WorkerClaim, current: HeartbeatContext) -> None:
+    saved, grant = current.attempt, current.grant
+    if (
+        claim.mode != "execute"
+        or grant.mode != claim.mode
+        or claim.execution_context.kind != "agent"
+        or claim.execution_context.runtime != "local"
+        or saved.runtime != claim.execution_context.runtime
+        or saved.status != "claimed"
+        or saved.number != 1
+        or saved.recovery_required
+        or saved.price_table_id != claim.price_table_id
+        or saved.deadline_binding != claim.deadline
+        or current.run.graph_version_id != claim.execution_context.graph_version_id
+        or current.run.namespace_id != claim.namespace_id
+        or current.node.node_path != claim.node_path
+        or grant.worker_id != claim.current_grant.worker_id
+        or grant.incarnation_id != claim.current_grant.incarnation_id
+        or grant.process != claim.current_grant.process
+        or claim.grant_history != current.history()
+        or claim.grant_history.count != 1
+        or claim.execution_request is not None
+    ):
+        raise AgentExecutionRefused()
+
+
+class AgentExecution:
+    def __init__(
+        self,
+        db: Database,
+        clock: Clock,
+        identifiers: IdentifierGenerator,
+        limits: ClaimPollLimits,
+        records: AgentPublisher,
+    ) -> None:
+        self.db = db
+        self.clock = clock
+        self.identifiers = identifiers
+        self.limits = limits
+        self.records = records
+
+    @asynccontextmanager
+    async def _transaction(
+        self, claim: WorkerClaim, principal: Principal, *, sealed: bool
+    ) -> AsyncGenerator[tuple[ExpiryContext, HeartbeatContext, DecodedClaimSources]]:
+        limits = self.limits
+        deadline = asyncio.get_running_loop().time() + limits.read_seconds
+        try:
+            async with self.db.transaction(admission_deadline=deadline) as writer:
+                if self.db.dialect is Dialect.POSTGRESQL:
+                    await writer.scalar(
+                        select(
+                            func.set_config(
+                                "lock_timeout",
+                                f"{max(1, int(limits.read_seconds * 1000))}ms",
+                                True,
+                            )
+                        )
+                    )
+                locks = TransitionLocks(writer)
+                await locks.acquire_run(claim.run_id)
+                parent = await heartbeat_parent(
+                    writer, claim.attempt_id, principal, limits.history
+                )
+                if parent.id != claim.run_id:
+                    raise AgentExecutionRefused()
+                authority = ExpiryContext(
+                    writer,
+                    locks,
+                    GraphResourceScope(
+                        parent.namespace_id, parent.graph_id, parent.graph_version_id
+                    ),
+                    parent.id,
+                    self.clock.now,
+                    self.identifiers,
+                    limits.expiry,
+                    limits.history.attempt_row,
+                )
+                admit_heartbeat(limits.history, limits.worker_bytes, authority)
+                body = WorkerHeartbeat(
+                    lease_epoch=claim.lease_epoch, dispatcher_id=claim.dispatcher_id
+                )
+                current = await heartbeat_context(
+                    writer,
+                    claim.attempt_id,
+                    body,
+                    principal,
+                    self.clock.now,
+                    limits.history,
+                    limits.worker_bytes,
+                    run_id=claim.run_id,
+                )
+                _check_identity(claim, current)
+                await locks.acquire_scopes(
+                    authority.capacity_scopes(current.attempt.runtime),
+                    deadline=deadline,
+                )
+                if current.sealed != sealed or not await first_claim_basis_available(
+                    writer
+                ):
+                    raise AgentExecutionRefused()
+                basis = await read_first_claim_basis(writer, claim.dispatcher_id)
+                target = ClaimTarget(current.attempt, current.node, current.run)
+                sources = await acquire_claim_sources(
+                    writer, target.binding(), limits.snapshot.sources
+                )
+                if (
+                    basis is None
+                    or sources is None
+                    or sources.revision != basis.source_revision + int(sealed)
+                ):
+                    raise AgentExecutionRefused()
+                decoded = decode_claim_sources(sources)
+                require_heartbeat_lease(
+                    current.attempt, body, principal, self.clock.now()
+                )
+                yield authority, current, decoded
+        except (
+            ValueError,
+            LockError,
+            DatabaseWriterRejected,
+            RunResultUnavailable,
+            *WRITER_ENTRY_NATIVE_ERRORS,
+        ):
+            raise_safe(AgentExecutionRefused())
+
+    async def seal(
+        self,
+        claim: WorkerClaim,
+        principal: Principal,
+        descriptor: ClaimRequestDescriptor,
+    ) -> None:
+        async with self._transaction(claim, principal, sealed=False) as (
+            authority,
+            current,
+            sources,
+        ):
+            now = self.clock.now()
+            actions = heartbeat_actions(
+                current,
+                now,
+                current.grant.closed_at is not None,
+                current.attempt.execution_state == "stopped",
+                False,
+            )
+            if (
+                "seal_request" not in claim.permitted_actions
+                or "seal_request" not in actions
+                or current.attempt.current_dispatcher_open is not True
+                or current.grant.evidence is not None
+                or sources.values["execution_request"] is not None
+                or descriptor.payload_state != "present"
+                or descriptor.retention_class != "combined"
+                or descriptor.digest != descriptor.storage_ref.address.payload_digest
+                or not 0 < descriptor.storage_ref.total_size <= 1024**2
+            ):
+                raise AgentExecutionRefused()
+            limits = self.limits.snapshot.sources
+            allowance = limits.fields[SOURCE_FIELDS.index("execution_request")]
+            prepared = prepare_claim_sources(
+                {"execution_request": descriptor.model_dump(mode="json")},
+                {"execution_request": allowance},
+            )
+            await update_claim_sources(
+                authority.connection,
+                authority.locks,
+                sources.binding,
+                prepared,
+                limits,
+                sources.revision,
+                now,
+            )
+
+    async def complete(
+        self,
+        claim: WorkerClaim,
+        principal: Principal,
+        descriptor: ClaimRequestDescriptor,
+        artifacts: tuple[AgentArtifact, AgentArtifact] | None,
+        source_binding_digest: str | None,
+        error: ErrorClass | None,
+    ) -> None:
+        async with self._transaction(claim, principal, sealed=True) as (
+            authority,
+            current,
+            sources,
+        ):
+            saved = ClaimRequestDescriptor.model_validate(
+                sources.values["execution_request"]
+            )
+            if saved != descriptor:
+                raise AgentExecutionRefused()
+            if error is None:
+                if artifacts is None or source_binding_digest is None:
+                    raise AgentExecutionRefused()
+                await self.records.publish(
+                    authority.connection,
+                    claim,
+                    artifacts,
+                    source_binding_digest=source_binding_digest,
+                )
+            elif artifacts is not None or source_binding_digest is not None:
+                raise AgentExecutionRefused()
+            await finish_agent(
+                authority,
+                current,
+                request_digest=descriptor.digest,
+                source_binding_digest=source_binding_digest,
+                error=error,
+            )

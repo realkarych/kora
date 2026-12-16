@@ -1,0 +1,304 @@
+import asyncio
+import fcntl
+import os
+import sys
+from contextlib import AsyncExitStack, closing
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from kora.api.agent_execution import AgentExecution
+from kora.api.application import create_application
+from kora.api.exchange import ApiExchange
+from kora.api.graph_deployment_limits import READ
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_services import GraphServices, deployment_selection
+from kora.api.installed_scheduler import installed_root_admission
+from kora.api.installed_worker import installed_worker_profile
+from kora.api.run_event_route import RunEventRoute
+from kora.api.run_result_route import RunResultRoute
+from kora.api.serving import ServingFailure, ServingRefusal, refuse, serve_sqlite
+from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
+from kora.api.worker_registration_route import WorkerRegistrationRoute
+from kora.api.worker_usage_route import WorkerUsageRoute
+from kora.cli.app import kora_version
+from kora.db.connection import Database
+from kora.db.identifiers import IdentifierGenerator
+from kora.engine.admission_initialization import AdmissionInitialization
+from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
+from kora.models.workers import WorkerRegistration
+from kora.observability import ComponentLogger, ProcessDiagnostics
+from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.plugins.harness.codex.adapter import CodexHarness
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.personal import PersonalTurnError, verified_copy
+from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
+from kora.protocols.time import Clock
+from kora.runner.filesystem import FilesystemError, open_local_directory
+from kora.runner.identity import (
+    IdentityObservation,
+    IdentityState,
+    NativeIdentityReader,
+    complete_identity,
+)
+from kora.scheduler.loop import first_claim_scheduler
+from kora.standalone._embedded_worker import EmbeddedWorkerBinding
+from kora.standalone._startup import StartupRefused, prepare_local_state
+from kora.standalone._worker_credential import COMPONENT, activate
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.agent_installation import InstallationRefused
+from kora.standalone.agent_records import AgentRecords
+from kora.standalone.personal_exchange import (
+    PersonalChannel,
+    PersonalClaims,
+    PersonalClient,
+)
+from kora.standalone.personal_installation import verify_personal_installation
+from kora.standalone.personal_worker import PersonalWorker
+
+
+class PersonalService:
+    worker_type: type[PersonalWorker] = PersonalWorker
+
+    def process_identity(self) -> IdentityObservation:
+        return NativeIdentityReader().read(os.getpid())
+
+    def __init__(
+        self,
+        database: Database,
+        root: Path,
+        executable: Path,
+        clock: Clock,
+        diagnostics: ProcessDiagnostics,
+    ) -> None:
+        self.database = database
+        self.clock = clock
+        self.diagnostics = diagnostics
+        self.root = root
+        self.executable = executable
+        self.identifiers = IdentifierGenerator(clock.now)
+        self.records = AgentRecords(
+            database, AgentArtifacts(root / "artifacts"), clock, self.identifiers
+        )
+        self.stop_requested = asyncio.Event()
+        profile = installed_worker_profile("2000", heartbeat=True)
+        if profile is None:
+            raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
+        self.profile = profile
+        self.capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
+        self.selection = replace(
+            deployment_selection(CodexHarness.name, self.capabilities),
+            personal_codex=True,
+        )
+        admission = installed_root_admission(
+            database,
+            profile.limits,
+            clock.now,
+            self.identifiers,
+            self.selection,
+            self.capabilities,
+        )
+        self.scheduler = first_claim_scheduler(
+            admission, read_seconds=profile.limits.read_seconds
+        )
+
+    def application(self, preparer: DeploymentPreparer) -> ApiExchange:
+        database = self.database
+        return create_application(
+            StaticTokenAuthenticator({}, database),
+            self.diagnostics,
+            self.clock,
+            self.identifiers.new,
+            GraphServices(database, preparer, self.selection, self.identifiers),
+            run_events=RunEventRoute(database, self.clock),
+            run_result=RunResultRoute(database, self.records.read),
+            admission_initialization=AdmissionInitialization(
+                database, self.clock, self.identifiers.new
+            ),
+        )
+
+    def stop(self) -> None:
+        self.stop_requested.set()
+        self.scheduler.stop()
+
+    async def recover(self) -> None:
+        await self.scheduler.recover()
+
+    async def run(self) -> None:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self.scheduler.run())
+            try:
+                await self._work()
+            finally:
+                self.stop()
+
+    def _installation(self) -> FirstAgentInstallation:
+        def selected(version: str) -> FirstAgentProvider:
+            return FirstAgentProvider(
+                selection_id=self.identifiers.new(),
+                selection_revision=1,
+                implementation_version=version,
+            )
+
+        location = self.root.stat()
+        domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
+        return FirstAgentInstallation(
+            execution_domain_id="domain-" + domain,
+            runtime=selected(kora_version()),
+            vcs=selected(kora_version()),
+            harness=selected(CODEX_VERSION),
+        )
+
+    async def _work(self) -> None:
+        database, clock, ids = self.database, self.clock, self.identifiers
+        diagnostics = self.diagnostics
+        log = diagnostics.logger(COMPONENT)
+        limits = self.profile.limits
+        runtimes = {"local": self.capabilities}
+        task = asyncio.current_task()
+        observation = self.process_identity()
+        process = observation.process
+        if (
+            task is None
+            or observation.state != IdentityState.PRESENT
+            or process is None
+            or process.dead
+            or not complete_identity(process.identity)
+            or not process.identity.leads_group
+        ):
+            raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
+        installation = self._installation()
+        channel = PersonalChannel()
+        async with AsyncExitStack() as resources:
+            credential = await activate(database, clock, resources, diagnostics, log)
+            registration = WorkerRegistration(
+                name=credential.principal.owner,
+                incarnation_id=ids.new(),
+                runtime="local",
+                execution_domain_id=installation.execution_domain_id,
+                version=kora_version(),
+                capacity=1,
+                process=process.identity,
+            )
+            claims = PersonalClaims(
+                WorkerClaimPoll(
+                    database, runtimes, clock, limits, self.profile.uncertainty
+                ),
+                AgentExecution(database, clock, ids, limits, self.records),
+                self.records.storage,
+                installation,
+                channel,
+                credential.principal,
+                clock,
+                log,
+            )
+            await claims.recover_expiry(diagnostics)
+            private = create_application(
+                StaticTokenAuthenticator({}, database),
+                diagnostics,
+                clock,
+                ids.new,
+                worker_registration=WorkerRegistrationRoute(
+                    database, runtimes, clock, diagnostics
+                ),
+                worker_claims=claims,
+                single_claim=True,
+                agent_transition=claims.transition,
+                worker_usage=WorkerUsageRoute(
+                    database, READ, clock, ids, lock_timeout_ms=1000
+                ),
+                worker_heartbeat=WorkerHeartbeatRoute(
+                    database,
+                    limits.history,
+                    limits.expiry,
+                    clock,
+                    ids,
+                    worker_bytes=limits.worker_bytes,
+                    read_timeout=limits.read_seconds,
+                    lock_timeout_ms=1000,
+                    personal_codex=True,
+                ),
+            )
+            binding = EmbeddedWorkerBinding(
+                task,
+                credential.principal,
+                registration.incarnation_id,
+                registration.execution_domain_id,
+            )
+            resources.push_async_callback(binding.aclose)
+            worker = self.worker_type(
+                self.executable,
+                self.root / "codex-registry",
+                installation,
+                registration,
+                channel,
+                clock,
+                ids,
+                self.stop_requested,
+            )
+            async with PersonalClient(
+                "http://127.0.0.1",
+                credential.token,
+                asgi_app=private,
+                diagnostics=diagnostics,
+            ) as client:
+                await worker.run(
+                    client,
+                    binding.client(private, credential.token, diagnostics=diagnostics),
+                )
+
+
+def serve_personal(
+    executable: Path,
+    port: int,
+    clock: Clock,
+    diagnostics: ProcessDiagnostics,
+    log: ComponentLogger,
+    preparer: DeploymentPreparer,
+) -> int:
+    service: PersonalService | None = None
+
+    def scheduler(database: Database) -> PersonalService:
+        nonlocal service
+        service = PersonalService(database, root, executable, clock, diagnostics)
+        return service
+
+    def application(database: Database) -> ApiExchange:
+        if service is None or database is not service.database:
+            raise ServingFailure(ServingRefusal.SCHEDULER_CONFIGURATION)
+        return service.application(preparer)
+
+    try:
+        if (
+            sys.platform != "darwin"
+            or not executable.is_absolute()
+            or not executable.is_file()
+            or not os.access(executable, os.X_OK)
+        ):
+            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
+        verify_personal_installation()
+        with TemporaryDirectory(prefix="kora-codex-verification-") as temporary:
+            verified_copy(executable, Path(temporary))
+        settings = prepare_local_state(Path.cwd(), clock, diagnostics, sys.stdout)
+        root = settings.sqlite_path.parent
+        with closing(open_local_directory(root)) as owner:
+            fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return serve_sqlite(
+                settings,
+                port,
+                log,
+                application,
+                preparer=preparer,
+                worker_startup=True,
+                make_scheduler=scheduler,
+            )
+    except (
+        InstallationRefused,
+        PersonalTurnError,
+        StartupRefused,
+        FilesystemError,
+        OSError,
+    ):
+        return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)

@@ -21,7 +21,9 @@ class InstalledWorkerProfile:
     limits: ClaimPollLimits
 
 
-def installed_worker_profile(value: str) -> InstalledWorkerProfile | None:
+def installed_worker_profile(
+    value: str, *, heartbeat: bool = False
+) -> InstalledWorkerProfile | None:
     if re.fullmatch(r"[1-9][0-9]{0,19}", value) is None:
         return None
     microseconds = int(value)
@@ -44,7 +46,12 @@ def installed_worker_profile(value: str) -> InstalledWorkerProfile | None:
             raw_bytes=200_000_000,
         ),
         history=HistoryReadLimits(
-            65_536, 65_536, 65_536, 65_536, 100_000_000, 10_000_000
+            65_536,
+            65_536,
+            65_536,
+            65_536,
+            200_000_000 if heartbeat else 100_000_000,
+            10_000_000,
         ),
         expiry=PromotionReadLimits(1_000_000, 1_000_000),
         worker_bytes=65_536,

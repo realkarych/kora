@@ -37,7 +37,11 @@ def prepare_usage_context(
                 for billing in ("api_key", "subscription", "managed")
             )
             corrections = frozenset({("price_table", "harness_list")})
-        elif family in {"codex", "fake"}:
+        elif family == "codex":
+            allowed = frozenset(
+                {("price_table", "subscription"), ("price_table", "api_key")}
+            )
+        elif family == "fake":
             allowed = frozenset({("price_table", "api_key")})
         else:
             raise UsageRejected(UsageRefusal.MAPPING)
