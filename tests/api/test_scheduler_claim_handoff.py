@@ -64,25 +64,25 @@ async def test_real_scheduler_admission_hands_pinned_attempt_to_worker_claim(
     async with database.read_transaction() as reader:
         price = await read_latest_price(reader, None, clock.now())
 
-    async with (
-        running_app(setup.app) as origin,
-        KoraClient(
-            origin if transport == "http" else "http://127.0.0.1",
-            BEARER,
-            asgi_app=setup.app if transport == "asgi" else None,
-        ) as client,
-    ):
-        worker_id = (await client.register_worker(setup.registration)).worker_id
-        safe = await admit_after_first_claim_deadline_crossing(
-            origin, setup, client, worker_id, ledger, transport=transport
-        )
-        before_claim = await state(database)
-        clock.advance(1)
-        claim_at = clock.now()
-        first = await client.claim_worker(worker_id, setup.request)
-        before_replay = await state(database)
-        clock.advance(20)
-        replay = await client.claim_worker(worker_id, setup.request)
+    async with running_app(setup.app) as origin:
+        url = origin if transport == "http" else "http://127.0.0.1"
+        app = setup.app if transport == "asgi" else None
+        async with KoraClient(url, BEARER, asgi_app=app) as registration:
+            worker_id = (
+                await registration.register_worker(setup.registration)
+            ).worker_id
+
+        async with KoraClient(url, BEARER, asgi_app=app) as client:
+            safe = await admit_after_first_claim_deadline_crossing(
+                origin, setup, client, worker_id, ledger, transport=transport
+            )
+            before_claim = await state(database)
+            clock.advance(1)
+            claim_at = clock.now()
+            first = await client.claim_worker(worker_id, setup.request)
+            before_replay = await state(database)
+            clock.advance(20)
+            replay = await client.claim_worker(worker_id, setup.request)
     after = await state(database)
 
     assert len(before_claim["attempt"]) == len(after["attempt"]) == 2
