@@ -89,7 +89,7 @@ def _prepare(checked: CheckedExecutionContract, maximum: int) -> PreparedReadine
         raise ReadinessRejected()
     nodes = document.graph.nodes
     by_kind = {node.kind: name for name, node in nodes.items()}
-    ordered = tuple(by_kind[kind] for kind in KINDS)
+    ordered = tuple(by_kind[kind] for kind in KINDS if kind in by_kind)
     prepared: list[ReadinessNode] = []
     for name in ordered:
         node = nodes[name]

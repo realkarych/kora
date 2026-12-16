@@ -153,16 +153,15 @@ class ConfigurationChecks:
                 self.refuse(message, path + ("config", field), node.source, name)
 
     def topology(self, graph: Graph) -> None:
-        if len(graph.nodes) != 3 or {node.kind for node in graph.nodes.values()} != set(
-            KINDS
-        ):
+        names = {node.kind: name for name, node in graph.nodes.items()}
+        sequence = ("agent",) if len(graph.nodes) == 1 else KINDS
+        if len(graph.nodes) != len(sequence) or set(names) != set(sequence):
             self.refuse(
-                "The first slice requires one agent, command and human-input chain.",
+                "Declare one agent or an agent, command and human-input chain.",
                 ("graph", "nodes"),
                 graph.source,
             )
             return
-        names = {node.kind: name for name, node in graph.nodes.items()}
         edges: dict[str, set[str]] = {name: set() for name in graph.nodes}
         unresolved: set[str] = set()
         for name, node in graph.nodes.items():
@@ -174,9 +173,21 @@ class ConfigurationChecks:
                         unresolved.add(name)
             if node.inputs is MISSING:
                 continue
-            for value in node.inputs.values():
+            for input_name, value in node.inputs.items():
                 producer = value.from_
                 if producer == "$params":
+                    if len(sequence) == 1 and (
+                        value.type != "StructuredOutput"
+                        or value.output is not MISSING
+                        or value.optional is True
+                        or value.path is not MISSING
+                    ):
+                        self.refuse(
+                            "Bind all parameters as a required StructuredOutput.",
+                            ("graph", "nodes", name, "inputs", input_name),
+                            node.source,
+                            name,
+                        )
                     continue
                 if producer is MISSING or producer not in graph.nodes:
                     unresolved.add(name)
@@ -185,9 +196,9 @@ class ConfigurationChecks:
                 if value.output not in outputs(graph.nodes[producer]):
                     unresolved.add(name)
         unresolved.update(cyclic_vertices(edges))
-        for index, kind in enumerate(KINDS):
+        for index, kind in enumerate(sequence):
             name = names[kind]
-            previous = None if index == 0 else names[KINDS[index - 1]]
+            previous = None if index == 0 else names[sequence[index - 1]]
             participants = edges[name] | {name}
             if previous is not None:
                 participants.add(previous)
@@ -195,7 +206,7 @@ class ConfigurationChecks:
                 self.ordering_unresolved += 1
                 continue
             self.ordering_checked += 1
-            if edges[name] - {names[value] for value in KINDS[:index]} or (
+            if edges[name] - {names[value] for value in sequence[:index]} or (
                 previous is not None and previous not in edges[name]
             ):
                 self.refuse(

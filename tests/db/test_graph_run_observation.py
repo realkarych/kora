@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -42,7 +42,7 @@ from tests.db.test_graph_physical_work import Allowance, select_runs, snapshot
 from tests.db.test_graph_read_admission import executed_queries
 from tests.engine.graph_output_cases import child
 from tests.engine.test_http_trigger_admission import VERSIONS
-from tests.scheduler.test_first_claim_scheduler import BOUND, stop_on_sql
+from tests.scheduler.test_first_claim_scheduler import BOUND, held_sql, stop_on_sql
 from tests.scheduler.test_scheduler_admission_sources import deploy_and_trigger
 from tests.support.databases import encoded_sqlite_settings
 
@@ -255,13 +255,31 @@ async def follow_admission(
         published = DeployResponse.model_validate(response.json())
         assert published.number > deployed.number
         assert published.graph_version_id != later.graph_version_id
+        assert await current() == waiting
+
+        def discharge(sql: str, _: object) -> bool:
+            return sql.startswith("UPDATE attempt SET") and "finished_at=" in sql
+
         with admission_progress() as progress:
-            async with snapshot(database) as (reader, budget):
-                progress.record("opened", budget)
-                before = await observe(reader, namespace, selected, budget)
-                progress.record("before", budget)
+            async with AsyncExitStack() as snapshots:
                 setup.clock.advance(2)
-                await refuse_claim(worker, registration.worker_id, setup.request)
+                async with held_sql(database.writer_engine, discharge) as gates:
+                    reached, release = gates
+                    claim = asyncio.create_task(
+                        refuse_claim(worker, registration.worker_id, setup.request)
+                    )
+                    try:
+                        await asyncio.wait_for(reached.wait(), BOUND)
+                        reader, budget = await snapshots.enter_async_context(
+                            snapshot(database)
+                        )
+                        progress.record("opened", budget)
+                        before = await observe(reader, namespace, selected, budget)
+                        progress.record("before", budget)
+                        assert not claim.done()
+                    finally:
+                        release.set()
+                        await claim
                 progress.record("refused", budget)
                 restarted = first_claim_scheduler(admission)
                 await restarted.recover()

@@ -26,7 +26,7 @@ For pull requests, CI failures and narrow code exceptions, see [contribution rul
 
 ## What exists
 
-The [compiler example](../README.md#try-the-compiler) produces a three-node document. The [current Python syntax](graph.md#author-compile-release) still assumes Git and an approval step. The repository has graph deployment, manual submission, event history, scheduling, worker and provider components. The console can inspect a known run. These pieces have different levels of integration. The [three technical demonstrations](../README.md#what-the-mvp-must-prove) still need end-to-end evidence. The [team pilot](../README.md#does-kora-save-the-team-time) measures product value after technical acceptance.
+The [compiler](graph.md#author-compile-release) accepts a single Codex step and the three-step example. Graph deployment, manual submission and scheduling can deliver [distinct inputs to a worker](../tests/api/test_parameter_claim.py) for one version. The console can inspect a known run. The [three technical demonstrations](../README.md#what-the-mvp-must-prove) still need end-to-end evidence. The [team pilot](../README.md#does-kora-save-the-team-time) measures product value after technical acceptance.
 
 A section describing the design states intended behavior. A link to code locates a component. A passing example proves only the path it executes. Use the selected release, its tests and its installed configuration to decide what a user can run.
 

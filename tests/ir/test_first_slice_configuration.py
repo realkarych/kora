@@ -24,6 +24,72 @@ FORBIDDEN_AGENT_FIELDS: tuple[tuple[str, object], ...] = (
 )
 
 
+def test_single_agent_accepts_run_parameters_without_a_predecessor() -> None:
+    agent = node(
+        "agent",
+        config={"harness": "codex", "prompt": "Read", "workspace": {"repo": "local"}},
+        inputs={"data": {"type": "StructuredOutput", "from": "$params"}},
+        outputs={
+            "session": {"type": "AgentSession"},
+            "summary": {"type": "StructuredOutput"},
+        },
+    )
+    document = chain_document({"triage": agent}, params={"type": "object"})
+
+    result = validate_first_slice_configuration(document)
+
+    assert result.authored_configuration_supported
+    assert result.nodes_checked == result.ordering_checked == 1
+    assert result.ordering_unresolved == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"type": "AgentSession"},
+        {"optional": True},
+        {"path": "missing"},
+        {"output": "summary"},
+    ],
+)
+def test_single_agent_rejects_unsupported_parameter_selectors(
+    change: JsonObject,
+) -> None:
+    binding: JsonObject = {"type": "StructuredOutput", "from": "$params"}
+    agent = node("agent", inputs={"data": binding | change})
+    document = chain_document({"triage": agent}, params={"type": "object"})
+
+    result = validate_first_slice_configuration(document)
+
+    assert not result.authored_configuration_supported
+    assert [error.path for error in result.diagnostics.errors] == [
+        ("graph", "nodes", "triage", "inputs", "data")
+    ]
+
+
+@pytest.mark.parametrize("dependency", ["missing", "triage"])
+def test_single_agent_cannot_bypass_dependency_checks(dependency: str) -> None:
+    document = chain_document({"triage": node("agent", depends_on=[dependency])})
+
+    result = validate_first_slice_configuration(document)
+
+    assert not result.authored_configuration_supported
+    assert result.ordering_unresolved == 1
+    assert result.ordering_checked == 0
+
+
+@pytest.mark.parametrize(
+    "kinds", [("command",), ("human_input",), ("agent", "command")]
+)
+def test_other_partial_chains_are_refused(kinds: tuple[str, ...]) -> None:
+    document = chain_document({kind: node(kind) for kind in kinds})
+
+    result = validate_first_slice_configuration(document)
+
+    assert not result.authored_configuration_supported
+    assert [error.path for error in result.diagnostics.errors] == [("graph", "nodes")]
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex", "unresolved_alias"])
 @pytest.mark.parametrize("control_only", [False, True])
 def test_minimal_chain_preserves_authored_document(

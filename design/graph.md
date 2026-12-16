@@ -6,7 +6,11 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
-The authoring tool lowers supported Python syntax into intermediate representation (IR). A YAML or JSON serialization is data. The control plane validates an incoming document independently and never imports a submitted graph as Python. The [Python parser](../src/kora/dsl/syntax.py) currently requires `repo` and `rev` fields, local execution, Git and an agent → command → approval sequence. These prototype constraints prevent expressing the feedback graph as designed. A kind appearing in the [IR schema](../knowledge/specs/ir.schema.json) is insufficient evidence that the installed worker can execute it.
+The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The control plane validates an incoming YAML or JSON document independently and never imports submitted Python. The three-step form requires `repo`, `rev`, local execution and Git.
+
+The [feedback example](../examples/feedback/graph.py) uses a single named Codex agent. Bind `data` to `$params` for the complete JSON object supplied at trigger time. Declare the response schema in `output_schema`. The compiler emits a `StructuredOutput` named `summary` and an `AgentSession` named `session`. The local runtime retains its Git provider selection, but this step needs no checkout, revision, Git result or approval.
+
+A worker claim carries the original parameters and a reference to their run. Admission and replay derive the same binding from the pinned document and run. Artifact inputs keep their own immutable version bindings. A [claim](../tests/api/test_parameter_claim.py) proves input delivery. Installed execution and output publication require separate evidence.
 
 ## Choosing a step
 

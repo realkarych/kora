@@ -135,11 +135,13 @@ async def scheduler_claim_setup(
     api_capture: Capture,
     *,
     with_heartbeat: bool = False,
+    harness: str = HARNESS,
+    namespace: str = NAMESPACE,
 ) -> SchedulerClaimSetup:
     clock = SchedulerClaimClock()
     identifiers = IdentifierGenerator(clock.now, fixed_randomness(1))
     seeder = partial(Seeder, clock=clock, generator=identifiers)
-    user = await seed_case(database, NAMESPACE, seeder=seeder)
+    user = await seed_case(database, namespace, seeder=seeder)
     namespace_id = user.principal.namespaces[0].namespace_id
     worker = await service_identity(database, namespace_id, seeder=seeder)
     worker_registration = registration(worker)
@@ -166,7 +168,7 @@ async def scheduler_claim_setup(
         api_capture.diagnostics,
         clock,
         RequestIds(),
-        deployment_services(database, preparer, HARNESS),
+        deployment_services(database, preparer, harness),
         worker_registration=WorkerRegistrationRoute(
             database, capabilities, clock, api_capture.diagnostics
         ),
@@ -190,7 +192,7 @@ async def scheduler_claim_setup(
         database,
         ADMISSION_LIMITS,
         SELECTION,
-        INSTALLATION,
+        replace(INSTALLATION, harness=harness),
         clock.now,
         identifiers,
         1,
@@ -218,7 +220,12 @@ def scheduler_claim_ir(authored_stall: str | None = None) -> JsonObject:
 
 
 async def promote_and_admit_agent(
-    setup: SchedulerClaimSetup, accepted: AcceptedRun, deployed: DeployResponse
+    setup: SchedulerClaimSetup,
+    accepted: AcceptedRun,
+    deployed: DeployResponse,
+    *,
+    key: str = KEY,
+    node_path: str = "agent",
 ) -> PromotionCase:
     database = setup.processor.database
     namespace_id = setup.user.principal.namespaces[0].namespace_id
@@ -230,9 +237,10 @@ async def promote_and_admit_agent(
         deployed,
         setup.clock,
         setup.processor.identifiers,
+        key=key,
     )
     assert await promotion.promote(database) is PromotionOutcome.APPLIED
-    agent = await node_id(database, promotion.run_id, "agent")
+    agent = await node_id(database, promotion.run_id, node_path)
     assert (
         await process(setup.processor, agent, periodic=False)
         is AttemptAdmissionState.QUEUED

@@ -1,13 +1,16 @@
 import asyncio
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from sqlalchemy import CheckConstraint, Connection, event, inspect, select, text, update
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.util import await_
 
 from kora.db.connection import (
     MIGRATION_LOCK_ID,
+    SQLITE_BUSY_TIMEOUT_SECONDS,
     Database,
     DatabaseClosedError,
     DatabaseSettings,
@@ -22,10 +25,17 @@ from kora.db.migrations import (
     upgrade_to_head,
 )
 from kora.db.tables import metadata, price_table, usage_record
-from tests.db.closing import close_idle_sqlite_connections, legacy_preparation, until
+from tests.db.closing import (
+    CONDITION_DEADLINE_SECONDS,
+    WriterCutoffLoop,
+    close_idle_sqlite_connections,
+    legacy_preparation,
+    until,
+)
 from tests.db.predecessor import upgraded_predecessor
 from tests.db.seed import START, predecessor_snapshot, seed_predecessor
 from tests.db.test_migrations import differences_ignoring_expression_indexes
+from tests.support.databases import sqlite_settings
 
 
 @pytest.mark.asyncio
@@ -516,13 +526,8 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         completed = [
             report for report in results if isinstance(report, MigrationReport)
         ]
-        refused = [error for error in results if isinstance(error, BaseException)]
-        assert any(report.steps == 35 for report in completed), _upgrade_outcomes(
-            results[0], results[1]
-        )
-        assert all(
-            isinstance(error, (DBAPIError, sqlite3.OperationalError))
-            for error in refused
+        assert sorted(report.steps for report in completed) == [0, 35], (
+            _upgrade_outcomes(results[0], results[1])
         )
         assert (await upgrade_database(empty_database_settings)).steps == 0
         return
@@ -561,6 +566,76 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         assert again.steps == 0
     finally:
         await database.close()
+
+
+@pytest.mark.parametrize("ending", ["owner_cancel", "waiter_cancel", "timeout"])
+def test_sqlite_upgrade_queue_releases_each_participant(
+    tmp_path: Path, ending: str
+) -> None:
+    loop = WriterCutoffLoop()
+    settings = sqlite_settings(tmp_path / "first.db")
+    other = sqlite_settings(tmp_path / "independent.db")
+    entered, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    opened: list[Database] = []
+
+    def pause(connection: Connection) -> None:
+        entered.set()
+        await_(release.wait())
+
+    def open_paused(config: DatabaseSettings) -> Database:
+        database = Database(config)
+        opened.append(database)
+        event.listen(database.writer_engine.sync_engine, "begin", pause)
+        return database
+
+    def open_next(config: DatabaseSettings) -> Database:
+        database = Database(config)
+        opened.append(database)
+        return database
+
+    async def compete() -> MigrationReport:
+        waiting.set()
+        return await upgrade_database(settings, open_next)
+
+    async def exercise() -> None:
+        first = asyncio.create_task(upgrade_database(settings, open_paused))
+        tasks = [first]
+        try:
+            await asyncio.wait_for(entered.wait(), CONDITION_DEADLINE_SECONDS)
+            second = asyncio.create_task(compete())
+            tasks.append(second)
+            await asyncio.wait_for(waiting.wait(), CONDITION_DEADLINE_SECONDS)
+            assert len(opened) == 1
+            independent = await upgrade_database(other)
+            if ending == "owner_cancel":
+                first.cancel()
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+                migrated = await second
+            else:
+                if ending == "waiter_cancel":
+                    second.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await second
+                else:
+                    loop.advance_to(loop.time() + SQLITE_BUSY_TIMEOUT_SECONDS)
+                    with pytest.raises(SqliteOrdinaryUpgradeRefused):
+                        await second
+                assert len(opened) == 1
+                release.set()
+                migrated = await first
+            current = await upgrade_database(settings)
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        assert independent.steps == migrated.steps == 35
+        assert current.steps == 0
+        assert all(database.units_in_flight() == 0 for database in opened)
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        runner.run(exercise())
 
 
 @pytest.mark.asyncio

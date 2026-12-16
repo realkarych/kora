@@ -145,7 +145,7 @@ class AdmissionProcessor:
                 node.path == source.acquired.candidate.node_path
                 and node.kind == "agent"
                 and not node.predecessors
-                and not node.inputs
+                and all(entry.producer == "$params" for entry in node.inputs)
                 for node in source.readiness.nodes
             ):
                 return AttemptAdmissionState.REFUSED
