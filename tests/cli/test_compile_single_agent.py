@@ -90,6 +90,13 @@ def classify() -> None:
     ("old", "new"),
     [
         ('"codex"', '"claude"'),
+        ('runtime="local"', 'runtime="local", params=load()'),
+        ('runtime="local"', 'runtime="local", params=[]'),
+        ('runtime="local"', 'runtime="local", params={"type": "bad"}'),
+        ('runtime="local"', 'runtime="local", params={"type": "array"}'),
+        ('runtime="local"', 'runtime="local", params={"type": ["null", "number"]}'),
+        ('runtime="local"', 'runtime="local", params={"type":"object","type":"array"}'),
+        ('runtime="local"', 'runtime="local", params={}, params={}'),
         ('"triage"', '"not valid"'),
         ('"local"', '"remote"'),
         ('"data": "$params"', '"data": "another"'),

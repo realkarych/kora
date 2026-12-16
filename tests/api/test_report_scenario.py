@@ -188,9 +188,16 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
             ) as operator,
         ):
             await service.recover()
-            version = (
-                await operator.deploy("default", deploy)
-            ).response.graph_version_id
+            published = await operator.deploy("default", deploy)
+            [entry] = (await operator.list_launchable_graphs("default")).response.items
+            card = (
+                await operator.get_launchable_graph("default", entry.graph)
+            ).response
+            version = card.graph_version_id
+            assert (
+                version == entry.graph_version_id == published.response.graph_version_id
+            )
+            assert card.params_schema["required"] == ["messages"]
             duplicate: JsonObject = {
                 "id": "M1",
                 "customer_id": "C1",

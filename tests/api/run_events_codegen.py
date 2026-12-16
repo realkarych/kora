@@ -32,7 +32,7 @@ def schema_references(value: JsonValue) -> Iterator[str]:
             yield from schema_references(child)
 
 
-def project_run_events_schema(installed_schema: bytes) -> bytes:
+def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> bytes:
     document = parse_json_object(json.loads(installed_schema))
     operation_path = RouteName.RUN_EVENTS.value
     paths = schema_object(document["paths"])
@@ -42,7 +42,17 @@ def project_run_events_schema(installed_schema: bytes) -> bytes:
     session_path = RouteName.CURRENT_SESSION.value
     session_get = schema_object(schema_object(paths[session_path])["get"])
     assert session_get["operationId"] == "read_current_session"
-    for selected in (operation, session_get):
+    graphs = parse_json_object(json.loads(graph_schema))
+    graph_paths = schema_object(graphs["paths"])
+    launchable = schema_object(
+        schema_object(graph_paths[RouteName.LAUNCHABLE_GRAPHS])["get"]
+    )
+    details = schema_object(
+        schema_object(graph_paths[RouteName.LAUNCHABLE_GRAPH])["get"]
+    )
+    assert launchable["operationId"] == "list_launchable_graphs"
+    assert details["operationId"] == "get_launchable_graph"
+    for selected in (operation, session_get, launchable, details):
         responses = schema_object(selected["responses"])
         validation_response = schema_object(responses["422"])
         if validation_response.get("description") == "Unprocessable Content":
@@ -51,10 +61,19 @@ def project_run_events_schema(installed_schema: bytes) -> bytes:
     selected_path = {key: path_item[key] for key in path_metadata & path_item.keys()}
     selected_path["get"] = operation
     schemas = schema_object(schema_object(document["components"])["schemas"])
+    for name, schema in schema_object(
+        schema_object(graphs["components"])["schemas"]
+    ).items():
+        if name in schemas:
+            assert schemas[name] == schema
+        else:
+            schemas[name] = schema
     referenced: JsonObject = {}
     selected_paths: JsonObject = {
         operation_path: selected_path,
         session_path: {"get": session_get},
+        RouteName.LAUNCHABLE_GRAPHS.value: {"get": launchable},
+        RouteName.LAUNCHABLE_GRAPH.value: {"get": details},
     }
     pending = set(schema_references(selected_paths))
     while pending:
@@ -105,8 +124,13 @@ def regenerate_run_events(output: Path) -> dict[str, bytes]:
     return generated_files(output)
 
 
-def verify_run_events_codegen(installed_schema: bytes, tmp_path: Path) -> None:
-    assert project_run_events_schema(installed_schema) == SCHEMA_INPUT.read_bytes()
+def verify_run_events_codegen(
+    installed_schema: bytes, graph_schema: bytes, tmp_path: Path
+) -> None:
+    assert (
+        project_run_events_schema(installed_schema, graph_schema)
+        == SCHEMA_INPUT.read_bytes()
+    )
     first = regenerate_run_events(tmp_path / "generated-first")
     second = regenerate_run_events(tmp_path / "generated-second")
     committed = generated_files(GENERATED_OUTPUT)

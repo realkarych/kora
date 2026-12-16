@@ -242,6 +242,9 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
             version = (
                 await operator.deploy("default", deploy)
             ).response.graph_version_id
+            card = (await operator.get_launchable_graph("default", "feedback")).response
+            assert card.graph_version_id == version
+            assert card.params_schema == {"type": "object"}
             unsupported = deepcopy(ir)
             graph = unsupported["graph"]
             assert isinstance(graph, dict)

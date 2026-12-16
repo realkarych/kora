@@ -4,10 +4,16 @@ from pydantic import AfterValidator, Field, StrictStr
 from pydantic_core import PydanticCustomError
 
 from kora.ir.data import IrJsonObjectField
+from kora.ir.json import JsonObject
 from kora.ir.record import IrRecord
 from kora.ir.scalars import TypeContractName
 
 SCHEMA_DIALECT: str = "https://json-schema.org/draft/2020-12/schema"
+
+
+def permits_parameter_object(schema: JsonObject) -> bool:
+    declared = schema.get("type", "object")
+    return declared == "object" or (isinstance(declared, list) and "object" in declared)
 
 
 def require_schema_dialect(value: IrJsonObjectField) -> IrJsonObjectField:

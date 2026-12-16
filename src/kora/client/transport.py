@@ -60,6 +60,11 @@ from kora.models.console import (
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
+from kora.models.launchable_graphs import (
+    GRAPH_RESPONSE_BYTES,
+    LaunchableGraphDetails,
+    LaunchableGraphs,
+)
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
@@ -89,6 +94,8 @@ OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
+LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
+LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
@@ -158,6 +165,18 @@ def deployed_graph_version(value: JsonObject) -> DeployedGraphVersion:
 @dataclass(frozen=True, slots=True)
 class TriggeredRun:
     response: AcceptedRun | SkippedRun
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class GraphListing:
+    response: LaunchableGraphs
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class GraphDetails:
+    response: LaunchableGraphDetails
     document: JsonObject
 
 
@@ -433,6 +452,41 @@ class KoraClient:
             response_limit=DEPLOY_RESPONSE_BYTES,
             body=request.model_dump(mode="json"),
             success=CREATED_OR_OK,
+        )
+
+    async def list_launchable_graphs(
+        self,
+        namespace: str,
+        *,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> GraphListing:
+        if not NAMESPACE.fullmatch(namespace):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        values = (("limit", limit), ("cursor", cursor))
+        return await self._request_json(
+            "GET",
+            LAUNCHABLE_GRAPHS_PATH.format(ns=namespace),
+            lambda value: GraphListing(LaunchableGraphs.model_validate(value), value),
+            response_limit=GRAPH_RESPONSE_BYTES,
+            query=tuple((key, value) for key, value in values if value is not None),
+        )
+
+    async def get_launchable_graph(self, namespace: str, graph: str) -> GraphDetails:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphDetails:
+            details = LaunchableGraphDetails.model_validate(value)
+            if details.graph != graph:
+                raise ValueError("the response identifies a different graph")
+            return GraphDetails(details, value)
+
+        return await self._request_json(
+            "GET",
+            LAUNCHABLE_GRAPH_PATH.format(ns=namespace, graph=graph),
+            decode,
+            response_limit=GRAPH_RESPONSE_BYTES,
         )
 
     async def trigger(

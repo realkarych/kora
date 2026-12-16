@@ -39,7 +39,12 @@ def test_weekly_report_deploys_with_both_required_inputs(report_ir: JsonObject) 
 
     assert result.deployable
     assert (graph["id"], graph["namespace"]) == ("weekly_report", "default")
-    assert graph["params"] == {"type": "object"}
+    params = child(graph, "params")
+    assert params["type"] == "object"
+    assert params["required"] == ["messages"]
+    messages = child(params, "properties", "messages")
+    assert messages["type"] == "array"
+    assert "customer_id" in str(messages["description"])
     assert agent["inputs"] == {"data": data}
     assert agent["outputs"] == {
         "session": {"type": "AgentSession"},
