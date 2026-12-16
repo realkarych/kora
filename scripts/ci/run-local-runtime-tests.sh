@@ -50,7 +50,7 @@ run_service() (
   fi
   readonly executable="$(command -v "$1")"
   shift
-  for name in KORA_MEASUREMENT_OUTPUT KORA_MEASUREMENT_REVISION KORA_PI_SDK_STAGE \
+  for name in GITHUB_ACTIONS KORA_MEASUREMENT_OUTPUT KORA_MEASUREMENT_REVISION KORA_PI_SDK_STAGE \
     KORA_PI_MCP_WITNESS_MANIFEST_SHA256 KORA_TEST_DATABASES UV_PYTHON; do
     if test -n "${!name:-}"; then
       environment+=("--setenv=$name=${!name}")

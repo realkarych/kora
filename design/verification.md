@@ -16,6 +16,8 @@ uv run --no-sync pytest tests/architecture/test_import_layers.py tests/architect
 
 For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`, `typecheck` and `build` scripts. Use the [CI workflow](../.github/workflows/ci.yml) for browser dependencies, host fixtures, database services, the exact environment of each platform and the jobs required on the final revision.
 
+The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
+
 ### Codex with a ChatGPT subscription
 
 On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.178.0 release](https://github.com/openai/codex/releases/tag/rust-v0.178.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
