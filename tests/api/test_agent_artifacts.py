@@ -27,7 +27,7 @@ from kora.standalone.agent_artifacts import (
     AgentArtifactError,
     AgentArtifacts,
 )
-from tests.api.support import api_capture
+from tests.api.support import api_capture, storage_dir
 from tests.engine.graph_inventory_cases import (
     complete_inventory,
     entries,
@@ -39,7 +39,7 @@ from tests.plugins.storage.activity import StorageBarrierActivity
 from tests.plugins.storage.configuration import local_configuration
 from tests.protocols.runtime_documents import grant
 
-__all__ = ["api_capture"]
+__all__ = ["api_capture", "storage_dir"]
 
 
 @pytest.fixture
@@ -146,9 +146,9 @@ async def inventory(root: Path, ctx: ProtocolContext) -> tuple[int, int]:
 
 @pytest.mark.asyncio
 async def test_artifacts_validate_both_outputs_and_survive_replay(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, session: JsonObject
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, session: JsonObject
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     summary: JsonObject = {"text": "Б" * 40_000}
     expected = (
@@ -205,13 +205,13 @@ async def test_artifacts_validate_both_outputs_and_survive_replay(
     ],
 )
 async def test_artifacts_reject_invalid_pair_before_storage(
-    tmp_path: Path,
+    storage_dir: Path,
     claim: WorkerClaim,
     ctx: ProtocolContext,
     session: JsonObject,
     fault: str,
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     summary: JsonObject = {"text": "result"}
     if fault == "schema":
@@ -247,9 +247,9 @@ async def test_artifacts_reject_invalid_pair_before_storage(
 
 @pytest.mark.asyncio
 async def test_artifact_read_checks_reference_bounds_and_same_length_corruption(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, session: JsonObject
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, session: JsonObject
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     item, other = await save(store, ctx, claim, {"text": "result"}, session)
     ref = ContentRef.model_validate_json(item.storage_ref)
@@ -299,13 +299,13 @@ class FailedWrite:
     ],
 )
 async def test_artifact_storage_failure_releases_stage(
-    tmp_path: Path,
+    storage_dir: Path,
     claim: WorkerClaim,
     ctx: ProtocolContext,
     session: JsonObject,
     operation: str,
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     failing = replace(ctx, activity=FailedWrite(operation))
 
@@ -322,13 +322,13 @@ async def test_artifact_storage_failure_releases_stage(
     "boundary", ["begin_stage", "write_part", "seal_stage", "promote", "retire_stage"]
 )
 async def test_cancelled_artifact_save_joins_mutation_and_releases_stage(
-    tmp_path: Path,
+    storage_dir: Path,
     claim: WorkerClaim,
     ctx: ProtocolContext,
     session: JsonObject,
     boundary: str,
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     barrier = StorageBarrierActivity(f"storage.{boundary}.admitted", on_exit=True)
     blocked = replace(ctx, activity=barrier)
@@ -348,9 +348,9 @@ async def test_cancelled_artifact_save_joins_mutation_and_releases_stage(
 
 @pytest.mark.asyncio
 async def test_cancelled_read_releases_storage_and_allows_reopen(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, session: JsonObject
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, session: JsonObject
 ) -> None:
-    store = AgentArtifacts(tmp_path / "store")
+    store = AgentArtifacts(storage_dir / "store")
     item, _ = await save(store, ctx, claim, {"text": "result"}, session)
     barrier = StorageBarrierActivity("storage.reader.read")
     blocked = replace(ctx, activity=barrier)
@@ -371,9 +371,9 @@ async def test_cancelled_read_releases_storage_and_allows_reopen(
 
 @pytest.mark.asyncio
 async def test_sealed_request_is_bounded_and_replays_the_same_reference(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     request = b'{"prompt":"work"}'
 

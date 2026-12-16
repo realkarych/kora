@@ -631,6 +631,7 @@ class KoraClient:
         query: tuple[tuple[str, str], ...] = (),
         history: bool = False,
         claim: tuple[str, WorkerClaimRequest | RequestUploadRequest] | None = None,
+        deadline: float | None = None,
     ) -> T:
         self._require_available()
         if (
@@ -641,7 +642,8 @@ class KoraClient:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         exchange = Exchange(tls=self._origin.scheme == "https")
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._timeout
+        limit = loop.time() + self._timeout
+        deadline = limit if deadline is None else min(limit, deadline)
         embedded = self._embedded
         call = None
         if embedded is not None:

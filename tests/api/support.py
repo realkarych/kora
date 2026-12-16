@@ -2,6 +2,8 @@ import asyncio
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 import pytest
@@ -20,6 +22,12 @@ from tests.api.deployment_cases import LOCAL_CAPABILITIES
 from tests.plugins.authentication.support import AuthorityClock
 
 POISON: str = "private-api-content-marker"
+
+
+@pytest.fixture
+def storage_dir() -> Generator[Path, None, None]:
+    with TemporaryDirectory(prefix="kora-api-storage-", dir="/tmp") as directory:
+        yield Path(directory).resolve()
 
 
 class RequestIds:

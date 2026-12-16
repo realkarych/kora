@@ -33,6 +33,8 @@ class EmbeddedWorkerClient(KoraClient):
         attempt_id: str,
         request: RequestUploadRequest,
         source: RequestPartSource | None,
+        *,
+        deadline: float | None = None,
     ) -> JsonObject:
         self._require_available()
         owner = RequestSourceOwner(source) if source is not None else None
@@ -51,6 +53,7 @@ class EmbeddedWorkerClient(KoraClient):
                 lambda response: response,
                 response_limit=REQUEST_UPLOAD_META_BYTES,
                 claim=(attempt_id, request),
+                deadline=deadline,
                 body=body,
                 headers=body.headers,
             )

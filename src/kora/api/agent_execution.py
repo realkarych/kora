@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Protocol
 
 from sqlalchemy import func, select
@@ -23,6 +22,7 @@ from kora.db.first_claim_basis import (
 )
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.agent_completion import finish_agent
+from kora.engine.agent_records import AgentArtifact
 from kora.engine.claim_context import ClaimTarget
 from kora.engine.claim_sources import (
     DecodedClaimSources,
@@ -42,7 +42,6 @@ from kora.engine.heartbeat_preparation import heartbeat_parent
 from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
-from kora.ir.json import JsonObject
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
@@ -54,22 +53,6 @@ from kora.protocols.worker_heartbeats import WorkerHeartbeat
 class AgentExecutionRefused(ValueError):
     def __init__(self) -> None:
         super().__init__("agent execution was refused")
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class AgentArtifact:
-    run_id: str
-    attempt_id: str
-    output_name: str
-    type_name: str
-    contract_digest: str
-    digest: str
-    payload_digest: str
-    size: int
-    storage_ref: str
-    validation_result: JsonObject
-    digest_selection: JsonObject
-    session_payload: bytes | None = None
 
 
 class AgentPublisher(Protocol):

@@ -6,8 +6,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import Self, cast
 
-from kora.api.agent_execution import AgentArtifact as AgentArtifact
 from kora.db.completion import complete, finish_releasing
+from kora.engine.agent_records import AgentArtifact as AgentArtifact
 from kora.ir.agent_session import (
     AgentSession,
     AgentSessionValidationError,

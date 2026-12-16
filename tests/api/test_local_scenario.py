@@ -28,21 +28,21 @@ from kora.standalone.personal_exchange import PersonalClient
 from kora.standalone.personal_service import PersonalService
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
-from tests.api.support import api_capture, lifespan
+from tests.api.support import api_capture, lifespan, storage_dir
 from tests.cli.test_compile_command import compile_json
 from tests.plugins.harness.codex.test_personal import server
 
-__all__ = ["api_capture", "preparer"]
+__all__ = ["api_capture", "preparer", "storage_dir"]
 
 
 @pytest.mark.asyncio
 async def test_personal_worker_publishes_only_complete_schema_valid_turns(
-    tmp_path: Path,
+    storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
 ) -> None:
     clock = SystemClock()
-    settings, exists = prepare_directory(tmp_path)
+    settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential is not None
     database = Database(settings, observe_sqlite_serving=True)
@@ -77,7 +77,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
             prompt.split("Input data (JSON)\n")[1], allow_whitespace=True
         ).object()
         observed.append(data)
-        root = tmp_path / f"turn-{index}"
+        root = storage_dir / f"turn-{index}"
         root.mkdir(mode=0o700)
         home, workspace = root / "home", root / "workspace"
         home.mkdir()
@@ -120,8 +120,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
 
     service = RecordedService(
         database,
-        settings.sqlite_path.parent,
-        tmp_path / "unused",
+        storage_dir / "unused",
         clock,
         api_capture.diagnostics,
     )

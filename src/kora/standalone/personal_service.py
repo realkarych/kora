@@ -68,7 +68,6 @@ class PersonalService:
     def __init__(
         self,
         database: Database,
-        root: Path,
         executable: Path,
         clock: Clock,
         diagnostics: ProcessDiagnostics,
@@ -76,11 +75,11 @@ class PersonalService:
         self.database = database
         self.clock = clock
         self.diagnostics = diagnostics
-        self.root = root
+        self.root = database.settings.sqlite_path.parent
         self.executable = executable
         self.identifiers = IdentifierGenerator(clock.now)
         self.records = AgentRecords(
-            database, AgentArtifacts(root / "artifacts"), clock, self.identifiers
+            database, AgentArtifacts(self.root / "artifacts"), clock, self.identifiers
         )
         self.stop_requested = asyncio.Event()
         profile = installed_worker_profile("2000", heartbeat=True)
@@ -262,7 +261,7 @@ def serve_personal(
 
     def scheduler(database: Database) -> PersonalService:
         nonlocal service
-        service = PersonalService(database, root, executable, clock, diagnostics)
+        service = PersonalService(database, executable, clock, diagnostics)
         return service
 
     def application(database: Database) -> ApiExchange:

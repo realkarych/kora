@@ -54,13 +54,13 @@ from tests.api.scheduler_claim_support import (
     promote_and_admit_agent,
     scheduler_claim_setup,
 )
-from tests.api.support import api_capture, client_for
+from tests.api.support import api_capture, client_for, storage_dir
 from tests.cli.test_compile_command import compile_json
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import START
 from tests.engine.heartbeat_support import self_closure
 
-__all__ = ["api_capture", "preparer"]
+__all__ = ["api_capture", "preparer", "storage_dir"]
 
 
 def result_for(
@@ -182,7 +182,7 @@ class Case:
 
 @pytest_asyncio.fixture
 async def case(
-    tmp_path: Path,
+    storage_dir: Path,
     database: Database,
     preparer: DeploymentPreparer,
     api_capture: Capture,
@@ -251,7 +251,7 @@ async def case(
         run_id=claim.run_id,
         attempt_id=claim.attempt_id,
     )
-    store = AgentArtifacts(tmp_path / "store")
+    store = AgentArtifacts(storage_dir / "store")
     descriptor = await store.save_request(context, claim, b'{"sealed":true}')
     result = result_for(claim, descriptor.digest)
     artifacts = await store.save(
