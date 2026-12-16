@@ -203,7 +203,6 @@ class ClaudeEvents:
         self._registry = registry
         self._output_format = output_format
         self._check_deadline = check_deadline
-        self._observed_at = observed_at
         self._signals = ProviderSignals(binding, max_retries, observed_at, self.drop)
         self.facts: SessionStartedData | None = None
         self.turns = 0
@@ -214,8 +213,6 @@ class ClaudeEvents:
         self.text_outcome = TextOutcome.ABSENT
         self._emitted_calls: set[str] = set()
         self._observed_turns: dict[str, str | None] = {}
-        self._started = False
-        self._billing: BillingClass | None = None
         self._message_id: str | None = None
         self._agent_id: str | None = None
         self._text = TurnText(registry)
@@ -238,7 +235,7 @@ class ClaudeEvents:
         self._unmatched_denials = 0
 
     def observe_init(self, data: object) -> None:
-        if self._started or not isinstance(data, dict):
+        if self.facts is not None or not isinstance(data, dict):
             refused()
         fields = cast(dict[object, object], data)
         session_id = fields.get("session_id")
@@ -270,9 +267,7 @@ class ClaudeEvents:
         self._signals.model(fields.get("model"))
         self._emit("session_started", started)
         self.facts = started
-        self._billing = selected
         self._usage.billing = selected
-        self._started = True
 
     def assistant(
         self,
@@ -280,7 +275,7 @@ class ClaudeEvents:
         agent_id: str | None,
         pieces: tuple[TextPiece | ToolPiece, ...],
     ) -> None:
-        if not self._started:
+        if self.facts is None:
             refused()
         if self._message_id == message_id:
             if agent_id != self._agent_id:
@@ -313,7 +308,7 @@ class ClaudeEvents:
     def tool_result(
         self, tool_use_id: str, is_error: bool, content: str | None
     ) -> None:
-        if not self._started:
+        if self.facts is None:
             refused()
         self._flush()
         text: str | None = None
@@ -341,17 +336,17 @@ class ClaudeEvents:
     def usage_start(
         self, message_id: str, model: object, agent_id: object, usage: object
     ) -> None:
-        if not self._started:
+        if self.facts is None:
             refused()
         self._usage.start(message_id, model, agent_id, usage)
 
     def usage_delta(self, usage: object, scope: object = None) -> None:
-        if not self._started:
+        if self.facts is None:
             refused()
         self._usage.delta(usage, scope)
 
     def usage_stop(self, scope: object = None) -> None:
-        if not self._started:
+        if self.facts is None:
             refused()
         self._usage.stop(scope)
 
@@ -369,7 +364,7 @@ class ClaudeEvents:
         result: object = None,
         errors: object = None,
     ) -> None:
-        if not self._started or self._result is not None:
+        if self.facts is None or self._result is not None:
             refused()
         recorded = recorded_result(subtype, is_error, terminal_reason)
         result_errors: list[str] = []
@@ -483,7 +478,7 @@ class ClaudeEvents:
             self._emit_rate_signal()
 
     def observe_model(self, message_id: str | None, model: object) -> None:
-        if not self._started:
+        if self.facts is None:
             return
         new_call = (
             message_id is not None
@@ -551,13 +546,6 @@ class ClaudeEvents:
         self._flush()
         self._usage.finish()
         self._emit_result()
-
-    def finish(self) -> None:
-        self._flush()
-        self._usage.finish()
-        self._emit_result()
-        if not self._started:
-            refused()
 
     def _flush(self) -> None:
         message_id = self._message_id
