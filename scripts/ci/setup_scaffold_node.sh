@@ -1,6 +1,6 @@
 set -euo pipefail
 
-version=24.22.0
+version=24.24.0
 if ! cmp -s web/.node-version <(printf '%s\n' "$version"); then
   printf 'Scaffold Node archive must match web/.node-version\n' >&2
   exit 1

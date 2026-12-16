@@ -2538,7 +2538,7 @@ def pricing_origins() -> dict[str, str]:
 
 
 def validate_pricing_origin(payload: PricingPayload, revision: str, mode: str) -> None:
-    if payload.python != "3.11.17" or payload.revision != revision:
+    if payload.python != "3.11.18" or payload.revision != revision:
         raise PricingEvidenceError("pricing interpreter or revision does not match")
     for key, value in pricing_origins().items():
         if payload.environment.get(key) != value:

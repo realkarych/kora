@@ -17,12 +17,12 @@ from zipfile import ZipFile
 from hatchling.builders.config import BuilderConfig
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-SQLITE_ARCHIVE = "sqlite-amalgamation-3540100"
+SQLITE_ARCHIVE = "sqlite-amalgamation-3550000"
 SQLITE_SOURCE_DIGEST = (
-    "e2b869d3003b33c942b7dd7063604fbc53553e1b66609570df39b9b7b558ee81"
+    "0ec0baba5c3f7d2a1b50193495f90d4336bf218d7d10ee29af0c7dedf16d3156"
 )
 SQLITE_ARCHIVE_DIGEST = (
-    "92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30"
+    "d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214"
 )
 NATIVE_NAME = "_native.abi3.so"
 NATIVE_RECEIPT = "_native-build.json"

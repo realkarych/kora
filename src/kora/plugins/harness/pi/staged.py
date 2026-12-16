@@ -28,7 +28,7 @@ from kora.protocols.metadata import ProtocolName, ProviderMetadata
 from kora.protocols.policy import PolicyClient
 from kora.protocols.vcs import WorkspaceTarget
 
-PI_SUITE_VERSION: str = "1.6.1"
+PI_SUITE_VERSION: str = "1.10.0"
 COMPONENT = CATALOG.register_component("harness.pi")
 STAGED_REFUSED = CATALOG.register(
     EventSpec(

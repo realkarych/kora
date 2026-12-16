@@ -11,21 +11,21 @@ admit_lane() {
   esac
   case "$KORA_SCAFFOLD_LANE" in
     general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime|local-runtime-launch-[12]) ;;
-    general-24) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17 ;;
+    general-24) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.18 ;;
     local-runtime-2)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-        ubuntu-24.04:3.11.17|ubuntu-24.04:3.15.0|macos-15:3.11.17) ;;
+        ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;
         *) exit 1 ;;
       esac
       ;;
-    local-runtime-launch-[345]) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.17 ;;
+    local-runtime-launch-[345]) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18 ;;
     storage-source)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-        ubuntu-24.04:3.11.17|macos-15:3.11.17) ;;
+        ubuntu-24.04:3.11.18|macos-15:3.11.18) ;;
         *) exit 1 ;;
       esac
       ;;
-    storage-installed-2) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17 ;;
+    storage-installed-2) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.18 ;;
     *) exit 1 ;;
   esac
 }
@@ -163,7 +163,7 @@ run_special_lane() {
       "${KORA_SCAFFOLD_SELECTION[@]}" "${test_arguments[@]}" tests/conformance/test_installed_conformance.py
   fi
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON:$KORA_SCAFFOLD_LANE" in
-    ubuntu-24.04:3.11.17:storage|ubuntu-24.04:3.11.17:storage-installed-2)
+    ubuntu-24.04:3.11.18:storage|ubuntu-24.04:3.11.18:storage-installed-2)
       test "${#test_arguments[@]}" -eq 1
       test "${test_arguments[0]}" = @selection.txt
       collect_tests "$KORA_SCAFFOLD_DIRECTORY/complete" uv run --no-sync pytest --collect-only -q \

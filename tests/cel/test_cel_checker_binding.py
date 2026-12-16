@@ -70,7 +70,7 @@ def overload_cases() -> list[str]:
         "size({'a': 1}) == {'a': 1}.size()",
         "size(b'ab') == b'ab'.size()",
     ]
-    return equal + orderings + sizes
+    return sorted(equal) + orderings + sizes
 
 
 def accepted_by_checker(source: str) -> str:

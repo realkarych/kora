@@ -95,7 +95,7 @@ SECOND: Final[int] = 1_000_000_000
 PROCESS_CLEANUP_NS: Final[int] = 6 * SECOND
 
 
-MODEL: Final[str] = "claude-sonnet-4-5-20250929"
+MODEL: Final[str] = "claude-sonnet-4-6"
 
 
 FIXTURE_KEY: Final[str] = "pi-sdk-scripted-credential-9f71"

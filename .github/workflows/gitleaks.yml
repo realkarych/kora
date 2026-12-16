@@ -35,7 +35,7 @@ jobs:
         run: python3 -m tests.support.secret_scan_probe
       - name: Verify scanner identity and scan the complete range
         run: python3 scripts/ci/secret_scan.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
           name: secret-scan-summary

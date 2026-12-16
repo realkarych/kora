@@ -11,7 +11,7 @@ MAX_WORK = 128 * 1024 * 1024
 MAX_ENVIRONMENT = 256 * 1024 * 1024
 MAX_MUTANTS = 10_000
 UNINSTALLED_PACKAGES: tuple[str, ...] = ("claude-agent-sdk",)
-TOOL = "cosmic-ray==8.7.0"
+TOOL = "cosmic-ray==8.9.0"
 Outcome = Literal[
     "killed",
     "survived",
@@ -87,7 +87,7 @@ class Report(Record):
     generation: int = Field(default=0, ge=0)
     results: dict[str, Result] = Field(default_factory=dict, max_length=MAX_MUTANTS)
     seconds: float = 0
-    tool: Literal["cosmic-ray==8.7.0"] = TOOL
+    tool: Literal["cosmic-ray==8.9.0"] = TOOL
 
 
 def regular_bytes(path: Path, limit: int = MAX_FILE) -> bytes:

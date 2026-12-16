@@ -351,8 +351,8 @@ def file_strings(value: JsonValue) -> Generator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for field in value.values():
-            yield from file_strings(field)
+        for item in value.values():
+            yield from file_strings(item)
     elif isinstance(value, list):
         for element in value:
             yield from file_strings(element)

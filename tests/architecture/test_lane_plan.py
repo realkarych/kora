@@ -291,7 +291,7 @@ def test_assignment_refuses_a_child_without_tests() -> None:
 
 
 def test_committed_table_covers_every_pull_request_environment() -> None:
-    expected = {"macos-15-3.11.17", "ubuntu-24.04-3.11.17", "ubuntu-24.04-3.15.0"}
+    expected = {"macos-15-3.11.18", "ubuntu-24.04-3.11.18", "ubuntu-24.04-3.15.3"}
 
     table = load_table()
 
@@ -305,8 +305,8 @@ def test_table_text_round_trips() -> None:
         "123",
         REVISION,
         {
-            "macos-15-3.11.17": {"tests/test_a.py": Record(0, 1)},
-            "ubuntu-24.04-3.11.17": {
+            "macos-15-3.11.18": {"tests/test_a.py": Record(0, 1)},
+            "ubuntu-24.04-3.11.18": {
                 "tests/test_a.py": Record(15, 2),
                 "tests/test_b.py": Record(7, 1),
             },
@@ -384,7 +384,7 @@ def timing_lane_directory(
     attempt: str | None,
     *,
     system: str = "ubuntu-24.04",
-    python: str = "3.11.17",
+    python: str = "3.11.18",
 ) -> Path:
     prefix = (
         "scaffold-tests" if attempt is None else f"scaffold-tests-attempt-{attempt}"
@@ -417,9 +417,9 @@ def recorded_lane(
 @pytest.mark.parametrize(
     ("lane", "system", "python"),
     [
-        ("storage-source", "ubuntu-24.04", "3.15.0"),
-        ("storage-installed-2", "ubuntu-24.04", "3.15.0"),
-        ("local-runtime-2", "macos-15", "3.15.0"),
+        ("storage-source", "ubuntu-24.04", "3.15.3"),
+        ("storage-installed-2", "ubuntu-24.04", "3.15.3"),
+        ("local-runtime-2", "macos-15", "3.15.3"),
         ("local-runtime-2", "ubuntu-24.04", "3.14.0"),
     ],
 )
@@ -449,14 +449,14 @@ def test_refresh_records_milliseconds_and_tests_per_module(
     (storage / "junit.xml").write_text(junit_text({"tests.plugins.storage.x": 9.0}))
 
     table = recorded_table(
-        tmp_path, validated_collection, frozenset({"ubuntu-24.04-3.11.17"})
+        tmp_path, validated_collection, frozenset({"ubuntu-24.04-3.11.18"})
     )
 
     assert table == Table(
         "77",
         REVISION,
         {
-            "ubuntu-24.04-3.11.17": {
+            "ubuntu-24.04-3.11.18": {
                 "tests/test_a.py": Record(500, 2),
                 "tests/test_b.py": Record(1500, 1),
             }
@@ -561,7 +561,7 @@ def test_timing_refresh_validates_current_and_archived_special_lanes(
             {"tests.plugins.runtime.local.test_pi_native_launch.test_value": 390.0}
         )
     )
-    environments = frozenset({"macos-15-3.11.17"})
+    environments = frozenset({"macos-15-3.11.18"})
 
     if failure:
         with pytest.raises(PlanFailure, match=failure):
@@ -570,7 +570,7 @@ def test_timing_refresh_validates_current_and_archived_special_lanes(
         result = recorded_table(tmp_path, validated_collection, environments)
 
         assert result == Table(
-            "77", REVISION, {"macos-15-3.11.17": {"tests/test_a.py": Record(500, 2)}}
+            "77", REVISION, {"macos-15-3.11.18": {"tests/test_a.py": Record(500, 2)}}
         )
 
 
@@ -630,5 +630,5 @@ def test_refresh_refuses_artifacts_outside_one_green_complete_run(
 
     with pytest.raises(failure, match=match):
         recorded_table(
-            tmp_path, validated_collection, frozenset({"ubuntu-24.04-3.11.17"})
+            tmp_path, validated_collection, frozenset({"ubuntu-24.04-3.11.18"})
         )

@@ -19,9 +19,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 node_archive=$(python3 "$repo/scripts/ci/acquire.py" fetch \
-  "$RUNNER_TEMP/kora-acquisitions" "node-24.22.0-$platform")
+  "$RUNNER_TEMP/kora-acquisitions" "node-24.24.0-$platform")
 pnpm_archive=$(python3 "$repo/scripts/ci/acquire.py" fetch \
-  "$RUNNER_TEMP/kora-acquisitions" "pnpm-12.14.0-$platform")
+  "$RUNNER_TEMP/kora-acquisitions" "pnpm-12.29.0-$platform")
 stage="$stages/ordinary"
 witness="$stages/mcp-witness"
 build="$stages/build"
@@ -29,7 +29,7 @@ bridge="$stage/installed/bridge"
 node="$stage/installed/node"
 mkdir -p -- "$build/home" "$build/bridge" "$bridge"
 
-node_member="node-v24.22.0-$platform/bin/node"
+node_member="node-v24.24.0-$platform/bin/node"
 tar -xOzf "$node_archive" "$node_member" > "$node"
 tar -xOzf "$node_archive" "$node_member" | cmp -s -- "$node" -
 tar --no-same-owner --no-same-permissions -xzf "$pnpm_archive" -C "$build"
@@ -37,8 +37,8 @@ tar -xOzf "$pnpm_archive" pnpm | cmp -s -- "$build/pnpm" -
 chmod 700 "$node" "$build/pnpm"
 
 private_env=(env -i "PATH=/usr/bin:/bin" "HOME=$build/home" "TMPDIR=$build/home" "CI=true")
-[[ $("${private_env[@]}" "$node" --version) == v24.22.0 ]]
-[[ $("${private_env[@]}" "$build/pnpm" --version) == 12.14.0 ]]
+[[ $("${private_env[@]}" "$node" --version) == v24.24.0 ]]
+[[ $("${private_env[@]}" "$build/pnpm" --version) == 12.29.0 ]]
 
 source="$repo/src/kora/plugins/harness/pi/bridge"
 [[ $(cd -- "$source" && pwd -P) == "$source" ]]
@@ -49,7 +49,7 @@ done
 
 install=(RAYON_NUM_THREADS=1 "$build/pnpm" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
   --ignore-workspace
-  '--config.overrides={"@earendil-works/pi-coding-agent@1.6.1>cross-spawn":"7.1.1","@earendil-works/pi-coding-agent@1.6.1>minimatch":"11.0.10","@earendil-works/pi-mcp@1.6.1>cross-spawn":"7.1.1"}'
+  '--config.overrides={"@earendil-works/pi-coding-agent@1.10.0>minimatch":"11.0.13"}'
   --registry=https://registry.npmjs.org/ --store-dir="$build/store"
   --config.manage-package-manager-versions=false --config.package-import-method=copy
   --config.node-linker=hoisted --config.bin-links=false)

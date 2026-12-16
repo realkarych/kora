@@ -53,7 +53,7 @@ def native_probe_required_here() -> bool:
         sys.platform != "linux"
         or platform.machine() != "x86_64"
         or sys.implementation.name != "cpython"
-        or platform.python_version() != "3.11.17"
+        or platform.python_version() != "3.11.18"
         or os.geteuid() == 0
     ):
         return False

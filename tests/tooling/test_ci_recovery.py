@@ -31,7 +31,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "ci_recovery"
 BEARER = "bearer-value"
 REPOSITORY = "realkarych/kora"
 TRIGGER = 42261532071
-STORAGE_LANE = "Scaffold tests (macos-15, Python 3.11.17, storage)"
+STORAGE_LANE = "Scaffold tests (macos-15, Python 3.11.18, storage)"
 STORAGE_PREPARER = "Prepare macOS storage frontend"
 PREPARER_CHECK = "Require successful macOS storage preparation job"
 
@@ -244,7 +244,7 @@ def test_deadline_cancellation_during_tests_does_not_rerun() -> None:
     classes = kinds(evidence)
 
     assert decision.verdict == "no_rerun"
-    assert classes["Scaffold tests (macos-15, Python 3.11.17, general-2)"] == "kora"
+    assert classes["Scaffold tests (macos-15, Python 3.11.18, general-2)"] == "kora"
 
 
 def test_deadline_cancellation_before_tests_does_not_rerun() -> None:
@@ -255,7 +255,7 @@ def test_deadline_cancellation_before_tests_does_not_rerun() -> None:
 
     assert decision.verdict == "no_rerun"
     assert (
-        classes["Scaffold tests (ubuntu-24.04, Python 3.11.17, local-runtime)"]
+        classes["Scaffold tests (ubuntu-24.04, Python 3.11.18, local-runtime)"]
         == "kora"
     )
 
@@ -264,7 +264,7 @@ def test_deadline_cancellation_after_tests_does_not_rerun() -> None:
     evidence = recorded("unacquired_storage_lane")
     lane = Job(
         8,
-        "Scaffold tests (ubuntu-24.04, Python 3.11.17, local-runtime)",
+        "Scaffold tests (ubuntu-24.04, Python 3.11.18, local-runtime)",
         "cancelled",
         "GitHub Actions 3",
         3,
@@ -507,7 +507,7 @@ def test_workflow_named_ci_at_another_path_is_skipped() -> None:
 def test_continue_on_error_diagnostic_does_not_decide() -> None:
     evidence = recorded("unacquired_storage_lane")
     diagnostic = gate_job(
-        11, "Local runtime diagnostics (macos-15, Python 3.11.17)", "Run diagnostics"
+        11, "Local runtime diagnostics (macos-15, Python 3.11.18)", "Run diagnostics"
     )
     combined = with_jobs(evidence, diagnostic)
 

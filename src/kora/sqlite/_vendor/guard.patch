@@ -1,15 +1,15 @@
 --- a/sqlite3.c
 +++ b/sqlite3.c
-@@ -40899,0 +40900,2 @@
+@@ -42160,0 +42161,2 @@
 +#include "_ownership.h"
 +
-@@ -40900,0 +40903 @@
+@@ -42161,0 +42164 @@
 +  KoraFd *koraOwner;
-@@ -40920,0 +40924 @@
+@@ -42181,0 +42185 @@
 +  KoraOpen *koraAuthority;
-@@ -41978,0 +41983 @@
+@@ -43241,0 +43246 @@
 +  int koraUnlockUnknown;
-@@ -42106,0 +42112,7 @@
+@@ -43369,0 +43375,7 @@
 +#include "_guard_unix.h"
 +
 +static void koraFreeUnused(UnixUnusedFd *unused){
@@ -17,7 +17,7 @@
 +  sqlite3_free(unused);
 +}
 +
-@@ -42107,0 +42120,14 @@
+@@ -43370,0 +43383,14 @@
 +  if( pFile && pFile->h==h && pFile->pPreallocatedUnused
 +      && pFile->pPreallocatedUnused->koraOwner ){
 +    KoraFd *owner = pFile->pPreallocatedUnused->koraOwner;
@@ -32,7 +32,7 @@
 +    }
 +    return;
 +  }
-@@ -42132,2 +42158,6 @@
+@@ -43395,2 +43421,6 @@
 -    robust_close(pFile, p->fd, __LINE__);
 -    sqlite3_free(p);
 +    if( p->koraOwner ){
@@ -41,29 +41,29 @@
 +      robust_close(pFile, p->fd, __LINE__);
 +    }
 +    koraFreeUnused(p);
-@@ -42668 +42698,3 @@
+@@ -43931 +43961,3 @@
 -    if( unixFileLock(pFile, &lock) && rc==SQLITE_OK ){
 +    int unlockFailed = unixFileLock(pFile, &lock);
 +    if( unlockFailed ) koraPinUnlock(pFile, 1);
 +    if( unlockFailed && rc==SQLITE_OK ){
-@@ -42758,0 +42791 @@
+@@ -44021,0 +44054 @@
 +  if( p->koraOwner ) p->koraOwner->state = KORA_FD_CACHED;
-@@ -42888,0 +42922 @@
+@@ -44151,0 +44185 @@
 +      koraPinUnlock(pFile, 1);
-@@ -42905,0 +42940 @@
+@@ -44168,0 +44203 @@
 +        koraPinUnlock(pFile, 0);
-@@ -42906,0 +42942 @@
+@@ -44169,0 +44205 @@
 +        koraPinUnlock(pFile, 1);
-@@ -42987 +43023 @@
+@@ -44250 +44286 @@
 -  sqlite3_free(pFile->pPreallocatedUnused);
 +  koraFreeUnused(pFile->pPreallocatedUnused);
-@@ -44172,0 +44209 @@
+@@ -45436,0 +45473 @@
 +  if( !koraMigrationFileCurrent(pFile) ) return SQLITE_IOERR_READ;
-@@ -44303,0 +44341 @@
+@@ -45567,0 +45605 @@
 +  if( !koraMigrationFileCurrent(pFile) ) return SQLITE_IOERR_WRITE;
-@@ -44583,0 +44622 @@
+@@ -45847,0 +45886 @@
 +  if( !koraMigrationFileCurrent(pFile) ) return SQLITE_IOERR_FSYNC;
-@@ -44589,0 +44629,9 @@
+@@ -45853,0 +45893,9 @@
 +  if( pFile->pPreallocatedUnused && pFile->koraAuthority
 +      && pFile->koraAuthority->markerSync<0 ){
 +    KoraOpen *scope = pFile->koraAuthority;
@@ -73,40 +73,45 @@
 +      scope->markerSync = 1;
 +    }
 +  }
-@@ -44598,0 +44647,5 @@
+@@ -45862,0 +45911,5 @@
 +    if( pFile->koraAuthority && pFile->koraAuthority->migration ){
 +      pFile->ctrlFlags &= ~UNIXFILE_DIRSYNC;
 +      return full_fsync(pFile->koraAuthority->directory, 0, 0)
 +        ? SQLITE_IOERR_DIR_FSYNC : SQLITE_OK;
 +    }
-@@ -44616,0 +44670 @@
+@@ -45880,0 +45934 @@
 +  if( !koraMigrationFileCurrent(pFile) ) return SQLITE_IOERR_TRUNCATE;
-@@ -44668,0 +44723 @@
+@@ -45932,0 +45987 @@
 +  if( !koraMigrationFileCurrent((unixFile*)id) ) return SQLITE_IOERR_FSTAT;
-@@ -45210,0 +45266 @@
+@@ -46474,0 +46530 @@
 +  KoraFd *koraOwner;
-@@ -45480 +45536,3 @@
--        osMunmap(p->apRegion[i], p->szRegion);
-+        if( osMunmap(p->apRegion[i], p->szRegion) && pFd->koraAuthority->migration ){
+@@ -46744 +46800,3 @@
+-        osMunmap(p->apRegion[i], (i64)p->szRegion*nShmPerMap);
++        if( osMunmap(p->apRegion[i], (i64)p->szRegion*nShmPerMap) && pFd->koraAuthority->migration ){
 +          p->koraOwner->unmap = -1;
 +        }
-@@ -45487,2 +45545,2 @@
+@@ -46751,2 +46809,2 @@
 -      robust_close(pFd, p->hShm, __LINE__);
 -      p->hShm = -1;
 +      if( pFd->koraAuthority->migration && !p->koraOwner->unmap ) p->koraOwner->unmap = 1;
 +      koraCloseSidecar(p->koraOwner, pFd->pPreallocatedUnused->koraOwner);
-@@ -45489,0 +45548 @@
+@@ -46753,0 +46812 @@
 +    if( p->koraOwner ) koraReleaseFd(p->koraOwner);
-@@ -45626,0 +45686,8 @@
+@@ -46890,0 +46950,13 @@
 +  KoraOpen *koraScope = pDbFd->koraAuthority;
 +  int koraMigrationShm = koraScope->migration;
++  if( koraScope->snapshotOnly && pShmNode && !pShmNode->isReadonly ){
++    unixLeaveMutex();
++    sqlite3_free(p);
++    return SQLITE_READONLY_CANTINIT;
++  }
 +  if( koraMigrationShm && (pShmNode || pInode->bProcessLock ||
 +                           sqlite3_uri_boolean(pDbFd->zPath, "readonly_shm", 0)) ){
 +    unixLeaveMutex();
 +    sqlite3_free(p);
 +    return SQLITE_CANTOPEN;
 +  }
-@@ -45685,0 +45753,20 @@
+@@ -46949,0 +47022,20 @@
 +      KoraFd *main = pDbFd->pPreallocatedUnused->koraOwner;
 +      struct stat koraHint;
 +      if( (koraMigrationShm ? koraMigrationRole(zShm)!=KORA_SHM
@@ -127,22 +132,32 @@
 +          goto shm_open_err;
 +        }
 +      }else{
-@@ -45687 +45774 @@
+@@ -46951,2 +47043,2 @@
 -        pShmNode->hShm = robust_open(zShm, O_RDWR|O_CREAT|O_NOFOLLOW,
-+        pShmNode->hShm = koraOpenFile(zShm, O_RDWR|O_CREAT|O_NOFOLLOW,
-@@ -45691 +45778 @@
+-                                     (sStat.st_mode&0777));
++        pShmNode->hShm = koraOpenFile(zShm, koraUpgradeOpenFlags(main, KORA_SHM,
++                                      O_RDWR|O_CREAT|O_NOFOLLOW), sStat.st_mode&0777);
+@@ -46955,2 +47047,5 @@
 -        pShmNode->hShm = robust_open(zShm, O_RDONLY|O_NOFOLLOW,
-+        pShmNode->hShm = koraOpenFile(zShm, O_RDONLY|O_NOFOLLOW,
-@@ -45703,0 +45791,6 @@
+-                                     (sStat.st_mode&0777));
++        if( koraUpgradeAbsent(main, KORA_SHM) ){
++          rc = SQLITE_CANTOPEN;
++          goto shm_open_err;
++        }
++        pShmNode->hShm = koraOpenFile(zShm, O_RDONLY|O_NOFOLLOW, sStat.st_mode&0777);
+@@ -46968 +47063,10 @@
+-      robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
 +      rc = koraSelectSidecar(pShmNode->koraOwner, main, pShmNode->hShm,
-+                             KORA_SHM, sStat.st_mode&0777);
++                             KORA_SHM, koraScope->snapshotOnly ? 0 : sStat.st_mode&0777);
 +      if( rc!=SQLITE_OK ){
 +        pShmNode->hShm = -1;
 +        goto shm_open_err;
 +      }
-@@ -45704,0 +45798 @@
++      if( !koraScope->snapshotOnly ){
++        robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
 +      }
-@@ -45705,0 +45800,10 @@
++      }
+@@ -46969,0 +47074,10 @@
 +      if( koraMigrationShm ){
 +        unixLeaveMutex();
 +        int admitted = koraScope->admit(koraScope->observeMigration, pShmNode->hShm, KORA_SHM_ACQUIRED);
@@ -153,22 +168,27 @@
 +        }
 +      }
 +      pShmNode->koraOwner->lockPin = 1;
-@@ -45781,0 +45886,3 @@
+@@ -47036,0 +47151,4 @@
++
++  if( koraUpgradeCheck && koraUpgradeCheck->reading && koraUpgradeCheck->file==fd &&
++      (!pDbFd->pShm || pDbFd->pShm->pShmNode->isUnlocked || bExtend) )
++    return SQLITE_READONLY_RECOVERY;
+@@ -47045,0 +47164,3 @@
 +  if( pDbFd->koraAuthority->migration &&
 +      !koraMigrationCurrent(pDbFd->koraAuthority, pShmNode->koraOwner, KORA_SHM, pShmNode->hShm) )
 +    return SQLITE_IOERR_SHMMAP;
-@@ -45954,0 +46062,3 @@
+@@ -47218,0 +47340,3 @@
 +  if( pDbFd->koraAuthority->migration &&
 +      !koraMigrationCurrent(pDbFd->koraAuthority, pShmNode->koraOwner, KORA_SHM, pShmNode->hShm) )
 +    return SQLITE_IOERR_SHMLOCK;
-@@ -46190,0 +46301,3 @@
+@@ -47454,0 +47579,3 @@
 +  if( pDbFd->koraAuthority->migration && pShmNode->nRef!=0 ){
 +    pShmNode->koraOwner->unmap = -1;
 +  }
-@@ -46192 +46305 @@
+@@ -47456 +47583 @@
 -    if( deleteFlag && pShmNode->hShm>=0 ){
 +    if( deleteFlag && pShmNode->hShm>=0 && !pDbFd->koraAuthority->migration ){
-@@ -47045 +47158,6 @@
+@@ -48320 +48447,6 @@
 -      for(pp=&pInode->pUnused; *pp && (*pp)->flags!=flags; pp=&((*pp)->pNext));
 +      for(pp=&pInode->pUnused; *pp; pp=&((*pp)->pNext)){
 +        KoraFd *owner = (*pp)->koraOwner;
@@ -176,18 +196,18 @@
 +            && owner->state==KORA_FD_CACHED && !owner->lockPin
 +            && !pInode->koraUnlockUnknown && (*pp)->flags==flags ) break;
 +      }
-@@ -47221,0 +47340,4 @@
+@@ -48496,0 +48629,4 @@
 +  KoraFd *koraMain = 0;
 +  KoraOpen *koraAuthority = 0;
 +  int koraSidecar = eType==SQLITE_OPEN_WAL || eType==SQLITE_OPEN_MAIN_JOURNAL;
 +  int koraMigrationSidecar = 0;
-@@ -47272,0 +47395 @@
+@@ -48547,0 +48684 @@
 +    if( !koraOpen || koraUnresolvedIdentity || koraBlockedPath(zName) ) return SQLITE_CANTOPEN;
-@@ -47276,0 +47400 @@
+@@ -48551,0 +48689 @@
 +      if( koraOpen->reuseOnly ) return SQLITE_BUSY;
-@@ -47280,0 +47405 @@
+@@ -48555,0 +48694 @@
 +      pUnused->koraOwner = 0;
-@@ -47288,0 +47414,22 @@
+@@ -48563,0 +48703,27 @@
 +  }else if( koraSidecar ){
 +    unixFile *mainFile = (unixFile*)sqlite3_database_file_object(zName);
 +    if( !mainFile->pPreallocatedUnused || !mainFile->koraAuthority ) return SQLITE_CANTOPEN;
@@ -203,6 +223,11 @@
 +          ? koraMigrationRole(zName)!=eType || !isCreate || !isReadWrite || isDelete
 +          : koraBlockedPath(zName)) )
 +      return SQLITE_CANTOPEN;
++    if( koraAuthority->snapshotOnly ){
++      flags = (flags & ~(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)) | SQLITE_OPEN_READONLY;
++      isReadonly = 1;
++      isReadWrite = isCreate = isNewJrnl = 0;
++    }
 +    p->pPreallocatedUnused = sqlite3_malloc64(sizeof(UnixUnusedFd));
 +    if( !p->pPreallocatedUnused ) return SQLITE_NOMEM_BKPT;
 +    p->pPreallocatedUnused->koraOwner = koraNewFd();
@@ -210,7 +235,7 @@
 +      rc = SQLITE_NOMEM_BKPT;
 +      goto open_finished;
 +    }
-@@ -47331,0 +47479,11 @@
+@@ -48609,0 +48776,11 @@
 +    if( koraMigrationSidecar ){
 +      openMode = 0;
 +      unixEnterMutex();
@@ -222,12 +247,12 @@
 +      }
 +      p->h = fd;
 +    }else{
-@@ -47334,3 +47492 @@
+@@ -48612,3 +48789 @@
 -      assert( !p->pPreallocatedUnused );
 -      assert( eType==SQLITE_OPEN_WAL || eType==SQLITE_OPEN_MAIN_JOURNAL );
 -      return rc;
 +      goto open_finished;
-@@ -47338 +47494,10 @@
+@@ -48616 +48791,10 @@
 -    fd = robust_open(zName, openFlags, openMode);
 +    int created = 0;
 +    int providerJournal = eType==SQLITE_OPEN_MAIN_JOURNAL && koraAuthority->journal;
@@ -236,28 +261,31 @@
 +    }else if( eType==SQLITE_OPEN_MAIN_DB ){
 +      fd = koraOpenMain(zName, openFlags, openMode);
 +    }else{
-+      fd = koraSidecar ? koraOpenFile(zName, openFlags, openMode)
++      fd = koraSidecar ? koraOpenFile(zName, koraUpgradeOpenFlags(koraMain, eType, openFlags), openMode)
 +                       : robust_open(zName, openFlags, openMode);
 +    }
-@@ -47354 +47519 @@
+@@ -48624 +48808,2 @@
+-      }else if( errno!=EISDIR && isReadWrite ){
++      }else if( errno!=EISDIR && isReadWrite &&
++                (!koraSidecar || !koraUpgradeAbsent(koraMain, eType)) ){
+@@ -48632 +48817 @@
 -        pReadonly = findReusableFd(zName, flags);
 +        if( eType==SQLITE_OPEN_MAIN_DB ) pReadonly = findReusableFd(zName, flags);
-@@ -47357 +47522,2 @@
+@@ -48635 +48820,2 @@
 -          sqlite3_free(pReadonly);
 +          koraFreeUnused(p->pPreallocatedUnused);
 +          p->pPreallocatedUnused = pReadonly;
-@@ -47359 +47525,2 @@
+@@ -48637 +48823,2 @@
 -          fd = robust_open(zName, openFlags, openMode);
 +          fd = providerJournal ? koraOpenJournalFile(koraAuthority, zName, openFlags, openMode)
 +             : eType==SQLITE_OPEN_MAIN_DB || koraSidecar ? koraOpenFile(zName, openFlags, openMode) : robust_open(zName, openFlags, openMode);
-@@ -47366,0 +47534,14 @@
-+    }
-+
+@@ -48646,0 +48834,15 @@
 +    if( koraSidecar ){
 +      p->h = fd;
 +      unixEnterMutex();
 +      rc = koraSelectSidecar(p->pPreallocatedUnused->koraOwner, koraMain,
-+                             fd, eType, providerJournal && !created ? 0 : openMode);
++                             fd, eType, koraAuthority->snapshotOnly ||
++                             (providerJournal && !created) ? 0 : openMode);
 +      unixLeaveMutex();
 +      if( rc!=SQLITE_OK ) goto open_finished;
 +      if( providerJournal && !koraAuthority->admit(koraAuthority->journal, fd, -1) ){
@@ -265,9 +293,14 @@
 +        rc = SQLITE_CANTOPEN;
 +        goto open_finished;
 +      }
-@@ -47383,0 +47565 @@
 +    }
-@@ -47385,0 +47568,7 @@
++
+@@ -48659 +48861 @@
+-    if( openMode && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0 ){
++    if( openMode && koraSidecar && !koraAuthority->snapshotOnly ){
+@@ -48661,0 +48864 @@
++    }
+@@ -48663,0 +48867,7 @@
 +  if( eType==SQLITE_OPEN_MAIN_DB ){
 +    rc = koraSelectMain(p, fd, zName);
 +    if( rc!=SQLITE_OK ){
@@ -275,87 +308,35 @@
 +      goto open_finished;
 +    }
 +  }
-@@ -47419 +47608,2 @@
+@@ -48697 +48907,2 @@
 -    return SQLITE_IOERR_ACCESS;
 +    rc = SQLITE_IOERR_ACCESS;
 +    goto open_finished;
-@@ -47480 +47670 @@
+@@ -48758 +48969 @@
 -    sqlite3_free(p->pPreallocatedUnused);
 +    koraFreeUnused(p->pPreallocatedUnused);
-@@ -47497,0 +47688,3 @@
+@@ -48775,0 +48987,3 @@
 +  int role = koraMigrationIo ? koraMigrationRole(zPath) : 0;
 +  if( role ) return role==SQLITE_OPEN_MAIN_JOURNAL
 +    ? koraMigrationDelete(koraMigrationIo, role, dirSync & 1) : SQLITE_IOERR_DELETE;
-@@ -47546,0 +47740,2 @@
+@@ -48824,0 +49039,2 @@
 +  int role = koraMigrationIo ? koraMigrationRole(zPath) : 0;
 +  if( role ) return koraMigrationAccess(koraMigrationIo, role, pResOut);
---- a/sqlite3.c
-+++ b/sqlite3.c
-@@ -45687,0 +45688,5 @@
-+  if( koraScope->snapshotOnly && pShmNode && !pShmNode->isReadonly ){
-+    unixLeaveMutex();
-+    sqlite3_free(p);
-+    return SQLITE_READONLY_CANTINIT;
-+  }
-@@ -45774,2 +45779,2 @@
--        pShmNode->hShm = koraOpenFile(zShm, O_RDWR|O_CREAT|O_NOFOLLOW,
--                                     (sStat.st_mode&0777));
-+        pShmNode->hShm = koraOpenFile(zShm, koraUpgradeOpenFlags(main, KORA_SHM,
-+                                      O_RDWR|O_CREAT|O_NOFOLLOW), sStat.st_mode&0777);
-@@ -45778,2 +45783,5 @@
--        pShmNode->hShm = koraOpenFile(zShm, O_RDONLY|O_NOFOLLOW,
--                                     (sStat.st_mode&0777));
-+        if( koraUpgradeAbsent(main, KORA_SHM) ){
-+          rc = SQLITE_CANTOPEN;
-+          goto shm_open_err;
-+        }
-+        pShmNode->hShm = koraOpenFile(zShm, O_RDONLY|O_NOFOLLOW, sStat.st_mode&0777);
-@@ -45792 +45800 @@
--                             KORA_SHM, sStat.st_mode&0777);
-+                             KORA_SHM, koraScope->snapshotOnly ? 0 : sStat.st_mode&0777);
-@@ -45797 +45805,2 @@
--      robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
-+      if( !koraScope->snapshotOnly ){
-+        robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
-@@ -45798,0 +45808 @@
-+      }
-@@ -45876,0 +45887,4 @@
-+
-+  if( koraUpgradeCheck && koraUpgradeCheck->reading && koraUpgradeCheck->file==fd &&
-+      (!pDbFd->pShm || pDbFd->pShm->pShmNode->isUnlocked || bExtend) )
-+    return SQLITE_READONLY_RECOVERY;
-@@ -47428,0 +47443,5 @@
-+    if( koraAuthority->snapshotOnly ){
-+      flags = (flags & ~(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)) | SQLITE_OPEN_READONLY;
-+      isReadonly = 1;
-+      isReadWrite = isCreate = isNewJrnl = 0;
-+    }
-@@ -47501 +47520 @@
--      fd = koraSidecar ? koraOpenFile(zName, openFlags, openMode)
-+      fd = koraSidecar ? koraOpenFile(zName, koraUpgradeOpenFlags(koraMain, eType, openFlags), openMode)
-@@ -47511 +47530,2 @@
--      }else if( errno!=EISDIR && isReadWrite ){
-+      }else if( errno!=EISDIR && isReadWrite &&
-+                (!koraSidecar || !koraUpgradeAbsent(koraMain, eType)) ){
-@@ -47540 +47560,2 @@
--                             fd, eType, providerJournal && !created ? 0 : openMode);
-+                             fd, eType, koraAuthority->snapshotOnly ||
-+                             (providerJournal && !created) ? 0 : openMode);
-@@ -47562 +47583 @@
--    if( openMode && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0 ){
-+    if( openMode && koraSidecar && !koraAuthority->snapshotOnly ){
-@@ -60287,0 +60309,2 @@
+@@ -61415,0 +61632,2 @@
 +  if( koraUpgradeCheck && koraUpgradeCheck->pinned && koraUpgradeCheck->file==pPager->fd )
 +    return SQLITE_OK;
-@@ -64497 +64520,3 @@
+@@ -65654 +65872,3 @@
 -    if( pPager->eLock<=SHARED_LOCK ){
 +    if( koraUpgradeCheck && koraUpgradeCheck->pinned && koraUpgradeCheck->file==pPager->fd ){
 +      bHotJournal = 0;
 +    }else if( pPager->eLock<=SHARED_LOCK ){
-@@ -69853,0 +69879,3 @@
+@@ -71021,0 +71242,3 @@
 +  if( badHdr && koraUpgradeCheck && koraUpgradeCheck->reading &&
 +      koraUpgradeCheck->file==pWal->pDbFd && pWal->exclusiveMode!=WAL_HEAPMEMORY_MODE )
 +    return SQLITE_READONLY_RECOVERY;
-@@ -70340,0 +70369,2 @@
-+     && (!koraUpgradeCheck || !koraUpgradeCheck->reading ||
-+         koraUpgradeCheck->file!=pWal->pDbFd || pWal->exclusiveMode==WAL_HEAPMEMORY_MODE)
+@@ -71513 +71736,4 @@
+-      if( mxReadMark<mxFrame || mxI==0 ){
++      if( (mxReadMark<mxFrame || mxI==0)
++       && (!koraUpgradeCheck || !koraUpgradeCheck->reading ||
++           koraUpgradeCheck->file!=pWal->pDbFd || pWal->exclusiveMode==WAL_HEAPMEMORY_MODE)
++      ){

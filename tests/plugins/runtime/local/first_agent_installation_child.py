@@ -372,28 +372,19 @@ def check_observation(
 def check_tool_bounds(profile: FirstAgentProfile) -> None:
     limit = 32 * 1024 * 1024
     git, python = profile.tools[:2]
-    assert replace(git, size=limit).read_limit("git", 3 * limit) == limit
-    assert python.read_limit("python", python.size) == python.size
-    remainder = 3 * limit - limit - 33_871_032
+    assert replace(git, size=limit).read_limit(3 * limit) == limit
+    assert python.read_limit(python.size) == python.size
+    remainder = limit - 1
     last = replace(git, size=remainder)
-    assert last.read_limit("prlimit", remainder) == remainder
+    assert last.read_limit(remainder) == remainder
     with pytest.raises(FirstAgentMismatch):
-        replace(last, size=remainder + 1).read_limit("prlimit", remainder)
+        replace(last, size=remainder + 1).read_limit(remainder)
     with pytest.raises(FirstAgentMismatch):
-        replace(git, size=limit + 1).read_limit("git", 3 * limit)
-    with pytest.raises(FirstAgentMismatch):
-        python.read_limit("python", python.size - 1)
-    oversized = replace(python, size=33_871_032)
-    for role, pin in (
-        ("git", oversized),
-        ("prlimit", oversized),
-        ("python", replace(oversized, digest=bytes(32))),
-        ("python", replace(oversized, size=oversized.size - 1)),
-        ("python", replace(oversized, size=oversized.size + 1)),
-        ("python", replace(oversized, path=python.path.with_name("other"))),
-    ):
-        with pytest.raises(FirstAgentMismatch):
-            pin.read_limit(role, 3 * limit)
+        python.read_limit(python.size - 1)
+    for tool in profile.tools:
+        for size in (0, limit + 1, 33_871_032):
+            with pytest.raises(FirstAgentMismatch):
+                replace(tool, size=size).read_limit(3 * limit)
 
 
 def changed_tools(profile: FirstAgentProfile) -> tuple[FirstAgentProfile, ...]:

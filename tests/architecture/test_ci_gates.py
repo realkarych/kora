@@ -303,7 +303,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         **outcomes,
         "KORA_SCAFFOLD_OS": platform,
         "KORA_SCAFFOLD_PYTHON": (
-            "3.11.17"
+            "3.11.18"
             if lane in (*MACOS_ONLY_LAUNCH_LANES, "local-runtime", "local-runtime-2")
             else None
         ),
@@ -311,7 +311,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     }
 
     versions = (
-        ("3.11.17", "3.15.0")
+        ("3.11.18", "3.15.3")
         if platform == LINUX and lane in ("local-runtime", "local-runtime-2")
         else (values["KORA_SCAFFOLD_PYTHON"],)
     )
@@ -327,12 +327,12 @@ def test_lane_completion_rejects_every_incomplete_outcome(
 @pytest.mark.parametrize(
     ("system", "python", "admitted"),
     [
-        (LINUX, "3.11.17", True),
-        (LINUX, "3.15.0", True),
+        (LINUX, "3.11.18", True),
+        (LINUX, "3.15.3", True),
         (LINUX, "3.14.0", False),
         (LINUX, None, False),
-        (MACOS, "3.11.17", True),
-        (MACOS, "3.15.0", False),
+        (MACOS, "3.11.18", True),
+        (MACOS, "3.15.3", False),
         (MACOS, None, False),
     ],
 )
@@ -370,11 +370,11 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
 @pytest.mark.parametrize(
     ("system", "python", "lane", "upload", "admitted"),
     [
-        (LINUX, "3.11.17", "general-24", "success", True),
-        (LINUX, "3.11.17", "general-24", "skipped", False),
-        (LINUX, "3.15.0", "general-24", "success", False),
-        (MACOS, "3.11.17", "general-24", "success", False),
-        (LINUX, "3.11.17", "general-25", "success", False),
+        (LINUX, "3.11.18", "general-24", "success", True),
+        (LINUX, "3.11.18", "general-24", "skipped", False),
+        (LINUX, "3.15.3", "general-24", "success", False),
+        (MACOS, "3.11.18", "general-24", "success", False),
+        (LINUX, "3.11.18", "general-25", "success", False),
     ],
 )
 def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
@@ -397,7 +397,7 @@ def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
 
 @pytest.mark.parametrize(
     ("system", "python"),
-    [(LINUX, "3.11.17"), (MACOS, "3.15.0"), (MACOS, "")],
+    [(LINUX, "3.11.18"), (MACOS, "3.15.3"), (MACOS, "")],
 )
 @pytest.mark.parametrize("lane", MACOS_ONLY_LAUNCH_LANES)
 def test_macos_launcher_guard_refuses_every_other_environment(
@@ -437,7 +437,7 @@ def test_linux_floor_static_guard_requires_storage_tests_and_upload(
         {
             **expected_lane_outcomes(LINUX, "static-checks"),
             "KORA_SCAFFOLD_OS": LINUX,
-            "KORA_SCAFFOLD_PYTHON": "3.11.17",
+            "KORA_SCAFFOLD_PYTHON": "3.11.18",
             "KORA_SCAFFOLD_LANE": "static-checks",
             "TESTS_OUTCOME": tests,
             "UPLOAD_OUTCOME": upload,
@@ -451,9 +451,9 @@ def test_linux_floor_static_guard_requires_storage_tests_and_upload(
 @pytest.mark.parametrize(
     ("system", "python", "admitted"),
     [
-        (LINUX, "3.11.17", True),
-        (LINUX, "3.15.0", False),
-        (MACOS, "3.11.17", False),
+        (LINUX, "3.11.18", True),
+        (LINUX, "3.15.3", False),
+        (MACOS, "3.11.18", False),
     ],
 )
 def test_extra_installed_storage_guard_requires_linux_floor(
@@ -480,7 +480,7 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     values: dict[str, str | None] = {
         **expected_lane_outcomes(platform, lane),
         "KORA_SCAFFOLD_OS": platform,
-        "KORA_SCAFFOLD_PYTHON": "3.15.0" if platform == LINUX else "3.11.17",
+        "KORA_SCAFFOLD_PYTHON": "3.15.3" if platform == LINUX else "3.11.18",
         "KORA_SCAFFOLD_LANE": lane,
     }
 

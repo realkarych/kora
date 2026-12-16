@@ -1233,11 +1233,11 @@ async function signInWithoutRun(context: BrowserContext, url: string, approve = 
   watchSafeDiagnostics(page)
   const exchange = page.waitForResponse(response => response.url() === url)
   const access = page.waitForResponse(response => routeClass(response.url()) === 'access')
-  const document = await page.goto(url, { waitUntil: 'domcontentloaded' })
+  const sessionDocument = await page.goto(url, { waitUntil: 'domcontentloaded' })
   const redirect = await exchange
   assert.equal(redirect.status(), 303)
   assert.equal(await redirect.headerValue('location'), '/console/session')
-  assert.equal(document?.status(), 200)
+  assert.equal(sessionDocument?.status(), 200)
   assert.equal(page.url(), origin + '/console/session')
   const cookies = await context.cookies(origin)
   const values = ['__Host-kora_session', '__Host-kora_csrf'].map(name =>
@@ -1259,6 +1259,7 @@ async function signInWithoutRun(context: BrowserContext, url: string, approve = 
   assert.equal(await page.locator('tbody td').textContent(), 'Yes')
   assert.equal(response.request(), accessReads.get(page))
   await confirmAccess(page)
+  await page.evaluate(async () => { await document.fonts.ready })
   return page
 }
 
@@ -1449,7 +1450,6 @@ async function accessJourney(): Promise<void> {
       const page = await signInWithoutRun(context, string(bootstrap.url))
       assert.deepEqual(evidence.routes.signIn, [303])
       assert.deepEqual(evidence.routes.access, [200])
-      await page.evaluate(async () => { await document.fonts.ready })
       for (const theme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme: theme === 'light' ? 'dark' : 'light' })
         for (const width of [1280, 768, 375]) {

@@ -81,7 +81,7 @@ def test_cel_cost_regression_within_target(tmp_path: Path) -> None:
     reference = (
         sys.platform == "linux"
         and platform.machine() == "x86_64"
-        and sys.version_info[:3] == (3, 11, 17)
+        and sys.version_info[:3] == (3, 11, 18)
         and os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ.get("ImageOS") == "ubuntu24"
     )

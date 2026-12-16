@@ -517,7 +517,7 @@ def audit(
                 )
             tool = root / ".venv/bin/cosmic-ray"
             version = command([str(tool), "--version"], root, deadline, stop)
-            if version.strip() != b"cosmic-ray, version 8.7.0":
+            if version.strip() != b"cosmic-ray, version 8.9.0":
                 raise ValueError("mutation tool identity mismatch")
             work = inventory(root, tool, deadline, stop)
             shutil.copyfile(root / "audit.sqlite", output / "inventory.sqlite")

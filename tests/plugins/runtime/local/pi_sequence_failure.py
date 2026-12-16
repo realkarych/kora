@@ -19,7 +19,7 @@ SEQUENCE_MODES = (
     "repeat",
     "ordinary",
 )
-LANE_DIRECTORY = f"scaffold-tests-macos-15-3.11.17-{MACOS_PI_SEQUENCE_LANE}"
+LANE_DIRECTORY = f"scaffold-tests-macos-15-3.11.18-{MACOS_PI_SEQUENCE_LANE}"
 
 
 def failure_category(error: BaseException) -> str:

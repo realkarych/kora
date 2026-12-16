@@ -58,10 +58,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
-          python-version: 3.11.17
+          version: 0.13.15
+          python-version: 3.11.18
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: resource-measurements
@@ -99,7 +99,7 @@ jobs:
         run: |
           KORA_MEASUREMENT_OUTPUT=measurements/logging-overhead.json \
             uv run --no-sync pytest -q -p no:logging -m measurement tests/measurements/test_logging_overhead.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         id: logging_upload
         if: ${{ !cancelled() && steps.measurement.outcome != 'skipped' }}
         with:
@@ -113,7 +113,7 @@ jobs:
         run: |
           KORA_MEASUREMENT_OUTPUT=measurements/metadata-database-lifetime.json \
             uv run --no-sync pytest -q -m measurement tests/measurements/test_metadata_database_lifetime.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         id: database_upload
         if: ${{ !cancelled() && steps.database_measurement.outcome != 'skipped' }}
         with:
@@ -153,7 +153,7 @@ jobs:
           test -n "$KORA_LIFETIME_FULL_DISK_ROOT"
           sudo umount "$KORA_LIFETIME_FULL_DISK_ROOT"
           rmdir "$KORA_LIFETIME_FULL_DISK_ROOT"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: full_disk_upload
         if: ${{ always() && !cancelled() && steps.full_disk_prepare.outcome != 'skipped' }}
         with:
@@ -221,10 +221,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
-          python-version: 3.11.17
+          version: 0.13.15
+          python-version: 3.11.18
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: provider-protocol-measurements
@@ -262,7 +262,7 @@ jobs:
         run: |
           KORA_MEASUREMENT_OUTPUT=measurements/provider-loading-cost.json \
             uv run --no-sync pytest -q -p no:logging -m measurement tests/measurements/test_provider_loading_cost.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         id: provider_upload
         if: ${{ !cancelled() && steps.provider_loading_measurement.outcome != 'skipped' }}
         with:
@@ -276,7 +276,7 @@ jobs:
         run: |
           KORA_MEASUREMENT_OUTPUT=measurements/protocol-models-cost.json \
             uv run --no-sync pytest -q -p no:logging -m measurement tests/measurements/test_protocol_models_cost.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         id: protocol_upload
         if: ${{ !cancelled() && steps.protocol_models_measurement.outcome != 'skipped' }}
         with:
@@ -290,7 +290,7 @@ jobs:
         run: |
           KORA_MEASUREMENT_OUTPUT=measurements/runner-sink-cost.json \
             uv run --no-sync pytest -q -p no:logging -m measurement tests/measurements/test_runner_sink_cost.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         id: runner_sink_upload
         if: ${{ !cancelled() && steps.runner_sink_measurement.outcome != 'skipped' }}
         with:
@@ -352,10 +352,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
-          python-version: 3.15.0
+          version: 0.13.15
+          python-version: 3.15.3
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: pricing-measurements
@@ -391,12 +391,12 @@ jobs:
         run: |
           KORA_PRICING_ROOT="$(mktemp -d "$RUNNER_TEMP/kora-pricing.XXXXXXXX")"
           printf 'KORA_PRICING_ROOT=%s\n' "$KORA_PRICING_ROOT" >> "$GITHUB_ENV"
-          "$PWD/.venv/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 15, 0)'
+          "$PWD/.venv/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 15, 3)'
           sha256sum .venv/pyvenv.cfg > "$KORA_PRICING_ROOT/original-environment.sha256"
           uv pip freeze --python "$PWD/.venv/bin/python" > "$KORA_PRICING_ROOT/original-packages.txt"
           sha256sum pyproject.toml uv.lock web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml > "$KORA_PRICING_ROOT/dependencies.sha256"
-          uv python install 3.11.17
-          KORA_PRICING_BASE="$(uv python find --managed-python 3.11.17)"
+          uv python install 3.11.18
+          KORA_PRICING_BASE="$(uv python find --managed-python 3.11.18)"
           export UV_PROJECT_ENVIRONMENT="$KORA_PRICING_ROOT/environment"
           export UV_PYTHON="$KORA_PRICING_BASE"
           uv sync --python "$KORA_PRICING_BASE" --locked --no-build --group build --extra postgres --extra cel --no-install-project
@@ -407,11 +407,11 @@ jobs:
             --requirements "$KORA_PRICING_ROOT/constraints.txt"
           uv pip install --python "$KORA_PRICING_ROOT/environment/bin/python" --no-deps \
             --build-constraints "$KORA_PRICING_ROOT/constraints.txt" --require-build-hashes --editable .
-          "$KORA_PRICING_ROOT/environment/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 11, 17)'
+          "$KORA_PRICING_ROOT/environment/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 11, 18)'
           sha256sum --check "$KORA_PRICING_ROOT/original-environment.sha256"
           uv pip freeze --python "$PWD/.venv/bin/python" > "$KORA_PRICING_ROOT/packages-after.txt"
           cmp "$KORA_PRICING_ROOT/original-packages.txt" "$KORA_PRICING_ROOT/packages-after.txt"
-          "$PWD/.venv/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 15, 0)'
+          "$PWD/.venv/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 15, 3)'
           sha256sum --check "$KORA_PRICING_ROOT/dependencies.sha256"
           git diff --exit-code -- pyproject.toml uv.lock web/package.json \
             web/pnpm-lock.yaml web/pnpm-workspace.yaml
@@ -428,7 +428,7 @@ jobs:
         id: pricing_isolation
         if: ${{ !cancelled() && steps.pricing_environment.outcome != 'skipped' }}
         run: |
-          "$PWD/.venv/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 15, 0)'
+          "$PWD/.venv/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 15, 3)'
           sha256sum --check "$KORA_PRICING_ROOT/original-environment.sha256"
           uv pip freeze --python "$PWD/.venv/bin/python" > "$KORA_PRICING_ROOT/packages-final.txt"
           cmp "$KORA_PRICING_ROOT/original-packages.txt" "$KORA_PRICING_ROOT/packages-final.txt"
@@ -452,7 +452,7 @@ jobs:
         run: |
           "$PWD/.venv/bin/python" -c \
             'from tests.measurements.pricing_lifetime_support import pricing_publication_prepare; pricing_publication_prepare()'
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: pricing_upload
         if: ${{ !cancelled() && steps.pricing_publication.outputs.ready == 'true' }}
         with:
@@ -523,10 +523,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
-          python-version: 3.11.17
+          version: 0.13.15
+          python-version: 3.11.18
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: git-publication-measurements
@@ -564,7 +564,7 @@ jobs:
         run: |
           KORA_MEASUREMENT_OUTPUT=measurements/git-publication-cost.json \
             uv run --no-sync pytest -q -p no:logging -m measurement tests/measurements/test_git_publication_cost.py
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         id: git_publication_upload
         if: ${{ !cancelled() && steps.git_publication_measurement.outcome != 'skipped' }}
         with:
@@ -619,10 +619,10 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
-          python-version: 3.11.17
+          version: 0.13.15
+          python-version: 3.11.18
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: ir-measurements-${{ matrix.run }}
@@ -645,7 +645,7 @@ jobs:
       - name: Measure required IR shard
         id: measurement
         run: bash scripts/ci/measure_ir_shard.sh ${{ matrix.run }}
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: ir_upload
         if: ${{ always() }}
         with:
@@ -669,17 +669,17 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
-          python-version: 3.11.17
+          version: 0.13.15
+          python-version: 3.11.18
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: ir-evidence
       - name: Install locked wheel dependencies
         id: dependencies
         run: uv sync --locked --no-build --group build --extra postgres --extra cel --no-install-project
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         id: ir_download
         if: ${{ always() && !cancelled() }}
         with:
@@ -693,7 +693,7 @@ jobs:
           uv run --no-sync python -m tests.measurements.ir_measurement_evidence \
             measurements/ir-shards "$KORA_MEASUREMENT_REVISION" \
             > measurements/ir-shard-union.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: ir_union_upload
         if: ${{ always() && steps.ir_inventory.outcome != 'skipped' }}
         with:
@@ -732,13 +732,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            python: 3.11.17
+            python: 3.11.18
             databases: sqlite,postgresql
           - os: ubuntu-24.04
-            python: 3.15.0
+            python: 3.15.3
             databases: sqlite,postgresql
           - os: macos-15
-            python: 3.11.17
+            python: 3.11.18
             databases: sqlite
     defaults:
       run:
@@ -754,9 +754,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
+          version: 0.13.15
           python-version: ${{ matrix.python }}
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -775,7 +775,7 @@ jobs:
       - name: Run the scheduled lifetime modules
         id: tests
         run: bash scripts/ci/scheduled_lanes.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: evidence_upload
         if: ${{ always() }}
         with:
@@ -817,7 +817,7 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            python: 3.11.17
+            python: 3.11.18
             databases: sqlite
     defaults:
       run:
@@ -833,9 +833,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.13.1
+          version: 0.13.15
           python-version: ${{ matrix.python }}
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -854,7 +854,7 @@ jobs:
       - name: Run the scheduled disk-image pressure modules
         id: tests
         run: bash scripts/ci/scheduled_lanes.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: evidence_upload
         if: ${{ always() }}
         with:

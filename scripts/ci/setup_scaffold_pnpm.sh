@@ -1,7 +1,7 @@
 set -euo pipefail
 
-version=12.14.0
-digest=5e9119e6f4f18dace3795169e9b3672231ab3662505862dc3026571303a8ef32
+version=12.29.0
+digest=30fef989473de6601a64e1fb2ec6769f0eb272f568187eb1cc3452d59008a381
 runner_temp=${RUNNER_TEMP:?}
 store="$runner_temp/kora-pnpm-store"
 

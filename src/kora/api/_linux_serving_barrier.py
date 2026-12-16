@@ -165,7 +165,7 @@ def _require_candidate_profile() -> None:
     if (
         sys.platform != "linux"
         or sys.implementation.name != "cpython"
-        or sys.version_info != (3, 11, 17, "final", 0)
+        or sys.version_info != (3, 11, 18, "final", 0)
         or os.uname().machine != "x86_64"
         or os.geteuid() == 0
     ):

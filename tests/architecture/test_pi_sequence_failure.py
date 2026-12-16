@@ -15,7 +15,7 @@ from tests.plugins.runtime.local.pi_sequence_failure import (
 )
 
 LANE = "local-runtime-launch-5"
-DIRECTORY = Path("scaffold-evidence") / f"scaffold-tests-macos-15-3.11.17-{LANE}"
+DIRECTORY = Path("scaffold-evidence") / f"scaffold-tests-macos-15-3.11.18-{LANE}"
 RECORD = DIRECTORY / "sequence-failure.json"
 PRIVATE = "private-child-output"
 
