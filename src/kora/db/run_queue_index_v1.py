@@ -48,16 +48,6 @@ POSTGRES_QUEUE_INDEX_STATE = text(
     "WHERE n.nspname = pg_catalog.current_schema() AND c.relname = :name"
 )
 
-SQLITE_QUEUE_INDEX_STATE = text(
-    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema "
-    "WHERE type = 'index' AND tbl_name = 'run' AND name = :name "
-    "AND sql = :definition)"
-)
-SQLITE_QUEUE_INDEX_DEFINITION = (
-    f"CREATE INDEX {SQLITE_QUEUE_INDEX} ON run "
-    f"({', '.join(QUEUE_COLUMNS)}, ({SQLITE_QUEUE_KEY})) WHERE {SQLITE_QUEUE_ROWS}"
-)
-
 
 def postgres_queue_index_definition(schema: str) -> str:
     return (

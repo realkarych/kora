@@ -10,6 +10,8 @@ The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into inte
 
 The [feedback example](../examples/feedback/graph.py) uses a single named Codex agent. Bind `data` to `$params` for the complete JSON object supplied at trigger time. Declare the response schema in `output_schema`. The compiler emits a `StructuredOutput` named `summary` and an `AgentSession` named `session`. The local runtime retains its Git provider selection, but this step needs no checkout, revision, Git result or approval.
 
+For a manual start, Kora decodes the prepared request and [validates the original parameter values](../src/kora/engine/graph_parameter_evaluation.py) against the saved schema profile. The [parameter tests](../tests/engine/test_graph_parameter_evaluation.py) cover missing values, schema references and resource limits.
+
 A worker claim carries the original parameters and a reference to their run. Admission and replay derive the same binding from the pinned document and run. Artifact inputs keep their own immutable version bindings. A [claim](../tests/api/test_parameter_claim.py) proves input delivery. Installed execution and output publication require separate evidence.
 
 ## Choosing a step

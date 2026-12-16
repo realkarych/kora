@@ -126,7 +126,6 @@ def test_directory_checkout_runs_through_the_real_executor(
     assert result.commit == head
     assert result.branch == "topic"
     assert result.changed_paths == (("new.txt",) if selection == "reference" else ())
-    assert areas.candidate is not None
     assert (areas.candidate / "new.txt").read_bytes() == b"new\n"
     assert (areas.candidate / "a.txt").read_bytes() == b"alpha\n"
     assert os.readlink(areas.candidate / "link") == "a.txt"

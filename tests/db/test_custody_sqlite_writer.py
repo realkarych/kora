@@ -1591,9 +1591,7 @@ def test_custody_writer_joins_failed_cold_connect_without_handle(
 
 
 @pytest.mark.asyncio
-async def test_custody_writer_unstarted_driver_retires_without_join(
-    writer_owners: WriterOwners,
-) -> None:
+async def test_custody_writer_unstarted_driver_retires_without_join() -> None:
     driver = CustodyDriverConnection(
         lambda: pytest.fail("the unstarted writer was opened")
     )

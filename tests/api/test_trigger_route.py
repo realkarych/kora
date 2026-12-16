@@ -316,7 +316,6 @@ async def test_trigger_route_refuses_a_full_backlog(
 @pytest.mark.asyncio
 async def test_trigger_route_authorizes_before_body(
     database: Database,
-    evaluator: Evaluator,
     preparer: DeploymentPreparer,
     api_capture: Capture,
 ) -> None:

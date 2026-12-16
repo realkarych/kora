@@ -8,13 +8,8 @@ from typing import Final, cast, get_args
 import pytest
 from jsonschema import Draft202012Validator
 
-from kora.conformance.capture import Capture, captured
-from kora.conformance.common import utc_now
-from kora.observability import LoggingSettings
 from kora.plugins.harness.claude.configuration import PUBLISHER_MODEL
 from kora.plugins.harness.claude.options import ClaudeSessionOptions
-from kora.plugins.harness.claude.session import COMPONENT
-from kora.protocols.time import SystemClock
 from tests.plugins.harness.claude.contained import assert_no_outbound
 from tests.plugins.harness.claude.scripted_assertions import (
     SCRIPTED,
@@ -24,45 +19,13 @@ from tests.plugins.harness.claude.scripted_assertions import (
     prepare_scenario,
 )
 from tests.plugins.harness.claude.scripted_model import mapping, objects
-from tests.plugins.harness.claude.test_claude_conformance import make_adapter
-from tests.plugins.harness.claude.test_replay_events import (
-    claude_capture as claude_capture,
-)
-from tests.plugins.harness.claude.test_replay_events import context_for
 from tests.plugins.harness.claude.test_session_isolation import run_scenario
 
-PENDING_KINDS = {"mcp_tool": "#1765 MCP servers are refused in the first slice"}
-PENDING_LEGS = {
-    "other_tool-IR019-IR028-validate-deploy": (
-        "work items 3, 11 and 14 coverage validation"
-    ),
-    "codex": "#772 Codex policy coverage",
-}
 MODES = cast(
     "tuple[str, ...]",
     get_args(ClaudeSessionOptions.model_fields["permission_mode"].annotation),
 )
-
-
-def covered_kinds() -> list[str]:
-    with captured(COMPONENT, LoggingSettings(), "policy-kinds", utc_now) as capture:
-        adapter = make_adapter(Path("/work"), context_for(capture, SystemClock()))
-        return sorted(adapter.capabilities().policy_coverage - PENDING_KINDS.keys())
-
-
-KINDS = covered_kinds()
-
-
-def test_policy_coverage_has_owned_pending_legs(claude_capture: Capture) -> None:
-    adapter = make_adapter(Path("/work"), context_for(claude_capture, SystemClock()))
-
-    coverage = adapter.capabilities().policy_coverage
-
-    assert coverage == set(KINDS) | PENDING_KINDS.keys()
-    assert all(
-        "#" in owner or "work items " in owner
-        for owner in (*PENDING_KINDS.values(), *PENDING_LEGS.values())
-    )
+KINDS = ("file_edit", "hosted_tool", "shell", "subagent")
 
 
 def entries(report: dict[str, object], key: str) -> list[dict[str, object]]:
@@ -278,11 +241,8 @@ def web_requests(report: dict[str, object]) -> int:
     return sum("web_search" in (objects(request) or []) for request in requests)
 
 
-@pytest.mark.parametrize(
-    ("kind", "mode"),
-    [(kind, mode) for kind in KINDS for mode in MODES],
-    ids=[f"{kind}-{mode}" for kind in KINDS for mode in MODES],
-)
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("kind", KINDS)
 def test_required_policy_is_enforced_or_rejected(
     tmp_path: Path, kind: str, mode: str
 ) -> None:

@@ -25,8 +25,6 @@ from tests.plugins.harness.claude.test_replay_events import (
     claude_capture as claude_capture,
 )
 
-PENDING_LEGS = {"codex": "#772 Codex adapter exception order"}
-
 
 def hook_input(tool: str, agent_id: str | None = None) -> PreToolUseHookInput:
     value: PreToolUseHookInput = {
@@ -133,7 +131,7 @@ async def test_concurrent_policy_rechecks_event_limit(claude_capture: Capture) -
     assert events.calls.decided_ids == {"first", "second"}
     assert stops
     assert set(stops) == {"max_events"}
-    assert all(task.done() for task in bridge.active)
+    assert not bridge.active
 
 
 @pytest.mark.asyncio
@@ -221,6 +219,15 @@ async def test_adapter_exception_order(
     assert len(calls) == 1
     assert sum(event.kind == "turn" for event in sink.events) == events.turns == 1
     assert calls[0].data.output_channel is allowed
+    denials = [event.data for event in sink.events if event.kind == "permission_denied"]
+    if allowed:
+        assert denials == []
+    else:
+        assert denials == [
+            PermissionDeniedData(
+                tool=tool, tool_use_id="call", source="policy", code="not_allowed"
+            )
+        ]
     assert not events.bypass_confirmed
     assert stops == []
     if decisions:
@@ -281,7 +288,7 @@ async def test_policy_failure_fails_closed(
     assert "private-policy-content" not in repr(sink.events)
     assert "private-policy-content" not in repr(reply)
     assert "private-policy-content" not in repr(events.observation())
-    assert all(task.done() for task in bridge.active)
+    assert not bridge.active
 
 
 @pytest.mark.asyncio
@@ -307,12 +314,14 @@ async def test_policy_cancellation_propagates(claude_capture: Capture) -> None:
 
     async with asyncio.timeout(5):
         await policy.entered.wait()
+        tracked = task in bridge.active
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
+    assert tracked
     assert stops == []
-    assert all(task.done() for task in bridge.active)
+    assert not bridge.active
 
 
 @pytest.mark.asyncio

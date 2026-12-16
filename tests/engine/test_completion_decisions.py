@@ -427,10 +427,8 @@ def test_finishing_requires_recorded_report_before_outcome_precedence(
         deadlines=CheckedDeadlineState(cause == "timeout", True),
     )
 
-    with pytest.raises(ValueError, match="^completion facts are invalid$") as refused:
+    with pytest.raises(ValueError, match=r"\Acompletion facts are invalid\Z"):
         replace(facts, report=NoRecordedReport())
-
-    assert str(refused.value) == "completion facts are invalid"
 
 
 @pytest.mark.parametrize("status", ["finishing", "running"])
@@ -512,12 +510,8 @@ def test_shape_valid_report_is_neither_admission_nor_aggregate_closure() -> None
 def test_impossible_checked_snapshots_fail_without_product_outcome(
     facts: AttemptCompletionFacts,
 ) -> None:
-    expected = "completion facts are invalid"
-
-    with pytest.raises(ValueError, match="^completion facts are invalid$") as refused:
+    with pytest.raises(ValueError, match=r"\Acompletion facts are invalid\Z"):
         decide_attempt_completion(facts)
-
-    assert str(refused.value) == expected
 
 
 @pytest.mark.parametrize(
@@ -536,10 +530,8 @@ def test_control_plane_classes_cannot_become_accepted_worker_failures(
 ) -> None:
     outcome: ReportOutcome = "failed"
 
-    with pytest.raises(ValueError, match="^completion facts are invalid$") as refused:
+    with pytest.raises(ValueError, match=r"\Acompletion facts are invalid\Z"):
         report_facts(outcome, error_class)
-
-    assert str(refused.value) == "completion facts are invalid"
 
 
 @pytest.mark.parametrize("status", ["pending", "succeeded", "failed", "cancelled"])
@@ -649,20 +641,15 @@ def test_sticky_expiry_cannot_be_reopened_by_backward_clock() -> None:
         run_facts(), observed_at=NOW - timedelta(days=1), deadline_expired_at=NOW
     )
 
-    with pytest.raises(ValueError, match="^completion facts are invalid$") as refused:
+    with pytest.raises(ValueError, match=r"\Acompletion facts are invalid\Z"):
         decide_run_completion(facts)
 
-    assert str(refused.value) == "completion facts are invalid"
 
+def test_unobserved_future_expiry_is_not_a_latch_request() -> None:
+    pending = deadline("run", "run_1", NOW + timedelta(microseconds=1))
 
-@pytest.mark.parametrize("at", [NOW + timedelta(microseconds=1)])
-def test_unobserved_future_expiry_is_not_a_latch_request(at: datetime) -> None:
-    pending = deadline("run", "run_1", at)
-
-    with pytest.raises(ValueError, match="^completion facts are invalid$") as refused:
+    with pytest.raises(ValueError, match=r"\Acompletion facts are invalid\Z"):
         UnlatchedExpiries(NOW, (pending,))
-
-    assert str(refused.value) == "completion facts are invalid"
 
 
 def test_duplicate_expiry_owner_is_refused_without_picking_a_deadline() -> None:
@@ -671,10 +658,8 @@ def test_duplicate_expiry_owner_is_refused_without_picking_a_deadline() -> None:
         deadline("run", "run_1", NOW - timedelta(seconds=1)),
     )
 
-    with pytest.raises(ValueError, match="^completion facts are invalid$") as refused:
+    with pytest.raises(ValueError, match=r"\Acompletion facts are invalid\Z"):
         UnlatchedExpiries(NOW, pending)
-
-    assert str(refused.value) == "completion facts are invalid"
 
 
 def attempt_to_mutate(value: object, name: str) -> None:

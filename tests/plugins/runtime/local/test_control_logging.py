@@ -1,6 +1,5 @@
 import asyncio
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
@@ -40,9 +39,7 @@ async def malformed_request(path: str, clock: StepClock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_logging_redacts_content_and_safe_exception_chains(
-    tmp_path: Path,
-) -> None:
+async def test_logging_redacts_content_and_safe_exception_chains() -> None:
     clock = StepClock()
     source = kernel_source(NativeIdentityReader())
     with (
@@ -80,7 +77,7 @@ async def test_logging_redacts_content_and_safe_exception_chains(
 
 
 @pytest.mark.asyncio
-async def test_logging_sink_failure_does_not_stall_work(tmp_path: Path) -> None:
+async def test_logging_sink_failure_does_not_stall_work() -> None:
     descriptors = open_descriptors()
     tasks = set(asyncio.all_tasks())
     pipe = Pipe.open()

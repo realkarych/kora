@@ -645,7 +645,7 @@ def test_claude_event_projection_refuses_an_unknown_api_key_source() -> None:
     assert sink.events == []
 
 
-@pytest.mark.parametrize("text", ["Infinity"])
+@pytest.mark.parametrize("text", ["Infinity", "-Infinity", "NaN"])
 def test_result_text_requires_strict_json(text: str) -> None:
     _sink, events = projector()
     events.observe_init(init_fields())

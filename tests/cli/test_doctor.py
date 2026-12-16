@@ -583,7 +583,6 @@ def password_of(settings: DatabaseSettings) -> str:
 
 
 def test_doctor_stdout_is_machine_readable(
-    database_kind: DatabaseKind,
     database_settings: DatabaseSettings,
     installation: Installation,
 ) -> None:

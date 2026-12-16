@@ -1,6 +1,7 @@
 import json
 from typing import cast
 
+import pytest
 from sqlalchemy import Column, Integer, LargeBinary, MetaData, Table, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -21,7 +22,29 @@ from tests.engine.artifact_projection_cases import (
 from tests.protocols.effective_artifact_cases import installed
 
 
-async def round_trip_projection(database: Database, value: JsonValue) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        True,
+        9007199254740993,
+        9223372036854775807,
+        -9223372036854775808,
+        0.0,
+        -0.0,
+        5e-324,
+        1.7976931348623157e308,
+        "nul\0😀",
+        [],
+        {},
+        {"\0😀": [1, 1.0, -0.0]},
+        pytest.param("x" * 4094, id="maximum-record"),
+    ],
+)
+async def test_cel_projection_number_kinds_round_trip(
+    database: Database, value: JsonValue
+) -> None:
     checked = projection_graph()
     with projection_capture() as capture:
         prepared = prepare_artifact_projection(
@@ -55,5 +78,7 @@ async def round_trip_projection(database: Database, value: JsonValue) -> None:
     assert type(read) is bytes
     assert read == prepared.encoded() == restored.encoded()
     decoded = cast(dict[str, JsonValue], json.loads(restored.encoded()))
-    assert type(decoded["original"]) is type(value)
+    assert json.dumps(decoded["original"], sort_keys=True) == json.dumps(
+        value, sort_keys=True
+    )
     assert restored.identity == prepared.identity

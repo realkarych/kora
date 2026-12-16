@@ -22,13 +22,28 @@ __all__ = ["api_capture", "preparer"]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "optional", [False, True, None], ids=["required", "optional", "control-only"]
+    ("optional", "producer_state", "expected"),
+    [
+        pytest.param(None, "failed", AttemptAdmissionState.QUEUED, id="control-only"),
+        pytest.param(False, "failed", None, id="required"),
+        pytest.param(
+            True, "failed", AttemptAdmissionState.QUEUED, id="optional-failed"
+        ),
+        pytest.param(
+            True,
+            "succeeded",
+            AttemptAdmissionState.REFUSED,
+            id="optional-missing-output",
+        ),
+    ],
 )
-async def test_failed_producer_cannot_supply_a_required_input(
+async def test_admission_without_producer_output(
     database: Database,
     preparer: DeploymentPreparer,
     api_capture: Capture,
     optional: bool | None,
+    producer_state: str,
+    expected: AttemptAdmissionState | None,
 ) -> None:
     ir = skeleton_ir()
     nodes = cast(JsonObject, cast(JsonObject, ir["graph"])["nodes"])
@@ -51,37 +66,41 @@ async def test_failed_producer_cannot_supply_a_required_input(
                 node_instance.c.run_id == case.promotion.run_id,
                 node_instance.c.node_path == "agent",
             )
-            .values(status="failed")
+            .values(status=producer_state)
         )
     owner = processor(database, case)
     before = await case.promotion.snapshot(database)
     ledger = ConnectionLedger(database)
 
-    if optional is False:
+    if expected is None:
         with pytest.raises(AdmissionProcessingFailed):
             await process(owner, case.node_id)
     else:
-        assert await process(owner, case.node_id) is AttemptAdmissionState.QUEUED
+        assert await process(owner, case.node_id) is expected
     after = await case.promotion.snapshot(database)
     async with database.read_transaction() as reader:
-        saved = await reader.scalar(select(attempt.c.input_bindings))
+        result = await reader.execute(select(attempt.c.id, attempt.c.input_bindings))
+        saved = result.one_or_none()
 
-    if optional is False:
-        assert saved is None
-        assert before == after
-    else:
+    if expected is AttemptAdmissionState.QUEUED:
         absent = {
             "name": "session",
             "source": {"kind": "absent"},
             "path": None,
             "relation": "consumed",
         }
-        assert isinstance(saved, str)
-        assert ObjectReader(saved).object() == {
+        assert saved is not None
+        attempt_id, bindings = saved
+        assert attempt_id is not None
+        assert isinstance(bindings, str)
+        assert ObjectReader(bindings).object() == {
             "version": 1,
             "inputs": [absent] if optional else [],
         }
         assert before != after
+    else:
+        assert saved is None
+        assert before == after
     assert next(node for node in after[1] if node["node_path"] == "agent") == next(
         node for node in before[1] if node["node_path"] == "agent"
     )
