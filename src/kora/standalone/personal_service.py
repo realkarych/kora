@@ -296,6 +296,7 @@ def serve_personal(
     https: tuple[SSLContext, str] | None,
 ) -> int:
     service: PersonalService | None = None
+    console: InstalledConsole | None = None
 
     def scheduler(database: Database) -> PersonalService:
         nonlocal service
@@ -317,7 +318,8 @@ def serve_personal(
             return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         verify_personal_installation()
         tls_context, origin = https or (None, None)
-        console = InstalledConsole.load(origin) if origin else None
+        if origin is not None:
+            console = InstalledConsole.load(origin)
         with TemporaryDirectory(prefix="kora-codex-verification-") as temporary:
             verified_copy(executable, Path(temporary))
         settings = prepare_local_state(Path.cwd(), clock, diagnostics, sys.stdout)
