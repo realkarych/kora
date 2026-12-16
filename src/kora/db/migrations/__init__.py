@@ -1,4 +1,9 @@
-from collections.abc import Callable
+import asyncio
+import os
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from threading import Lock
 from time import perf_counter
 
 from sqlalchemy import Connection
@@ -11,6 +16,7 @@ from kora.db import (
     MIGRATION_STARTED,
 )
 from kora.db.connection import (
+    SQLITE_BUSY_TIMEOUT_SECONDS,
     SQLITE_ORDINARY_UPGRADE_LEASE,
     Database,
     DatabaseSettings,
@@ -71,6 +77,42 @@ def record_finished(report: MigrationReport, started: float) -> MigrationReport:
 OpenDatabase = Callable[[DatabaseSettings], Database]
 
 
+@dataclass(slots=True)
+class _UpgradeTurn:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+
+
+_turns: dict[tuple[asyncio.AbstractEventLoop, str], _UpgradeTurn] = {}
+_guard = Lock()
+
+
+@asynccontextmanager
+async def _migration_turn(settings: DatabaseSettings) -> AsyncGenerator[None]:
+    if settings.dialect is not Dialect.SQLITE:
+        yield
+        return
+    key = asyncio.get_running_loop(), os.path.abspath(settings.sqlite_path)
+    with _guard:
+        turn = _turns.setdefault(key, _UpgradeTurn())
+        turn.users += 1
+    try:
+        try:
+            async with asyncio.timeout(SQLITE_BUSY_TIMEOUT_SECONDS):
+                await turn.lock.acquire()
+        except TimeoutError:
+            raise SqliteOrdinaryUpgradeRefused from None
+        try:
+            yield
+        finally:
+            turn.lock.release()
+    finally:
+        with _guard:
+            turn.users -= 1
+            if turn.users == 0:
+                del _turns[key]
+
+
 def is_current_revision(connection: Connection) -> bool:
     return current_revision(connection) == head_revision(alembic_config(connection))
 
@@ -87,8 +129,21 @@ async def database_is_at_head(database: Database) -> bool:
 async def upgrade_database(
     settings: DatabaseSettings, open_database: OpenDatabase = Database
 ) -> MigrationReport:
-    database: Database | None = None
     started = perf_counter()
+    try:
+        async with _migration_turn(settings):
+            return await _upgrade(settings, open_database, started)
+    except Exception as error:
+        log = migration_logger()
+        if log is not None:
+            log.emit(MIGRATION_FAILED, dialect=str(settings.dialect), exception=error)
+        raise
+
+
+async def _upgrade(
+    settings: DatabaseSettings, open_database: OpenDatabase, started: float
+) -> MigrationReport:
+    database: Database | None = None
     ordinary_upgrade = False
     try:
         database = open_database(settings)
@@ -120,11 +175,6 @@ async def upgrade_database(
                 to_revision=revision,
             )
         return record_finished(MigrationReport(dialect, revision, revision, 0), started)
-    except Exception as error:
-        log = migration_logger()
-        if log is not None:
-            log.emit(MIGRATION_FAILED, dialect=str(settings.dialect), exception=error)
-        raise
     finally:
         if database is not None:
             await database.close()
