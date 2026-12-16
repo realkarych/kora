@@ -15,6 +15,7 @@ from kora.db.types import JsonValue
 from tests.db.closing import close_idle_sqlite_connections, legacy_preparation
 from tests.db.seed import PredecessorHistory, predecessor_snapshot, seed_predecessor
 from tests.db.test_migrations import differences_ignoring_expression_indexes
+from tests.support.database_cases import database_cases
 
 
 @dataclass(frozen=True)
@@ -167,7 +168,10 @@ async def test_retention_snapshot_migration_preserves_legacy_rows(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_constraint", [False, True])
+@pytest.mark.parametrize(
+    ("database_kind", "with_constraint"),
+    database_cases(sqlite=(False,), postgresql=(False, True)),
+)
 async def test_retention_snapshot_migration_recovers_compatible_schema(
     empty_database_settings: DatabaseSettings, with_constraint: bool
 ) -> None:

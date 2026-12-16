@@ -35,7 +35,8 @@ from tests.db.closing import (
 from tests.db.predecessor import upgraded_predecessor
 from tests.db.seed import START, predecessor_snapshot, seed_predecessor
 from tests.db.test_migrations import differences_ignoring_expression_indexes
-from tests.support.databases import sqlite_settings
+from tests.support.database_cases import database_cases
+from tests.support.databases import DatabaseKind, sqlite_settings
 
 
 @pytest.mark.asyncio
@@ -139,27 +140,39 @@ def price_check() -> str:
     )
 
 
+def pricing_default_id(case: DatabaseKind | tuple[str, str, str] | None) -> str:
+    if isinstance(case, DatabaseKind):
+        return case.value
+    return "unchanged" if case is None else "-".join(case)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("table_name", "column_name", "default"),
-    [
-        ("price_table", "model", "'unexpected-price-model'"),
-        ("usage_record", "model", "'unexpected-usage-model'"),
-        ("usage_record", "usd_estimate", "0"),
-    ],
+    ("database_kind", "alteration"),
+    database_cases(
+        sqlite=(None,),
+        postgresql=(
+            ("price_table", "model", "'unexpected-price-model'"),
+            ("usage_record", "model", "'unexpected-usage-model'"),
+            ("usage_record", "usd_estimate", "0"),
+        ),
+    ),
+    ids=pricing_default_id,
 )
 async def test_pricing_migration_refuses_altered_column_defaults(
     empty_database_settings: DatabaseSettings,
-    table_name: str,
-    column_name: str,
-    default: str,
+    alteration: tuple[str, str, str] | None,
 ) -> None:
+    assert (alteration is not None) is (
+        empty_database_settings.dialect is Dialect.POSTGRESQL
+    )
     database = Database(empty_database_settings)
     original_default: str | None = None
     try:
         async with legacy_preparation(database) as connection:
             before = await connection.run_sync(seed_predecessor)
-            if database.dialect is Dialect.POSTGRESQL:
+            if alteration is not None:
+                table_name, column_name, default = alteration
                 await connection.exec_driver_sql(
                     f"ALTER TABLE {table_name} ALTER COLUMN {column_name} "
                     f"SET DEFAULT {default}"
@@ -173,7 +186,8 @@ async def test_pricing_migration_refuses_altered_column_defaults(
                 )
         await database.close()
 
-        if empty_database_settings.dialect is Dialect.POSTGRESQL:
+        if alteration is not None:
+            table_name, column_name, _ = alteration
             with pytest.raises(RuntimeError, match="incompatible schema"):
                 await upgrade_database(empty_database_settings)
             database = Database(empty_database_settings)

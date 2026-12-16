@@ -25,6 +25,7 @@ from kora.db.tables import (
     usage_record,
 )
 from tests.db.seed import START, FakeClock, Seeder, fixed_randomness
+from tests.support.database_cases import database_cases
 
 NESTED_POLICY: dict[str, object] = {
     "z": [1, 2.5, "три", {"k": None, "flag": True}],
@@ -388,17 +389,18 @@ async def test_finite_timestamp_extremes_preserve_native_order_and_queries(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("positive", [False, True])
+@pytest.mark.parametrize(
+    ("database_kind", "expression"),
+    database_cases(
+        sqlite=("'0001-01-01T00:00:00'",),
+        postgresql=("'-infinity'::timestamptz", "'infinity'::timestamptz"),
+    ),
+)
 async def test_timestamp_decoder_refuses_native_infinity_without_inventing_timezone(
-    database: Database, positive: bool
+    database: Database, expression: str
 ) -> None:
     async with database.transaction() as connection:
         token_id = await Seeder(connection).token("8" * 64, expires_at=START)
-        expression = (
-            ("'infinity'::timestamptz" if positive else "'-infinity'::timestamptz")
-            if connection.dialect.name == "postgresql"
-            else "'0001-01-01T00:00:00'"
-        )
         await connection.execute(
             update(api_token)
             .where(api_token.c.id == token_id)

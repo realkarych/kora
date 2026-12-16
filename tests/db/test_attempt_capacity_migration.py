@@ -19,10 +19,11 @@ from tests.db.closing import ConnectionLedger, close_idle_sqlite_connections
 from tests.db.seed import predecessor_snapshot
 from tests.db.test_graph_publication_digest_migration import wait_for_invalid_index
 from tests.engine.expiry_support import execution_case
+from tests.support.database_cases import RETAINED_INDEX_CASES
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retained_index", ["invalid", "valid"])
+@pytest.mark.parametrize(("database_kind", "retained_index"), RETAINED_INDEX_CASES)
 async def test_capacity_migration_preserves_attempts_and_recovers_indexes(
     empty_database_settings: DatabaseSettings, retained_index: str
 ) -> None:

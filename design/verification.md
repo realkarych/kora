@@ -71,6 +71,8 @@ On a fresh manual start Kora writes its two initial access tokens to stdout once
 
 Retain the exact approved exceptions for the launch gate and adverse-outcome fixtures. Keep functional checks on Linux and macOS, integration parity on SQLite and PostgreSQL, and real provider conformance. A fake that passes the provider contract can test scheduling. It cannot establish native isolation or behavior on a real code host. Ordinary tests use local inputs, isolated services and explicit synchronization. Preserve cleanup after success, failure, cancellation and shutdown.
 
+Database tests run on both backends by default. Use `KORA_TEST_DATABASES=sqlite` or `KORA_TEST_DATABASES=postgresql` for a focused run. When the inputs differ by backend, pair each input with its database using [database_cases](../tests/support/database_cases.py). Run a shared control once per selected backend and keep each distinct migration or transaction state.
+
 A narrow configuration exception must name the affected check and location, preserve the checks elsewhere, and explain the reason in the PR. Keep the matching [configuration regression](../tests/architecture/test_no_suppression.py) current. If the exception cannot be isolated, fix the source. Never suppress a check inline or turn it off globally.
 
 Use real components and conformance-tested fakes for internal behavior. At an external service boundary a test may inject a mock of the remote client. Use `create_autospec` with an explicitly imported external client class. The checker recognizes HTTPX clients and the Claude SDK client. Do not patch internals, modules or environment variables. Do not contact real providers in deterministic tests. Test metadata behavior on SQLite and PostgreSQL.
