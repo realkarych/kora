@@ -34,7 +34,11 @@ from tests.api.deployment_cases import preparer
 from tests.api.support import lifespan, storage_dir
 from tests.cli.test_compile_command import compile_json
 from tests.db.closing import ConnectionLedger
-from tests.measurements.independent_run_history import check_history, rescan
+from tests.measurements.independent_run_history import (
+    check_history,
+    check_new_mark,
+    rescan,
+)
 from tests.measurements.test_metadata_database_lifetime import StatementCounter
 from tests.plugins.harness.codex.test_personal import server
 
@@ -250,10 +254,16 @@ async def test_independent_runs(
                         "rescan",
                         start,
                         sweep=sweep,
-                        marked=marked,
+                        marked=len(marked),
                         checkouts=ledger.checkouts - before,
                         statements=counter.statements - statements,
                     )
+                    if sweep == 2:
+                        assert not marked
+                failure = next(
+                    key for key, value in targets.items() if value == bad_target
+                )
+                await check_new_mark(service, failure.removeprefix("run_"))
                 start = perf_counter()
                 successes: set[str] = set()
                 for run_id, target in targets.items():
@@ -270,9 +280,6 @@ async def test_independent_runs(
                     assert result["output"] == {"checked": target}
                     successes.add(target)
                 assert len(successes) == size - 1
-                failure = next(
-                    key for key, value in targets.items() if value == bad_target
-                )
                 waits, peak = await check_history(database, attempts, failure)
                 report(
                     size,

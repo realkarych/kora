@@ -14,11 +14,14 @@ from kora.db.tables import (
     wait,
     worker,
 )
+from kora.engine.expiry_context import ExpiryContext
+from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.locks import TransitionLocks
 from kora.engine.staging_maintenance import StagingMaintenance
 from kora.standalone.personal_service import PersonalService
 
 
-async def rescan(service: PersonalService) -> int:
+async def rescan(service: PersonalService) -> set[str]:
     limits = service.profile.limits
     maintenance = StagingMaintenance(
         service.database,
@@ -45,16 +48,46 @@ async def rescan(service: PersonalService) -> int:
         for run_id in page.run_ids:
             assert run_id not in seen
             seen.add(run_id)
-            await maintenance.settle_marked(
+            changed = await maintenance.settle_marked(
                 run_id,
                 deadline=asyncio.get_running_loop().time() + limits.read_seconds,
                 stopped=stop.is_set,
             )
+            assert not changed
         if page.ceiling is None:
             break
 
     assert seen == expected
-    return len(seen)
+    return seen
+
+
+async def check_new_mark(service: PersonalService, run_id: str) -> None:
+    limits = service.profile.limits
+    scope = select(run.c.namespace_id, run.c.graph_id, run.c.graph_version_id).where(
+        run.c.id == run_id
+    )
+
+    async with service.database.transaction() as writer:
+        locks = TransitionLocks(writer)
+        assert await locks.acquire_run(run_id)
+        owner = (await writer.execute(scope)).one()
+        context = ExpiryContext(
+            writer,
+            locks,
+            GraphResourceScope(*owner),
+            run_id,
+            service.clock.now,
+            service.identifiers,
+            limits.expiry,
+            limits.snapshot.sources.attempt_row,
+        )
+        await locks.acquire_scopes(context.capacity_scopes("local"))
+        await context.mark(service.clock.now())
+    marked = await rescan(service)
+    remaining = await rescan(service)
+
+    assert marked == {run_id}
+    assert not remaining
 
 
 async def check_history(
