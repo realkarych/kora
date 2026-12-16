@@ -432,5 +432,5 @@ def parsed_table(text: str) -> Table:
     return Table(run, revision, environments)
 
 
-def load_table(path: Path = TABLE) -> Table:
-    return parsed_table(bounded_bytes(path).decode("utf-8"))
+def load_table() -> Table:
+    return parsed_table(bounded_bytes(TABLE).decode("utf-8"))

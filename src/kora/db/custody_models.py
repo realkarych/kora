@@ -76,10 +76,10 @@ def encode_native_identifier(value: int) -> bytes:
     return value.to_bytes(8, "big")
 
 
-def custody_ascii(value: object, maximum: int = 256) -> str:
+def custody_ascii(value: object) -> str:
     if (
         type(value) is not str
-        or not 1 <= len(value) <= maximum
+        or not 1 <= len(value) <= 256
         or not value.isascii()
         or not value.isprintable()
     ):

@@ -197,11 +197,11 @@ def test_runner_enforced_classes_come_from_enforcement_one_result(
     assert outcome.error_class is ErrorClass.EVENTS_EXHAUSTED
 
 
-def undecided(is_error: bool, tool_use_id: str = "call-9") -> JsonObject:
+def undecided(is_error: bool) -> JsonObject:
     return {
         "kind": "undecided_tool_result",
         "tool": "Bash",
-        "tool_use_id": tool_use_id,
+        "tool_use_id": "call-9",
         "is_error": is_error,
     }
 

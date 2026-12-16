@@ -88,11 +88,11 @@ async def held_transaction(
         locks.require(RUN_A, scopes)
 
 
-async def acquire_second_run(database: Database, run_id: str = RUN_A) -> None:
+async def acquire_second_run(database: Database) -> None:
     async with database.transaction() as connection:
         locks = TransitionLocks(connection)
-        assert await locks.acquire_run(run_id)
-        locks.require(run_id)
+        assert await locks.acquire_run(RUN_A)
+        locks.require(RUN_A)
 
 
 async def release_and_join(release: asyncio.Event, *tasks: asyncio.Task[None]) -> None:

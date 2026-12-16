@@ -3,13 +3,14 @@ from pathlib import Path
 import pytest
 
 from kora.conformance.capture import Capture
-from kora.conformance.common import kora_capture
-from kora.plugins.policy.allow_deny import AllowDenyPolicy
+from kora.conformance.common import context_for, kora_capture
 from kora.plugins.runtime.local.installation import InstallationConfiguration
 from kora.protocols.harness import AgentExecution
+from kora.protocols.policy import PolicyDecision
 from kora.testing.local import script_chunks, script_item, unless_busy
 from kora.testing.runner import testing_sources as compose_sources
 from kora.testing.script import FakeScript
+from tests.plugins.policy.policy_support import shell
 from tests.plugins.runtime.local.testing_support import (
     attempt,
     completed_script,
@@ -77,16 +78,25 @@ async def requires_virtual_time_receipt(tmp_path: Path, kora_capture: Capture) -
         assert not (attempt(local) / "control/script/.incoming").exists()
 
 
-def test_runner_enforced_classes_come_from_enforcement_requires_virtual_time_policy(
+@pytest.mark.asyncio
+async def test_testing_runner_applies_node_policy(
+    tmp_path: Path,
     kora_capture: Capture,
 ) -> None:
     sources = compose_sources(
         kora_capture.diagnostics, InstallationConfiguration.empty()
     )
+    work = AgentExecution.model_validate(execution(deny=("Bash(git push *)",)))
+    policy = sources.policies.policy(work)
+    context = context_for(kora_capture)
+    permitted = shell(tmp_path, "git status")
+    forbidden = shell(tmp_path, "git push origin")
 
-    policy = sources.policies.policy(AgentExecution.model_validate(execution()))
+    allowed = await policy.decide(permitted, work.layers(), (), context)
+    denied = await policy.decide(forbidden, work.layers(), (), context)
 
-    assert isinstance(policy, AllowDenyPolicy)
+    assert allowed == PolicyDecision(True, "allowed")
+    assert denied == PolicyDecision(False, "node.deny.0")
 
 
 @pytest.mark.parametrize("point", ["composition", "receipt"])

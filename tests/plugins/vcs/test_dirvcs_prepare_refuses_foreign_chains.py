@@ -113,8 +113,8 @@ def single(bench: Bench, tree: bytes, blobs: tuple[bytes, ...] = ()) -> Forged:
     return Forged(store.digest_of(head), records(*items))
 
 
-def with_file(path: str, data: bytes, mode: str = store.REGULAR) -> bytes:
-    return store.tree_document([*seed_entries(), blob_entry(path, data, mode)])
+def with_file(path: str, data: bytes) -> bytes:
+    return store.tree_document([*seed_entries(), blob_entry(path, data)])
 
 
 def ordinary(bench: Bench) -> Forged:

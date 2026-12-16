@@ -42,12 +42,10 @@ def site_path(name: str) -> FieldPath:
     return ("graph", "nodes", name, "config", "approve_when")
 
 
-def typed_site(
-    path: FieldPath, source: str, *, authored: bool = True
-) -> CheckedPatternSite:
+def typed_site(path: FieldPath, source: str) -> CheckedPatternSite:
     checked = check_typed(source, Environment({}, ResultKind.BOOL))
     assert isinstance(checked, CheckedExpression)
-    return CheckedPatternSite(path, checked, authored)
+    return CheckedPatternSite(path, checked, True)
 
 
 def wait_for_delivery(owner: EvaluationThread) -> Snapshot:

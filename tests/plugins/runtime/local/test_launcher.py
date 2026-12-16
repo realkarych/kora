@@ -65,8 +65,7 @@ from tests.plugins.harness.claude.test_session_lifecycle import (
     session_spec,
 )
 from tests.plugins.runtime.local.frames_support import StepClock
-from tests.runner.agent_support import SteppedClock, make_world
-from tests.runner.test_agent_host_refuses_expired_deadline import SECOND, deadline
+from tests.runner.agent_support import SECOND, SteppedClock, deadline, make_world
 from tests.support.local_peers import SOCKET_NAME, served, until
 from tests.support.local_runners import short_directory
 
