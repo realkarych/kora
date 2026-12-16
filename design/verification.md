@@ -19,7 +19,7 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 ### Codex with a ChatGPT subscription
 
-On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.166.0 release](https://github.com/openai/codex/releases/tag/rust-v0.166.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
+On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.178.0 release](https://github.com/openai/codex/releases/tag/rust-v0.178.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
 
 ```sh
 uv run --no-sync python -m tests.plugins.harness.codex.live_chatgpt /path/to/codex-aarch64-apple-darwin

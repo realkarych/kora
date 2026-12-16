@@ -36,7 +36,7 @@ from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStam
 from kora.protocols.harness import UsageEvent
 from kora.runner.identity import IdentityState, NativeIdentityReader
 
-DARWIN_ARM64 = "39acf979729dd290f9a24ee38b2914e036c91b65952872e28ae2a6b88a7db7c1"
+DARWIN_ARM64 = "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532"
 MESSAGES = {
     "M1": "My box never arrived.",
     "M2": "I was charged twice.",
@@ -215,7 +215,7 @@ def finish(
 
 def verified_copy(source: Path, root: Path) -> Path:
     target = root / "codex"
-    expected_size = 268972064
+    expected_size = 294045600
     digest = hashlib.sha256()
     fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as binary, target.open("xb") as copied:
