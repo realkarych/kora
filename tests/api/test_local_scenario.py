@@ -1,13 +1,19 @@
 import asyncio
 import json
+import ssl
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
+from kora.api.console_assets import ConsoleAssets
+from kora.api.console_routes import REDEMPTION
+from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.serving import ApiServer, ServingFailure, ServingRefusal
 from kora.client import KoraClient
 from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
@@ -15,6 +21,7 @@ from kora.db.connection import Database
 from kora.db.tables import artifact_version, attempt, usage_record
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.models.console import LoginSelection
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
@@ -24,15 +31,112 @@ from kora.protocols.harness import EventSink
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
+from kora.standalone.console import InstalledConsole
 from kora.standalone.personal_exchange import PersonalClient
-from kora.standalone.personal_service import PersonalService
+from kora.standalone.personal_service import PersonalService, personal_https
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
+from tests.api.test_console_sessions import SAME_ORIGIN
+from tests.api.test_packaging import https_environment, unused_loopback_port
 from tests.cli.test_compile_command import compile_json
+from tests.client.support import write_tls_material
 from tests.plugins.harness.codex.test_personal import server
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+def test_personal_console_requires_explicit_complete_loopback_tls(
+    tmp_path: Path,
+) -> None:
+    port = 8480
+    default = {"KORA_PERSONAL_CODEX": "/unused"}
+    tls = https_environment(write_tls_material(tmp_path), port)
+    enabled = {**default, **tls, "KORA_API_CONSOLE": "1"}
+    invalid = [
+        ({**default, **tls}, ServingRefusal.CONSOLE_CONFIGURATION),
+        ({**enabled, "KORA_API_CONSOLE": "0"}, ServingRefusal.CONSOLE_CONFIGURATION),
+        ({**default, "KORA_API_CONSOLE": "1"}, ServingRefusal.TLS_CONFIGURATION),
+        ({**enabled, "KORA_API_TLS_KEY_FILE": ""}, ServingRefusal.TLS_CONFIGURATION),
+        (
+            {**enabled, "KORA_API_HTTPS_ORIGIN": "https://localhost:8480"},
+            ServingRefusal.TLS_CONFIGURATION,
+        ),
+        ({**enabled, "KORA_DATABASE_URL": ""}, ServingRefusal.WORKER_CONFIGURATION),
+        (
+            {**enabled, "KORA_API_HARNESS": "claude"},
+            ServingRefusal.WORKER_CONFIGURATION,
+        ),
+        ({**enabled, "KORA_API_UNKNOWN": ""}, ServingRefusal.WORKER_CONFIGURATION),
+    ]
+
+    ordinary = personal_https(default, port)
+    for environment, expected in invalid:
+        with pytest.raises(ServingFailure) as refused:
+            personal_https(environment, port)
+        assert refused.value.reason is expected
+    with pytest.raises(ServingFailure) as mismatch:
+        personal_https(enabled, port + 1)
+
+    assert ordinary is None
+    assert mismatch.value.reason is ServingRefusal.TLS_CONFIGURATION
+
+
+async def console_results(
+    service: PersonalService,
+    preparer: DeploymentPreparer,
+    credential: str,
+    runs: list[str],
+) -> list[httpx.Response]:
+    material = write_tls_material(service.root.parent)
+    port = unused_loopback_port()
+    environment = {**https_environment(material, port), "KORA_API_CONSOLE": "1"}
+    https = personal_https(environment, port)
+    assert https is not None
+    tls, origin = https
+    console = InstalledConsole(origin, ConsoleAssets(b"document", {}))
+    server = ApiServer(
+        service.application(preparer, console),
+        port,
+        service.diagnostics.logger(COMPONENT),
+        worker_startup=True,
+        tls_context=tls,
+    )
+    server.config.load()
+    server.lifespan = server.config.lifespan_class(server.config)
+    trust = ssl.create_default_context(cafile=str(material.authority))
+    await server.startup()
+    try:
+        async with (
+            KoraClient(origin, credential, ca_bundle=material.authority) as operator,
+            httpx.AsyncClient(
+                base_url=origin, verify=trust, trust_env=False
+            ) as browser,
+        ):
+            selection = LoginSelection(namespace="default", run_id=runs[0])
+            link = await operator.issue_console_login_link(selection)
+            path = f"/api/v1/namespaces/default/runs/{runs[0]}/result"
+            anonymous = await browser.get("/console" + path, headers=SAME_ORIGIN)
+            login = await browser.get(link, headers=REDEMPTION)
+            canonical = await browser.get(path)
+            foreign = await browser.get(
+                "/console" + path, headers={"sec-fetch-site": "same-site"}
+            )
+            responses = [
+                await browser.get(
+                    f"/console/api/v1/namespaces/default/runs/{run}/result",
+                    headers=SAME_ORIGIN,
+                )
+                for run in runs
+            ]
+    finally:
+        await server.shutdown()
+        await server.drain()
+
+    assert anonymous.status_code == canonical.status_code == 401
+    assert login.status_code == 303
+    assert foreign.status_code == 403
+    return responses
 
 
 @pytest.mark.asyncio
@@ -223,6 +327,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
                 usage = await connection.scalar(
                     select(func.count()).select_from(usage_record)
                 )
+        browser = await console_results(service, preparer, issued.cli_credential, runs)
     finally:
         await database.close_sqlite_serving()
 
@@ -232,4 +337,6 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
     assert usage == 4
     assert [result["run_id"] for result in results] == runs[:2]
     assert [result["output"] for result in results] == [valid, inverse]
+    assert [response.status_code for response in browser] == [200, 200, 404, 404]
+    assert [response.json() for response in browser[:2]] == results
     assert all(result["graph_version_id"] == version for result in results)
