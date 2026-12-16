@@ -131,7 +131,7 @@ async def test_concurrent_policy_rechecks_event_limit(claude_capture: Capture) -
     assert events.calls.decided_ids == {"first", "second"}
     assert stops
     assert set(stops) == {"max_events"}
-    assert all(task.done() for task in bridge.active)
+    assert not bridge.active
 
 
 @pytest.mark.asyncio
@@ -288,7 +288,7 @@ async def test_policy_failure_fails_closed(
     assert "private-policy-content" not in repr(sink.events)
     assert "private-policy-content" not in repr(reply)
     assert "private-policy-content" not in repr(events.observation())
-    assert all(task.done() for task in bridge.active)
+    assert not bridge.active
 
 
 @pytest.mark.asyncio
@@ -314,12 +314,14 @@ async def test_policy_cancellation_propagates(claude_capture: Capture) -> None:
 
     async with asyncio.timeout(5):
         await policy.entered.wait()
+        tracked = task in bridge.active
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
+    assert tracked
     assert stops == []
-    assert all(task.done() for task in bridge.active)
+    assert not bridge.active
 
 
 @pytest.mark.asyncio

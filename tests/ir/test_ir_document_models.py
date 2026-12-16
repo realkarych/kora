@@ -42,6 +42,7 @@ def test_ir_public_exports_preserve_canonical_leaf_identity() -> None:
 
     resolved = {name: getattr(ir, name) for name in ir.__all__}
 
+    assert {"GraphDocument", "Node", "export_ir"} <= resolved.keys()
     assert set(resolved) <= set(dir(ir))
     assert all(
         value is getattr(module, name)
