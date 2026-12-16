@@ -30,6 +30,7 @@ from kora.api.graph_deployment_route import BodyRejected, read_json_body
 from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_result_route import RunResultRoute
 from kora.db.connection import Database
 from kora.models.console import (
     CODE_PATTERN,
@@ -111,10 +112,14 @@ class ConsoleRoutes:
     sessions: ConsoleSessions
     digest: Callable[[RequestInfo], str | None]
     authenticate_digest: Callable[[str, AuthenticationContext], Awaitable[Principal]]
-    events_route: RunEventRoute
     database: Database
 
-    def register(self, framework: FastAPI) -> None:
+    def register(
+        self,
+        framework: FastAPI,
+        run_events: RunEventRoute | None,
+        run_result: RunResultRoute | None,
+    ) -> None:
         framework.add_api_route(
             RouteName.CURRENT_SESSION.value,
             self.current_session,
@@ -165,7 +170,6 @@ class ConsoleRoutes:
             (RouteName.SESSION_PAGE, self.page, 200, False),
             (RouteName.CONSOLE_PAGE, self.page, 200, False),
             (RouteName.CONSOLE_ASSET, self.asset, 200, False),
-            (RouteName.CONSOLE_EVENTS, self.events, 200, False),
         ):
             issuing = name is RouteName.LOGIN_LINKS
             framework.add_api_route(
@@ -177,6 +181,17 @@ class ConsoleRoutes:
                 response_model=LoginLinkReceipt if issuing else None,
                 openapi_extra={"requestBody": request_body} if issuing else None,
             )
+        for name, route in (
+            (RouteName.CONSOLE_EVENTS, run_events),
+            (RouteName.CONSOLE_RESULT, run_result),
+        ):
+            if route is not None:
+                framework.add_api_route(
+                    name.value,
+                    self.run_read(route),
+                    methods=list(CONSOLE_ROUTES[name]),
+                    include_in_schema=False,
+                )
 
     def admit(self, scope: Scope, name: RouteName) -> bool:
         path = scope["path"]
@@ -314,14 +329,20 @@ class ConsoleRoutes:
             request, self.authorize_session, self.database, self.sessions.clock
         )
 
-    async def events(self, ns: str, run: str, request: Request) -> Response:
-        if not self.same_origin(request):
-            return console_error(request, ApiErrorCode.FORBIDDEN)
-        exchange = current_exchange()
-        exchange.authorize_run_events = partial(self.authorize_events, request)
-        return await self.events_route(ns, run, request)
+    def run_read(
+        self, route: RunEventRoute | RunResultRoute
+    ) -> Callable[[str, str, Request], Awaitable[Response]]:
+        async def read(ns: str, run: str, request: Request) -> Response:
+            if not self.same_origin(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            current_exchange().authorize_run_read = partial(
+                self.authorize_read, request
+            )
+            return await route(ns, run, request)
 
-    async def authorize_events(self, request: Request) -> Response | None:
+        return read
+
+    async def authorize_read(self, request: Request) -> Response | None:
         access = await self.authorize_session(request)
         return access if isinstance(access, Response) else None
 

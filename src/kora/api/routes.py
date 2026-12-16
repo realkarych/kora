@@ -28,6 +28,7 @@ class RouteName(StrEnum):
     CONSOLE_PAGE = "/console/runs/{ns}/{run}"
     CONSOLE_ASSET = "/assets/{asset}"
     CONSOLE_EVENTS = "/console/api/v1/namespaces/{ns}/runs/{run}/events"
+    CONSOLE_RESULT = "/console/api/v1/namespaces/{ns}/runs/{run}/result"
     WORKERS = "/api/v1/workers"
     WORKER_CLAIMS = "/api/v1/workers/{worker_id:path}/claims"
     WORKER_HISTORY = "/api/v1/attempts/{att}/grants"
@@ -45,6 +46,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
+    RouteName.CONSOLE_RESULT: frozenset({"GET"}),
 }
 ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.HEALTH: frozenset({"GET"}),

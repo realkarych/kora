@@ -45,6 +45,21 @@ Apply namespace checks to every read, including later pages. Bind cursors to the
 
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
 
+When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+
+### Open a saved run on a personal Mac
+
+The [personal installation](verification.md#run-the-feedback-graph-on-a-mac) defaults to loopback HTTP with the console disabled. To enable the console, restart in the same state directory with a certificate for `127.0.0.1` that your browser trusts and its matching private key. Use a fixed port matching the HTTPS origin.
+
+```sh
+KORA_PERSONAL_CODEX="$codex" KORA_API_CONSOLE=1 \
+  KORA_API_HTTPS_ORIGIN=https://127.0.0.1:8000 \
+  KORA_API_TLS_CERT_FILE=/path/to/cert.pem KORA_API_TLS_KEY_FILE=/path/to/key.pem \
+  "$base/app/bin/kora" api --port 8000
+```
+
+In the CLI terminal keep the existing `KORA_TOKEN` and `KORA_NAMESPACE`, set `KORA_URL=https://127.0.0.1:8000` and run `"$base/app/bin/kora" open run_ID`. If needed, set `KORA_CA_BUNDLE` to the issuing CA file for the CLI. The browser verifies the certificate independently.
+
 ## Notifications
 
 A namespace can subscribe to approval requests, invalidations, expirations, run failures and requests for intervention (ADR-0025). Record a delivery for each matching subscription in the event transaction. Deliver at least once by signed JSON webhook or one-way Slack or Telegram message. Link to the console and any change request. Exclude secrets, transcripts and artifact content. Notifications carry no approval authority.

@@ -125,7 +125,8 @@ def refusal(
     if details is not None:
         message = (
             "The saved result exceeded the read limit."
-            if current_exchange().route == RouteName.RUN_RESULT
+            if current_exchange().route
+            in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT)
             else "Reduce the page limit and retry."
         )
     error = ApiError(
@@ -167,7 +168,7 @@ async def watch_request(
     request: Request, scoped: asyncio.Event, body: asyncio.Future[bool]
 ) -> ApiErrorCode:
     remaining = MAX_REQUEST_BYTES
-    browser = current_exchange().authorize_run_events is not None
+    browser = current_exchange().authorize_run_read is not None
     while (message := await request.receive())["type"] != "http.disconnect":
         remaining = max(-1, remaining - len(message.get("body", b"")))
         if remaining < 0 and (not browser or scoped.is_set()):
@@ -197,7 +198,7 @@ async def bounded_run_read(
 
     async def read() -> tuple[Response, int]:
         nonlocal deadline
-        if (authorize := exchange.authorize_run_events) is not None:
+        if (authorize := exchange.authorize_run_read) is not None:
             if (rejected := await authorize()) is not None:
                 return rejected, 0
             deadline = loop.time() + 5

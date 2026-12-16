@@ -6,26 +6,33 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from kora.api.application import create_application
+from kora.api.console_assets import ConsoleAssets
+from kora.api.console_routes import CSRF, REDEMPTION, SESSION
+from kora.api.console_sessions import SESSION_LIFETIME
+from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute, RunResultUnavailable
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import run
+from kora.db.tables import api_token, run
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
+from kora.models.console import LOGIN_LINK_PATH
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.standalone.console import InstalledConsole
 from tests.api.run_read_support import (
     SOURCE_ROOT,
     VIEWER_CREDENTIAL,
     authorization,
     token,
 )
-from tests.api.support import RequestIds, api_capture, client_for
+from tests.api.support import RequestIds, api_capture, client_for, lifespan
+from tests.api.test_console_sessions import LOGOUT, ORIGIN, SAME_ORIGIN
 from tests.cli.test_deploy_command import kora
 from tests.client.support import running_app
 from tests.db.test_run_event_reads import EventScope, seed_run
@@ -193,6 +200,107 @@ async def test_result_requires_current_personal_grant_and_scoped_run(
     assert outside.status_code == pending.status_code == 404
     assert extra.status_code == 422
     assert calls == [scope.run_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [
+        ("transcripts", 403),
+        ("namespace", 403),
+        ("revoked", 401),
+        ("logout", 401),
+        ("expired", 401),
+    ],
+)
+async def test_console_result_rechecks_session_and_grant(
+    database: Database, api_capture: Capture, change: str, status: int
+) -> None:
+    scope, saved = await saved_result(database)
+    async with database.transaction() as writer:
+        other = await seed_run(writer, "other")
+        owner = (await writer.execute(select(api_token.c.id))).scalar_one()
+    clock = AuthorityClock()
+    authentication = StaticTokenAuthenticator({}, database)
+    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
+    reads: list[tuple[str, str]] = []
+
+    async def read(namespace_id: str, run_id: str) -> RunResult:
+        reads.append((namespace_id, run_id))
+        return saved
+
+    app = create_application(
+        authentication,
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        run_events=RunEventRoute(database, clock),
+        run_result=RunResultRoute(database, read),
+        console=console.routes(database, clock, authentication),
+    )
+    canonical = PATH.format(ns="default", run=saved.run_id)
+    path = "/console" + canonical
+    async with (
+        lifespan(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as browser,
+    ):
+        link = await browser.post(
+            LOGIN_LINK_PATH,
+            json={"namespace": "default", "run_id": saved.run_id},
+            headers=authorization(),
+        )
+        login = await browser.get(link.json()["url"], headers=REDEMPTION)
+        assert login.status_code == 303
+        cookie = {"cookie": f"{SESSION}={browser.cookies[SESSION]}"}
+        result = await browser.get(path, headers=SAME_ORIGIN)
+
+        if change == "logout":
+            signout = await browser.delete(
+                LOGOUT,
+                headers={"origin": ORIGIN, "x-csrf-token": browser.cookies[CSRF]},
+            )
+            assert signout.status_code == 204
+        elif change == "expired":
+            clock.moment += SESSION_LIFETIME
+        else:
+            async with database.transaction() as writer:
+                if change == "revoked":
+                    await revoke_token(writer, owner)
+                else:
+                    grants = (
+                        [{"namespace_id": scope.namespace_id, "transcripts": False}]
+                        if change == "transcripts"
+                        else [{"namespace_id": other.namespace_id, "transcripts": True}]
+                    )
+                    await writer.execute(
+                        update(api_token)
+                        .where(api_token.c.id == owner)
+                        .values(namespaces=grants)
+                    )
+        denied = await browser.get(path, headers={**SAME_ORIGIN, **cookie})
+        if change == "transcripts":
+            events = await browser.get(
+                path.removesuffix("result") + "events", headers=SAME_ORIGIN
+            )
+            assert events.status_code == 200
+        if change == "namespace":
+            outside = await browser.get(
+                path.replace("/default/", "/other/"), headers=SAME_ORIGIN
+            )
+            assert outside.status_code == 404
+
+    assert reads == [(scope.namespace_id, scope.run_id)]
+    assert result.status_code == 200
+    assert result.json() == saved.model_dump(mode="json")
+    assert (
+        result.headers["cache-control"] == denied.headers["cache-control"] == "no-store"
+    )
+    assert "set-cookie" not in result.headers
+    assert denied.status_code == status
+    assert CANARY not in denied.text
+    assert CANARY not in str(api_capture.finish())
 
 
 @pytest.mark.asyncio

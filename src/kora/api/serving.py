@@ -134,15 +134,24 @@ def _refuse_encrypted_key() -> str:
 def read_tls_context(
     environment: Mapping[str, str], port: int, *, ordinary_sqlite: bool
 ) -> SSLContext | None:
+    if not environment.keys() & {
+        TLS_ORIGIN_VARIABLE,
+        TLS_CERT_VARIABLE,
+        TLS_KEY_VARIABLE,
+    }:
+        return None
+    if not ordinary_sqlite:
+        raise ServingFailure(ServingRefusal.TLS_CONFIGURATION)
+    return loopback_tls(environment, port)
+
+
+def loopback_tls(environment: Mapping[str, str], port: int) -> SSLContext:
     origin = environment.get(TLS_ORIGIN_VARIABLE)
     certificate = environment.get(TLS_CERT_VARIABLE)
     key = environment.get(TLS_KEY_VARIABLE)
-    if origin is None and certificate is None and key is None:
-        return None
     default_origin = f"https://{LOOPBACK}"
     if (
-        not ordinary_sqlite
-        or not 1 <= port <= 65535
+        not 1 <= port <= 65535
         or not certificate
         or not key
         or (
@@ -802,10 +811,14 @@ class ApiServer(Server):
             raise ServingFailure(ServingRefusal.STARTUP_FAILED)
         if self.should_exit:
             return
-        if self._tls_listener is None:
-            address = await self._start_http()
-        else:
-            address = await self._start_tls(self._tls_listener)
+        try:
+            if self._tls_listener is None:
+                address = await self._start_http()
+            else:
+                address = await self._start_tls(self._tls_listener)
+        except _StoppedBeforeBind:
+            self._lifespan_shutdown = asyncio.create_task(self.lifespan.shutdown())
+            return
         if address is None:
             return
         match address:
@@ -832,9 +845,6 @@ class ApiServer(Server):
     async def _start_http(self) -> object:
         try:
             await super().startup()
-        except _StoppedBeforeBind:
-            self._lifespan_shutdown = asyncio.create_task(self.lifespan.shutdown())
-            return None
         except SystemExit as error:
             reason = (
                 ServingRefusal.STARTUP_FAILED

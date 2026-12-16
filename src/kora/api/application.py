@@ -506,7 +506,7 @@ def create_application(
             include_in_schema=False,
         )
     if console is not None:
-        console.register(framework)
+        console.register(framework, run_events, run_result)
     framework.add_exception_handler(HTTPException, framework_error)
     framework.add_exception_handler(RequestValidationError, validation_error)
     framework.add_exception_handler(Exception, unexpected_error)

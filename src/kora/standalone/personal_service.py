@@ -2,10 +2,12 @@ import asyncio
 import fcntl
 import os
 import sys
+from collections.abc import Mapping
 from contextlib import AsyncExitStack, closing
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from ssl import SSLContext
 from tempfile import TemporaryDirectory
 
 from kora.api.agent_execution import AgentExecution
@@ -18,7 +20,16 @@ from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
-from kora.api.serving import ServingFailure, ServingRefusal, refuse, serve_sqlite
+from kora.api.serving import (
+    TLS_CERT_VARIABLE,
+    TLS_KEY_VARIABLE,
+    TLS_ORIGIN_VARIABLE,
+    ServingFailure,
+    ServingRefusal,
+    loopback_tls,
+    refuse,
+    serve_sqlite,
+)
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
@@ -50,6 +61,7 @@ from kora.standalone._worker_credential import COMPONENT, activate
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_installation import InstallationRefused
 from kora.standalone.agent_records import AgentRecords
+from kora.standalone.console import InstalledConsole
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClaims,
@@ -103,16 +115,22 @@ class PersonalService:
             admission, read_seconds=profile.limits.read_seconds
         )
 
-    def application(self, preparer: DeploymentPreparer) -> ApiExchange:
+    def application(
+        self, preparer: DeploymentPreparer, console: InstalledConsole | None = None
+    ) -> ApiExchange:
         database = self.database
+        authentication = StaticTokenAuthenticator({}, database)
         return create_application(
-            StaticTokenAuthenticator({}, database),
+            authentication,
             self.diagnostics,
             self.clock,
             self.identifiers.new,
             GraphServices(database, preparer, self.selection, self.identifiers),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),
+            console=console.routes(database, self.clock, authentication)
+            if console
+            else None,
             admission_initialization=AdmissionInitialization(
                 database, self.clock, self.identifiers.new
             ),
@@ -249,6 +267,24 @@ class PersonalService:
                 )
 
 
+def personal_https(
+    environment: Mapping[str, str], port: int
+) -> tuple[SSLContext, str] | None:
+    options = {name for name in environment if name.startswith("KORA_API_")}
+    if "KORA_DATABASE_URL" in environment or options - {
+        "KORA_API_CONSOLE",
+        TLS_ORIGIN_VARIABLE,
+        TLS_CERT_VARIABLE,
+        TLS_KEY_VARIABLE,
+    }:
+        raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
+    if not options:
+        return None
+    if environment.get("KORA_API_CONSOLE") != "1":
+        raise ServingFailure(ServingRefusal.CONSOLE_CONFIGURATION)
+    return loopback_tls(environment, port), environment[TLS_ORIGIN_VARIABLE]
+
+
 def serve_personal(
     executable: Path,
     port: int,
@@ -256,8 +292,11 @@ def serve_personal(
     diagnostics: ProcessDiagnostics,
     log: ComponentLogger,
     preparer: DeploymentPreparer,
+    *,
+    https: tuple[SSLContext, str] | None,
 ) -> int:
     service: PersonalService | None = None
+    console: InstalledConsole | None = None
 
     def scheduler(database: Database) -> PersonalService:
         nonlocal service
@@ -267,7 +306,7 @@ def serve_personal(
     def application(database: Database) -> ApiExchange:
         if service is None or database is not service.database:
             raise ServingFailure(ServingRefusal.SCHEDULER_CONFIGURATION)
-        return service.application(preparer)
+        return service.application(preparer, console)
 
     try:
         if (
@@ -278,6 +317,9 @@ def serve_personal(
         ):
             return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         verify_personal_installation()
+        tls_context, origin = https or (None, None)
+        if origin is not None:
+            console = InstalledConsole.load(origin)
         with TemporaryDirectory(prefix="kora-codex-verification-") as temporary:
             verified_copy(executable, Path(temporary))
         settings = prepare_local_state(Path.cwd(), clock, diagnostics, sys.stdout)
@@ -292,7 +334,10 @@ def serve_personal(
                 preparer=preparer,
                 worker_startup=True,
                 make_scheduler=scheduler,
+                tls_context=tls_context,
             )
+    except ServingFailure as error:
+        return refuse(log, error.reason, 78)
     except (
         InstallationRefused,
         PersonalTurnError,
