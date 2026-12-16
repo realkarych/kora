@@ -14,11 +14,19 @@ from kora.engine.agent_records import (
     AgentPublication,
     AgentRecordRules,
     AgentRecordsRefused,
+    SavedAgentRecords,
     publish_agent_records,
     read_agent_records,
+    read_report_records,
+    report_source,
 )
+from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.run_input_values import RunInputValueRejected
+from kora.ir.command_result import CommandResultValidationError
 from kora.ir.graph_json import GraphValueRejected
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonShapeError
+from kora.ir.structured_output import same_descriptor
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
 from kora.models.worker_claims import WorkerClaim
@@ -34,6 +42,8 @@ from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.time import Clock
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
+from kora.standalone.feedback_report import FeedbackInvalid
+from kora.standalone.report_result import ReportRequest, command_receipt
 
 _RULES = AgentRecordRules(IDENTITY, source_digest)
 
@@ -55,6 +65,7 @@ class AgentRecords:
     ) -> None:
         publication = AgentPublication(
             claim=claim,
+            kind=claim.execution_context.kind,
             graph_version_id=claim.execution_context.graph_version_id,
             execution_contract_digest=claim.execution_context.execution_contract_digest,
             price_table_id=claim.price_table_id,
@@ -68,64 +79,139 @@ class AgentRecords:
         except (AgentRecordsRefused, PersonalResultError):
             raise_safe(RunResultUnavailable())
 
+    def _context(self, namespace_id: str, item: AgentArtifact) -> ProtocolContext:
+        diagnostics = current_diagnostics()
+        if diagnostics is None:
+            raise RunResultUnavailable()
+        return ProtocolContext(
+            namespace_id=namespace_id,
+            run_id=item.run_id,
+            attempt_id=item.attempt_id,
+            logger=diagnostics.logger(COMPONENT),
+            clock=self.clock,
+            activity=NoActivity(),
+            secrets=None,
+            secret_admission=None,
+            request_digest=None,
+            deadline=None,
+        )
+
+    async def _load(self, namespace_id: str, item: AgentArtifact) -> JsonObject:
+        return await self.storage.read(
+            self._context(namespace_id, item),
+            storage_ref=item.storage_ref,
+            size=item.size,
+            payload_digest=item.payload_digest,
+            type_name=item.type_name,
+        )
+
+    async def _check_input(
+        self, namespace_id: str, saved: SavedAgentRecords, params: JsonObject
+    ) -> None:
+        summary = saved.artifacts[0]
+        original = await self.storage.read_request(
+            self._context(namespace_id, summary), saved.request()
+        )
+        rendered = original.get("rendered")
+        config = original.get("config")
+        if (
+            original.get("run_id") != summary.run_id
+            or original.get("attempt_id") != summary.attempt_id
+            or original.get("render_profile") != "kora.literal-json.v1"
+            or not isinstance(config, dict)
+            or not isinstance(prompt := config.get("prompt"), str)
+            or not isinstance(rendered, dict)
+            or rendered.get("prompt")
+            != prompt
+            + "\n\nInput data (JSON)\n"
+            + canonical_bytes(params).decode("utf-8")
+        ):
+            raise RunResultUnavailable()
+
+    async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
+        try:
+            async with self.database.read_snapshot() as connection:
+                saved = await read_agent_records(
+                    connection, claim.namespace_id, claim.run_id, _RULES, running=True
+                )
+                if saved is None:
+                    raise RunResultUnavailable()
+                source = await report_source(
+                    connection, claim.namespace_id, claim.run_id, saved
+                )
+            await self._check_input(claim.namespace_id, saved, source.params)
+            summary, session = saved.artifacts
+            saved.usage(await self._load(claim.namespace_id, session))
+            return ReportRequest(source, await self._load(claim.namespace_id, summary))
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
+
     async def read(self, namespace_id: str, run_id: str) -> RunResult | None:
         try:
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
                     connection, namespace_id, run_id, _RULES
                 )
-            if saved is None:
-                return None
-            attempt_id = required_text(saved.target["attempt_id"])
-            diagnostics = current_diagnostics()
-            if diagnostics is None:
-                raise RunResultUnavailable()
-            ctx = ProtocolContext(
-                namespace_id=namespace_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                logger=diagnostics.logger(COMPONENT),
-                clock=self.clock,
-                activity=NoActivity(),
-                secrets=None,
-                secret_admission=None,
-                request_digest=None,
-                deadline=None,
-            )
-
-            async def load(item: AgentArtifact) -> JsonObject:
-                return await self.storage.read(
-                    ctx,
-                    storage_ref=item.storage_ref,
-                    size=item.size,
-                    payload_digest=item.payload_digest,
-                    type_name=item.type_name,
+                if saved is None:
+                    return None
+                report = (
+                    await read_report_records(
+                        connection, namespace_id, run_id, saved, _RULES
+                    )
+                    if saved.report_path is not None
+                    else None
                 )
-
             summary, session = saved.artifacts
-            usage = saved.usage(await load(session))
+            usage = saved.usage(await self._load(namespace_id, session))
+            output = await self._load(namespace_id, summary)
+            node_path = required_text(saved.target["node_path"])
+            attempt_id = summary.attempt_id
+            if report is not None:
+                await self._check_input(namespace_id, saved, report.source.params)
+                request = ReportRequest(report.source, output)
+                output = await self._load(namespace_id, report.report)
+                request.verify(output)
+                receipt = await self._load(namespace_id, report.receipt)
+                duration = receipt.get("duration_ms")
+                revision = required_text(
+                    report.report.validation_result.get("script_revision")
+                )
+                if type(duration) is not int or not same_descriptor(
+                    receipt, command_receipt(revision, duration)
+                ):
+                    raise RunResultUnavailable()
+                node_path = report.source.node_path
+                attempt_id = report.report.attempt_id
             return RunResult(
                 run_id="run_" + run_id,
                 graph_version_id="gv_"
                 + required_text(saved.target["graph_version_id"]),
-                node_path=required_text(saved.target["node_path"]),
+                node_path=node_path,
                 attempt_id=attempt_id,
                 status="succeeded",
-                output=OpaqueObject(await load(summary)),
+                output=OpaqueObject(output),
                 usage=usage,
                 usage_coverage=saved.coverage,
             )
-        except (
-            AgentArtifactError,
-            AgentRecordsRefused,
-            KoraProtocolError,
-            PersonalResultError,
-            GraphValueRejected,
-            CostReadRefused,
-            ValidationError,
-            DatabaseClosedError,
-            DatabaseSnapshotRejected,
-            SQLAlchemyError,
-            OSError,
-        ):
+        except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
+
+
+_READ_FAILURES = (
+    AgentArtifactError,
+    AgentRecordsRefused,
+    KoraProtocolError,
+    PersonalResultError,
+    GraphValueRejected,
+    CostReadRefused,
+    ValidationError,
+    DatabaseClosedError,
+    DatabaseSnapshotRejected,
+    SQLAlchemyError,
+    OSError,
+    FeedbackInvalid,
+    JsonShapeError,
+    CommandResultValidationError,
+    AttemptInputsRejected,
+    RunInputValueRejected,
+)

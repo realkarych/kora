@@ -34,7 +34,7 @@ Two parallel candidates belong to one run when they compete for one decision. A 
 
 Declare the producing node and type of each input. Reject unknown references, cycles, incompatible types and paths that require unavailable outputs. Validate configuration after inheritance, including the selected provider capabilities. A node may narrow the enclosing tool policy. A graph cannot turn an unsupported restriction into an advisory setting.
 
-In the feedback graph the agent returns topics and message IDs. The command checks each ID against the input file and counts distinct customer IDs per topic. It saves the report as the result.
+The [weekly report](../examples/weekly-report/graph.py) binds the command's `data` to `$params` and its `groups` to the agent's `summary`. Submit a `messages` array of objects with unique message `id`, `customer_id` and nonempty `text`. The example covers delivery and billing. The agent returns one group per observed topic. Python rejects unknown, repeated and missing IDs, looks up customers in the original messages and sorts by distinct customers descending, then by topic. Each count includes the matching IDs in input order. A valid ID proves membership in the batch. Checking the chosen topic still requires an independent reference.
 
 For the SQL example preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
 

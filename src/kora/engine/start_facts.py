@@ -209,8 +209,16 @@ def _facts(
     )
     if not findings.valid:
         return InstallationRefusal(findings)
-    if selection.personal_codex and len(request.parameter_bytes()) > 65536:
-        return StartRefusal.PARAMETERS
+    if selection.personal_codex:
+        parameters = request.parameter_bytes()
+        if len(parameters) > 65536 or (
+            len(document.graph.nodes) == 2
+            and (
+                selection.accepts_report_params is None
+                or not selection.accepts_report_params(parameters)
+            )
+        ):
+            return StartRefusal.PARAMETERS
     runtime_limits = document.runtime.limits
     settings = (
         resolve_manual_overlap(document.graph.overlap),

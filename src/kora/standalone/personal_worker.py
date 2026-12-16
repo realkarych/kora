@@ -5,6 +5,7 @@ from pathlib import Path
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.client import KoraClient
+from kora.db.completion import complete
 from kora.db.identifiers import IdentifierGenerator
 from kora.ir import ErrorClass
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
@@ -31,6 +32,8 @@ from kora.standalone.personal_exchange import (
     PersonalClient,
     TurnDelivery,
 )
+from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
+from kora.standalone.report_result import ReportResult, UnavailableReport
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,12 +88,22 @@ class PersonalWorker:
             or grant.lease_epoch != claim.lease_epoch
         ):
             raise AgentExecutionRefused()
-        request = prepare_personal_request(
-            claim, self.installation, version=CODEX_VERSION
-        )
+        request = None
+        report = self.channel.report
+        if claim.execution_context.kind == "command":
+            if report is None:
+                raise AgentExecutionRefused()
+            payload = report.sealed(claim, self.installation)
+        else:
+            if report is not None:
+                raise AgentExecutionRefused()
+            request = prepare_personal_request(
+                claim, self.installation, version=CODEX_VERSION
+            )
+            payload = request.payload
         attempt = claim.attempt_id
-        await client.transition(attempt, "seal", request.payload)
-        digest = "sha256:" + sha256(request.payload).hexdigest()
+        await client.transition(attempt, "seal", payload)
+        digest = "sha256:" + sha256(payload).hexdigest()
         heartbeat = WorkerHeartbeat(
             lease_epoch=grant.lease_epoch, dispatcher_id=grant.dispatcher_id
         )
@@ -103,7 +116,6 @@ class PersonalWorker:
             history=claim.grant_history,
             attempt_id=attempt,
         )
-        sink = PersonalUsageSink()
         now = self.clock.now()
         budget = min(90.0, (lease.lease_until - now).total_seconds() - 15)
         stall = claim.limits.get("stall_after_us")
@@ -117,45 +129,68 @@ class PersonalWorker:
                 - int(deadline.clock_uncertainty_us) / 1_000_000,
             )
         started = self.clock.monotonic_ns()
-        outcome: PersonalResult | ErrorClass
-        try:
-            turn = await self.turn(
-                executable=self.executable,
-                prompt=request.prompt,
-                output_schema=request.schema,
-                sink=sink,
-                deadline=asyncio.get_running_loop().time() + budget,
-                stop=self.stop,
-                closure=closure,
-            )
-            outcome = prepare_personal_result(
-                turn,
-                sink.ledger,
-                attempt_id=attempt,
-                node_path=claim.node_path,
-                worker_id=grant.worker_id,
-                price=claim.price_table,
-                duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
-                request_digest=digest,
-            )
-        except PersonalTurnError:
-            outcome = ErrorClass.HARNESS_ERROR
-        except PersonalResultError:
+        outcome: PersonalResult | ReportResult | ErrorClass
+        if isinstance(report, UnavailableReport):
+            await complete(asyncio.to_thread(closure.reserve))
+            await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
             outcome = ErrorClass.ARTIFACT_INVALID
-        if isinstance(outcome, PersonalResult):
-            rows, coverage = outcome.usage, outcome.usage_coverage
+        elif report is not None:
+            try:
+                raw = await run_report(
+                    payload=report.stdin(),
+                    deadline=asyncio.get_running_loop().time() + budget,
+                    stop=self.stop,
+                    closure=closure,
+                )
+                outcome = ReportResult(
+                    raw, (self.clock.monotonic_ns() - started) // 1_000_000
+                )
+            except ReportInvalid:
+                outcome = ErrorClass.ARTIFACT_INVALID
+            except ReportProcessError:
+                outcome = ErrorClass.COMMAND_FAILED
+        elif request is not None:
+            sink = PersonalUsageSink()
+            try:
+                turn = await self.turn(
+                    executable=self.executable,
+                    prompt=request.prompt,
+                    output_schema=request.schema,
+                    sink=sink,
+                    deadline=asyncio.get_running_loop().time() + budget,
+                    stop=self.stop,
+                    closure=closure,
+                )
+                outcome = prepare_personal_result(
+                    turn,
+                    sink.ledger,
+                    attempt_id=attempt,
+                    node_path=claim.node_path,
+                    worker_id=grant.worker_id,
+                    price=claim.price_table,
+                    duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
+                    request_digest=digest,
+                )
+            except PersonalTurnError:
+                outcome = ErrorClass.HARNESS_ERROR
+            except PersonalResultError:
+                outcome = ErrorClass.ARTIFACT_INVALID
+            if isinstance(outcome, PersonalResult):
+                rows, coverage = outcome.usage, outcome.usage_coverage
+            else:
+                rows = sink.ledger.rows()
+                coverage = sink.ledger.coverage(result_seen=False)
+            await client.report_usage(
+                attempt,
+                UsageReport(
+                    lease_epoch=grant.lease_epoch,
+                    dispatcher_id=grant.dispatcher_id,
+                    rows=rows,
+                    coverage=coverage,
+                ),
+            )
         else:
-            rows = sink.ledger.rows()
-            coverage = sink.ledger.coverage(result_seen=False)
-        await client.report_usage(
-            attempt,
-            UsageReport(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                rows=rows,
-                coverage=coverage,
-            ),
-        )
+            raise AgentExecutionRefused()
         if closure.evidence is None:
             raise AgentExecutionRefused()
         closed = await client.heartbeat_attempt(
@@ -174,6 +209,6 @@ class PersonalWorker:
             raise AgentExecutionRefused()
         self.channel.delivery = TurnDelivery(attempt, digest, outcome)
         try:
-            await client.transition(attempt, "complete", request.payload)
+            await client.transition(attempt, "complete", payload)
         finally:
             self.channel.delivery = None

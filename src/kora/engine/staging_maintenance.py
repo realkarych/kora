@@ -36,7 +36,9 @@ from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import RunSettlementState, settle_run
 
 
-async def admit_staging_inventory(connection: AsyncConnection, run_id: str) -> bool:
+async def admit_staging_inventory(
+    connection: AsyncConnection, run_id: str, *, personal_codex: bool = False
+) -> bool:
     node = node_instance.c
     staged_node = and_(
         node.top_level.is_(True),
@@ -49,6 +51,31 @@ async def admit_staging_inventory(connection: AsyncConnection, run_id: str) -> b
     inventory = nodes.limit(MAX_PROMOTION_NODES + 1).cte()
     ids = select(inventory.c.id)
     attempts = select(1).where(attempt.c.node_instance_id.in_(ids))
+    permitted = ~attempts.limit(1).offset(1).exists()
+    if personal_codex:
+        current = (
+            select(1)
+            .select_from(
+                node_instance.join(attempt, attempt.c.node_instance_id == node.id)
+            )
+            .where(
+                node.id.in_(ids),
+                node.current_attempt_id == attempt.c.id,
+                attempt.c.number == 1,
+            )
+        )
+        permitted = or_(
+            permitted,
+            and_(
+                ~attempts.limit(1).offset(2).exists(),
+                current.where(
+                    node.kind == "agent",
+                    node.status == "succeeded",
+                    attempt.c.status == "succeeded",
+                ).exists(),
+                current.where(node.kind == "command").exists(),
+            ),
+        )
     waits = (
         select(
             case(
@@ -72,7 +99,7 @@ async def admit_staging_inventory(connection: AsyncConnection, run_id: str) -> b
         ids.exists(),
         ~ids.offset(MAX_PROMOTION_NODES).exists(),
         ~ids.where(inventory.c.staged.is_not(True)).exists(),
-        ~attempts.limit(1).offset(1).exists(),
+        permitted,
         ~select(1).select_from(waits).offset(1).exists(),
         ~unsupported_wait.exists(),
     )
@@ -87,6 +114,7 @@ class StagingMaintenance:
     clock: Clock
     identifiers: IdentifierGenerator
     runtime: str
+    personal_codex: bool = False
 
     async def _parent(self, reader: AsyncConnection, run_id: str) -> ClaimRun | None:
         try:
@@ -149,7 +177,9 @@ class StagingMaintenance:
                     parent.namespace_id, parent.graph_id, parent.graph_version_id
                 )
                 if not lease:
-                    if not await admit_staging_inventory(writer, run_id):
+                    if not await admit_staging_inventory(
+                        writer, run_id, personal_codex=self.personal_codex
+                    ):
                         return False
                     scopes = (
                         Scope(ScopeKind.GLOBAL),

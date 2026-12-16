@@ -9,11 +9,16 @@ from kora.api.application import AgentTransition
 from kora.api.errors import definitive_error
 from kora.api.exchange import current_exchange
 from kora.api.responses import error_response
+from kora.api.run_result_route import RunResultUnavailable
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.client import KoraClient
+from kora.engine.report_inputs import report_digest
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir import ErrorClass
+from kora.ir.command_result import CommandResultValidationError
 from kora.ir.graph_json import ObjectReader
+from kora.ir.json import JsonShapeError
+from kora.ir.structured_output import StructuredOutputValidationError
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_claim
@@ -27,19 +32,24 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
-from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
+from kora.standalone.agent_artifacts import AgentArtifactError
+from kora.standalone.agent_records import AgentRecords
+from kora.standalone.feedback_report import FeedbackInvalid
+from kora.standalone.report_process import report_revision
+from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 
 
 @dataclass(slots=True, repr=False)
 class TurnDelivery:
     attempt_id: str
     request_digest: str
-    outcome: PersonalResult | ErrorClass
+    outcome: PersonalResult | ReportResult | ErrorClass
 
 
 @dataclass(slots=True, repr=False)
 class PersonalChannel:
     delivery: TurnDelivery | None = None
+    report: ReportRequest | UnavailableReport | None = None
 
 
 class PersonalClient(KoraClient):
@@ -62,7 +72,7 @@ class PersonalClaims(WorkerClaimsRoute):
         self,
         poll: WorkerClaimPoll,
         execution: AgentExecution,
-        storage: AgentArtifacts,
+        records: AgentRecords,
         installation: FirstAgentInstallation,
         channel: PersonalChannel,
         principal: Principal,
@@ -71,7 +81,8 @@ class PersonalClaims(WorkerClaimsRoute):
     ) -> None:
         super().__init__(poll)
         self.execution = execution
-        self.storage = storage
+        self.records = records
+        self.storage = records.storage
         self.installation = installation
         self.channel = channel
         self.principal = principal
@@ -101,6 +112,14 @@ class PersonalClaims(WorkerClaimsRoute):
             self.claim = decoded_claim(
                 ObjectReader(bytes(response.body).decode()).object()
             ).claim
+            if (
+                self.claim is not None
+                and self.claim.execution_context.kind == "command"
+            ):
+                try:
+                    self.channel.report = await self.records.prepare_report(self.claim)
+                except RunResultUnavailable:
+                    self.channel.report = UnavailableReport(self.claim.attempt_id)
         return response
 
     async def transition(self, attempt: str, body: AgentTransition) -> Response:
@@ -127,17 +146,20 @@ class PersonalClaims(WorkerClaimsRoute):
         )
         try:
             if body.phase == "seal":
-                request = prepare_personal_request(
-                    claim, self.installation, version=CODEX_VERSION
-                )
+                if claim.execution_context.kind == "command":
+                    if self.channel.report is None:
+                        return self.refuse()
+                    payload = self.channel.report.sealed(claim, self.installation)
+                else:
+                    payload = prepare_personal_request(
+                        claim, self.installation, version=CODEX_VERSION
+                    ).payload
                 if (
                     self.descriptor is not None
-                    or sha256(request.payload).hexdigest() != body.request_digest
+                    or sha256(payload).hexdigest() != body.request_digest
                 ):
                     return self.refuse()
-                descriptor = await self.storage.save_request(
-                    context, claim, request.payload
-                )
+                descriptor = await self.storage.save_request(context, claim, payload)
                 if descriptor.digest != digest:
                     return self.refuse()
                 await self.execution.seal(claim, self.principal, descriptor)
@@ -158,6 +180,30 @@ class PersonalClaims(WorkerClaimsRoute):
                 error = None
                 if isinstance(outcome, ErrorClass):
                     error = outcome
+                elif isinstance(outcome, ReportResult):
+                    if (
+                        not isinstance(self.channel.report, ReportRequest)
+                        or claim.execution_context.kind != "command"
+                    ):
+                        return self.refuse()
+                    try:
+                        report, receipt = outcome.checked(self.channel.report)
+                        artifacts = await self.storage.save_report(
+                            context, claim, report, receipt, report_revision()
+                        )
+                        source = report_digest(
+                            digest, artifacts[0].digest, artifacts[1].digest
+                        )
+                    except (
+                        AgentArtifactError,
+                        FeedbackInvalid,
+                        JsonShapeError,
+                        CommandResultValidationError,
+                        StructuredOutputValidationError,
+                    ):
+                        error = ErrorClass.ARTIFACT_INVALID
+                    except KoraProtocolError:
+                        error = ErrorClass.INFRASTRUCTURE
                 else:
                     try:
                         artifacts = await self.storage.save(
@@ -176,6 +222,7 @@ class PersonalClaims(WorkerClaimsRoute):
                 await self.execution.complete(
                     claim, self.principal, self.descriptor, artifacts, source, error
                 )
+                self.channel.report = None
                 self.channel.delivery = None
                 self.descriptor = None
                 self.claim = None

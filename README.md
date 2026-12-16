@@ -18,7 +18,7 @@ Look for toil where the procedure repeats, the solution varies and the result ca
 
 ## Try the compiler
 
-**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. The report and SQL workflows illustrate the intended MVP. On an Apple silicon Mac you can run the single-step feedback example with a ChatGPT subscription.
+**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. On an Apple silicon Mac you can run the [weekly report](examples/weekly-report/graph.py) or the single-step feedback example with a ChatGPT subscription. The SQL workflow illustrates the intended MVP.
 
 From the repository root on macOS or Linux with `uv` installed, compile the [example graph](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 
@@ -30,7 +30,7 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
 
 Expect JSON with three nodes named `agent`, `gate` and `approve`. To compile the [single Codex step](examples/feedback/graph.py), use `examples/feedback/graph.py` in the same command. Its `triage` node takes customer messages at run time and declares the expected JSON response. Compilation does not run an agent.
 
-To classify two batches of synthetic messages with the same version, follow the [personal Mac instructions](design/verification.md#run-the-feedback-graph-on-a-mac). The installed worker uses your Codex sign-in and consumes subscription usage. Read each saved answer and its token counts with `kora result run_ID --json` after restarting Kora.
+[Run the report on a Mac](design/verification.md#run-the-feedback-graph-on-a-mac) to see how two customers with one billing complaint each outrank 30 delivery complaints from one customer. The installed worker uses your Codex sign-in, then runs a checked Python module. Read the report, message IDs and token counts with `kora result run_ID --json` after restarting Kora.
 
 [Engineering design](design/README.md) · [Apache License 2.0](LICENSE)
 

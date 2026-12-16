@@ -50,6 +50,7 @@ from kora.engine.attempt_claims import (
     claim_replay_authority,
     deliver_claim_replay,
 )
+from kora.engine.attempt_publication import inputs_current
 from kora.engine.claim_context import (
     ClaimAccessRejected,
     ClaimQuery,
@@ -606,6 +607,9 @@ class WorkerClaimPoll:
                 or final_basis != basis
                 or final.target.attempt.deadline != original_deadline
                 or final.target.binding() != snapshot.sources.binding
+                or not await inputs_current(
+                    reader, final.target.run.id, snapshot.material.published_inputs
+                )
                 or not await claim_sources_current(
                     reader, snapshot.sources, self.limits.snapshot.sources
                 )

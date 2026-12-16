@@ -30,6 +30,7 @@ from kora.engine.attempt_admission import (
 )
 from kora.engine.attempt_preparation import prepare_attempt_admission
 from kora.engine.attempt_preparation_budget import AttemptPreparationLimits
+from kora.engine.attempt_publication import PublishedInput, published_input
 from kora.engine.claim_material import ClaimRuntimeSelection
 from kora.engine.claim_timing import first_claim_deadline
 from kora.engine.deadline_records import DeadlineRecordRejected
@@ -87,7 +88,48 @@ class AdmissionProcessor:
     interval: timedelta
     initial_root_only: bool = False
 
-    async def _root_source_ready(
+    @property
+    def installed(self) -> bool:
+        return self.initial_root_only or self.installation.personal_codex
+
+    async def _published_inputs(
+        self, source: PreparedAdmissionSnapshot, deadline: float
+    ) -> dict[str, PublishedInput]:
+        candidate = source.acquired.candidate
+        node = next(
+            (
+                entry
+                for entry in source.readiness.nodes
+                if entry.path == candidate.node_path
+            ),
+            None,
+        )
+        if node is None:
+            raise ClaimWireRejected()
+        inputs = [entry for entry in node.inputs if entry.producer != "$params"]
+        if self.installation.personal_codex and node.kind == "command":
+            if len(inputs) != 1:
+                raise ClaimWireRejected()
+            entry = inputs[0]
+            if entry.output is None or entry.optional:
+                raise ClaimWireRejected()
+            async with self.database.read_snapshot(deadline=deadline) as connection:
+                saved = await published_input(
+                    connection,
+                    candidate.run.run_id,
+                    entry.producer,
+                    "agent",
+                    entry.output,
+                    entry.type_name,
+                )
+            if saved is None:
+                raise ClaimWireRejected()
+            return {entry.name: saved}
+        if self.installed and (node.kind != "agent" or node.predecessors or inputs):
+            raise ClaimWireRejected()
+        return {}
+
+    async def _source_ready(
         self, context: ExpiryContext, prepared: PreparedAttemptAdmission
     ) -> bool:
         run = prepared.binding.run
@@ -139,16 +181,10 @@ class AdmissionProcessor:
                 observed_at=self.clock(),
                 periodic_recheck=periodic_recheck,
                 deadline=deadline,
-                agent_only=self.initial_root_only,
+                agent_only=self.initial_root_only
+                and not self.installation.personal_codex,
             )
-            if self.initial_root_only and not any(
-                node.path == source.acquired.candidate.node_path
-                and node.kind == "agent"
-                and not node.predecessors
-                and all(entry.producer == "$params" for entry in node.inputs)
-                for node in source.readiness.nodes
-            ):
-                return AttemptAdmissionState.REFUSED
+            published = await self._published_inputs(source, deadline)
             binding = ClaimSourceBinding(
                 source.acquired.candidate.run,
                 node_id,
@@ -165,6 +201,7 @@ class AdmissionProcessor:
                 source.policy,
                 self.selection,
                 self.installation,
+                published=published,
                 sources=limits.sources,
                 limits=AttemptPreparationLimits(
                     limits.preparation.snapshot.graph,
@@ -205,7 +242,7 @@ class AdmissionProcessor:
                         limits.promotion,
                         limits.sources.attempt_row,
                     )
-                    if self.initial_root_only and not await self._root_source_ready(
+                    if self.installed and not await self._source_ready(
                         context, prepared
                     ):
                         return AttemptAdmissionState.REFUSED
@@ -222,7 +259,7 @@ class AdmissionProcessor:
                     )
             return outcome
         except TimeoutError:
-            if self.initial_root_only and timer.expired():
+            if self.installed and timer.expired():
                 return AttemptAdmissionState.REFUSED
             raise
         finally:
@@ -251,12 +288,12 @@ class AdmissionProcessor:
             ClaimWireRejected,
             ScopeDeadlineExpired,
         ):
-            if self.initial_root_only:
+            if self.installed:
                 outcome = AttemptAdmissionState.REFUSED.value
                 return AttemptAdmissionState.REFUSED
             raise_safe(AdmissionProcessingFailed())
         except (DatabaseSnapshotRejected, DatabaseWriterRejected) as error:
-            if self.initial_root_only and error.reason in (
+            if self.installed and error.reason in (
                 DatabaseSnapshotFailure.DEADLINE,
                 DatabaseWriterFailure.DEADLINE,
             ):

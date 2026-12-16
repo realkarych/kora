@@ -6,6 +6,7 @@ from typing import cast
 
 from kora.db.first_claim_basis import FirstClaimBasis
 from kora.db.run_input_reads import RunInputBinding, RunInputField
+from kora.engine.attempt_publication import PublishedInput
 from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.locks import COMPONENT
@@ -68,6 +69,7 @@ class PreparedClaimMaterial:
     attempt_timeout: str | None
     run_timeout: str | None
     configured_stall_us: int | None
+    published_inputs: tuple[PublishedInput, ...]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -80,6 +82,7 @@ class SelectedClaimNode:
     outputs: list[JsonObject]
     resources: list[JsonValue]
     secret_aliases: JsonObject
+    published_inputs: tuple[PublishedInput, ...]
 
 
 RuntimeSelector = (
@@ -87,8 +90,53 @@ RuntimeSelector = (
 )
 
 
+def _published_inputs(
+    declared: JsonObject,
+    bindings: JsonObject,
+    nodes: JsonObject,
+    outputs: list[JsonObject],
+) -> tuple[PublishedInput, ...]:
+    result: list[PublishedInput] = []
+    for name, value in declared.items():
+        entry = cast(JsonObject, value)
+        if entry.get("from") == "$params":
+            continue
+        binding = bindings.get(name)
+        if not isinstance(binding, dict) or not isinstance(
+            source := binding.get("source"), dict
+        ):
+            raise ClaimWireRejected()
+        if source.get("kind") == "absent" and entry.get("optional") is True:
+            continue
+        version = source.get("artifact_version_id")
+        producer, output, kind = (
+            entry.get("from"),
+            entry.get("output"),
+            entry.get("type"),
+        )
+        if (
+            source.get("kind") != "artifact"
+            or not isinstance(version, str)
+            or not isinstance(producer, str)
+            or not isinstance(output, str)
+            or not isinstance(kind, str)
+        ):
+            raise ClaimWireRejected()
+        path = ["graph", "nodes", producer, "outputs", output]
+        contract = next((item for item in outputs if item["path"] == path), None)
+        if contract is None or not isinstance(
+            digest := contract["contract_digest"], str
+        ):
+            raise ClaimWireRejected()
+        producer_kind = cast(str, cast(JsonObject, nodes[producer])["kind"])
+        result.append(
+            PublishedInput(producer, producer_kind, output, kind, version, digest)
+        )
+    return tuple(result)
+
+
 def select_claim_node(
-    checked: CheckedExecutionContract, node_name: str
+    checked: CheckedExecutionContract, node_name: str, bindings: JsonObject
 ) -> SelectedClaimNode:
     raw = ObjectReader(checked.canonical_ir).object()
     saved = ObjectReader(checked.canonical_contract).object()
@@ -100,9 +148,10 @@ def select_claim_node(
     config = cast(JsonObject, selected["config"])
     runtime = cast(JsonObject, raw["runtime"])
     path = ["graph", "nodes", node_name]
+    all_outputs = cast(list[JsonObject], saved["outputs"])
     outputs = [
         entry
-        for entry in cast(list[JsonObject], saved["outputs"])
+        for entry in all_outputs
         if cast(list[str], entry["path"])[:3] == path
         and len(cast(list[str], entry["path"])) == 5
     ]
@@ -141,15 +190,17 @@ def select_claim_node(
             **selected_retry,
         },
     }
+    declared_inputs = cast(JsonObject, selected.get("inputs", {}))
     return SelectedClaimNode(
         context,
         config,
         cast(JsonObject, selected.get("limits", {})),
         runtime,
-        tuple(cast(JsonObject, selected.get("inputs", {}))),
+        tuple(declared_inputs),
         [by_name[name] for name in declared_outputs],
         resources,
         cast(JsonObject, cast(JsonObject, raw.get("secrets", {})).get("aliases", {})),
+        _published_inputs(declared_inputs, bindings, nodes, all_outputs),
     )
 
 
@@ -214,7 +265,7 @@ def _prepare(
         or price.namespace_id not in (None, scope.namespace_id)
     ):
         raise ClaimWireRejected()
-    node = select_claim_node(checked, node_name)
+    node = select_claim_node(checked, node_name, input_bindings)
     selected_runtime = selection(node) if callable(selection) else selection
     if input_bindings.keys() != set(node.input_names):
         raise ClaimWireRejected()
@@ -264,6 +315,7 @@ def _prepare(
             str | None, cast(JsonObject, node.runtime.get("limits", {})).get("timeout")
         ),
         configured_stall_us,
+        node.published_inputs,
     )
 
 

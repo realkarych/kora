@@ -31,6 +31,7 @@ from kora.engine.claim_sources import (
 )
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.heartbeat_context import (
     HeartbeatContext,
     admit_heartbeat,
@@ -71,7 +72,7 @@ def _check_identity(claim: WorkerClaim, current: HeartbeatContext) -> None:
     if (
         claim.mode != "execute"
         or grant.mode != claim.mode
-        or claim.execution_context.kind != "agent"
+        or claim.execution_context.kind not in ("agent", "command")
         or claim.execution_context.runtime != "local"
         or saved.runtime != claim.execution_context.runtime
         or saved.status != "claimed"
@@ -275,4 +276,13 @@ class AgentExecution:
                 request_digest=descriptor.digest,
                 source_binding_digest=source_binding_digest,
                 error=error,
+                kind=claim.execution_context.kind,
+                graph=(
+                    GraphVersionPin(
+                        current.run.graph_id,
+                        current.run.graph_version_id,
+                        claim.execution_context.execution_contract_digest,
+                    ),
+                    self.limits.snapshot.graph.identity,
+                ),
             )

@@ -96,7 +96,9 @@ Verify the selected installation, native artifacts and actual inputs of the runn
 
 The [personal Mac service](../src/kora/standalone/personal_service.py) is an explicit local exception for an owner using ChatGPT. Install from a trusted checkout into a new private prefix. Startup checks the installed files against the wheel manifest and interpreter pins, checks the Codex release digest and locks the state directory. Only the embedded worker receives a rotating Kora service credential. Only the pinned Codex process receives the location of the operator's default profile. User instructions there may affect answers. The graph cannot choose a profile, tools, MCP servers, working files or credentials.
 
-For this ephemeral session the local registry records the grant, process and closure. After shutdown the worker attests to the leader and process group only. This cannot detect a descendant that detached from the group. Kora does not inspect other processes' environments in this mode. A proven failure before launch can close a failed attempt. Unconfirmed shutdown keeps capacity charged. Other runtimes retain their existing evidence requirements.
+The only command in this mode runs the [installed report module](../src/kora/standalone/feedback_report.py). The worker checks the script digest and passes the verified bytes to the isolated interpreter. The child receives its inputs on stdin in a private directory with an empty environment. It has no tools or child processes. The graph cannot supply executable bytes, paths or extra arguments.
+
+For this ephemeral Codex session and the checked report process the local registry records the grant, process and closure. After shutdown the worker attests to the leader and process group only. This cannot detect a descendant that detached from the group. Kora does not inspect other processes' environments in this mode. A proven failure before launch can close a failed attempt. Unconfirmed shutdown keeps capacity charged. Other runtimes retain their existing evidence requirements.
 
 ### Diagnostics
 
