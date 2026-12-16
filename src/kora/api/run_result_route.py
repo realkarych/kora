@@ -19,6 +19,7 @@ from kora.db.connection import (
     DatabaseSnapshotFailure,
     DatabaseSnapshotRejected,
 )
+from kora.engine.authorization import NamespaceOperation
 from kora.models.errors import ApiErrorCode, ReadProjectionDetails
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
@@ -65,7 +66,7 @@ class RunResultRoute:
         try:
             async with self.database.read_snapshot(deadline=deadline) as connection:
                 target = await authorized_run(
-                    connection, ns, run, require_transcripts=True
+                    connection, ns, run, NamespaceOperation.RESULT
                 )
             if isinstance(target, Response):
                 return target, 0

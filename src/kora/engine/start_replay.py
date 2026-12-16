@@ -13,6 +13,7 @@ from kora.db.identifiers import is_identifier
 from kora.db.maintenance import native_snapshot_read_failure
 from kora.db.tables import graph, graph_version, inbound_event
 from kora.db.types import IDENTIFIER_LENGTH, NAME_LENGTH, POSTGRESQL, SQLITE
+from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.locks import COMPONENT, TransitionLocks
 from kora.engine.start_capacity import manual_start_scopes
 from kora.engine.start_records import (
@@ -177,12 +178,6 @@ def _receipt_key_digest(key: str) -> bytes:
     return hashlib.sha256(key.encode("utf-8")).digest()
 
 
-def _may_replay(principal: Principal, identity: ManualStartIdentity) -> bool:
-    return principal.kind == "user" and any(
-        grant.namespace_id == identity.namespace_id for grant in principal.namespaces
-    )
-
-
 def _checked_identity(identity: ManualStartIdentity, key: str) -> ManualStartIdentity:
     try:
         require_key(key)
@@ -237,7 +232,7 @@ async def replay_manual_start(
     identity: ManualStartIdentity,
     key: str,
 ) -> StartReplay:
-    if not _may_replay(principal, identity):
+    if not permits(principal, identity.namespace_id, NamespaceOperation.START):
         return replay_result(ReplayOutcome.REFUSED)
     try:
         return await _read_receipt(connection, _checked_identity(identity, key), key)
@@ -259,7 +254,7 @@ async def recheck_locked_manual_start_receipt(
         if type(request) is not PreparedManualStartRequest:
             raise StartRecordRejected()
         identity = request.identity
-        if not _may_replay(principal, identity):
+        if not permits(principal, identity.namespace_id, NamespaceOperation.START):
             return replay_result(ReplayOutcome.REFUSED)
         if type(run_id) is not str or not is_identifier(run_id):
             raise StartRecordRejected()

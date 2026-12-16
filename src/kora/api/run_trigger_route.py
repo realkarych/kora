@@ -29,6 +29,7 @@ from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
 from kora.cel_eval.thread import Evaluator
 from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.db.types import NAME_LENGTH
+from kora.engine.authorization import NamespaceOperation
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
     ManualStartSelection,
@@ -190,7 +191,7 @@ async def _trigger(
     request_id = current_exchange().request_id
     namespace_name, graph_name = names
     namespace_id = await authorized_namespace(
-        services.database, principal, namespace_name
+        services.database, principal, namespace_name, NamespaceOperation.START
     )
     if namespace_id is None:
         return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
