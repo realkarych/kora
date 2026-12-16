@@ -106,6 +106,8 @@ from kora.db.run_queue_index_v1 import (
 )
 from kora.db.storage_address_fence_v1 import TABLE_NAME as STORAGE_ADDRESS_FENCE_TABLE
 from kora.db.storage_address_fence_v1 import storage_address_fence_elements_v1
+from kora.db.team_authorization_v1 import TABLES as TEAM_AUTHORIZATION_TABLES
+from kora.db.team_authorization_v1 import TEAM_OWNER_INDEX
 from kora.db.types import (
     DIGEST_LENGTH,
     IDENTIFIER_LENGTH,
@@ -1019,3 +1021,9 @@ notification_delivery: Table = Table(
     UniqueConstraint("subscription_id", "event_id"),
     Index("ix_notification_delivery_state_next", "state", "next_attempt_at"),
 )
+
+team_identity, team_membership, team_token, graph_account_revision, run_account = (
+    Table(table_name, metadata, *elements())
+    for table_name, elements in TEAM_AUTHORIZATION_TABLES
+)
+Index(TEAM_OWNER_INDEX, team_token.c.owner_id)
