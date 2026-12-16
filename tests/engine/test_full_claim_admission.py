@@ -30,7 +30,12 @@ from tests.engine.large_admission_support import READ, large_admission_case
 from tests.engine.test_run_input_reads import LIMITS as INPUT_LIMITS
 
 
-async def exercise_full_claim(database: Database, padding: str, extra: int) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("padding", ["immutable", "node_policy"])
+@pytest.mark.parametrize("extra", [0, 1], ids=["exact", "extra"])
+async def test_full_claim_preparation_precedes_physical_reservation(
+    database: Database, padding: str, extra: int
+) -> None:
     workload = await large_admission_case(database, padding, extra)
     case = workload.case
     before = await case.promotion.snapshot(database)

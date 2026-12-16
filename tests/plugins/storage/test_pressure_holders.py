@@ -107,7 +107,7 @@ def volume_stat(
     return FileStamp(mode, device, inode, 0, uid)
 
 
-def test_volume_state_classification(tmp_path: Path) -> None:
+def test_volume_state_classification() -> None:
     mounted = volume_stat(10)
     directory = volume_stat(20)
     cases = (

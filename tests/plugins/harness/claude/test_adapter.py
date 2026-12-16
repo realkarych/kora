@@ -109,10 +109,6 @@ def test_finalise_preserves_failure_before_output_validation(
     )
 
 
-PENDING_LEGS = {
-    "runtime-verification-precedes-application": "#199 runtime verification",
-    "codex": "#772 Codex closed session specification",
-}
 BUILD_REFUSALS = (
     "skills",
     "subagents",
@@ -308,7 +304,9 @@ async def test_session_spec_is_closed(claude_capture: Capture, case: str) -> Non
     assert error.value.details == {}
 
 
-def test_claude_policy_coverage_matches_section_12(claude_capture: Capture) -> None:
+def test_claude_declares_supported_capabilities_and_egress(
+    claude_capture: Capture,
+) -> None:
     harness = make_adapter(Path("/work"), context_for(claude_capture, SystemClock()))
 
     capabilities = harness.capabilities()

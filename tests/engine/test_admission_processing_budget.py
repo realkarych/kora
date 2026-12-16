@@ -22,14 +22,16 @@ __all__ = ["api_capture", "preparer"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["work"])
-@pytest.mark.parametrize("short", [False, True])
+@pytest.mark.parametrize(
+    "shortfall",
+    [None, "retained", "work"],
+    ids=["exact", "retained-short", "work-short"],
+)
 async def test_admission_processing_admits_fresh_parameter_and_claim_work(
     database: Database,
     preparer: DeploymentPreparer,
     api_capture: Capture,
-    field: str,
-    short: bool,
+    shortfall: str | None,
 ) -> None:
     case = await snapshot_case(database, preparer, api_capture)
     owner = processor(database, case)
@@ -49,12 +51,12 @@ async def test_admission_processing_admits_fresh_parameter_and_claim_work(
             owner.limits,
             preparation=replace(
                 owner.limits.preparation,
-                retained_units=needed.retained_units
-                - int(short and field == "retained"),
+                retained_units=needed.retained_units - int(shortfall == "retained"),
             ),
-            claim_work=needed.work_units - int(short and field == "work"),
+            claim_work=needed.work_units - int(shortfall == "work"),
         ),
     )
+    short = shortfall is not None
     del source
     before = await case.promotion.snapshot(database)
     ledger = ConnectionLedger(database)

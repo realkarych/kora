@@ -2190,7 +2190,7 @@ def stat_mode(path: Path) -> int:
 @pytest.mark.asyncio
 @pytest.mark.host_fixture
 async def test_journal_enospc_closes_refuses_and_stops_the_candidate(
-    tmp_path: Path, kora_capture: Capture
+    kora_capture: Capture,
 ) -> None:
     small = private_directory(
         prepared("small-filesystem"), f"{PATH_MARKER}-{os.getpid()}-command"
@@ -2632,9 +2632,7 @@ async def test_seal_refuses_oversized_encoded_manifest(
 
 @pytest.mark.asyncio
 @pytest.mark.host_fixture
-async def test_seal_journal_failure_keeps_the_files(
-    tmp_path: Path, kora_capture: Capture
-) -> None:
+async def test_seal_journal_failure_keeps_the_files(kora_capture: Capture) -> None:
     small = private_directory(
         prepared("small-filesystem"), f"{PATH_MARKER}-{os.getpid()}-seal"
     )

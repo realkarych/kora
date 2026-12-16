@@ -12,20 +12,6 @@ from kora.protocols.harness import Placement
 from tests.plugins.harness.claude.contained import assert_no_outbound, run_contained
 from tests.plugins.harness.claude.scripted_model import KEY, mapping, objects
 
-PENDING_LEGS = {
-    "trust-repo-config-true": (
-        "explicit repository-trust implementation (first-slice.md)"
-    ),
-    "node-mcp-name-collision": (
-        "explicit repository-trust implementation (first-slice.md)"
-    ),
-    "claudeai-login-server": "work item 21 manual experiment",
-    "launcher-digest-record": "#199 / #1584 persisted digest evidence",
-    "reserved-env-ir026-including-https-proxy-node-options": (
-        "#199 / #1584 consuming validation"
-    ),
-    "output-schema-argument-limit-launch-rejected": "#199 / #1584 consuming validation",
-}
 REPOSITORY = Path(__file__).resolve().parents[4]
 CANARY = "KORA_REPOSITORY_INSTRUCTION_CANARY_1645"
 ENV_CANARY = "KORA_SETTINGS_ENV_VALUE_1645"

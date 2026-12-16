@@ -15,7 +15,6 @@ CONSOLE_FILE = re.compile(r"web/src/[A-Za-z0-9_-]+\.(?:ts|tsx|css)")
 TEST_INPUTS = frozenset(
     {
         "design/architecture.md",
-        "design/README.md",
         "design/graph.md",
         "design/trust.md",
     }

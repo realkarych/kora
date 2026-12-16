@@ -648,18 +648,13 @@ async def test_installed_conformance_rejects_fixture_replacement(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "configuration",
-    [pytest.param({"value": "private-invalid", "extra": True}, id="extra_property")],
-)
 async def test_installed_conformance_rejects_invalid_input_before_fixtures(
     installed_conformance: InstalledTooling,
-    configuration: JsonObject,
 ) -> None:
-    installed = installed_conformance
+    configuration: JsonObject = {"value": "private-invalid", "extra": True}
 
     outcome = await installed_run(
-        installed,
+        installed_conformance,
         configuration=configuration,
         plugin="fixture_module_must_not_be_loaded",
     )

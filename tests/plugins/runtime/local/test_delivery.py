@@ -227,7 +227,7 @@ async def test_local_runtime_releases_resources_only_after_decode(
 
 
 async def test_control_channel_rejects_seventeenth_classifier(
-    tmp_path: Path, kora_capture: Capture
+    kora_capture: Capture,
 ) -> None:
     source = GatedSource(kernel_source(NativeIdentityReader()))
     clock = StepClock()

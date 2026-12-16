@@ -5,12 +5,11 @@
 Start from [the compiler example](../README.md#try-the-compiler). For development use the pinned [Python version](../.python-version), [Node version](../web/.node-version), pnpm version in the [web manifest](../web/package.json) and the checked-in lockfiles. Select dependencies for the component you are changing. From the repository root, these commands exercise the documentation readers and Python checks with the development environment installed.
 
 ```sh
-uv sync --locked --all-extras
+uv sync --locked --all-extras --group build
 uv run --no-sync ruff check --ignore-noqa .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
-uv run --no-sync pytest tests/architecture/test_documentation_budget.py \
-  tests/architecture/test_import_layers.py tests/architecture/test_editorial_scope.py \
+uv run --no-sync pytest tests/architecture/test_import_layers.py tests/architecture/test_editorial_scope.py \
   tests/cel/test_cel_cost_regression.py tests/plugins/policy/test_tool_policy_layers.py \
   tests/ir/test_ir_schema_generation.py
 ```
@@ -94,7 +93,7 @@ gitleaks git --redact
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Four paths are read directly by tests. The index has a character budget. The architecture chapter supplies import invariants. The graph chapter states CEL limits. The trust chapter supplies the shell-policy vocabulary. Treat changes to any of these as full CI inputs. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) selects the checks. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) selects the checks. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
 
 Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
 

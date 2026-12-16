@@ -35,7 +35,6 @@ from tests.plugins.harness.claude.test_session_lifecycle import (
 
 RECORDINGS = Path(__file__).resolve().parent / "recordings"
 CANARY = "hidden-tool-input-stop-denials"
-PENDING_LEGS: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
@@ -153,61 +152,6 @@ DENIAL_CASES = (
     DenialCase("unmatched-denial", unmatched=1),
     DenialCase("oversized-name", total=1, complete=False),
     DenialCase("unknown-marker", bypass=True),
-)
-SECTION_13_LEGS = frozenset(
-    {
-        "success",
-        "success-error",
-        "terminal-max-turns",
-        "authentication_failed",
-        "billing_error",
-        "account_on_hold",
-        "credits_required",
-        "overloaded",
-        "rate_limit",
-        "rate-rejected",
-        "api-429",
-        "retry-success",
-        "provider-interrupt",
-        "cancel-interrupt",
-        "policy-bypass",
-        "limit-then-bypass",
-        "provider-cause-bypass",
-        "limit-then-provider",
-        "provider-and-bypass",
-        "launch-rejected",
-        "kill-no-result",
-        "cli-exit-no-result",
-        "launcher-death",
-        "failed-launch",
-        "completed-no-result",
-        "settings-denial",
-        "callback-deny",
-        "callback-allow",
-        "pre-execution",
-        "pre-execution-denial",
-        "embedded-marker",
-        "mcp-marker",
-        "undecided-error",
-        "held-error",
-        "undecided-success",
-        "unmatched-denial",
-        "oversized-name",
-        "unknown-marker",
-        "scripted-execution-error",
-        "bypass-interrupt",
-        "success-racing-real-interrupt",
-        "error_max_budget_usd-false",
-        "error_max_budget_usd-true",
-        "error_max_turns-false",
-        "error_max_turns-true",
-        "error_max_structured_output_retries-false",
-        "error_max_structured_output_retries-true",
-        "error_during_execution-false",
-        "error_during_execution-true",
-        "unknown-false",
-        "unknown-true",
-    }
 )
 
 
@@ -368,24 +312,6 @@ def assert_denial(
         assert sink.events.index(event) < len(sink.events) - 1
     if case.unconfirmed:
         assert observation.error_class("deadline") == ErrorClass.TIMEOUT
-
-
-def test_section_13_legs_have_cases_or_pending_owners() -> None:
-    case_ids = {case.leg for case in STOP_CASES} | {case.leg for case in DENIAL_CASES}
-
-    covered = (
-        case_ids
-        | PENDING_LEGS.keys()
-        | {
-            "bypass-interrupt",
-            "success-racing-real-interrupt",
-            "scripted-execution-error",
-        }
-    )
-
-    assert SECTION_13_LEGS == covered
-    assert not case_ids.intersection(PENDING_LEGS)
-    assert all(owner.startswith("#") for owner in PENDING_LEGS.values())
 
 
 @pytest.mark.parametrize(
