@@ -250,9 +250,9 @@ async def test_installed_profile_retains_original_seed_before_claim(
         and sys.version_info == (3, 15, 3, "final", 0)
     ):
         assert Path(executable).name == "python3.15"
-        assert int(size) == 23_310_840
+        assert int(size) == 23_338_192
         assert (
-            digest == "881038d6335d78ef3173a134045d85f34abb03bca53d88b7784ca96687954087"
+            digest == "0c6cedde244da9ef1eae733fe683e325287efcdb15650481f529b0efd5f950f9"
         )
     graph = GRAPH.read_bytes()
     script = witness_script()

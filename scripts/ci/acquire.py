@@ -50,7 +50,7 @@ USAGE = (
 ASSET_HOST = "release-assets.githubusercontent.com"
 NODE_RELEASE = "https://nodejs.org/dist/v24.24.0/"
 UV_RELEASE = "https://github.com/astral-sh/uv/releases/download/0.13.15/"
-PYTHON_BUILD = "20261215"
+PYTHON_BUILD = "20261211"
 PYTHON_RELEASE = (
     "https://github.com/astral-sh/python-build-standalone/releases/download/"
     f"{PYTHON_BUILD}/"
@@ -136,20 +136,20 @@ ARTIFACTS: Mapping[str, Artifact] = {
     "cpython-3.11.18-x86_64-unknown-linux-gnu": python_archive(
         "3.11.18",
         "x86_64-unknown-linux-gnu",
-        28_534_998,
-        "5f30d27b1b62ad31d6a229d8da25a8d331fecde5ee64f8aef0ed53be0dadd0a3",
+        28_533_694,
+        "b1b490d2bd4345cf064f50dbaca19ada9a98b226beb8f3c2a17d39196c1e080a",
     ),
     "cpython-3.11.18-aarch64-apple-darwin": python_archive(
         "3.11.18",
         "aarch64-apple-darwin",
-        24_527_281,
-        "4532afc17efb9c01267f8ff8e691b5cbd7479e5dfa77c8987043c8d6124af2c8",
+        24_510_039,
+        "4b206adc9ae9d1e0cb8047e46321f441a1161f5aa894b9ec4a9aa2a48b7b120b",
     ),
     "cpython-3.15.3-x86_64-unknown-linux-gnu": python_archive(
         "3.15.3",
         "x86_64-unknown-linux-gnu",
-        34_205_682,
-        "8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5",
+        34_244_333,
+        "9df18f1211e53504f276e17c4f5a4d833ab1a7d18dc33ca61d26cdfeb8d1ded1",
     ),
     "pnpm-12.29.0-linux-x64": Artifact(
         "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-x64.tar.gz",
