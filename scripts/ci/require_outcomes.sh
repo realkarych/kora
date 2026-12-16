@@ -36,11 +36,11 @@ require_scaffold_lane() {
     test "${FRONTEND_PREPARATION_OUTCOME-skipped}" = skipped
   fi
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[345] ]]; then
-    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.17
+    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18
   fi
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then
     case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-      ubuntu-24.04:3.11.17|ubuntu-24.04:3.15.0|macos-15:3.11.17) ;;
+      ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;
       *) exit 1 ;;
     esac
   fi
@@ -53,7 +53,7 @@ require_scaffold_lane() {
     *) test "$DISTRIBUTIONS_OUTCOME" = skipped ;;
   esac
   if [[ $KORA_SCAFFOLD_LANE == general-24 || $KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then
-    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.17
+    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.18
   fi
   case "$KORA_SCAFFOLD_LANE" in
     general-[1-9]|general-1[0-9]|general-2[0-4]|storage|storage-installed-2|local-runtime-launch-[12345])
@@ -68,7 +68,7 @@ require_scaffold_lane() {
       ;;
     static-checks)
       test "$STATIC_OUTCOME" = success
-      if [[ $KORA_SCAFFOLD_OS == macos-15 || $KORA_SCAFFOLD_OS:${KORA_SCAFFOLD_PYTHON:-} == ubuntu-24.04:3.11.17 ]]; then
+      if [[ $KORA_SCAFFOLD_OS == macos-15 || $KORA_SCAFFOLD_OS:${KORA_SCAFFOLD_PYTHON:-} == ubuntu-24.04:3.11.18 ]]; then
         test "$TESTS_OUTCOME" = success
         test "$UPLOAD_OUTCOME" = success
       else

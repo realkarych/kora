@@ -473,8 +473,8 @@ def test_linux_scaffold_pnpm_acquisition_matches_the_project_pin() -> None:
     assert artifact == Artifact(
         f"https://github.com/pnpm/pnpm/releases/download/v{version}/pnpm-linux-x64.tar.gz",
         "pnpm-linux-x64.tar.gz",
-        24_713_030,
-        "3910c3852136bed5bc1511b9137a45fd4357ed6b3970d9d08893641e9005867e",
+        28_143_091,
+        "a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf",
         "release-assets.githubusercontent.com",
         30.0,
     )
@@ -505,13 +505,13 @@ def test_pi_sdk_lock_admits_only_hash_pinned_registry_packages() -> None:
         for resolution in resolutions
     )
     assert package["private"] is True
-    assert package["packageManager"] == "pnpm@12.14.0"
-    assert package["engines"] == {"node": "24.22.0", "pnpm": "12.14.0"}
+    assert package["packageManager"] == "pnpm@12.29.0"
+    assert package["engines"] == {"node": "24.24.0", "pnpm": "12.29.0"}
     assert package["dependencies"] == {
-        "@earendil-works/pi-ai": "1.6.1",
-        "@earendil-works/pi-coding-agent": "1.6.1",
+        "@earendil-works/pi-ai": "1.10.0",
+        "@earendil-works/pi-coding-agent": "1.10.0",
     }
-    assert table(package["devDependencies"])["typescript"] == "6.0.3"
+    assert table(package["devDependencies"])["typescript"] == "7.0.2"
     assert "scripts" not in package
 
 
@@ -1272,7 +1272,7 @@ def plan_with_another_python(workflows: Workflows) -> None:
     step = lane_step(
         workflows, "scaffold-plan", lambda step: action_of(step) == "astral-sh/setup-uv"
     )
-    table(step["with"])["python-version"] = "3.15.0"
+    table(step["with"])["python-version"] = "3.15.3"
 
 
 @pytest.mark.parametrize(

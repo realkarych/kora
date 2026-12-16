@@ -41,15 +41,15 @@ FULL_COMMIT_PIN = re.compile(
     r"[a-z0-9_.-]+/[a-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}"
 )
 REVIEWED_ACTION_COMMITS = {
-    "actions/cache": "caa296126883cff596d87d8935842f9db880ef25",
+    "actions/cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
     "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-    "actions/download-artifact": "634f93cb2916e3fdff6788551b99b062d0335ce0",
-    "actions/setup-node": "820762786026740c76f36085b0efc47a31fe5020",
-    "actions/upload-artifact": "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
-    "astral-sh/setup-uv": "c18668ad3cf93ea998bef934396af7bb5c839dc7",
-    "github/codeql-action": "6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee",
-    "google/osv-scanner-action": "b1d267aea5211fa648d9d442fa64b90dbdcbdd36",
-    "pnpm/action-setup": "ea17c68df8912ef543352723c149a84f56e3d413",
+    "actions/download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+    "actions/setup-node": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+    "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    "astral-sh/setup-uv": "36300bab3f61b84e19f32b6bd26b7897f3c7e951",
+    "github/codeql-action": "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",
+    "google/osv-scanner-action": "32d3cd482bdadfb38b186c0ad1b031902d55d932",
+    "pnpm/action-setup": "73e46992e05b19abd31f2f3c20e0e7370d762115",
 }
 READ_ONLY_WORKFLOW_PERMISSIONS = {"contents": "read"}
 READ_ACCESS = frozenset({"read", "none"})
@@ -261,10 +261,10 @@ MACOS_PLATFORMS = frozenset({"macos", "macos_general"})
 MACOS_STORAGE_PREPARER = "scaffold-macos-storage-prepare"
 LINUX_LANE_JOB = "ci.yml:scaffold-tests"
 LINUX_STORAGE_TESTS_CONDITION = (
-    "matrix.lane != 'static-checks' || matrix.python == '3.11.17'"
+    "matrix.lane != 'static-checks' || matrix.python == '3.11.18'"
 )
 LINUX_RECEIPT_LANE_EXPRESSION = (
-    "${{ matrix.lane == 'static-checks' && matrix.python == '3.11.17' "
+    "${{ matrix.lane == 'static-checks' && matrix.python == '3.11.18' "
     "&& 'storage-source' || matrix.lane }}"
 )
 MACOS_RECEIPT_LANE_EXPRESSION = (
@@ -712,7 +712,7 @@ def expected_outcome(step: dict[str, object], scenario: dict[str, str]) -> str:
         return (
             "skipped"
             if scenario.get("lane") == STATIC_CHECK_LANE
-            and scenario.get("python") != "3.11.17"
+            and scenario.get("python") != "3.11.18"
             else "success"
         )
     for key, value in scenario.items():
@@ -1677,7 +1677,7 @@ def bounded_plan(count: int) -> Plan:
         {
             environment_key(system, python): (
                 count
-                if (system, python) == ("ubuntu-24.04", "3.11.17")
+                if (system, python) == ("ubuntu-24.04", "3.11.18")
                 else min(count, MAXIMUM_LANES)
             )
             for system, python, _ in ENVIRONMENTS
@@ -2073,7 +2073,7 @@ def drop_the_newest_python_static_check_row(workflows: Workflows, plan: Plan) ->
     plan["linux"] = [
         row
         for row in plan["linux"]
-        if (row["lane"], row["python"]) != (STATIC_CHECK_LANE, "3.15.0")
+        if (row["lane"], row["python"]) != (STATIC_CHECK_LANE, "3.15.3")
     ]
 
 
@@ -2176,7 +2176,7 @@ def run_the_macos_static_checks_in_their_own_job(
     step = dict(lane_job_step(workflows, "scaffold-tests-macos", STATIC_CHECK_STEP))
     del step["if"]
     table(workflows["ci.yml"]["jobs"])["static-checks-macos"] = {
-        "name": "Static checks (macos-15, Python 3.11.17)",
+        "name": "Static checks (macos-15, Python 3.11.18)",
         "runs-on": MACOS,
         "steps": [step],
     }
@@ -2505,7 +2505,7 @@ def planned_lane_names() -> frozenset[str]:
 def test_recovery_tables_match_the_ci_workflow() -> None:
     jobs = recovery_ci_jobs()
     names = {identity: expanded_names(job) for identity, job in jobs.items()}
-    storage = frozenset({"Scaffold tests (macos-15, Python 3.11.17, storage)"})
+    storage = frozenset({"Scaffold tests (macos-15, Python 3.11.18, storage)"})
     joins = {
         join.names: (
             frozenset(join.needs),
@@ -2581,7 +2581,7 @@ def test_macos_storage_checks_and_consumes_only_its_same_attempt_preparation() -
     recovery = next(
         join
         for join in ci_recovery.JOINS
-        if "Scaffold tests (macos-15, Python 3.11.17, storage)" in join.names
+        if "Scaffold tests (macos-15, Python 3.11.18, storage)" in join.names
     )
 
     assert producer["if"] == "${{ needs.change-scope.outputs.full != 'false' }}"

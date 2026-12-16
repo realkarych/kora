@@ -56,7 +56,7 @@ def test_built_external_storage_distribution_runs_public_conformance(
     shutil.copyfile(sources / "extension_cases.py", module / "cases.py")
     (module / "schema.json").write_text(json.dumps(CONFIG_SCHEMA))
     (package / "pyproject.toml").write_text(
-        '[build-system]\nrequires = ["hatchling==1.32.4"]\n'
+        '[build-system]\nrequires = ["hatchling==1.33.0"]\n'
         'build-backend = "hatchling.build"\n'
         '[project]\nname = "kora-storage-extension"\nversion = "1.0"\n'
         '[project.entry-points."kora.provider"]\n'

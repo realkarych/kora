@@ -328,7 +328,7 @@ def write_passed_lane_status(directory: Path) -> None:
 
 def lane_files(directory: Path, lane: str, operating_system: str, python: str) -> None:
     write_passed_lane_status(directory)
-    if (operating_system, python) == ("ubuntu-24.04", "3.11.17") and (
+    if (operating_system, python) == ("ubuntu-24.04", "3.11.18") and (
         lane in INSTALLED_ASSIGNMENTS
     ):
         collection_files(directory, INSTALLED_NODES)
@@ -415,7 +415,7 @@ def verify(
 def pull_request_evidence(root: Path) -> None:
     complete_evidence(root)
     for lane in general_lanes(LANES):
-        shutil.rmtree(lane_directory(root, "macos-15", "3.11.17", lane))
+        shutil.rmtree(lane_directory(root, "macos-15", "3.11.18", lane))
 
 
 def event_evidence(root: Path, event: str) -> None:
@@ -439,8 +439,8 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 ) -> None:
     artifacts, downloaded = tmp_path / "artifacts", tmp_path / "downloaded"
     complete_evidence(artifacts)
-    current = lane_directory(artifacts, "macos-15", "3.11.17", lane)
-    previous = lane_directory(artifacts, "macos-15", "3.11.17", lane, "1")
+    current = lane_directory(artifacts, "macos-15", "3.11.18", lane)
+    previous = lane_directory(artifacts, "macos-15", "3.11.18", lane, "1")
     shutil.copytree(current, previous)
     receipt = previous / "receipt.json"
     data = parse_json_object(json.loads(receipt.read_text()))
@@ -524,7 +524,7 @@ def test_scaffold_evidence_requires_each_platform_lane_of_macos(
     tmp_path: Path, event: str, lane: str
 ) -> None:
     event_evidence(tmp_path, event)
-    shutil.rmtree(lane_directory(tmp_path, "macos-15", "3.11.17", lane))
+    shutil.rmtree(lane_directory(tmp_path, "macos-15", "3.11.18", lane))
 
     with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
         verify(tmp_path, event=event)
@@ -536,7 +536,7 @@ def test_platform_event_evidence_requires_the_general_lanes_of_linux(
     event: str,
 ) -> None:
     pull_request_evidence(tmp_path)
-    shutil.rmtree(lane_directory(tmp_path, "ubuntu-24.04", "3.15.0", "general-2"))
+    shutil.rmtree(lane_directory(tmp_path, "ubuntu-24.04", "3.15.3", "general-2"))
 
     with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
         verify(tmp_path, event=event)
@@ -549,7 +549,7 @@ def test_platform_event_evidence_keeps_the_general_lane_checks_of_linux(
 ) -> None:
     pull_request_evidence(tmp_path)
     recollect(
-        tmp_path, "ubuntu-24.04", "3.11.17", "tests/test_unexecuted.py::test_value"
+        tmp_path, "ubuntu-24.04", "3.11.18", "tests/test_unexecuted.py::test_value"
     )
 
     with pytest.raises(EvidenceFailure, match="differs from its assignment"):
@@ -561,7 +561,7 @@ def test_platform_event_evidence_refuses_a_repeated_macos_test(
     tmp_path: Path, event: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    storage = lane_directory(tmp_path, "macos-15", "3.11.17", "storage")
+    storage = lane_directory(tmp_path, "macos-15", "3.11.18", "storage")
     repeated = identities((*INSTALLED_NODES, *STORAGE_NODES))
     write_junit(storage / "junit.xml", repeated)
     rehash(storage, ["junit.xml"])
@@ -576,9 +576,9 @@ def test_macos_local_runtime_requires_the_exact_per_lane_partition(
     tmp_path: Path, event: str, move_test: bool
 ) -> None:
     pull_request_evidence(tmp_path)
-    launch = lane_directory(tmp_path, "macos-15", "3.11.17", FIRST_LAUNCH)
+    launch = lane_directory(tmp_path, "macos-15", "3.11.18", FIRST_LAUNCH)
     if move_test:
-        ordinary = lane_directory(tmp_path, "macos-15", "3.11.17", "local-runtime")
+        ordinary = lane_directory(tmp_path, "macos-15", "3.11.18", "local-runtime")
         write_junit(
             ordinary / "junit.xml",
             identities(
@@ -625,8 +625,8 @@ def test_scaffold_evidence_refuses_inadmissible_launcher_execution(
     tmp_path: Path, event: str, corruption: str, match: str
 ) -> None:
     event_evidence(tmp_path, event)
-    third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
-    first = lane_directory(tmp_path, "macos-15", "3.11.17", FIRST_LAUNCH)
+    third = lane_directory(tmp_path, "macos-15", "3.11.18", MACOS_EXTRA_LAUNCH_LANE)
+    first = lane_directory(tmp_path, "macos-15", "3.11.18", FIRST_LAUNCH)
     report = third / "junit.xml"
     receipt = third / "receipt.json"
     if corruption in {
@@ -706,7 +706,7 @@ def test_macos_local_runtime_refuses_incomplete_or_mismatched_native_evidence(
     tmp_path: Path, event: str, corruption: str, match: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    launch = lane_directory(tmp_path, "macos-15", "3.11.17", FIRST_LAUNCH)
+    launch = lane_directory(tmp_path, "macos-15", "3.11.18", FIRST_LAUNCH)
     complete = launch / "complete.txt"
     if corruption == "stale run attempt":
         receipt = launch / "receipt.json"
@@ -743,7 +743,7 @@ def test_macos_local_runtime_collection_requires_each_launcher_module(
     tmp_path: Path, module: str
 ) -> None:
     complete_evidence(tmp_path)
-    launch = lane_directory(tmp_path, "macos-15", "3.11.17", FIRST_LAUNCH)
+    launch = lane_directory(tmp_path, "macos-15", "3.11.18", FIRST_LAUNCH)
     kept = tuple(node for node in MACOS_LAUNCH_NODES if module_of(node) != module)
     collection_files(launch, (*local_nodes("macos-15"), *kept))
     rehash(launch, ["complete.txt"])
@@ -766,10 +766,10 @@ def test_macos_launcher_requires_installed_pi_read_when_inventories_agree(
         for node in MACOS_LAUNCH_NODES
     )
     for lane in local_runtime_launch_lanes("macos-15"):
-        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
         collection_files(directory, (*local_nodes("macos-15"), *altered))
         rehash(directory, ["complete.txt"])
-    third = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_EXTRA_LAUNCH_LANE)
+    third = lane_directory(tmp_path, "macos-15", "3.11.18", MACOS_EXTRA_LAUNCH_LANE)
     without_installed = tuple(
         node
         for node in MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE]
@@ -788,8 +788,8 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
     tmp_path: Path, lane: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    source = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
-    foreign = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", lane)
+    source = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
+    foreign = lane_directory(tmp_path, "ubuntu-24.04", "3.11.18", lane)
     shutil.copytree(source, foreign)
 
     with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
@@ -844,7 +844,7 @@ def test_scaffold_refuses_stale_macos_launcher_assignments(
     pull_request_evidence(tmp_path)
 
     for lane, nodes in previous.items():
-        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
         (directory / "selection.txt").write_text(selection_text(nodes))
         write_junit(directory / "junit.xml", identities(nodes))
         rehash(directory, ["selection.txt", "junit.xml"])
@@ -864,10 +864,10 @@ def test_scaffold_refuses_the_complete_previous_four_launcher_reports(
     }
 
     shutil.rmtree(
-        lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_PI_SEQUENCE_LANE)
+        lane_directory(tmp_path, "macos-15", "3.11.18", MACOS_PI_SEQUENCE_LANE)
     )
     for lane, positions in previous.items():
-        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
         assigned = set(MACOS_LAUNCH_ASSIGNMENTS[lane])
         assigned.update(MACOS_SEQUENCE_CASES[index] for index in positions)
         nodes = tuple(node for node in MACOS_LAUNCH_NODES if node in assigned)
@@ -885,7 +885,7 @@ def test_launch_selection_preserves_each_native_collection_order(
     lane: str,
 ) -> None:
     complete_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+    directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
     nodes = (*local_nodes("macos-15"), *reversed(MACOS_LAUNCH_NODES))
     collection_files(directory, nodes)
     (directory / "selection.txt").write_text(
@@ -902,7 +902,7 @@ def test_sequence_failure_record_cannot_accompany_passing_evidence(
     tmp_path: Path,
 ) -> None:
     pull_request_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "macos-15", "3.11.17", MACOS_PI_SEQUENCE_LANE)
+    directory = lane_directory(tmp_path, "macos-15", "3.11.18", MACOS_PI_SEQUENCE_LANE)
 
     (directory / "sequence-failure.json").write_text("{}")
 
@@ -925,7 +925,7 @@ def test_scaffold_requires_exact_launcher_selection_and_full_inventories(
     tmp_path: Path, lane: str, corruption: str, match: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+    directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
     selection = directory / "selection.txt"
     assigned = MACOS_LAUNCH_ASSIGNMENTS[lane]
     if corruption == "missing":
@@ -977,7 +977,7 @@ def test_native_launch_producer_writes_the_assigned_node_ids(
     runner_temp.mkdir()
 
     selection = write_launch_selection(
-        collected, platform, "3.11.17", lane, runner_temp
+        collected, platform, "3.11.18", lane, runner_temp
     )
 
     assert selection.parent.parent == runner_temp.resolve()
@@ -990,7 +990,7 @@ def test_native_launch_producer_writes_the_assigned_node_ids(
 
 @pytest.mark.parametrize(
     ("system", "python"),
-    [("ubuntu-24.04", "3.11.17"), ("macos-15", "3.15.0")],
+    [("ubuntu-24.04", "3.11.18"), ("macos-15", "3.15.3")],
 )
 @pytest.mark.parametrize("lane", MACOS_ONLY_LAUNCH_LANES)
 def test_native_launch_producer_refuses_a_macos_only_lane_outside_macos_floor(
@@ -1016,7 +1016,7 @@ def test_native_launch_requires_the_pi_suite_success_case(
     collected.write_text(collection_text((*local_nodes(platform), *renamed)))
 
     with pytest.raises(EvidenceFailure, match="lacks the installed Pi suite"):
-        write_launch_selection(collected, platform, "3.11.17", SECOND_LAUNCH, tmp_path)
+        write_launch_selection(collected, platform, "3.11.18", SECOND_LAUNCH, tmp_path)
     assert not (tmp_path / "selection.txt").exists()
 
 
@@ -1036,7 +1036,7 @@ def test_native_launch_requires_both_top_level_native_pi_tests(
 
     with pytest.raises(EvidenceFailure, match="lacks a required native Pi test"):
         write_launch_selection(
-            collected, platform, "3.11.17", FIRST_LAUNCH, runner_temp
+            collected, platform, "3.11.18", FIRST_LAUNCH, runner_temp
         )
 
     assert not (tmp_path / "selection.txt").exists()
@@ -1070,7 +1070,7 @@ def test_scaffold_rejects_previous_positional_ownership_with_complete_reports(
     lanes = local_runtime_launch_lanes(platform)
     assert sorted(i for group in previous for i in group) == list(range(len(nodes)))
     for lane, indices in zip(lanes, previous, strict=True):
-        directory = lane_directory(tmp_path, platform, "3.11.17", lane)
+        directory = lane_directory(tmp_path, platform, "3.11.18", lane)
         assigned = tuple(nodes[i] for i in indices)
         (directory / "selection.txt").write_text(selection_text(assigned))
         write_junit(directory / "junit.xml", identities(assigned))
@@ -1094,7 +1094,7 @@ def test_native_launch_producer_preserves_existing_evidence_file(
 
     with pytest.raises(FileExistsError):
         write_launch_selection(
-            collected, "macos-15", "3.11.17", FIRST_LAUNCH, runner_temp
+            collected, "macos-15", "3.11.18", FIRST_LAUNCH, runner_temp
         )
 
     assert companion.read_bytes() == b"existing evidence\n"
@@ -1125,7 +1125,7 @@ def test_native_launch_producer_refuses_malformed_input_before_writing(
             "select-launch",
             str(collected),
             "ubuntu-24.04",
-            "3.11.17",
+            "3.11.18",
             FIRST_LAUNCH,
             str(runner_temp),
         ],
@@ -1158,7 +1158,7 @@ def test_launcher_argument_file_only_encodes_canonical_ids_from_the_four_modules
         launch_selection_bytes(selected)
 
 
-@pytest.mark.parametrize("python", ["3.11.17", "3.15.0"])
+@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
 def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     tmp_path: Path, python: str
 ) -> None:
@@ -1286,12 +1286,12 @@ def test_platform_event_timings_leave_out_the_general_lanes_of_macos(
 
     assert len(lanes) == 2 * LANES
     assert {timing.environment for lane in lanes for timing in lane} == {
-        "ubuntu-24.04-3.11.17",
-        "ubuntu-24.04-3.15.0",
+        "ubuntu-24.04-3.11.18",
+        "ubuntu-24.04-3.15.3",
     }
 
 
-@pytest.mark.parametrize("environment", ["ubuntu-24.04-3.15.0", "macos-15-3.11.17"])
+@pytest.mark.parametrize("environment", ["ubuntu-24.04-3.15.3", "macos-15-3.11.18"])
 def test_general_lanes_may_collect_the_same_tests_in_another_order(
     tmp_path: Path, environment: str
 ) -> None:
@@ -1323,7 +1323,7 @@ def test_timings_print_readable_lanes_before_failing_on_a_missing_one(
     tmp_path: Path,
 ) -> None:
     complete_evidence(tmp_path)
-    missing = lane_directory(tmp_path, "macos-15", "3.11.17", "general-2")
+    missing = lane_directory(tmp_path, "macos-15", "3.11.18", "general-2")
     for path in missing.iterdir():
         path.unlink()
     missing.rmdir()
@@ -1349,9 +1349,9 @@ def test_timings_print_readable_lanes_before_failing_on_a_missing_one(
         == [
             f"{key} {lane}"
             for key in (
-                "ubuntu-24.04-3.11.17",
-                "ubuntu-24.04-3.15.0",
-                "macos-15-3.11.17",
+                "ubuntu-24.04-3.11.18",
+                "ubuntu-24.04-3.15.3",
+                "macos-15-3.11.18",
             )
             for lane in ("general-1", "general-2")
             for _ in CHILD_NAMES
@@ -1376,7 +1376,7 @@ def test_timings_refuse_evidence_that_verification_also_refuses(
     tmp_path: Path, corruption: str, failure: type[Exception]
 ) -> None:
     complete_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "macos-15", "3.11.17", "general-2")
+    directory = lane_directory(tmp_path, "macos-15", "3.11.18", "general-2")
     if corruption == "truncated report":
         (directory / "child-2.xml").write_text("<testsuite><testcase")
         changed = "child-2.xml"
@@ -1401,7 +1401,7 @@ def test_scaffold_evidence_refuses_relabelled_macos_receipt(
 ) -> None:
     complete_evidence(tmp_path)
     receipt = (
-        lane_directory(tmp_path, "macos-15", "3.11.17", "storage") / "receipt.json"
+        lane_directory(tmp_path, "macos-15", "3.11.18", "storage") / "receipt.json"
     )
     data = parse_json_object(json.loads(receipt.read_text()))
     data["operating_system"] = operating_system
@@ -1426,7 +1426,7 @@ def test_general_child_evidence_refuses_rehashed_semantic_corruption(
     tmp_path: Path, corruption: str, match: str
 ) -> None:
     complete_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "macos-15", "3.11.17", "general-1")
+    directory = lane_directory(tmp_path, "macos-15", "3.11.18", "general-1")
     changed: list[str] = []
     if corruption == "missing":
         (directory / "child-2.xml").unlink()
@@ -1473,24 +1473,24 @@ def test_scaffold_evidence_requires_exactly_the_planned_general_lanes(
     tmp_path: Path, corruption: str, match: str
 ) -> None:
     complete_evidence(tmp_path)
-    first = lane_directory(tmp_path, "ubuntu-24.04", "3.15.0", "general-1")
-    second = lane_directory(tmp_path, "ubuntu-24.04", "3.15.0", "general-2")
+    first = lane_directory(tmp_path, "ubuntu-24.04", "3.15.3", "general-1")
+    second = lane_directory(tmp_path, "ubuntu-24.04", "3.15.3", "general-2")
     counts = dict(COUNTS)
     if corruption == "missing lane":
         for path in second.iterdir():
             path.unlink()
         second.rmdir()
     elif corruption == "previous attempt":
-        previous = lane_directory(tmp_path, "ubuntu-24.04", "3.15.0", "general-2", "1")
+        previous = lane_directory(tmp_path, "ubuntu-24.04", "3.15.3", "general-2", "1")
         second.rename(previous)
         receipt = previous / "receipt.json"
         data = parse_json_object(json.loads(receipt.read_text()))
         data["run_attempt"] = "1"
         receipt.write_text(json.dumps(data))
     elif corruption == "extra lane":
-        lane_directory(tmp_path, "ubuntu-24.04", "3.15.0", "general-3").mkdir()
+        lane_directory(tmp_path, "ubuntu-24.04", "3.15.3", "general-3").mkdir()
     elif corruption in {"fewer planned", "more planned"}:
-        counts["ubuntu-24.04-3.15.0"] = 1 if corruption == "fewer planned" else 3
+        counts["ubuntu-24.04-3.15.3"] = 1 if corruption == "fewer planned" else 3
     elif corruption == "reassigned":
         report, other = first / "child-1.xml", second / "child-1.xml"
         first_data, second_data = report.read_bytes(), other.read_bytes()
@@ -1531,7 +1531,7 @@ def test_scaffold_evidence_refuses_incomplete_or_mismatched_execution(
     tmp_path: Path, corruption: str, failure: type[Exception], match: str
 ) -> None:
     complete_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "macos-15", "3.11.17", "storage")
+    directory = lane_directory(tmp_path, "macos-15", "3.11.18", "storage")
     receipt = directory / "receipt.json"
     changed: list[str] = []
     if corruption == "missing":
@@ -1551,10 +1551,10 @@ def test_scaffold_evidence_refuses_incomplete_or_mismatched_execution(
         (directory / "tests.exit").write_text("1\n")
         changed.append("tests.exit")
     elif corruption == "union":
-        recollect(tmp_path, "macos-15", "3.11.17", "tests/plugins/storage/test_x.py::t")
+        recollect(tmp_path, "macos-15", "3.11.18", "tests/plugins/storage/test_x.py::t")
     elif corruption == "unexecuted general":
         recollect(
-            tmp_path, "macos-15", "3.11.17", "tests/test_unexecuted.py::test_value"
+            tmp_path, "macos-15", "3.11.18", "tests/test_unexecuted.py::test_value"
         )
     else:
         target = directory / "junit.xml"
@@ -1617,7 +1617,7 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
             REVISION,
             REQUESTED,
             "macos-15",
-            "3.11.17",
+            "3.11.18",
             "sqlite",
             lane,
             (),
@@ -1627,10 +1627,10 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
 @pytest.mark.parametrize(
     ("system", "python", "databases", "lane"),
     [
-        ("ubuntu-24.04", "3.15.0", "sqlite,postgresql", "general-24"),
-        ("macos-15", "3.15.0", "sqlite", "local-runtime-2"),
-        ("macos-15", "3.11.17", "sqlite,postgresql", "local-runtime-2"),
-        ("ubuntu-24.04", "3.11.17", "sqlite,postgresql", "general-25"),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-24"),
+        ("macos-15", "3.15.3", "sqlite", "local-runtime-2"),
+        ("macos-15", "3.11.18", "sqlite,postgresql", "local-runtime-2"),
+        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-25"),
     ],
 )
 def test_record_refuses_extra_lanes_outside_the_supported_environment(
@@ -1685,7 +1685,7 @@ def test_local_runtime_lane_requires_its_host_fixture_tests(
     tmp_path: Path, corruption: str, match: str
 ) -> None:
     complete_evidence(tmp_path)
-    directory = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", "local-runtime")
+    directory = lane_directory(tmp_path, "ubuntu-24.04", "3.11.18", "local-runtime")
     nodes = primary_local_nodes("ubuntu-24.04")
     changed: list[str] = []
     if corruption == "missing host fixture":
@@ -1694,7 +1694,7 @@ def test_local_runtime_lane_requires_its_host_fixture_tests(
         changed.append("junit.xml")
     elif corruption == "misplaced host fixture":
         extra = "tests/plugins/runtime/local/test_host.py::test_host"
-        recollect(tmp_path, "ubuntu-24.04", "3.11.17", extra)
+        recollect(tmp_path, "ubuntu-24.04", "3.11.18", extra)
     elif corruption == "outside path":
         write_junit(
             directory / "junit.xml",
@@ -1722,7 +1722,7 @@ def add_executed_node(
             rehash(directory, ["complete.txt", *reports])
         return
     recollect(root, operating_system, python, node)
-    split_storage = (operating_system, python) != ("ubuntu-24.04", "3.15.0")
+    split_storage = (operating_system, python) != ("ubuntu-24.04", "3.15.3")
     lane = STORAGE_SOURCE_LANE if split_storage else "storage"
     storage = lane_directory(root, operating_system, python, lane)
     nodes = STORAGE_NODES if split_storage else (*STORAGE_NODES, *INSTALLED_NODES)
@@ -1738,17 +1738,17 @@ def add_executed_node(
     [
         (
             "ubuntu-24.04",
-            "3.15.0",
+            "3.15.3",
             "tests/conformance/test_lifetime_transport.py::test_value",
         ),
         (
             "macos-15",
-            "3.11.17",
+            "3.11.18",
             "tests/conformance/test_lifetime_journal_recovery.py::Case::test_value",
         ),
         (
             "macos-15",
-            "3.11.17",
+            "3.11.18",
             "tests/plugins/storage/test_pressure_controller.py::test_value[sqlite]",
         ),
     ],
@@ -1776,7 +1776,7 @@ def test_linux_pull_request_lanes_keep_unscheduled_neighbours(
     tmp_path: Path, node: str
 ) -> None:
     complete_evidence(tmp_path)
-    add_executed_node(tmp_path, "ubuntu-24.04", "3.11.17", node)
+    add_executed_node(tmp_path, "ubuntu-24.04", "3.11.18", node)
 
     result = verify(tmp_path)
 
@@ -1786,7 +1786,7 @@ def test_linux_pull_request_lanes_keep_unscheduled_neighbours(
 def test_macos_storage_receipt_requires_the_scheduled_ignores(tmp_path: Path) -> None:
     complete_evidence(tmp_path)
     receipt = (
-        lane_directory(tmp_path, "macos-15", "3.11.17", STORAGE_SOURCE_LANE)
+        lane_directory(tmp_path, "macos-15", "3.11.18", STORAGE_SOURCE_LANE)
         / "receipt.json"
     )
     data = parse_json_object(json.loads(receipt.read_text()))
@@ -1808,7 +1808,7 @@ def test_macos_storage_requires_each_collected_case(
     tmp_path: Path, missing: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    source = lane_directory(tmp_path, "macos-15", "3.11.17", STORAGE_SOURCE_LANE)
+    source = lane_directory(tmp_path, "macos-15", "3.11.18", STORAGE_SOURCE_LANE)
     collection_files(source, (*STORAGE_NODES, *INSTALLED_NODES, missing))
     rehash(source, ["complete.txt"])
 
@@ -1824,7 +1824,7 @@ def test_macos_storage_requires_the_original_owner_of_each_collected_case(
         (STORAGE_SOURCE_LANE, INSTALLED_NODES),
         ("storage", STORAGE_NODES),
     ):
-        directory = lane_directory(tmp_path, "macos-15", "3.11.17", lane)
+        directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
         write_junit(directory / "junit.xml", identities(nodes))
         rehash(directory, ["junit.xml"])
 
@@ -1843,7 +1843,7 @@ def test_macos_storage_refuses_a_foreign_case_in_the_collection_and_report(
     tmp_path: Path, node: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    source = lane_directory(tmp_path, "macos-15", "3.11.17", STORAGE_SOURCE_LANE)
+    source = lane_directory(tmp_path, "macos-15", "3.11.18", STORAGE_SOURCE_LANE)
     collection_files(source, (*STORAGE_NODES, *INSTALLED_NODES, node))
     write_junit(source / "junit.xml", identities((*STORAGE_NODES, node)))
     rehash(source, ["complete.txt", "junit.xml"])
@@ -1857,7 +1857,7 @@ def test_linux_floor_storage_requires_every_owning_receipt(
     tmp_path: Path, lane: str
 ) -> None:
     pull_request_evidence(tmp_path)
-    shutil.rmtree(lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", lane))
+    shutil.rmtree(lane_directory(tmp_path, "ubuntu-24.04", "3.11.18", lane))
 
     with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
         verify(tmp_path, event="pull_request")
@@ -1877,7 +1877,7 @@ def test_linux_floor_storage_rejects_wrong_receipt_identity(
 ) -> None:
     pull_request_evidence(tmp_path)
     directory = lane_directory(
-        tmp_path, "ubuntu-24.04", "3.11.17", STORAGE_EXTRA_INSTALLED_LANE
+        tmp_path, "ubuntu-24.04", "3.11.18", STORAGE_EXTRA_INSTALLED_LANE
     )
     receipt = directory / "receipt.json"
     data = parse_json_object(json.loads(receipt.read_text()))
@@ -1905,7 +1905,7 @@ def test_linux_floor_storage_rejects_rehashed_bad_evidence(
 ) -> None:
     pull_request_evidence(tmp_path)
     directory = lane_directory(
-        tmp_path, "ubuntu-24.04", "3.11.17", STORAGE_EXTRA_INSTALLED_LANE
+        tmp_path, "ubuntu-24.04", "3.11.18", STORAGE_EXTRA_INSTALLED_LANE
     )
     selected = INSTALLED_ASSIGNMENTS[STORAGE_EXTRA_INSTALLED_LANE]
     match corruption:
@@ -1946,7 +1946,7 @@ def test_linux_floor_storage_requires_the_original_owner_of_every_case(
         ("storage", INSTALLED_ASSIGNMENTS[STORAGE_EXTRA_INSTALLED_LANE]),
         (STORAGE_EXTRA_INSTALLED_LANE, INSTALLED_ASSIGNMENTS["storage"]),
     ):
-        directory = lane_directory(tmp_path, "ubuntu-24.04", "3.11.17", lane)
+        directory = lane_directory(tmp_path, "ubuntu-24.04", "3.11.18", lane)
         write_junit(directory / "junit.xml", identities(nodes))
         rehash(directory, ["junit.xml"])
 
@@ -1964,7 +1964,7 @@ def test_linux_floor_storage_producer_writes_the_assigned_node_ids(
     runner_temp.mkdir()
 
     selection = write_storage_selection(
-        collected, "ubuntu-24.04", "3.11.17", lane, runner_temp
+        collected, "ubuntu-24.04", "3.11.18", lane, runner_temp
     )
 
     expected = selection_text(INSTALLED_ASSIGNMENTS[lane][::-1])
@@ -1975,7 +1975,7 @@ def test_linux_floor_storage_producer_writes_the_assigned_node_ids(
 
 @pytest.mark.parametrize(
     ("system", "python"),
-    [("ubuntu-24.04", "3.15.0"), ("macos-15", "3.11.17")],
+    [("ubuntu-24.04", "3.15.3"), ("macos-15", "3.11.18")],
 )
 def test_installed_storage_producer_refuses_a_nonfloor_environment(
     tmp_path: Path, system: str, python: str
@@ -2041,7 +2041,7 @@ def test_lane_assignment_refuses_a_lane_outside_its_plan(
     complete.write_text(collection_text(complete_nodes("macos-15")))
 
     with pytest.raises(EvidenceFailure, match="planned"):
-        write_assignment(complete, "macos-15", "3.11.17", lane, lanes, tmp_path, TABLE)
+        write_assignment(complete, "macos-15", "3.11.18", lane, lanes, tmp_path, TABLE)
 
     assert not any(tmp_path.glob("*.args"))
 
@@ -2083,11 +2083,11 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         for row in rows["linux"]
         if row["lane"] in ("static-checks", "storage", STORAGE_EXTRA_INSTALLED_LANE)
     } == {
-        ("3.11.17", "static-checks"): " ".join(STORAGE_SOURCE_ARGUMENTS),
-        ("3.11.17", "storage"): "@selection.txt",
-        ("3.11.17", STORAGE_EXTRA_INSTALLED_LANE): "@selection.txt",
-        ("3.15.0", "static-checks"): "",
-        ("3.15.0", "storage"): " ".join(STORAGE_ARGUMENTS),
+        ("3.11.18", "static-checks"): " ".join(STORAGE_SOURCE_ARGUMENTS),
+        ("3.11.18", "storage"): "@selection.txt",
+        ("3.11.18", STORAGE_EXTRA_INSTALLED_LANE): "@selection.txt",
+        ("3.15.3", "static-checks"): "",
+        ("3.15.3", "storage"): " ".join(STORAGE_ARGUMENTS),
     }
     assert [
         (row["os"], row["python"], row["databases"], row["pytest-arguments"])
@@ -2096,12 +2096,12 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     ] == [
         (
             "ubuntu-24.04",
-            "3.11.17",
+            "3.11.18",
             "sqlite,postgresql",
             " ".join(SECOND_LOCAL_MODULES),
         ),
-        ("ubuntu-24.04", "3.15.0", "sqlite,postgresql", " ".join(SECOND_LOCAL_MODULES)),
-        ("macos-15", "3.11.17", "sqlite", " ".join(SECOND_LOCAL_MODULES)),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", " ".join(SECOND_LOCAL_MODULES)),
+        ("macos-15", "3.11.18", "sqlite", " ".join(SECOND_LOCAL_MODULES)),
     ]
     for matrix, environments in (("linux", 2), ("macos", 1)):
         assert [
@@ -2152,7 +2152,7 @@ def ubuntu_floor_evidence(
     linux_rows = matrix_rows(counts)["linux"]
     assert json.loads(outputs["linux"]) == {"include": linux_rows}
     assert [row["python"] for row in linux_rows if row["lane"] == "general-24"] == [
-        "3.11.17"
+        "3.11.18"
     ]
 
     pull_request_evidence(root)
@@ -2179,7 +2179,7 @@ def ubuntu_floor_evidence(
                 (),
             )
     return (
-        lane_directory(root, "ubuntu-24.04", "3.11.17", "general-24"),
+        lane_directory(root, "ubuntu-24.04", "3.11.18", "general-24"),
         counts,
         duration_table,
     )
@@ -2231,7 +2231,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
     children = write_assignment(
         lane / "complete.txt",
         "ubuntu-24.04",
-        "3.11.17",
+        "3.11.18",
         "general-24",
         "24",
         tmp_path,
@@ -2257,17 +2257,17 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
     "text",
     [
         "[]",
-        '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1}',
-        '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1, "macos-15-3.11.17": 0}',
-        json.dumps({**COUNTS, "macos-15-3.11.17": MAXIMUM_LANES + 1}),
-        json.dumps({**COUNTS, "ubuntu-24.04-3.15.0": 24}),
-        json.dumps({**COUNTS, "ubuntu-24.04-3.11.17": 25}),
-        '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1, '
-        '"macos-15-3.11.17": true}',
-        '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.15.0": 1, '
-        '"macos-15-3.11.17": 1, "macos-26-3.11.17": 1}',
-        '{"ubuntu-24.04-3.11.17": 1, "ubuntu-24.04-3.11.17": 1, '
-        '"ubuntu-24.04-3.15.0": 1, "macos-15-3.11.17": 1}',
+        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1}',
+        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, "macos-15-3.11.18": 0}',
+        json.dumps({**COUNTS, "macos-15-3.11.18": MAXIMUM_LANES + 1}),
+        json.dumps({**COUNTS, "ubuntu-24.04-3.15.3": 24}),
+        json.dumps({**COUNTS, "ubuntu-24.04-3.11.18": 25}),
+        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
+        '"macos-15-3.11.18": true}',
+        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
+        '"macos-15-3.11.18": 1, "macos-26-3.11.18": 1}',
+        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.11.18": 1, '
+        '"ubuntu-24.04-3.15.3": 1, "macos-15-3.11.18": 1}',
     ],
 )
 def test_planned_counts_refuse_invalid_lane_counts(text: str) -> None:
@@ -2279,11 +2279,11 @@ def test_planned_counts_refuse_invalid_lane_counts(text: str) -> None:
 def test_timing_lines_mark_children_beyond_their_plan(
     recorded: int, notice: bool
 ) -> None:
-    timing = ChildTiming("macos-15-3.11.17", "general-1", "child-1", 1000, recorded)
+    timing = ChildTiming("macos-15-3.11.18", "general-1", "child-1", 1000, recorded)
 
     lines = timing_lines(timing)
 
-    assert lines.startswith("macos-15-3.11.17 general-1 child-1: planned 1.0 s")
+    assert lines.startswith("macos-15-3.11.18 general-1 child-1: planned 1.0 s")
     assert ("::notice title=Scaffold lane plan::" in lines) is notice
 
 

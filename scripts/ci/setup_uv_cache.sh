@@ -1,6 +1,6 @@
 set -euo pipefail
 
-version=0.13.1
+version=0.13.15
 python_version=${1:?}
 
 case "$(uname -s):$(uname -m)" in

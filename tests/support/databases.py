@@ -28,9 +28,9 @@ from kora.db.migrations import upgrade_database
 
 DATABASES_VARIABLE: str = "KORA_TEST_DATABASES"
 RYUK_VARIABLE: str = "TESTCONTAINERS_RYUK_DISABLED"
-POSTGRES_TAG: str = "postgres:16.15"
+POSTGRES_TAG: str = "postgres:16.16"
 POSTGRES_DIGEST: str = (
-    "sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d"
+    "sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
 )
 POSTGRES_IMAGE: str = f"{POSTGRES_TAG}@{POSTGRES_DIGEST}"
 POSTGRES_PORT: int = 5432

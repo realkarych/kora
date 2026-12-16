@@ -716,7 +716,7 @@ def postgres_serving_candidate(
     certificate = query.get("sslrootcert")
     port = settings.url.port
     return (
-        installed_versions({"asyncpg": "0.32.0", "SQLAlchemy": "2.1.5"})
+        installed_versions({"asyncpg": "0.32.0", "SQLAlchemy": "2.1.9"})
         and settings.url.host == "127.0.0.1"
         and port is not None
         and 1 <= port <= 65535
@@ -791,7 +791,7 @@ def serve_api(
 ) -> int:
     harness = environment.get(API_HARNESS_VARIABLE)
     cel_requirement = {"common-expression-language": "0.10.0"}
-    if not installed_versions({"uvicorn": "0.54.0"}) or (
+    if not installed_versions({"uvicorn": "0.57.0"}) or (
         harness is None and not installed_versions(cel_requirement)
     ):
         return api_dependency_refusal()

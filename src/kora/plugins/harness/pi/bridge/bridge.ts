@@ -785,7 +785,6 @@ class Bridge {
         compaction: { enabled: false },
         retry: { enabled: false, provider: { maxRetries: 0 } },
         cacheWarming: "off",
-        enableInstallTelemetry: false,
       }, { projectTrusted: false }),
     });
     this.session = session;

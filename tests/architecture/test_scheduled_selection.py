@@ -157,7 +157,7 @@ def test_daily_test_jobs_run_in_their_matrix_environment(identity: str) -> None:
 def test_daily_workflow_runs_each_scheduled_lane_in_its_environments() -> None:
     expected = {
         "lifetime": list(ENVIRONMENTS),
-        "storage": [("macos-15", "3.11.17", "sqlite")],
+        "storage": [("macos-15", "3.11.18", "sqlite")],
     }
 
     rows = daily_rows()
@@ -180,7 +180,7 @@ def test_pull_request_and_daily_selections_partition_every_test_module(
 
 
 def test_upper_linux_storage_keeps_its_complete_selection() -> None:
-    arguments = lane_arguments("ubuntu-24.04", "3.15.0", "storage")
+    arguments = lane_arguments("ubuntu-24.04", "3.15.3", "storage")
 
     assert (
         *storage_selection("ubuntu-24.04", "storage"),
@@ -190,8 +190,8 @@ def test_upper_linux_storage_keeps_its_complete_selection() -> None:
 
 
 def test_macos_storage_partitions_the_original_selection() -> None:
-    source = lane_arguments("macos-15", "3.11.17", STORAGE_SOURCE_LANE)
-    installed = lane_arguments("macos-15", "3.11.17", "storage")
+    source = lane_arguments("macos-15", "3.11.18", STORAGE_SOURCE_LANE)
+    installed = lane_arguments("macos-15", "3.11.18", "storage")
     ignores = storage_selection("macos-15", STORAGE_SOURCE_LANE)
     expected_ignores = tuple(
         f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES

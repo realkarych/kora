@@ -48,9 +48,9 @@ from tests.measurements.storage_evidence_common import (
 )
 
 ENVIRONMENTS: tuple[tuple[str, str, str], ...] = (
-    ("ubuntu-24.04", "3.11.17", "sqlite,postgresql"),
-    ("ubuntu-24.04", "3.15.0", "sqlite,postgresql"),
-    ("macos-15", "3.11.17", "sqlite"),
+    ("ubuntu-24.04", "3.11.18", "sqlite,postgresql"),
+    ("ubuntu-24.04", "3.15.3", "sqlite,postgresql"),
+    ("macos-15", "3.11.18", "sqlite"),
 )
 CHILD_NAMES = tuple(f"child-{index}" for index in range(1, CHILDREN + 1))
 STORAGE_SOURCE_ARGUMENTS = (
@@ -385,7 +385,7 @@ class LaneReceipt(BoundaryModel):
     checkout_revision: Revision
     requested_revision: Revision
     operating_system: Literal["ubuntu-24.04", "macos-15"]
-    python: Literal["3.11.17", "3.15.0"]
+    python: Literal["3.11.18", "3.15.3"]
     databases: Literal["sqlite", "sqlite,postgresql"]
     lane: Lane
     arguments: tuple[StrictStr, ...]

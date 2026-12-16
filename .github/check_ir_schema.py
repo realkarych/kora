@@ -11,7 +11,7 @@ from check_jsonschema.schema_loader import SchemaLoader
 
 
 def check(directory: Path) -> dict[str, object]:
-    if version("check-jsonschema") != "0.38.2":
+    if version("check-jsonschema") != "0.40.0":
         raise ValueError("the checker version differs")
     corpus = cast(
         "dict[str, object]", json.loads((directory / "corpus.json").read_text())

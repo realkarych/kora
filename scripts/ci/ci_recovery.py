@@ -47,9 +47,9 @@ ROOT_JOBS = frozenset(
 CONTINUE_ON_ERROR = frozenset(
     {
         "Claude session diagnostics",
-        "Local runtime diagnostics (ubuntu-24.04, Python 3.11.17)",
-        "Local runtime diagnostics (ubuntu-24.04, Python 3.15.0)",
-        "Local runtime diagnostics (macos-15, Python 3.11.17)",
+        "Local runtime diagnostics (ubuntu-24.04, Python 3.11.18)",
+        "Local runtime diagnostics (ubuntu-24.04, Python 3.15.3)",
+        "Local runtime diagnostics (macos-15, Python 3.11.18)",
     }
 )
 GROUPS: Mapping[str, Callable[[str], bool]] = {
@@ -70,7 +70,7 @@ EVIDENCE_LINES = {
 }
 CEL_PRODUCER_STEPS = frozenset(
     {
-        "Run actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0",
+        "Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
         "Verify exact CEL evidence and both source receipts",
     }
 )
@@ -90,7 +90,7 @@ class Join:
 
 JOINS = (
     Join(
-        frozenset({"Scaffold tests (macos-15, Python 3.11.17, storage)"}),
+        frozenset({"Scaffold tests (macos-15, Python 3.11.18, storage)"}),
         ("scaffold-macos-storage-prepare",),
         frozenset({STORAGE_PREPARATION_CHECK, "Require complete lane execution"}),
         required_failure=STORAGE_PREPARATION_CHECK,

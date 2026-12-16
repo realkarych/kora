@@ -233,18 +233,18 @@ def test_lane_shell_admits_only_planned_lane_names(
 @pytest.mark.parametrize(
     ("system", "python", "lane", "admitted"),
     [
-        ("ubuntu-24.04", "3.11.17", "general-24", True),
-        ("ubuntu-24.04", "3.15.0", "general-24", False),
-        ("macos-15", "3.11.17", "general-24", False),
-        ("ubuntu-24.04", "3.11.17", "general-25", False),
-        ("ubuntu-24.04", "3.11.17", "local-runtime-2", True),
-        ("ubuntu-24.04", "3.15.0", "local-runtime-2", True),
+        ("ubuntu-24.04", "3.11.18", "general-24", True),
+        ("ubuntu-24.04", "3.15.3", "general-24", False),
+        ("macos-15", "3.11.18", "general-24", False),
+        ("ubuntu-24.04", "3.11.18", "general-25", False),
+        ("ubuntu-24.04", "3.11.18", "local-runtime-2", True),
+        ("ubuntu-24.04", "3.15.3", "local-runtime-2", True),
         ("ubuntu-24.04", "3.14.0", "local-runtime-2", False),
-        ("macos-15", "3.11.17", "local-runtime-2", True),
-        ("macos-15", "3.15.0", "local-runtime-2", False),
-        *(("macos-15", "3.11.17", lane, True) for lane in MACOS_ONLY_LAUNCH_LANES),
-        *(("macos-15", "3.15.0", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
-        *(("ubuntu-24.04", "3.11.17", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
+        ("macos-15", "3.11.18", "local-runtime-2", True),
+        ("macos-15", "3.15.3", "local-runtime-2", False),
+        *(("macos-15", "3.11.18", lane, True) for lane in MACOS_ONLY_LAUNCH_LANES),
+        *(("macos-15", "3.15.3", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
+        *(("ubuntu-24.04", "3.11.18", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
     ],
 )
 def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(
@@ -286,7 +286,7 @@ def test_local_runtime_shell_selects_nonmeasurement_tests(
     environment = {
         **os.environ,
         "KORA_SCAFFOLD_OS": system,
-        "KORA_SCAFFOLD_PYTHON": "3.11.17",
+        "KORA_SCAFFOLD_PYTHON": "3.11.18",
         "KORA_SCAFFOLD_LANE": lane,
     }
     commands = (
@@ -306,7 +306,7 @@ def test_local_runtime_shell_selects_nonmeasurement_tests(
     assert result.stdout == b"-m\nnot measurement\n"
 
 
-HEADROOM_WARNING = b"::warning title=Scaffold lane headroom::macos-15 Python 3.11.17 "
+HEADROOM_WARNING = b"::warning title=Scaffold lane headroom::macos-15 Python 3.11.18 "
 
 
 @pytest.mark.parametrize(("elapsed", "warned"), [(400, False), (451, True)])
@@ -316,7 +316,7 @@ def test_lane_warns_when_its_job_runs_beyond_the_headroom_threshold(
     environment = {
         **os.environ,
         "KORA_SCAFFOLD_OS": "macos-15",
-        "KORA_SCAFFOLD_PYTHON": "3.11.17",
+        "KORA_SCAFFOLD_PYTHON": "3.11.18",
         "KORA_SCAFFOLD_LANE": "general-2",
     }
     commands = (

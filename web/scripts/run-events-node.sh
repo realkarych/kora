@@ -16,7 +16,7 @@ case "$bundle" in
   *) exit 64 ;;
 esac
 
-if [ "$(/usr/bin/env -i "$node" --version)" != "v24.22.0" ]; then
+if [ "$(/usr/bin/env -i "$node" --version)" != "v24.24.0" ]; then
   exit 64
 fi
 

@@ -1,6 +1,8 @@
 strictDepBuilds: true
 allowBuilds: {}
 overrides:
-  minimatch@10.2.6: 11.0.10
-  '@hey-api/json-schema-ref-parser@1.4.4>js-yaml': 4.3.2
-  '@hey-api/shared@0.5.0>cross-spawn': 7.1.1
+  minimatch@10.2.6: 11.0.13
+  '@hey-api/json-schema-ref-parser@1.4.4>js-yaml': 4.3.3
+  '@hey-api/shared@0.5.0>cross-spawn': 7.1.2
+minimumReleaseAgeExclude:
+  - vite@8.4.4

@@ -23,7 +23,7 @@ if sys.argv[1] == "github-app":
 
     assert callable(GitHubAppIssuer)
     assert version("pyjwt") == "2.15.1"
-    assert version("cryptography") == "50.0.2"
+    assert version("cryptography") == "51.0.1"
 else:
     for distribution in ("pyjwt", "cryptography"):
         try:

@@ -3,7 +3,7 @@
   "run": "49000383240",
   "revision": "1c5610d523b1a1e470282a8bec630a42a4b205fc",
   "environments": {
-    "macos-15-3.11.17": {
+    "macos-15-3.11.18": {
       "tests/api/test_admission_initialization.py": [522, 2],
       "tests/api/test_application.py": [4363, 102],
       "tests/api/test_cel_pattern_validation.py": [3424, 3],
@@ -871,7 +871,7 @@
       "tests/tooling/test_mutation_state.py": [950, 21],
       "tests/tooling/test_verify_renderer_installation.py": [1672, 36]
     },
-    "ubuntu-24.04-3.11.17": {
+    "ubuntu-24.04-3.11.18": {
       "tests/api/test_admission_initialization.py": [10229, 4],
       "tests/api/test_application.py": [17610, 203],
       "tests/api/test_cel_pattern_validation.py": [1955, 3],
@@ -1739,7 +1739,7 @@
       "tests/tooling/test_mutation_state.py": [1232, 21],
       "tests/tooling/test_verify_renderer_installation.py": [2597, 36]
     },
-    "ubuntu-24.04-3.15.0": {
+    "ubuntu-24.04-3.15.3": {
       "tests/api/test_admission_initialization.py": [7079, 4],
       "tests/api/test_application.py": [24575, 203],
       "tests/api/test_cel_pattern_validation.py": [2685, 3],

@@ -893,7 +893,7 @@ if opened:
         and sys.platform == 'linux'
         and os.uname().machine == 'x86_64'
         and sys.implementation.name == 'cpython'
-        and sys.version_info[:3] == (3, 15, 0)
+        and sys.version_info[:3] == (3, 15, 3)
         and sys.version_info.releaselevel == 'final',
         95,
     )

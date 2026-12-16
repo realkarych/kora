@@ -104,7 +104,7 @@ prepare_locked_probe() {
     env -i PATH="$PATH" HOME="$reservation/uv-home" TMPDIR="$reservation/uv-tmp" \
         timeout -k 2s 120s sh -eu -c '
             cd "$1"
-            probe_python=$(uv --no-config --no-cache --no-python-downloads python find --system 3.11.17)
+            probe_python=$(uv --no-config --no-cache --no-python-downloads python find --system 3.11.18)
             probe_root=$1
             case "$2" in
                 codex-probe) set -- --only-group codex-probe ;;
@@ -117,7 +117,7 @@ prepare_locked_probe() {
                 --output-file "$probe_root/requirements.txt" >/dev/null
             uv --no-config --no-cache --no-python-downloads pip install \
                 --default-index https://pypi.org/simple --require-hashes --only-binary :all: --no-deps \
-                --python "$probe_python" --python-platform x86_64-manylinux_2_28 --python-version 3.11.17 \
+                --python "$probe_python" --python-platform x86_64-manylinux_2_28 --python-version 3.11.18 \
                 --target "$probe_root/linux-packages" -r "$probe_root/requirements.txt"
         ' sh "$reservation" "$probe_dependency"
     probe_dir=$reservation/source/tests/plugins/harness/codex

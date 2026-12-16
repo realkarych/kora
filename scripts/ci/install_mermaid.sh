@@ -33,4 +33,4 @@ JS
 printf 'Mermaid Chrome Headless Shell is ready\n'
 renderer_version=$("$mermaid_directory/node_modules/.bin/mmdc" --version)
 printf '%s\n' "$renderer_version"
-test "$renderer_version" = 12.0.0
+test "$renderer_version" = 12.2.0

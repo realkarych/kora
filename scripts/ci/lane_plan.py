@@ -13,7 +13,7 @@ TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
 UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
-UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.17"
+UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.18"
 EXTRA_RUNTIME_LANE = "local-runtime-2"
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
@@ -313,7 +313,7 @@ def recorded_table(
             or (
                 lane == EXTRA_RUNTIME_LANE
                 and environment
-                not in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.0", "macos-15-3.11.17")
+                not in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.3", "macos-15-3.11.18")
             )
             or (
                 lane == STORAGE_SOURCE_LANE
@@ -328,7 +328,7 @@ def recorded_table(
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )
-        if lane in MACOS_ONLY_LAUNCH_LANES and environment != "macos-15-3.11.17":
+        if lane in MACOS_ONLY_LAUNCH_LANES and environment != "macos-15-3.11.18":
             raise PlanFailure(
                 "the timing input has an unexpected lane for its platform"
             )

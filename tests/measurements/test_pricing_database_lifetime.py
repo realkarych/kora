@@ -261,7 +261,7 @@ def test_pricing_checker_refuses_false_completion(
     pricing_environment(report, "native")
     report.gates["pricing_child_resources_released"] = True
     if fault == "runtime":
-        report.python = "3.15.0"
+        report.python = "3.15.3"
     elif fault == "import":
         report.environment["database_source"] = "/unrelated/connection.py"
     path = tmp_path / "sqlite-native-0.json"
@@ -305,8 +305,8 @@ def test_pricing_database_lifetime(
     try:
         pricing_environment(report, "coordinator")
         provenance = pricing_provenance()
-        if sys.version_info[:3] != (3, 11, 17):
-            raise PricingEvidenceError("pricing measurements require Python 3.11.17")
+        if sys.version_info[:3] != (3, 11, 18):
+            raise PricingEvidenceError("pricing measurements require Python 3.11.18")
         for kind in kinds:
             if kind is DatabaseKind.POSTGRESQL:
                 register_pricing_ownership(set(), session_id=SESSION_ID)

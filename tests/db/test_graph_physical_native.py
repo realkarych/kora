@@ -332,8 +332,8 @@ async def test_sparse_nodes_keep_shared_owner_groups(database: Database) -> None
         seed = Seeder(writer)
         namespace = await seed.namespace()
         selected = await select_runs(seed, namespace, 100)
-        for run in (selected[0], selected[-1]):
-            await seed.node(run.run_id, "last")
+        for selected_run in (selected[0], selected[-1]):
+            await seed.node(selected_run.run_id, "last")
     async with snapshot(database, 303) as (reader, budget):
         with executed_queries(reader) as queries:
             decisions = await read_graph_physical_work(

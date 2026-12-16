@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -12,21 +12,21 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "aiosqlite==0.22.1",
-    "alembic==1.20.0",
-    "anyio==4.15.1",
-    "certifi==2026.10.19",
-    "fastapi==0.162.0",
+    "alembic==1.20.1",
+    "anyio==4.16.0",
+    "certifi==2026.11.20",
+    "fastapi==0.168.1",
     "httpcore==1.0.9",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "jsonschema==4.26.0",
-    "opentelemetry-api==1.45.2",
-    "packaging==26.3",
-    "pydantic==2.14.1",
+    "opentelemetry-api==1.46.1",
+    "packaging==26.4",
+    "pydantic==2.14.4",
     "referencing==0.37.0",
-    "sqlalchemy[asyncio]==2.1.5",
+    "sqlalchemy[asyncio]==2.1.9",
     "starlette==1.10.0",
     "structlog==26.1.0",
-    "typer==0.27.3",
+    "typer==0.28.0",
 ]
 classifiers = [
     "Development Status :: 1 - Planning",
@@ -68,7 +68,7 @@ cel = [
 ]
 conformance = [
     "jsonschema==4.26.0",
-    "pytest==9.1.1",
+    "pytest==9.2.0",
     "referencing==0.37.0",
 ]
 claude = [
@@ -76,7 +76,7 @@ claude = [
     "kora[mcp]",
 ]
 github-app = [
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "pyjwt[crypto]==2.15.1",
 ]
 mcp = [
@@ -84,7 +84,7 @@ mcp = [
 ]
 serve = [
     "kora[cel]",
-    "uvicorn==0.54.0",
+    "uvicorn==0.57.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -236,7 +236,7 @@ asyncio_default_fixture_loop_scope = "function"
 [dependency-groups]
 build = [
     "editables==0.6",
-    "hatchling==1.32.4",
+    "hatchling==1.33.0",
     "setuptools==84.2.1",
 ]
 codex-probe = [
@@ -245,18 +245,18 @@ codex-probe = [
 dev = [
     { include-group = "codex-probe" },
     "claude-agent-sdk==0.2.168",
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "jsonschema==4.26.0",
     "pyjwt[crypto]==2.15.1",
     "pyright==1.1.414",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "ruamel-yaml==0.19.1",
-    "ruff==0.17.1",
+    "ruff==0.17.7",
     "testcontainers==4.15.0",
     "types-jsonschema==4.26.0.20261006",
-    "uvicorn==0.54.0",
+    "uvicorn==0.57.0",
 ]
 mutation = [
-    "cosmic-ray==8.7.0",
+    "cosmic-ray==8.9.0",
 ]

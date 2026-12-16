@@ -74,7 +74,7 @@ def test_uv_setup_refuses_partial_or_symlink_cache(
         machine
     )
     cache_root = tmp_path / "tool cache"
-    version_root = cache_root / "uv" / "0.13.1"
+    version_root = cache_root / "uv" / "0.13.15"
     version_root.mkdir(parents=True)
     if architecture is not None:
         destination = version_root / architecture
@@ -94,7 +94,7 @@ def test_uv_setup_refuses_partial_or_symlink_cache(
     before = sorted(cache_root.rglob("*"))
 
     result = subprocess.run(
-        ("/bin/bash", str(UV_SETUP), "3.11.17"),
+        ("/bin/bash", str(UV_SETUP), "3.11.18"),
         cwd=ROOT,
         env={**os.environ, "RUNNER_TOOL_CACHE": str(cache_root.resolve())},
         capture_output=True,
