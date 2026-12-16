@@ -42,6 +42,7 @@ METADATA: Final = frozenset({"METADATA", "WHEEL", "entry_points.txt"})
 
 
 class Reason(StrEnum):
+    VERIFIED = "verified"
     UNCHECKED = "unchecked"
     BUSY = "busy"
     STOPPED = "stopped"

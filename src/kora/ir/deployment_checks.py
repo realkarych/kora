@@ -30,8 +30,9 @@ from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
 from kora.ir.subgraph_interfaces import validate_subgraph_interfaces
 from kora.ir.target_parameter_types import validate_known_target_parameter_types
+from kora.ir.text import PLACEHOLDERS
 from kora.ir.tool_policies import validate_tool_policies
-from kora.ir.topology import HumanInputNode, Node
+from kora.ir.topology import AgentNode, HumanInputNode, Node
 from kora.ir.trigger_expressions import validate_sensor_trigger_expressions
 from kora.ir.type_declarations import validate_type_declarations
 from kora.ir.type_schemas import validate_type_schemas
@@ -63,6 +64,7 @@ COMPLETED: EventSpec = CATALOG.register(
 class DeploymentSelection:
     harness: str
     runtime: RuntimeEnforcement
+    personal_codex: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,11 +188,71 @@ class InstallationChecks:
             )
 
 
+def _personal_graph(document: GraphDocument) -> bool:
+    graph = document.graph
+    if (
+        len(graph.nodes) != 1
+        or document.runtime.model_dump(mode="json", by_alias=True)
+        != {"runtime": "local", "vcs": "git"}
+        or document.secrets is not MISSING
+    ):
+        return False
+    node = next(iter(graph.nodes.values()))
+    if (
+        not isinstance(node, AgentNode)
+        or node.inputs is MISSING
+        or len(node.inputs) != 1
+    ):
+        return False
+    imported = next(iter(node.inputs.values()))
+    config = node.config
+    return (
+        imported.from_ == "$params"
+        and imported.type == "StructuredOutput"
+        and imported.path is MISSING
+        and imported.output is MISSING
+        and imported.optional is not True
+        and node.limits is MISSING
+        and node.retry is MISSING
+        and node.protected_paths is MISSING
+        and node.preset is MISSING
+        and config.harness == "codex"
+        and config.model_dump(mode="json", by_alias=True).keys()
+        == {"harness", "workspace", "output_schema", "prompt"}
+        and config.workspace.model_dump(mode="json", by_alias=True) == {"repo": "local"}
+        and config.output_schema is not MISSING
+        and config.output_schema.get("type") == "object"
+        and bool(config.prompt.strip())
+        and not any(marker in config.prompt for marker in PLACEHOLDERS)
+        and len(config.model_dump_json(by_alias=True).encode()) <= 65536
+        and {
+            name: value.model_dump(mode="json", by_alias=True)
+            for name, value in node.outputs.items()
+        }
+        == {
+            "summary": {"type": "StructuredOutput"},
+            "session": {"type": "AgentSession"},
+        }
+    )
+
+
 def installation_findings(
     document: GraphDocument, selection: DeploymentSelection
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
+    if selection.personal_codex and not _personal_graph(document):
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="The graph is incompatible with personal Codex execution.",
+                path=("graph", "nodes"),
+                hint=(
+                    "Use one local Codex step with a literal prompt, one $params "
+                    "input, a summary schema and no additional execution settings."
+                ),
+            )
+        )
     if document.runtime.runtime != LOCAL_RUNTIME:
         checks.collector.add(
             Diagnostic(

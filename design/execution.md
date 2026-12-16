@@ -16,6 +16,10 @@ One attempt represents one runtime submission and one unit of usage accounting (
 
 The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). The original deadline sets the nominal time to request interruption and, 30 seconds later, forced termination. Actual termination can occur later. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
 
+The personal SQLite service runs one local Codex step at a time. It checks the graph at deployment, start and admission, binds the entire parameter object to the run and seals the literal prompt and JSON input before launch. The agent runs in an empty directory. This path has no checkout, Git output or approval. Configuration and parameters each have a 64 KiB limit. The model turn is limited to 90 seconds with time reserved for shutdown.
+
+The embedded worker sends usage and closure through the private API. Completion verifies the live grant, request, answer schema, session and saved usage before committing both artifact references and the terminal state together. Failed or incomplete turns publish no answer. Storage can retain unreferenced content after an interrupted publication. Reads recheck the pair and its source binding. Unknown prices remain unknown.
+
 ## Implementation anchors
 
 - [Run promotion](../src/kora/engine/run_promotion.py), [attempt claims](../src/kora/engine/attempt_claims.py), [lease recovery](../src/kora/engine/lease_recovery.py), [completion](../src/kora/engine/completion.py) and [retry policies](../src/kora/engine/graph_retry_policies.py).

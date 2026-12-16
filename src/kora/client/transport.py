@@ -62,6 +62,7 @@ from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fi
 from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_events import PAGE_BYTES, RunEventPage
+from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.worker_claims import (
     WorkerClaimRequest,
@@ -90,6 +91,7 @@ GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
+RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 GRANT_HISTORY_PATH: str = "/api/v1/attempts/{att}/grants"
 IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,255}")
 USAGE_PATH: str = "/api/v1/attempts/{att}/usage"
@@ -167,6 +169,19 @@ class ListedRunEvents:
 
 def listed_run_events(value: JsonObject) -> ListedRunEvents:
     return ListedRunEvents(RunEventPage.model_validate(value), value)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRunResult:
+    response: RunResult
+    document: JsonObject
+
+
+def validate_run_target(namespace: str, run_id: str) -> None:
+    if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
+        r"[a-zA-Z0-9_-]{1,255}", run_id
+    ):
+        raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
 
 START_OUTCOME: TypeAdapter[AcceptedRun | SkippedRun] = TypeAdapter(StartOutcome)
@@ -479,6 +494,24 @@ class KoraClient:
             success=frozenset({201}),
         )
 
+    async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> SavedRunResult:
+            response = RunResult.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return SavedRunResult(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_RESULT_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=RESULT_BYTES,
+        )
+
     async def list_run_events(
         self,
         namespace: str,
@@ -488,10 +521,7 @@ class KoraClient:
         cursor: str | None = None,
         follow: bool = False,
     ) -> ListedRunEvents:
-        if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
-            r"[a-zA-Z0-9_-]{1,255}", run_id
-        ):
-            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        validate_run_target(namespace, run_id)
         values = (
             ("limit", limit),
             ("cursor", cursor),
@@ -601,6 +631,7 @@ class KoraClient:
         query: tuple[tuple[str, str], ...] = (),
         history: bool = False,
         claim: tuple[str, WorkerClaimRequest | RequestUploadRequest] | None = None,
+        deadline: float | None = None,
     ) -> T:
         self._require_available()
         if (
@@ -611,7 +642,8 @@ class KoraClient:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         exchange = Exchange(tls=self._origin.scheme == "https")
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._timeout
+        limit = loop.time() + self._timeout
+        deadline = limit if deadline is None else min(limit, deadline)
         embedded = self._embedded
         call = None
         if embedded is not None:

@@ -1,0 +1,189 @@
+from dataclasses import dataclass
+from hashlib import sha256
+from typing import Literal
+
+from starlette.responses import JSONResponse, Response
+
+from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
+from kora.api.application import AgentTransition
+from kora.api.errors import definitive_error
+from kora.api.exchange import current_exchange
+from kora.api.responses import error_response
+from kora.api.worker_claims_route import WorkerClaimsRoute
+from kora.client import KoraClient
+from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.ir import ErrorClass
+from kora.ir.graph_json import ObjectReader
+from kora.models.errors import ApiErrorCode
+from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
+from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_claim
+from kora.observability import ComponentLogger
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.personal_result import PersonalResult
+from kora.protocols.activity import NoActivity
+from kora.protocols.authentication import Principal
+from kora.protocols.common import ProtocolContext
+from kora.protocols.errors import KoraProtocolError
+from kora.protocols.first_agent import FirstAgentMismatch
+from kora.protocols.time import Clock
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
+from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
+
+
+@dataclass(slots=True, repr=False)
+class TurnDelivery:
+    attempt_id: str
+    request_digest: str
+    outcome: PersonalResult | ErrorClass
+
+
+@dataclass(slots=True, repr=False)
+class PersonalChannel:
+    delivery: TurnDelivery | None = None
+
+
+class PersonalClient(KoraClient):
+    async def transition(
+        self, attempt: str, phase: Literal["seal", "complete"], payload: bytes
+    ) -> None:
+        response = await self._request_json(
+            "POST",
+            f"/api/v1/attempts/{attempt}/agent",
+            lambda value: value,
+            response_limit=4096,
+            body={"phase": phase, "request_digest": sha256(payload).hexdigest()},
+        )
+        if response != {"accepted": phase}:
+            raise AgentExecutionRefused()
+
+
+class PersonalClaims(WorkerClaimsRoute):
+    def __init__(
+        self,
+        poll: WorkerClaimPoll,
+        execution: AgentExecution,
+        storage: AgentArtifacts,
+        installation: FirstAgentInstallation,
+        channel: PersonalChannel,
+        principal: Principal,
+        clock: Clock,
+        log: ComponentLogger,
+    ) -> None:
+        super().__init__(poll)
+        self.execution = execution
+        self.storage = storage
+        self.installation = installation
+        self.channel = channel
+        self.principal = principal
+        self.clock = clock
+        self.log = log
+        self.claim: WorkerClaim | None = None
+        self.descriptor: ClaimRequestDescriptor | None = None
+
+    def refuse(self) -> Response:
+        return error_response(
+            definitive_error(
+                ApiErrorCode.CONFLICT, request_id=current_exchange().request_id
+            ),
+            method="POST",
+        )
+
+    async def __call__(self, worker_id: str, body: WorkerClaimRequest) -> Response:
+        exchange = current_exchange()
+        if (
+            exchange.principal != self.principal
+            or exchange.embedded_claim is None
+            or self.claim is not None
+        ):
+            return self.refuse()
+        response = await super().__call__(worker_id, body)
+        if response.status_code == 200:
+            self.claim = decoded_claim(
+                ObjectReader(bytes(response.body).decode()).object()
+            ).claim
+        return response
+
+    async def transition(self, attempt: str, body: AgentTransition) -> Response:
+        claim = self.claim
+        if (
+            claim is None
+            or claim.attempt_id != attempt
+            or current_exchange().principal != self.principal
+            or claim.current_grant.worker_id != self.principal.owner
+        ):
+            return self.refuse()
+        digest = "sha256:" + body.request_digest
+        context = ProtocolContext(
+            claim.namespace_id,
+            claim.run_id,
+            claim.attempt_id,
+            self.log,
+            None,
+            None,
+            digest,
+            None,
+            self.clock,
+            NoActivity(),
+        )
+        try:
+            if body.phase == "seal":
+                request = prepare_personal_request(
+                    claim, self.installation, version=CODEX_VERSION
+                )
+                if (
+                    self.descriptor is not None
+                    or sha256(request.payload).hexdigest() != body.request_digest
+                ):
+                    return self.refuse()
+                descriptor = await self.storage.save_request(
+                    context, claim, request.payload
+                )
+                if descriptor.digest != digest:
+                    return self.refuse()
+                await self.execution.seal(claim, self.principal, descriptor)
+                self.descriptor = descriptor
+            else:
+                delivery = self.channel.delivery
+                if (
+                    self.descriptor is None
+                    or self.descriptor.digest != digest
+                    or delivery is None
+                    or delivery.attempt_id != attempt
+                    or delivery.request_digest != digest
+                ):
+                    return self.refuse()
+                outcome = delivery.outcome
+                artifacts = None
+                source = None
+                error = None
+                if isinstance(outcome, ErrorClass):
+                    error = outcome
+                else:
+                    try:
+                        artifacts = await self.storage.save(
+                            context,
+                            claim,
+                            outcome.summary,
+                            outcome.session,
+                            model=outcome.model,
+                            source_binding_digest=outcome.source_binding_digest,
+                        )
+                        source = outcome.source_binding_digest
+                    except AgentArtifactError:
+                        error = ErrorClass.ARTIFACT_INVALID
+                    except KoraProtocolError:
+                        error = ErrorClass.INFRASTRUCTURE
+                await self.execution.complete(
+                    claim, self.principal, self.descriptor, artifacts, source, error
+                )
+                self.channel.delivery = None
+                self.descriptor = None
+                self.claim = None
+        except (
+            AgentArtifactError,
+            AgentExecutionRefused,
+            FirstAgentMismatch,
+            KoraProtocolError,
+        ):
+            return self.refuse()
+        return JSONResponse({"accepted": body.phase})

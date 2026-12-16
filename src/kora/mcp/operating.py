@@ -6,7 +6,12 @@ from mcp.server import ServerRequestContext
 from pydantic import StrictInt, StrictStr, ValidationError
 
 from kora.client import ApiError, ClientError, KoraClient
-from kora.client.transport import IDEMPOTENCY_KEY, ListedRunEvents, TriggeredRun
+from kora.client.transport import (
+    IDEMPOTENCY_KEY,
+    ListedRunEvents,
+    SavedRunResult,
+    TriggeredRun,
+)
 from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.errors import WireRecord
@@ -15,6 +20,7 @@ from kora.observability import ProcessDiagnostics
 
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
+RESULT_TOOL = "kora_result"
 TRIGGER_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -47,10 +53,13 @@ OPTIONAL = frozenset(
 )
 
 
-class EventArguments(WireRecord):
-    mode: Literal["events"]
+class ResultArguments(WireRecord):
     namespace: StrictStr
     run_id: StrictStr
+
+
+class EventArguments(ResultArguments):
+    mode: Literal["events"]
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
 
@@ -80,6 +89,11 @@ class OperatingTools:
                     description="Read one finite page of a run’s saved events.",
                     input_schema=EventArguments.model_json_schema(),
                 ),
+                types.Tool(
+                    name=RESULT_TOOL,
+                    description="Read a successful run's saved JSON output and usage.",
+                    input_schema=ResultArguments.model_json_schema(),
+                ),
             ]
         )
 
@@ -89,6 +103,15 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name == RESULT_TOOL:
+            try:
+                target = ResultArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Call kora_result with a namespace and run ID.")
+            return await self.invoke(
+                RESULT_TOOL,
+                self.client.get_run_result(target.namespace, target.run_id),
+            )
         if params.name == RUNS_TOOL:
             try:
                 events = EventArguments.model_validate(arguments)
@@ -133,7 +156,9 @@ class OperatingTools:
         )
 
     async def invoke(
-        self, tool: str, request: Awaitable[ListedRunEvents | TriggeredRun]
+        self,
+        tool: str,
+        request: Awaitable[ListedRunEvents | TriggeredRun | SavedRunResult],
     ) -> types.CallToolResult:
         try:
             result = await request

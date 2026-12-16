@@ -19,6 +19,7 @@ class RouteName(StrEnum):
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
+    RUN_RESULT = "/api/v1/namespaces/{ns}/runs/{run}/result"
     LOGIN_LINKS = LOGIN_LINK_PATH
     REDEEM_LOGIN = REDEEM_PATH
     CONSOLE_LOGOUT = "/api/v1/auth/session"
@@ -31,6 +32,7 @@ class RouteName(StrEnum):
     WORKER_CLAIMS = "/api/v1/workers/{worker_id:path}/claims"
     WORKER_HISTORY = "/api/v1/attempts/{att}/grants"
     USAGE = "/api/v1/attempts/{att}/usage"
+    AGENT = "/api/v1/attempts/{att}/agent"
     HEARTBEAT = "/api/v1/attempts/{att}/heartbeat"
 
 
@@ -50,10 +52,12 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
+    RouteName.RUN_RESULT: frozenset({"GET"}),
     RouteName.WORKERS: frozenset({"POST"}),
     RouteName.WORKER_CLAIMS: frozenset({"POST"}),
     RouteName.WORKER_HISTORY: frozenset({"GET"}),
     RouteName.USAGE: frozenset({"POST"}),
+    RouteName.AGENT: frozenset({"POST"}),
     RouteName.HEARTBEAT: frozenset({"POST"}),
     **CONSOLE_ROUTES,
 }
@@ -64,12 +68,14 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_RUNS,
         RouteName.RUN_EVENTS,
+        RouteName.RUN_RESULT,
         RouteName.LOGIN_LINKS,
         RouteName.WORKERS,
         RouteName.WORKER_CLAIMS,
         RouteName.WORKER_HISTORY,
         RouteName.USAGE,
         RouteName.HEARTBEAT,
+        RouteName.AGENT,
     }
 )
 

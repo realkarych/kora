@@ -1,0 +1,225 @@
+import asyncio
+from dataclasses import dataclass
+from hashlib import sha256
+from typing import Literal
+
+from pydantic import ValidationError
+
+from kora.ir.agent_session import AgentSessionValidationError
+from kora.ir.cost import PriceRevision, UsageCoverage, UsageRow
+from kora.ir.json import JsonObject
+from kora.ir.scalars import Digest
+from kora.ir.structured_output import StructuredOutputValidationError
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.observability.errors import raise_safe
+from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION, MODEL_NAME
+from kora.plugins.harness.codex.usage_events import (
+    COUNTS_WITH_CACHE_WRITES,
+    KNOWN_COUNTS,
+)
+from kora.protocols.agent_session_snapshot import (
+    StructuredCandidateMissing,
+    checked_structured_output,
+    prepare_logical_session,
+)
+from kora.protocols.boundary import BoundaryModel
+from kora.protocols.harness import (
+    DenialSample,
+    Enforcement,
+    NodePath,
+    RunnerCause,
+    SessionResult,
+    UnconfirmedSample,
+    UsageData,
+)
+from kora.protocols.identity import Identifier, Sha256
+from kora.runner.session_result import FinalizationImplementation
+from kora.runner.usage import UsageLedger
+
+
+class PersonalResultError(Exception):
+    pass
+
+
+class PersonalUsageSink:
+    def __init__(self) -> None:
+        self.ledger = UsageLedger()
+
+    def emit(self, kind: str, data: JsonObject) -> None:
+        if kind != "usage":
+            raise PersonalResultError()
+        try:
+            usage = UsageData.model_validate(data)
+        except ValidationError:
+            raise_safe(PersonalResultError())
+        if (
+            usage.billing_class != "subscription"
+            or usage.message_id != "codex-chatgpt-turn"
+        ):
+            raise PersonalResultError()
+        self.ledger.observe(usage)
+
+    def observe_dropped(self, kind: str) -> None:
+        self.ledger.note_observation_gap()
+
+    def enforcement(self) -> Enforcement:
+        return Enforcement("continue", None)
+
+    async def termination(self) -> RunnerCause:
+        return await asyncio.Future[RunnerCause]()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PersonalResult:
+    summary: JsonObject
+    session: JsonObject
+    source_binding_digest: str
+    usage: tuple[UsageRow, ...]
+    usage_coverage: UsageCoverage
+    model: str
+
+
+class _Source(BoundaryModel):
+    attempt_id: Identifier
+    node_path: NodePath
+    request_digest: Digest
+    model: Identifier
+    source: Literal["result_text"]
+    summary_digest: Sha256
+    session_digest: Sha256
+
+
+def source_digest(
+    attempt_id: str,
+    node_path: str,
+    request_digest: str,
+    model: str,
+    summary_digest: str,
+    session_digest: str,
+) -> str:
+    try:
+        binding = _Source(
+            attempt_id=attempt_id,
+            node_path=node_path,
+            request_digest=request_digest,
+            model=model,
+            source="result_text",
+            summary_digest=summary_digest,
+            session_digest=session_digest,
+        )
+    except ValidationError:
+        raise_safe(PersonalResultError())
+    if MODEL_NAME.fullmatch(binding.model) is None:
+        raise PersonalResultError()
+    return sha256(canonical_bytes(binding.model_dump(mode="json"))).hexdigest()
+
+
+def _usage(turn: ChatGPTTurn, ledger: UsageLedger) -> tuple[UsageRow, ...]:
+    counts = turn.tokens
+    rows = ledger.rows()
+    if counts is None:
+        if ledger.latest is not None:
+            raise PersonalResultError()
+        return ()
+    if len(rows) != 1:
+        raise PersonalResultError()
+    row = rows[0]
+    if (
+        row.model != turn.model
+        or row.billing_class != "subscription"
+        or row.reported_usd is not None
+        or row.known_token_fields
+        != (
+            KNOWN_COUNTS
+            if counts.cache_creation_tokens is None
+            else COUNTS_WITH_CACHE_WRITES
+        )
+        or row.input_tokens != (counts.input_tokens or 0)
+        or row.cached_input_tokens != counts.cached_input_tokens
+        or row.cache_creation_tokens != (counts.cache_creation_tokens or 0)
+        or row.output_tokens != counts.output_tokens
+        or row.reasoning_tokens != counts.reasoning_tokens
+    ):
+        raise PersonalResultError()
+    return rows
+
+
+def prepare_personal_result(
+    turn: ChatGPTTurn,
+    ledger: UsageLedger,
+    *,
+    attempt_id: str,
+    node_path: str,
+    worker_id: str,
+    price: PriceRevision,
+    duration_ms: int,
+    request_digest: str,
+) -> PersonalResult:
+    terminal = turn.result
+    if (
+        terminal.data.subtype != "codex_completed"
+        or terminal.data.is_error
+        or terminal.output is None
+    ):
+        raise PersonalResultError()
+    if turn.usage_gap:
+        ledger.note_observation_gap()
+    try:
+        implementation = FinalizationImplementation(name="codex", version=CODEX_VERSION)
+        result = SessionResult(
+            harness=implementation.name,
+            installed_version=implementation.version,
+            session_id=None,
+            billing_class="subscription",
+            stop_reason="completed",
+            terminal_reason=terminal.data.terminal_reason,
+            api_error_status=terminal.http_status,
+            error_class=terminal.failure_class,
+            error_summary=None,
+            output=terminal.output,
+            output_diagnostic=terminal.output_diagnostic,
+            usage=_usage(turn, ledger),
+            usage_coverage=ledger.coverage(result_seen=True),
+            turns=1,
+            denials=DenialSample(items=(), total=0),
+            denials_complete=True,
+            unconfirmed_calls=UnconfirmedSample(items=(), total=0),
+            policy_bypass=False,
+        )
+        output = checked_structured_output(result)
+        summary = output.value
+        if not isinstance(summary, dict):
+            raise PersonalResultError()
+        session = prepare_logical_session(
+            result,
+            price,
+            harness=result.harness,
+            worker_id=worker_id,
+            image_digest=None,
+            duration_ms=duration_ms,
+            capture="unavailable",
+        )
+        digest = source_digest(
+            attempt_id=attempt_id,
+            node_path=node_path,
+            request_digest=request_digest,
+            model=turn.model,
+            summary_digest=sha256(output.canonical_bytes()).hexdigest(),
+            session_digest=sha256(session.canonical_bytes()).hexdigest(),
+        )
+        return PersonalResult(
+            summary,
+            session.value,
+            digest,
+            result.usage,
+            result.usage_coverage,
+            turn.model,
+        )
+    except (
+        AgentSessionValidationError,
+        StructuredCandidateMissing,
+        StructuredOutputValidationError,
+        ValidationError,
+    ):
+        raise_safe(PersonalResultError())

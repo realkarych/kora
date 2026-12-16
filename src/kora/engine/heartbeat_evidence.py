@@ -7,6 +7,7 @@ from kora.protocols.boundary import BoundaryModel
 from kora.protocols.evidence import (
     ClosureEvidence,
     DispatcherClosure,
+    EvidenceScope,
     NormalCompletionQuiescence,
     TerminationReceipt,
 )
@@ -74,6 +75,8 @@ def accept_heartbeat_evidence(
     evidence: ClosureEvidence | None,
     grants: tuple[HeartbeatGrant, ...],
     count: int,
+    *,
+    personal_codex: bool = False,
 ) -> tuple[WorkerRecovery, tuple[DispatcherClosure, ...], int]:
     if evidence is None:
         return before, (), 0
@@ -81,9 +84,27 @@ def accept_heartbeat_evidence(
     runtime_changed = 0
     if evidence.runtime is not None:
         item = evidence.runtime
-        if (item.attempt_id, item.execution_domain_id) != (
-            current.attempt_id,
-            current.execution_domain_id,
+        if (
+            (item.attempt_id, item.execution_domain_id)
+            != (current.attempt_id, current.execution_domain_id)
+            or (
+                item.scope == EvidenceScope.NO_RUNNER_STARTED
+                and not isinstance(item, TerminationReceipt)
+            )
+            or (
+                item.scope == EvidenceScope.LEADER_GROUP
+                or personal_codex
+                and item.scope == EvidenceScope.NO_RUNNER_STARTED
+            )
+            and (
+                not personal_codex
+                or current.mode != "execute"
+                or count != 1
+                or len(evidence.dispatchers) != 1
+                or evidence.dispatchers[0].provenance != "registry_acknowledgement"
+                or evidence.dispatchers[0].dispatcher_key()
+                != (current.id, current.lease_epoch)
+            )
         ):
             raise HeartbeatEvidenceRejected(
                 RuntimeEvidenceDetails(reason="evidence_unbound", item="runtime")

@@ -93,7 +93,11 @@ async def test_mcp_trigger(
     )
     assert b"private-params" not in stderr
     assert deployed.code == 0
-    assert [tool["name"] for tool in tools] == ["kora_trigger", "kora_runs"]
+    assert [tool["name"] for tool in tools] == [
+        "kora_trigger",
+        "kora_runs",
+        "kora_result",
+    ]
     assert accepted.get("isError") is not True
     assert saved.get("isError") is not True
     assert saved["structuredContent"] == accepted["structuredContent"]

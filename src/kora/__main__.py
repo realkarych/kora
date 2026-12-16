@@ -812,6 +812,25 @@ def serve_api(
     )
 
     log = diagnostics.logger(COMPONENT)
+    personal = environment.get("KORA_PERSONAL_CODEX")
+    if personal is not None:
+        if (
+            any(name.startswith("KORA_API_") for name in environment)
+            or "KORA_DATABASE_URL" in environment
+        ):
+            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, EXIT_CONFIGURATION)
+        from kora.standalone.personal_service import serve_personal
+
+        clock = SystemClock()
+        return serve_personal(
+            Path(personal),
+            port,
+            clock,
+            diagnostics,
+            log,
+            serving_deployment_preparer(clock),
+        )
+
     try:
         settings = read_database_settings(environment)
     except DatabaseConfigurationError:
@@ -1279,6 +1298,18 @@ def compose_application(
             ),
             as_json,
         )
+
+    @app.command(name="result", help="Read a successful run's saved JSON output.")
+    def result(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(
+            False, "--json", help="Include run identity and usage."
+        ),
+    ) -> None:
+        from kora.cli.events import result_command
+
+        result_command(environment, diagnostics, run, namespace, as_json)
 
     @app.command(name="events", help="Read a finite page of saved run events.")
     def events(

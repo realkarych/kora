@@ -99,6 +99,8 @@ async def heartbeat_attempt(
     principal: Principal,
     limits: HistoryReadLimits,
     worker_bytes: int,
+    *,
+    personal_codex: bool = False,
 ) -> HeartbeatResponse:
     connection = authority.connection
     context: HeartbeatContext | None = None
@@ -122,7 +124,13 @@ async def heartbeat_attempt(
             run_id=authority.run_id,
         )
         return await _apply_heartbeat(
-            authority, context, body, principal, limits, worker_bytes
+            authority,
+            context,
+            body,
+            principal,
+            limits,
+            worker_bytes,
+            personal_codex=personal_codex,
         )
     except asyncio.CancelledError as error:
         clear_exception_details(error)
@@ -149,6 +157,8 @@ async def _apply_heartbeat(
     principal: Principal,
     limits: HistoryReadLimits,
     worker_bytes: int,
+    *,
+    personal_codex: bool = False,
 ) -> HeartbeatResponse:
     connection = authority.connection
     attempt_id, run_id = context.attempt.id, context.run.id
@@ -185,6 +195,11 @@ async def _apply_heartbeat(
         body.evidence,
         tuple(HeartbeatGrant.model_validate(row) for row in rows),
         history.count,
+        personal_codex=(
+            personal_codex
+            and saved.runtime == "local"
+            and body.grant_history_complete == history
+        ),
     )
     recovery, state, observation_changed = heartbeat_observation(
         context, body, recovery

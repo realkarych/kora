@@ -1,0 +1,540 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from typing import Self, cast
+
+from kora.db.completion import complete, finish_releasing
+from kora.engine.agent_records import AgentArtifact as AgentArtifact
+from kora.ir.agent_session import (
+    AgentSession,
+    AgentSessionValidationError,
+    parse_agent_session_json,
+)
+from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
+from kora.ir.graph_json import GraphValueRejected, TextBudget, render_object
+from kora.ir.json import JsonObject
+from kora.ir.standard_output_preparation import StandardOutputInput
+from kora.ir.structured_json import MAX_JSON_BYTES
+from kora.ir.structured_output import (
+    StructuredOutputValidationError,
+    parse_structured_output_json,
+    same_descriptor,
+)
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.worker_claims import WorkerClaim
+from kora.plugins.artifact_type.agent_session import AgentSessionArtifactType
+from kora.plugins.artifact_type.structured_output import StructuredOutputArtifactType
+from kora.plugins.artifact_type.structured_output_bindings import (
+    effective_behavior_bindings,
+)
+from kora.plugins.harness.codex.personal_result import (
+    PersonalResultError,
+    source_digest,
+)
+from kora.plugins.storage.files import random_identity
+from kora.plugins.storage.local import LocalArtifactStorage, LocalStorageConfiguration
+from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
+from kora.protocols.common import ProtocolContext
+from kora.protocols.effective_artifact_type import (
+    EffectiveArtifactType,
+    EffectiveValid,
+    prepare_effective_artifact_type,
+)
+from kora.protocols.errors import KoraProtocolError
+from kora.protocols.storage_models import (
+    MAX_CHUNK_BYTES,
+    ContentAddress,
+    ContentRef,
+    ManifestPart,
+    MutationReceipt,
+    PartSpec,
+    PromotionArguments,
+    PromotionRequest,
+    StageManifest,
+    StageRef,
+    StageReleaseRequest,
+    StageSpec,
+    StageWrite,
+    StorageLimits,
+    StorageModel,
+    StorageMutationSet,
+    StorageOperationKind,
+    StorageOperationRef,
+)
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
+from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
+
+
+class AgentArtifactError(ValueError):
+    def __init__(self) -> None:
+        super().__init__("agent artifact verification failed")
+
+
+def _object(value: object) -> JsonObject:
+    if type(value) is not dict:
+        raise AgentArtifactError()
+    return cast(JsonObject, value)
+
+
+def _contract(claim: WorkerClaim, name: str, kind: str) -> tuple[JsonObject, str]:
+    path = ["graph", "nodes", claim.node_path, "outputs", name]
+    for entry in claim.output_contract:
+        if entry.get("path") != path:
+            continue
+        contract = _object(entry.get("contract"))
+        text = render_object(contract, TextBudget(MAX_IMMUTABLE_BYTES))
+        digest = sha256(text.encode("ascii")).hexdigest()
+        if (
+            entry.get("contract_digest") != digest
+            or contract.get("declared_type") != kind
+            or contract.get("execution_semantics")
+            != claim.execution_context.execution_semantics
+        ):
+            raise AgentArtifactError()
+        return contract, digest
+    raise AgentArtifactError()
+
+
+def _binding(contract: JsonObject) -> BuiltinArtifactTypeBinding:
+    records = contract.get("type_contracts")
+    if isinstance(records, list):
+        for item in records:
+            record = _object(item)
+            name = record.get("name")
+            if isinstance(name, str) and name == contract["declared_type"]:
+                if (
+                    record.get("builtin_revision") != "1"
+                    or record.get("parent") is not None
+                ):
+                    raise AgentArtifactError()
+                return BuiltinArtifactTypeBinding(
+                    name,
+                    _object(record.get("schema")),
+                    None,
+                    _object(record.get("descriptor")),
+                )
+    raise AgentArtifactError()
+
+
+def _summary_bytes(
+    contract: JsonObject, value: JsonObject, ctx: ProtocolContext, claim: WorkerClaim
+) -> bytes:
+    provider = StructuredOutputArtifactType({}, _binding(contract))
+    inline = _object(contract.get("inline_schema"))
+    schema = _object(inline.get("schema"))
+    if not same_descriptor(claim.resolved_config.get("output_schema"), schema):
+        raise AgentArtifactError()
+    records = cast(list[JsonObject], contract["type_contracts"])
+    prepared = prepare_effective_artifact_type(
+        StandardOutputInput(
+            declared_type=provider.name,
+            type_contracts=[
+                {
+                    key: field
+                    for key, field in _object(record).items()
+                    if key != "references"
+                }
+                for record in records
+            ],
+            inline_schema={"source": inline.get("source"), "schema": schema},
+            execution_semantics=contract.get("execution_semantics"),
+            checker_binding=contract.get("checker_binding"),
+            schema_validation=contract.get("schema_validation"),
+        ),
+        effective_behavior_bindings(provider),
+    )
+    if not isinstance(prepared, EffectiveArtifactType):
+        raise AgentArtifactError()
+    decision = prepared.validate(value, ctx)
+    if not isinstance(decision, EffectiveValid) or decision.digest_fields(ctx) != [""]:
+        raise AgentArtifactError()
+    return decision.value.canonical_bytes()
+
+
+def _session_bytes(
+    contract: JsonObject, value: JsonObject, ctx: ProtocolContext, claim: WorkerClaim
+) -> bytes:
+    provider = AgentSessionArtifactType({}, _binding(contract))
+    if (
+        contract.get("inline_schema") is not None
+        or provider.validate(value, ctx)
+        or provider.digest_fields(value, ctx) != [""]
+    ):
+        raise AgentArtifactError()
+    metadata = _object(value.get("metadata"))
+    if (
+        _object(metadata.get("provenance")).get("worker_id")
+        != claim.current_grant.worker_id
+        or metadata.get("price_table_id") != claim.price_table_id
+        or metadata.get("harness") != claim.resolved_config.get("harness")
+        or value.get("transcript") != {"capture": "unavailable"}
+    ):
+        raise AgentArtifactError()
+    return AgentSession(value).canonical_bytes()
+
+
+class _Payload:
+    def __init__(self, payload: bytes) -> None:
+        self._source = BytesIO(payload)
+
+    async def read(self, maximum: int) -> bytes:
+        return self._source.read(maximum)
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> bytes:
+        chunk = await self.read(MAX_CHUNK_BYTES)
+        if not chunk:
+            raise StopAsyncIteration
+        return chunk
+
+    async def aclose(self) -> None:
+        self._source.close()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exception_type: type[BaseException] | None,
+        exception: BaseException | None,
+        traceback: object,
+    ) -> None:
+        await self.aclose()
+
+
+class _Stage:
+    def __init__(
+        self, storage: LocalArtifactStorage, ctx: ProtocolContext, stage_id: str
+    ) -> None:
+        self.storage = storage
+        self.ctx = ctx
+        self.ref = StageRef(
+            version=1, storage_identity=storage.identity(), stage_id=stage_id
+        )
+        self.issued: list[StorageOperationRef] = []
+
+    def operation(
+        self, kind: StorageOperationKind, arguments: StorageModel
+    ) -> StorageOperationRef:
+        operation = StorageOperationRef.for_arguments(
+            self.ref.storage_identity, self.ref.stage_id + "-" + kind, kind, arguments
+        )
+        self.issued.append(operation)
+        return operation
+
+    async def release(self) -> None:
+        stage = self.ref
+        if len(self.issued) == 1:
+            begin = await self.storage.observe(self.issued[0], self.ctx)
+            if begin.result != stage:
+                return
+        retire = self.operation("retire_stage", stage)
+        retired = await self.storage.retire_stage(retire, stage, self.ctx)
+        if (
+            not retired.completed
+            or retired.remaining_bytes
+            or retired.remaining_effects
+        ):
+            raise AgentArtifactError()
+        receipts: list[MutationReceipt] = []
+        for operation in sorted(self.issued, key=lambda item: item.operation_id):
+            observation = await self.storage.observe(operation, self.ctx)
+            if observation.state == "evidence_unavailable":
+                continue
+            if observation.state != "settled" or observation.result is None:
+                raise AgentArtifactError()
+            receipts.append(
+                MutationReceipt(
+                    version=1,
+                    operation_id=operation.operation_id,
+                    kind=operation.kind,
+                    request_digest=operation.request_digest,
+                    outcome_digest=observation.result.metadata_digest(),
+                )
+            )
+        revision = StorageMutationSet(
+            version=1, stage=stage, receipts=tuple(receipts)
+        ).metadata_digest()
+        request = StageReleaseRequest(
+            version=1,
+            stage=stage,
+            persisted_outcome_revision=revision,
+            issuance_closed=retire.operation_id,
+            mutation_set_digest=revision,
+        )
+        result = await self.storage.release_stage(request, self.ctx)
+        if result.state != "released":
+            raise AgentArtifactError()
+
+    async def publish(self, payload: bytes, digest: str) -> ContentRef:
+        spec = StageSpec(
+            version=1,
+            stage=self.ref,
+            payload_digest=digest,
+            total_size=len(payload),
+            content_type="application/json",
+        )
+        begin = self.operation("begin_stage", spec)
+        try:
+            stage = await complete(self.storage.begin_stage(begin, spec, self.ctx))
+            part = PartSpec(
+                version=1,
+                index=0,
+                byte_offset=0,
+                size=len(payload),
+                digest=digest,
+                final=True,
+            )
+            write = self.operation(
+                "write_part", StageWrite(version=1, stage=stage, spec=part)
+            )
+            written = await complete(
+                self.storage.write_part(write, stage, part, _Payload(payload), self.ctx)
+            )
+            manifest = StageManifest(
+                version=1,
+                stage=stage,
+                prefix=None,
+                parts=(
+                    ManifestPart(
+                        version=1, spec=part, part_identity=written.part_identity
+                    ),
+                ),
+            )
+            seal = self.operation("seal_stage", manifest)
+            sealed = await complete(
+                self.storage.seal_stage(seal, stage, manifest, self.ctx)
+            )
+            if (
+                not sealed.source_complete
+                or sealed.total_size != len(payload)
+                or sealed.payload_digest != digest
+            ):
+                raise AgentArtifactError()
+            address = ContentAddress(
+                version=1,
+                storage_identity=stage.storage_identity,
+                payload_digest=digest,
+            )
+            arguments = PromotionArguments(
+                version=1, content=sealed, address=address, content_generation=1
+            )
+            request = PromotionRequest(
+                version=1,
+                arguments=arguments,
+                operation=self.operation("promote", arguments),
+            )
+            result = await complete(self.storage.promote(request, self.ctx))
+            if result.content.address != address or result.content.total_size != len(
+                payload
+            ):
+                raise AgentArtifactError()
+            return result.content
+        finally:
+            await complete(self.release())
+
+
+class AgentArtifacts:
+    def __init__(self, root: Path) -> None:
+        self._config = LocalStorageConfiguration(
+            root=str(root), limits=StorageLimits(version=1)
+        )
+        self._lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def _open(self) -> AsyncGenerator[LocalArtifactStorage]:
+        storage = await finish_releasing(
+            asyncio.to_thread(LocalArtifactStorage, self._config),
+            LocalArtifactStorage.aclose,
+        )
+        try:
+            yield storage
+        finally:
+            await complete(storage.aclose())
+
+    async def _publish(
+        self,
+        ctx: ProtocolContext,
+        claim: WorkerClaim,
+        name: str,
+        contract: str,
+        payload: bytes,
+    ) -> ContentRef:
+        if (
+            ctx.namespace_id != claim.namespace_id
+            or ctx.run_id != claim.run_id
+            or ctx.attempt_id != claim.attempt_id
+            or claim.execution_context.kind != "agent"
+        ):
+            raise AgentArtifactError()
+        digest = "sha256:" + sha256(payload).hexdigest()
+        binding: JsonObject = {
+            "namespace_id": claim.namespace_id,
+            "run_id": claim.run_id,
+            "attempt_id": claim.attempt_id,
+            "worker_id": claim.current_grant.worker_id,
+            "destination": name,
+            "contract_digest": contract,
+            "payload_digest": digest,
+            "nonce": random_identity(),
+        }
+        stage_id = sha256(canonical_bytes(binding)).hexdigest()
+        async with self._open() as storage:
+            return await _Stage(storage, ctx, stage_id).publish(payload, digest)
+
+    async def save_request(
+        self, ctx: ProtocolContext, claim: WorkerClaim, request: bytes
+    ) -> ClaimRequestDescriptor:
+        if type(request) is not bytes or not 0 < len(request) <= MAX_JSON_BYTES:
+            raise AgentArtifactError()
+        async with self._lock:
+            content = await self._publish(
+                ctx,
+                claim,
+                "request",
+                claim.execution_context.execution_contract_digest,
+                request,
+            )
+        return ClaimRequestDescriptor(
+            version=1,
+            digest=content.address.payload_digest,
+            storage_ref=content,
+            payload_state="present",
+            retention_class="combined",
+        )
+
+    async def save(
+        self,
+        ctx: ProtocolContext,
+        claim: WorkerClaim,
+        summary: JsonObject,
+        session: JsonObject,
+        *,
+        model: str,
+        source_binding_digest: str,
+    ) -> tuple[AgentArtifact, AgentArtifact]:
+        if (
+            len(claim.output_contract) != 2
+            or type(summary) is not dict
+            or ctx.request_digest is None
+        ):
+            raise AgentArtifactError()
+        try:
+            structured, summary_contract = _contract(
+                claim, "summary", "StructuredOutput"
+            )
+            native, session_contract = _contract(claim, "session", "AgentSession")
+            summary_bytes = _summary_bytes(structured, summary, ctx, claim)
+            session_bytes = _session_bytes(native, session, ctx, claim)
+            if source_binding_digest != source_digest(
+                claim.attempt_id,
+                claim.node_path,
+                ctx.request_digest,
+                model,
+                sha256(summary_bytes).hexdigest(),
+                sha256(session_bytes).hexdigest(),
+            ):
+                raise AgentArtifactError()
+        except (
+            GraphValueRejected,
+            KoraProtocolError,
+            AgentSessionValidationError,
+            PersonalResultError,
+        ):
+            raise AgentArtifactError() from None
+
+        execution = claim.execution_context
+        producer: JsonObject = {
+            "execution_contract_digest": execution.execution_contract_digest,
+            "worker_id": claim.current_grant.worker_id,
+            "model": model,
+        }
+
+        async def store(
+            name: str, kind: str, contract: str, payload: bytes
+        ) -> AgentArtifact:
+            content = await self._publish(ctx, claim, name, contract, payload)
+            digest = content.address.payload_digest.removeprefix("sha256:")
+            return AgentArtifact(
+                run_id=claim.run_id,
+                attempt_id=claim.attempt_id,
+                output_name=name,
+                type_name=kind,
+                contract_digest=contract,
+                digest=digest,
+                payload_digest=digest,
+                size=len(payload),
+                storage_ref=content.canonical_bytes().decode("ascii"),
+                validation_result={"outcome": "valid", **producer},
+                digest_selection={"fields": [""]},
+                session_payload=payload if name == "session" else None,
+            )
+
+        async with self._lock:
+            return (
+                await store(
+                    "summary", "StructuredOutput", summary_contract, summary_bytes
+                ),
+                await store("session", "AgentSession", session_contract, session_bytes),
+            )
+
+    async def read(
+        self,
+        ctx: ProtocolContext,
+        *,
+        storage_ref: str,
+        size: int,
+        payload_digest: str,
+        type_name: str,
+    ) -> JsonObject:
+        if (
+            type(storage_ref) is not str
+            or type(payload_digest) is not str
+            or len(payload_digest) != 64
+            or type(type_name) is not str
+        ):
+            raise AgentArtifactError()
+        limit = {
+            "StructuredOutput": MAX_JSON_BYTES,
+            "AgentSession": MAX_LOGICAL_BYTES,
+        }.get(type_name)
+        if limit is None or type(size) is not int or not 0 < size <= limit:
+            raise AgentArtifactError()
+        try:
+            content = ContentRef.model_validate_json(storage_ref)
+        except ValueError:
+            raise AgentArtifactError() from None
+        if (
+            content.total_size != size
+            or content.address.payload_digest != "sha256:" + payload_digest
+            or content.canonical_bytes().decode("ascii") != storage_ref
+        ):
+            raise AgentArtifactError()
+        data = bytearray()
+        async with self._lock, self._open() as storage:
+            if storage.identity() != content.address.storage_identity:
+                raise AgentArtifactError()
+            async with await storage.get(content, ctx) as stream:
+                async for chunk in stream:
+                    if len(data) + len(chunk) > size:
+                        raise AgentArtifactError()
+                    data.extend(chunk)
+        if len(data) != size or sha256(data).hexdigest() != payload_digest:
+            raise AgentArtifactError()
+        payload = bytes(data)
+        try:
+            parsed = (
+                parse_agent_session_json(payload)
+                if type_name == "AgentSession"
+                else parse_structured_output_json(payload)
+            )
+            if parsed.canonical_bytes() != payload:
+                raise AgentArtifactError()
+            return _object(parsed.value)
+        except (AgentSessionValidationError, StructuredOutputValidationError):
+            raise AgentArtifactError() from None

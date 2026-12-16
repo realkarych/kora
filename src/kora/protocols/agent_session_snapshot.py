@@ -6,9 +6,10 @@ from kora.ir.agent_session import AgentSession
 from kora.ir.cost import PriceRevision, UsageRow
 from kora.ir.json import JsonObject
 from kora.ir.pricing import estimate_usage_usd
+from kora.ir.structured_output import StructuredOutput
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.boundary import BoundaryModel
-from kora.protocols.harness import AgentExecution
+from kora.protocols.harness import AgentExecution, SessionResult
 from kora.protocols.runtime import SessionResultObservation, Workload
 
 
@@ -20,6 +21,34 @@ class AgentSessionPriceMismatch(ValueError):
 class AgentSessionSourceMismatch(ValueError):
     def __init__(self) -> None:
         super().__init__("finalization does not match the admitted workload")
+
+
+class StructuredCandidateMissing(ValueError):
+    def __init__(self) -> None:
+        super().__init__("the checked result has no structured output")
+
+
+def checked_structured_output(result: SessionResult) -> StructuredOutput:
+    candidate = result.output
+    if (
+        result.stop_reason != "completed"
+        or result.terminal_reason is not None
+        or result.error_class is not None
+        or result.api_error_status is not None
+        or result.error_summary is not None
+        or result.output_diagnostic is not None
+        or result.policy_bypass
+        or result.unconfirmed_calls.total
+        or candidate is None
+    ):
+        raise StructuredCandidateMissing()
+    output = StructuredOutput(candidate.value)
+    if result.harness == "codex":
+        if candidate.source != "result_text" or not isinstance(output.value, dict):
+            raise StructuredCandidateMissing()
+    elif candidate.source != "structured_output":
+        raise StructuredCandidateMissing()
+    return output
 
 
 class _FinalizationFacts(Protocol):
@@ -117,10 +146,43 @@ def prepare_agent_session_snapshot(
         raise AgentSessionPriceMismatch()
     request = AgentExecution.model_validate(workload.execution_request)
     result = finalization.observation.result
+    if result.harness == "codex" and request.harness != "codex":
+        raise AgentSessionSourceMismatch()
+    logical = prepare_logical_session(
+        result,
+        price,
+        harness=request.harness,
+        worker_id=worker_id,
+        image_digest=image_digest,
+        duration_ms=facts.duration_ms,
+        capture=facts.capture,
+    )
+    binding: JsonObject = {
+        "facts": cast("JsonObject", facts.model_dump(mode="json")),
+        "references": finalization.receipt.references.model_dump(mode="json"),
+    }
+    return PreparedAgentSessionSnapshot(
+        logical,
+        facts.attempt_id,
+        request.node_path,
+        sha256(canonical_bytes(binding)).hexdigest(),
+    )
+
+
+def prepare_logical_session(
+    result: SessionResult,
+    price: PriceRevision,
+    *,
+    harness: str,
+    worker_id: str,
+    image_digest: str | None,
+    duration_ms: int,
+    capture: Literal["unavailable"],
+) -> AgentSession:
     denials = cast("JsonObject", result.denials.model_dump(mode="json"))
     denials["complete"] = result.denials_complete
     metadata: JsonObject = {
-        "harness": request.harness,
+        "harness": harness,
         "installed_version": result.installed_version,
         "session_id": result.session_id,
         "billing_class": result.billing_class,
@@ -133,24 +195,14 @@ def prepare_agent_session_snapshot(
         ),
         "price_table_id": price.id,
         "turns": result.turns,
-        "duration_ms": facts.duration_ms,
+        "duration_ms": duration_ms,
         "stop_reason": result.stop_reason,
         "provenance": {"worker_id": worker_id, "image_digest": image_digest},
     }
-    logical = AgentSession(
+    return AgentSession(
         {
             "metadata": metadata,
             "denials": denials,
-            "transcript": {"capture": facts.capture},
+            "transcript": {"capture": capture},
         }
-    )
-    binding: JsonObject = {
-        "facts": cast("JsonObject", facts.model_dump(mode="json")),
-        "references": finalization.receipt.references.model_dump(mode="json"),
-    }
-    return PreparedAgentSessionSnapshot(
-        logical,
-        facts.attempt_id,
-        request.node_path,
-        sha256(canonical_bytes(binding)).hexdigest(),
     )

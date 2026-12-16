@@ -1,0 +1,366 @@
+import asyncio
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+import pytest
+
+from kora.conformance.harness import ConformanceSink, Trace
+from kora.ir.json import JsonObject
+from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.personal import (
+    FRAME_BYTES,
+    PersonalClosure,
+    PersonalTurnError,
+    personal_launch,
+    run_gated_chatgpt_turn,
+    run_personal_turn,
+)
+from kora.protocols.evidence import (
+    EvidenceScope,
+    NormalCompletionQuiescence,
+    TerminationReceipt,
+)
+from kora.protocols.harness import UsageEvent
+from kora.protocols.history import GrantHistorySnapshot
+from kora.protocols.identity import GrantBinding
+from kora.protocols.lifetime import new_operation_id
+from kora.protocols.time import SystemClock
+from kora.runner.filesystem import FilesystemError
+from kora.runner.processes import GatedProcess, start_gated
+from kora.runner.registry import FirstClosureRecord, RegistryHead, Retired
+from tests.plugins.harness.codex.test_app_server_output import (
+    item,
+    terminal_frame,
+    terminal_params,
+)
+from tests.plugins.harness.codex.test_app_server_turn import (
+    STARTED,
+    TURN,
+    completed,
+    frame,
+)
+from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
+from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
+from tests.protocols.runtime_documents import ATTEMPT, grant, grant_snapshot
+from tests.support.local_peers import identity_of
+
+SERVER = """
+import json, os, sys
+assert not os.listdir()
+def request(method):
+    message = json.loads(sys.stdin.readline())
+    assert message["method"] == method
+    return message.get("params")
+def send(key):
+    sys.stdout.write(responses[key])
+    sys.stdout.flush()
+responses = json.loads(sys.argv[1])
+request("initialize")
+send("init")
+request("initialized")
+assert request("account/read") == {"refreshToken":False}
+send("account")
+request("config/read")
+send("config")
+assert request("thread/start")["environments"] == []
+send("thread")
+request("mcpServerStatus/list")
+send("tools")
+params = request("turn/start")
+assert params["input"] == [{"type":"text", "text":responses["prompt"]}]
+assert params["outputSchema"] == responses["schema"]
+send("turn")
+if sys.argv[2] == "interrupt":
+    request("turn/interrupt")
+    send("interrupt")
+elif sys.argv[2] == "interrupted":
+    send("interrupted")
+elif sys.argv[2] in ("complete", "stuck"):
+    send("answer")
+    if sys.argv[2] == "stuck":
+        import signal
+        signal.pause()
+assert not sys.stdin.read()
+"""
+
+
+class Sink(ConformanceSink):
+    def __init__(self) -> None:
+        super().__init__(16, Trace())
+        self.used = asyncio.Event()
+
+    def emit(self, kind: str, data: JsonObject) -> None:
+        super().emit(kind, data)
+        self.used.set()
+
+
+def server(
+    root: Path,
+    home: Path,
+    workspace: Path,
+    mode: str,
+    *,
+    prompt: str = "first run",
+    schema: JsonObject | None = None,
+    answer: str = '{"id":1}',
+) -> GatedProcess:
+    workspace.mkdir()
+    launch = personal_launch(Path(sys.executable), home, root)
+    shared = {"model": "fixture", "modelProvider": "openai", "cwd": str(workspace)}
+    usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
+
+    def reply(index: int, value: object) -> str:
+        return frame({"id": index, "result": value}).decode()
+
+    responses = {
+        "prompt": prompt,
+        "schema": schema if schema is not None else {"type": "object"},
+        "interrupted": completed(thread=THREAD_ID, status="interrupted").decode(),
+        "init": reply(
+            1,
+            {
+                "userAgent": f"kora/{CODEX_VERSION} (test)",
+                "platformFamily": "unix",
+                "platformOs": "macos",
+                "codexHome": str(home),
+            },
+        ),
+        "account": reply(
+            2, {"requiresOpenaiAuth": True, "account": {"type": "chatgpt"}}
+        ),
+        "config": reply(
+            3,
+            {
+                "config": {
+                    "model_provider": "openai",
+                    "web_search": "disabled",
+                    "features": dict.fromkeys(DISABLED_FEATURES, False),
+                }
+            },
+        ),
+        "thread": reply(
+            4,
+            {
+                **shared,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "sandbox": {"type": "readOnly", "networkAccess": False},
+                "runtimeWorkspaceRoots": [],
+                "thread": {
+                    **shared,
+                    "id": THREAD_ID,
+                    "ephemeral": True,
+                    "environments": [],
+                    "cliVersion": CODEX_VERSION,
+                    "path": None,
+                    "turns": [],
+                    "forkedFromId": None,
+                    "parentThreadId": None,
+                },
+            },
+        ),
+        "tools": reply(5, {"data": [], "nextCursor": None}),
+        "turn": reply(6, STARTED)
+        + frame({"method": usage.method, "params": usage.params}).decode(),
+        "answer": terminal_frame(
+            terminal_params([item(answer)], thread=THREAD_ID, turn=TURN)
+        ).decode(),
+        "interrupt": reply(7, {})
+        + completed(thread=THREAD_ID, status="interrupted").decode(),
+    }
+    argv = (sys.executable, "-I", "-c", SERVER, json.dumps(responses), mode)
+    clock = SystemClock()
+    descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return start_gated(
+            launch.model_copy(update={"argv": argv}),
+            new_operation_id(),
+            descriptor,
+            clock.monotonic_ns() + 10_000_000_000,
+            clock,
+            stdio_limit=FRAME_BYTES,
+        )
+    finally:
+        os.close(descriptor)
+
+
+def local_closure(root: Path) -> PersonalClosure:
+    dispatch = grant(1, process=identity_of(os.getpid()).model_dump(mode="json"))
+    return PersonalClosure(
+        registry=root / "registry",
+        grant=GrantBinding.model_validate(dispatch),
+        history=GrantHistorySnapshot.model_validate(grant_snapshot([dispatch])),
+        attempt_id=ATTEMPT,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["complete", "interrupt", "cancel"])
+async def test_one_gated_session_settles(tmp_path: Path, mode: str) -> None:
+    root = tmp_path.resolve()
+    home, workspace = root / "home", root / "workspace"
+    sink, stop = Sink(), asyncio.Event()
+    closure = local_closure(root)
+    gate = server(root, home, workspace, mode)
+    task = asyncio.create_task(
+        run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=workspace,
+            prompt="first run",
+            output_schema={"type": "object"},
+            sink=sink,
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=stop,
+            closure=closure,
+        )
+    )
+
+    try:
+        await asyncio.wait_for(sink.used.wait(), 10)
+        before_close = closure.evidence
+        assert before_close is None
+        if mode == "interrupt":
+            stop.set()
+        if mode == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            turn = await task
+            if mode == "complete":
+                assert turn.result.output is not None
+                assert turn.result.output.value == {"id": 1}
+            else:
+                assert turn.result.data.subtype == "codex_interrupted"
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert gate.closed
+    assert gate.returncode == 0
+    evidence = closure.evidence
+    assert evidence is not None
+    assert isinstance(evidence.runtime, NormalCompletionQuiescence)
+    assert evidence.runtime.scope == EvidenceScope.LEADER_GROUP
+    (dispatch,) = evidence.dispatchers
+    assert dispatch.dispatcher_key() == (closure.grant.dispatcher_id, 1)
+    leaf = closure.registry / dispatch.quiescence.evidence_ref.removeprefix("registry:")
+    assert FirstClosureRecord.model_validate_json(leaf.read_bytes()).closure == dispatch
+    assert gate.registration is not None
+    with pytest.raises(FilesystemError):
+        local_closure(root).register(gate.registration)
+    (event,) = sink.events
+    assert isinstance(event, UsageEvent)
+    assert event.data.billing_class == "subscription"
+    assert not list(workspace.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_unresponsive_server_cannot_report_success(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    home, workspace = root / "home", root / "workspace"
+    gate = server(root, home, workspace, "stuck")
+    closure = local_closure(root)
+
+    with pytest.raises(PersonalTurnError, match="shutdown_timeout"):
+        await run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=workspace,
+            prompt="first run",
+            output_schema={"type": "object"},
+            sink=Sink(),
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=asyncio.Event(),
+            closure=closure,
+        )
+
+    assert gate.closed
+    assert gate.returncode == -signal.SIGKILL
+    assert closure.evidence is not None
+    assert isinstance(closure.evidence.runtime, TerminationReceipt)
+    assert closure.evidence.runtime.scope == EvidenceScope.LEADER_GROUP
+
+
+def test_personal_launch_uses_only_the_operator_sign_in(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    home, executable = root / "profile", root / "codex"
+
+    launch = personal_launch(executable, home, root)
+
+    assert {entry.name: entry.value for entry in launch.environment} == {
+        "HOME": str(root),
+        "TMPDIR": str(root),
+        "SHELL": "/bin/bash",
+        "PATH": "/usr/bin:/bin",
+        "CODEX_HOME": str(home),
+        "CODEX_SQLITE_HOME": str(root),
+    }
+    assert set(DISABLED_FEATURES) == {
+        arg
+        for flag, arg in zip(launch.argv, launch.argv[1:], strict=False)
+        if flag == "--disable"
+    }
+    assert 'web_search="disabled"' in launch.argv
+    assert 'sandbox_mode="read-only"' in launch.argv
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_unavailable_turn_does_not_start(tmp_path: Path, stopped: bool) -> None:
+    stop = asyncio.Event()
+    if stopped:
+        stop.set()
+    sink = Sink()
+    closure = local_closure(tmp_path.resolve())
+
+    with pytest.raises(PersonalTurnError) as refused:
+        await run_personal_turn(
+            executable=tmp_path / "absent",
+            prompt="must not be sent",
+            output_schema={"type": "object"},
+            sink=sink,
+            deadline=asyncio.get_running_loop().time(),
+            stop=stop,
+            closure=closure,
+        )
+
+    assert str(refused.value) == (
+        "turn_stop_before_start" if stopped else "rpc_deadline"
+    )
+    assert not sink.events
+    assert closure.evidence is not None
+    runtime = closure.evidence.runtime
+    assert isinstance(runtime, TerminationReceipt)
+    assert runtime.scope == EvidenceScope.NO_RUNNER_STARTED
+    name = runtime.evidence_ref.removeprefix("registry:")
+    record = RegistryHead.model_validate_json(
+        (closure.registry / f"{name}.json").read_bytes()
+    )
+    assert isinstance(record.entry, Retired)
+    assert record.entry.runner is None
+    assert record.entry.receipt == runtime
+    assert not list(closure.registry.glob("*.process.v1.json"))
+
+
+def test_uncertain_start_cannot_produce_an_absent_runner_receipt(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    closure = local_closure(root)
+    closure.reserve()
+    closure.request_launch()
+
+    with pytest.raises(FilesystemError):
+        closure.not_started(SystemClock().now())
+    with pytest.raises(FilesystemError):
+        local_closure(root).reserve()
+
+    assert closure.evidence is None
+    assert not list(closure.registry.glob("*.first-closure.v1.json"))

@@ -1,6 +1,6 @@
 import asyncio
 import threading
-from typing import Final, Never
+from typing import Final
 
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.time import Clock
@@ -47,14 +47,16 @@ class AgentInstallation:
         self._active: asyncio.Task[Reason] | None = None
         self._unjoined: NativeExecutor | None = None
 
-    def require_live(self) -> Never:
-        raise InstallationRefused(self._reason)
+    def require_live(self) -> None:
+        if self._reason != Reason.VERIFIED or self._stop.is_set():
+            raise InstallationRefused(self._reason)
 
-    def _settle(self, reason: Reason) -> None:
+    def _settle(self, reason: Reason) -> Reason:
         if self._reason != Reason.UNSETTLED:
             self._reason = reason
         if self._reason == Reason.UNSETTLED:
             self._stop.set()
+        return self._reason
 
     def _emit(self, reason: Reason, work: FileComparison | None = None) -> None:
         self._logger.emit(
@@ -64,14 +66,14 @@ class AgentInstallation:
             checked_bytes=work.checked_bytes if work else 0,
         )
 
-    async def verify(self, files: AgentFiles | None) -> Never:
+    async def verify(self, files: AgentFiles | None) -> None:
         if self._active is not None or self._stop.is_set():
             self._emit(self._reason)
-            self.require_live()
+            raise InstallationRefused(self._reason)
         if files is None:
             self._reason = Reason.REFERENCE
             self._emit(self._reason)
-            self.require_live()
+            raise InstallationRefused(self._reason)
         work = FileComparison(
             self._clock, self._clock.monotonic_ns() + VERIFICATION_NS, self._stop
         )
@@ -87,9 +89,10 @@ class AgentInstallation:
             outcome = Reason.CANCELLED
             raise
         finally:
-            self._settle(outcome)
+            settled = self._settle(outcome)
             self._active = None
-            self._emit(self._reason, work if self._unjoined is None else None)
+            if settled != Reason.VERIFIED:
+                self._emit(settled, work if self._unjoined is None else None)
         self.require_live()
 
     async def _close_native(self, native: NativeExecutor) -> None:
@@ -123,7 +126,13 @@ class AgentInstallation:
         finally:
             if work.close_failed or native.unresolved:
                 self._settle(Reason.UNSETTLED)
-        return Reason.RELEASE
+        if not {
+            "kora/plugins/harness/codex/personal.py",
+            "kora/plugins/harness/codex/chatgpt.py",
+            "kora/standalone/agent_installation.py",
+        } <= {member.path for member in files.members}:
+            return Reason.RELEASE
+        return Reason.VERIFIED
 
     async def close(self) -> None:
         self._stop.set()

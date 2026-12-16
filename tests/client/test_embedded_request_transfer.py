@@ -34,19 +34,22 @@ class HeldSource(TransferSource):
     def __init__(self, value: bytes, hold_read: bool) -> None:
         super().__init__(value)
         self.hold_read = hold_read
-        self.reading = asyncio.Event()
+        self.started = asyncio.Event()
+        self.reading = False
         self.closing = asyncio.Event()
         self.release = asyncio.Event()
         self.closed = asyncio.Event()
 
     async def read(self, maximum: int) -> bytes:
-        self.reading.set()
+        self.reading = True
+        self.started.set()
         if self.hold_read:
             await self.release.wait()
         return await super().read(maximum)
 
     async def aclose(self) -> None:
         self.closing.set()
+        self.started.set()
         await self.release.wait()
         await super().aclose()
         self.closed.set()
@@ -109,9 +112,16 @@ async def interrupt_transfer(
         source.value = transfer.payload
         entered.set()
         await committed.wait()
-        await client.transfer_request(transfer.attempt, transfer.data, source)
+        deadline = (
+            asyncio.get_running_loop().time() + 3 if interrupt == "timeout" else None
+        )
+        await client.transfer_request(
+            transfer.attempt, transfer.data, source, deadline=deadline
+        )
 
     worker = asyncio.create_task(run())
+    worker.add_done_callback(lambda _: entered.set())
+    worker.add_done_callback(lambda _: source.started.set())
     binding = EmbeddedWorkerBinding(
         worker,
         case.principal,
@@ -122,16 +132,23 @@ async def interrupt_transfer(
         observation.app,
         BEARER,
         diagnostics=app.diagnostics,
-        request_timeout=3 if interrupt == "timeout" else 30,
+        request_timeout=30,
     )
     shutdown: asyncio.Task[None] | None = None
     try:
         async with asyncio.timeout(30):
             start.set()
             await entered.wait()
+            if worker.done():
+                await worker
+                pytest.fail("The Worker exited before starting the transfer")
             snapshot.append(await state(database))
             committed.set()
-            await source.reading.wait()
+            await source.started.wait()
+            if not source.reading:
+                source.release.set()
+                await worker
+                pytest.fail("The Worker exited without reading the transfer")
             if interrupt in {"cancel", "repeat"}:
                 worker.cancel()
             elif interrupt == "shutdown":

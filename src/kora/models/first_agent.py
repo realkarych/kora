@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass
 from typing import Annotated, Final
 
 from pydantic import Field, StrictInt, StringConstraints
@@ -8,6 +9,7 @@ from kora.ir.json import (
     JsonShapeError,
     parse_json_object,
 )
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.worker_claims import WorkerClaim
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.first_agent import (
@@ -44,9 +46,8 @@ class FirstAgentInstallation(BoundaryModel):
     harness: FirstAgentProvider
 
 
-def _check_profile(claim: WorkerClaim, installation: FirstAgentInstallation) -> None:
+def _check_grant(claim: WorkerClaim, installation: FirstAgentInstallation) -> None:
     context = claim.execution_context
-    template = claim.resolved_config.get("prompt")
     if (
         claim.mode != "execute"
         or claim.lease_epoch != 1
@@ -57,7 +58,6 @@ def _check_profile(claim: WorkerClaim, installation: FirstAgentInstallation) -> 
         or claim.execution_request is not None
         or claim.handle is not None
         or claim.acknowledged_segment_offset != 0
-        or claim.node_path != "agent"
         or context.kind != "agent"
         or context.runtime != "local"
         or context.vcs != "git"
@@ -67,22 +67,34 @@ def _check_profile(claim: WorkerClaim, installation: FirstAgentInstallation) -> 
             for value in (claim.run_id, claim.attempt_id, context.graph_version_id)
         )
         or claim.execution_domain_id != installation.execution_domain_id
-        or installation.harness.implementation_version != "fake-1"
-        or claim.input_bindings
         or claim.resources
         or claim.secret_aliases
         or context.protected_paths
         or claim.price_table_id != claim.price_table.id
+        or claim.resolved_config.get("workspace") != {"repo": "local"}
+        or not isinstance(claim.resolved_config.get("prompt"), str)
+    ):
+        raise FirstAgentMismatch()
+
+
+def _check_profile(claim: WorkerClaim, installation: FirstAgentInstallation) -> None:
+    _check_grant(claim, installation)
+    if (
+        claim.node_path != "agent"
+        or installation.harness.implementation_version != "fake-1"
+        or claim.input_bindings
         or claim.resolved_config.keys() != {"harness", "prompt", "workspace"}
         or claim.resolved_config.get("harness") != "claude"
-        or claim.resolved_config.get("workspace") != {"repo": "local"}
-        or not isinstance(template, str)
     ):
         raise FirstAgentMismatch()
 
 
 def _expected_request(
-    claim: WorkerClaim, installation: FirstAgentInstallation, rendered_prompt: str
+    claim: WorkerClaim,
+    installation: FirstAgentInstallation,
+    rendered_prompt: str,
+    *,
+    harness: str = "fake",
 ) -> JsonObject:
     context = claim.execution_context
     return {
@@ -113,7 +125,7 @@ def _expected_request(
         "providers": {
             "runtime": installation.runtime.record("local"),
             "vcs": installation.vcs.record("git"),
-            "harness": installation.harness.record("fake"),
+            "harness": installation.harness.record(harness),
         },
         "publication": None,
         "resources": [],
@@ -155,3 +167,48 @@ def check_first_agent_request(
         template=projected.template,
         stall_after_us=projected.stall_after_us,
     )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PersonalRequest:
+    payload: bytes
+    prompt: str
+    schema: JsonObject
+
+
+def prepare_personal_request(
+    claim: WorkerClaim, installation: FirstAgentInstallation, *, version: str
+) -> PersonalRequest:
+    _check_grant(claim, installation)
+    config = claim.resolved_config
+    schema = config.get("output_schema")
+    prompt = config.get("prompt")
+    binding: JsonObject = {
+        "source": "run_parameter",
+        "run_id": claim.run_id,
+        "path": [],
+    }
+    if (
+        installation.harness.implementation_version != version
+        or version == "fake-1"
+        or config.keys() != {"harness", "prompt", "output_schema", "workspace"}
+        or config["harness"] != "codex"
+        or not isinstance(schema, dict)
+        or not isinstance(prompt, str)
+        or len(claim.input_bindings) != 1
+        or next(iter(claim.input_bindings.values())) != binding
+        or claim.execution_policy.get("values")
+        != {"namespace": {}, "node": {"tool_policy": {}}}
+        or claim.execution_policy.get("semantics")
+        != claim.execution_context.execution_semantics
+    ):
+        raise FirstAgentMismatch()
+    rendered = (
+        prompt
+        + "\n\nInput data (JSON)\n"
+        + canonical_bytes(claim.params).decode("utf-8")
+    )
+    request = _expected_request(claim, installation, rendered, harness="codex")
+    request["input_bindings"] = [{"name": next(iter(claim.input_bindings)), **binding}]
+    request["render_profile"] = "kora.literal-json.v1"
+    return PersonalRequest(canonical_bytes(request), rendered, schema)

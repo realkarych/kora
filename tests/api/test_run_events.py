@@ -4,8 +4,6 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
-from hashlib import sha256
-from pathlib import Path
 from threading import Event as ThreadEvent
 from typing import cast
 
@@ -31,6 +29,9 @@ from kora.ir.json import JsonObject, parse_json_object
 from kora.models.run_events import RunEventPage
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
+from tests.api.run_read_support import SOURCE_ROOT, VIEWER_CREDENTIAL
+from tests.api.run_read_support import authorization as _authorization
+from tests.api.run_read_support import token as _token
 from tests.api.support import HttpCall, RequestIds, api_capture, client_for
 from tests.cli.test_deploy_command import kora
 from tests.client.support import running_app
@@ -52,39 +53,7 @@ from tests.support.parity import uncovered_operations
 
 __all__ = ["api_capture"]
 
-VIEWER_CREDENTIAL = "run-events-personal-credential"
 OWNERSHIP_CANARY = "private-run-event-payload"
-SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
-
-
-def _authorization(token: str = VIEWER_CREDENTIAL) -> dict[str, str]:
-    return {"Authorization": "Bearer " + token}
-
-
-async def _token(
-    database: Database,
-    namespace_id: str,
-    credential: str = VIEWER_CREDENTIAL,
-    kind: str = "user",
-) -> str:
-    async with database.transaction() as writer:
-        seed = Seeder(writer)
-        identity = seed.new_id()
-        await writer.execute(
-            insert(api_token).values(
-                id=identity,
-                digest=sha256(credential.encode()).hexdigest(),
-                kind=kind,
-                owner="saved-actor",
-                approve=False,
-                platform=False,
-                expires_at=None,
-                runtime=None if kind == "user" else "local",
-                namespaces=[{"namespace_id": namespace_id, "transcripts": False}],
-                **seed.stamps(),
-            )
-        )
-        return identity
 
 
 async def _settled(database: Database) -> PromotionCase:

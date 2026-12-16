@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
@@ -7,7 +8,7 @@ from kora.client.settings import (
     read_client_settings,
     read_namespace,
 )
-from kora.client.transport import ListedRunEvents
+from kora.client.transport import ListedRunEvents, SavedRunResult
 from kora.models.run_events import SystemEventActor
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.identity import instant_wire
@@ -21,6 +22,38 @@ EVENTS_FINISHED = CATALOG.register(
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
+RESULT_FINISHED = CATALOG.register(
+    EventSpec(
+        "cli.result.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "kora result finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+
+def result_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    run_id: str,
+    namespace: str | None,
+    as_json: bool,
+) -> None:
+    async def call() -> SavedRunResult:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        resolved_namespace = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            return await client.get_run_result(resolved_namespace, run_id)
+
+    report(
+        diagnostics,
+        RESULT_FINISHED,
+        call,
+        as_json,
+        lambda result: json.dumps(result.response.output),
+        lambda result: result.document,
+    )
 
 
 def _summary(result: ListedRunEvents) -> str:

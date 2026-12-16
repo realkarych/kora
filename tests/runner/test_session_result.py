@@ -8,6 +8,7 @@ from typing import Final, Literal
 import pytest
 
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.protocols.runtime import SessionFailedObservation
 from kora.runner.registry import ControlFileRef, Submitter
 from kora.runner.session_result import (
@@ -153,6 +154,10 @@ def sidecar_case() -> FinalizationCheckpoint:
     "case",
     [
         "positive",
+        "codex",
+        "fake_with_codex_version",
+        "codex_with_fake_version",
+        "codex_unverified_version",
         "unknown_version",
         "duplicate",
         "missing_member",
@@ -168,6 +173,10 @@ def test_session_finalization_reads_only_the_bound_canonical_sidecar(
     tmp_path: Path,
     case: Literal[
         "positive",
+        "codex",
+        "fake_with_codex_version",
+        "codex_with_fake_version",
+        "codex_unverified_version",
         "unknown_version",
         "duplicate",
         "missing_member",
@@ -181,10 +190,24 @@ def test_session_finalization_reads_only_the_bound_canonical_sidecar(
 ) -> None:
     control = private_directory(tmp_path / "control")
     checkpoint = sidecar_case()
+    if case == "codex":
+        implementation = FinalizationImplementation(name="codex", version=CODEX_VERSION)
+        facts = checkpoint.finalization.model_copy(
+            update={"implementation": implementation}
+        )
+        checkpoint = checkpoint.model_copy(update={"finalization": facts})
     payload = canonical_bytes(checkpoint.model_dump(mode="json"))
     result_ref = checkpoint.checked_result
     sibling_name = FINALIZATION_NAME
-    if case == "unknown_version":
+    if case == "fake_with_codex_version":
+        payload = payload.replace(b"fake-1", CODEX_VERSION.encode())
+    elif case == "codex_with_fake_version":
+        payload = payload.replace(b'"name":"fake"', b'"name":"codex"')
+    elif case == "codex_unverified_version":
+        payload = payload.replace(b'"name":"fake"', b'"name":"codex"').replace(
+            b"fake-1", b"0.0.1"
+        )
+    elif case == "unknown_version":
         payload = payload.replace(b"session-finalization/1", b"session-finalization/2")
     elif case == "duplicate":
         payload = payload.replace(
@@ -219,7 +242,7 @@ def test_session_finalization_reads_only_the_bound_canonical_sidecar(
     )
 
     try:
-        if case == "positive":
+        if case in ("positive", "codex"):
             observation = read_finalization(control, references)
             assert observation == checkpoint.finalization
         else:

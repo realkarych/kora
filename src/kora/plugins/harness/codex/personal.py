@@ -1,0 +1,342 @@
+import asyncio
+import hashlib
+import json
+import math
+import os
+import shutil
+import signal
+import stat
+import sys
+import tempfile
+from collections.abc import Awaitable
+from itertools import count
+from pathlib import Path
+from typing import TypeVar
+
+from pydantic import ValidationError
+
+from kora.ir.json import JsonObject
+from kora.plugins.harness.codex.app_server_errors import NativeErrorRefused
+from kora.plugins.harness.codex.app_server_messages import MessageRefused
+from kora.plugins.harness.codex.app_server_output import OutputRefused
+from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, RpcError
+from kora.plugins.harness.codex.app_server_session import SessionRefused
+from kora.plugins.harness.codex.app_server_startup import StartupError
+from kora.plugins.harness.codex.app_server_tools import ToolRefused
+from kora.plugins.harness.codex.app_server_turn import TurnError
+from kora.plugins.harness.codex.app_server_usage import UsageError
+from kora.plugins.harness.codex.chatgpt import (
+    DISABLED_FEATURES,
+    ChatGPTRefused,
+    ChatGPTTurn,
+    run_chatgpt_turn,
+)
+from kora.plugins.harness.codex.personal_closure import PersonalClosure
+from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
+from kora.protocols.harness import EventSink
+from kora.protocols.lifetime import (
+    EnvironmentVariable,
+    ProcessDomain,
+    ProcessLaunch,
+    new_operation_id,
+)
+from kora.protocols.time import SystemClock
+from kora.runner.channels import ChannelError, ChannelFailure
+from kora.runner.filesystem import FilesystemError
+from kora.runner.processes import GatedProcess, ProcessError, start_gated
+
+DARWIN_ARM64 = "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532"
+FRAME_BYTES = 2**21
+T = TypeVar("T")
+
+
+class PersonalTurnError(Exception):
+    pass
+
+
+class _ShutdownUnconfirmed(PersonalTurnError):
+    pass
+
+
+def verified_copy(source: Path, root: Path) -> Path:
+    target = root / "codex"
+    expected_size = 294045600
+    digest = hashlib.sha256()
+    fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as binary, target.open("xb") as copied:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+            raise PersonalTurnError("binary_mismatch")
+        remaining = expected_size
+        while remaining:
+            data = binary.read(min(remaining, 1 << 20))
+            if not data:
+                raise PersonalTurnError("binary_mismatch")
+            digest.update(data)
+            copied.write(data)
+            remaining -= len(data)
+        if binary.read(1) or digest.hexdigest() != DARWIN_ARM64:
+            raise PersonalTurnError("binary_mismatch")
+    target.chmod(0o500)
+    return target
+
+
+def _command(executable: Path, root: Path) -> list[str]:
+    options = [
+        'model_provider="openai"',
+        'web_search="disabled"',
+        'sandbox_mode="read-only"',
+        'approval_policy="on-request"',
+        "project_doc_max_bytes=0",
+        "include_environment_context=false",
+        "include_apps_instructions=false",
+        "skills.include_instructions=false",
+        "skills.bundled.enabled=false",
+        "analytics.enabled=false",
+        'model_reasoning_effort="low"',
+        "notify=[]",
+        'history.persistence="none"',
+        'shell_environment_policy.inherit="none"',
+        "log_dir=" + json.dumps(str(root)),
+    ]
+    return [
+        str(executable),
+        "app-server",
+        "--listen",
+        "stdio://",
+        "--strict-config",
+        *(arg for value in options for arg in ("-c", value)),
+        *(arg for feature in DISABLED_FEATURES for arg in ("--disable", feature)),
+    ]
+
+
+def personal_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
+    environment = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(root),
+        "SHELL": "/bin/bash",
+        "TMPDIR": str(root),
+        "CODEX_HOME": str(home),
+        "CODEX_SQLITE_HOME": str(root),
+    }
+    return ProcessLaunch(
+        executable=str(executable),
+        argv=tuple(_command(executable, root)),
+        environment=tuple(
+            EnvironmentVariable(name=name, value=value)
+            for name, value in environment.items()
+        ),
+        working_directory_resource_id=new_operation_id(),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        domain=ProcessDomain.DETACHED,
+    )
+
+
+async def _joined(work: Awaitable[T]) -> T:
+    task = asyncio.ensure_future(work)
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as error:
+            cancelled = error
+    result = task.result()
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
+async def _finish(
+    gate: GatedProcess, clock: SystemClock, closure: PersonalClosure | None
+) -> None:
+    retirement_id = None
+    try:
+        gate.close_gate()
+        if gate.closed:
+            return
+        cutoff = clock.monotonic_ns() + 5_000_000_000
+        try:
+            await gate.settle(cutoff)
+        except ChannelError as error:
+            if error.reason != ChannelFailure.DEADLINE:
+                raise
+            retirement_id = new_operation_id()
+            cutoff = clock.monotonic_ns() + 5_000_000_000
+            gate.signal(signal.SIGKILL, cutoff)
+            await gate.settle(cutoff)
+        code = gate.release(cutoff)
+        if gate.gate_close_failed:
+            raise _ShutdownUnconfirmed("shutdown_unconfirmed")
+    except (OSError, ChannelError, ProcessError):
+        raise _ShutdownUnconfirmed("shutdown_unconfirmed") from None
+    if closure is not None:
+        try:
+            await asyncio.to_thread(closure.settled, gate, retirement_id, clock.now())
+        except (OSError, FilesystemError, ValidationError):
+            raise PersonalTurnError("registry_unavailable") from None
+    if retirement_id is not None:
+        raise PersonalTurnError("shutdown_timeout")
+    if code:
+        raise PersonalTurnError("server_failed")
+
+
+async def run_gated_chatgpt_turn(
+    gate: GatedProcess,
+    *,
+    home: Path,
+    workspace: Path,
+    prompt: str,
+    output_schema: JsonObject,
+    sink: EventSink,
+    deadline: float,
+    stop: asyncio.Event,
+    closure: PersonalClosure | None = None,
+) -> ChatGPTTurn:
+    loop = asyncio.get_running_loop()
+    clock = SystemClock()
+    registered = None
+    try:
+        registration = await gate.prepare()
+        if closure is not None:
+            try:
+                await _joined(asyncio.to_thread(closure.register, registration))
+            except (OSError, FilesystemError, ValidationError):
+                raise PersonalTurnError("registry_unavailable") from None
+            registered = closure
+        if stop.is_set():
+            raise PersonalTurnError("turn_stop_before_start")
+        await gate.acknowledge()
+        reader, writer = gate.borrow_stdio()
+        rpc = AppServerRpc(
+            reader,
+            writer,
+            clock=loop.time,
+            next_request_id=count(1).__next__,
+            max_frame_bytes=FRAME_BYTES,
+            max_messages=2048,
+        )
+        stamps = count(1)
+
+        def stamp() -> UsageStamp:
+            n = next(stamps)
+            return UsageStamp(f"subscription-{n}", n)
+
+        return await run_chatgpt_turn(
+            rpc,
+            home=home,
+            workspace=workspace,
+            prompt=prompt,
+            output_schema=dict(output_schema),
+            deadline=deadline,
+            sink=sink,
+            source_time=clock.now,
+            next_usage_stamp=stamp,
+            stop=stop,
+        )
+    finally:
+        await _joined(_finish(gate, clock, registered))
+
+
+async def run_personal_turn(
+    *,
+    executable: Path,
+    prompt: str,
+    output_schema: JsonObject,
+    sink: EventSink,
+    deadline: float,
+    stop: asyncio.Event,
+    closure: PersonalClosure | None = None,
+) -> ChatGPTTurn:
+    root = None
+    try:
+        if closure is not None:
+            try:
+                await _joined(asyncio.to_thread(closure.reserve))
+            except (OSError, FilesystemError, ValidationError):
+                closure = None
+                raise PersonalTurnError("registry_unavailable") from None
+        if stop.is_set():
+            raise PersonalTurnError("turn_stop_before_start")
+        if not math.isfinite(deadline) or deadline <= asyncio.get_running_loop().time():
+            raise PersonalTurnError("rpc_deadline")
+        if sys.platform != "darwin":
+            raise PersonalTurnError("requires_macos")
+        try:
+            home = (Path.home() / ".codex").resolve(strict=True)
+        except (RuntimeError, OSError):
+            raise PersonalTurnError("chatgpt_login_required") from None
+        if not home.is_dir():
+            raise PersonalTurnError("chatgpt_login_required")
+        root = Path(tempfile.mkdtemp(prefix="kora-codex-")).resolve()
+        verified = await _joined(asyncio.to_thread(verified_copy, executable, root))
+        workspace = root / "workspace"
+        workspace.mkdir(mode=0o700)
+        if stop.is_set():
+            raise PersonalTurnError("turn_stop_before_start")
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise PersonalTurnError("rpc_deadline")
+        clock = SystemClock()
+        cutoff = clock.monotonic_ns() + int(min(remaining, 10) * 1_000_000_000)
+        descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            launch = personal_launch(verified, home, root)
+            operation = new_operation_id()
+            if closure is not None:
+                closure.request_launch()
+            gate = start_gated(
+                launch,
+                operation,
+                descriptor,
+                cutoff,
+                clock,
+                stdio_limit=FRAME_BYTES,
+            )
+        finally:
+            os.close(descriptor)
+        return await run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=workspace,
+            prompt=prompt,
+            output_schema=output_schema,
+            sink=sink,
+            deadline=deadline,
+            stop=stop,
+            closure=closure,
+        )
+    except _ShutdownUnconfirmed:
+        root = None
+        raise
+    except (
+        ChatGPTRefused,
+        NativeErrorRefused,
+        MessageRefused,
+        OutputRefused,
+        RpcError,
+        SessionRefused,
+        StartupError,
+        ToolRefused,
+        TurnError,
+        UsageError,
+        UsageEventRefused,
+    ) as error:
+        raise PersonalTurnError(error.reason.value) from None
+    except (OSError, ChannelError, ProcessError, ValidationError):
+        raise PersonalTurnError("codex_process_unavailable") from None
+    finally:
+        try:
+            if closure is not None and closure.awaiting_launch:
+                await _joined(
+                    asyncio.to_thread(closure.not_started, SystemClock().now())
+                )
+        except (OSError, FilesystemError, ValidationError):
+            raise PersonalTurnError("registry_unavailable") from None
+        finally:
+            if root is not None:
+                try:
+                    await _joined(asyncio.to_thread(shutil.rmtree, root))
+                except OSError:
+                    raise PersonalTurnError("cleanup_failed") from None
