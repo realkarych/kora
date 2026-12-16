@@ -1,0 +1,379 @@
+import asyncio
+import json
+import select
+import signal
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from kora.conformance.harness import ConformanceSink, Trace
+from kora.plugins.harness.codex.app_server_rpc import RpcError, RpcFailure
+from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
+from kora.plugins.harness.codex.chatgpt import (
+    DISABLED_FEATURES,
+    ChatGPTFailure,
+    ChatGPTRefused,
+    ChatGPTTurn,
+    run_chatgpt_turn,
+)
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.selected_startup import fields
+from kora.plugins.harness.codex.usage_events import UsageStamp
+from kora.protocols.harness import UsageEvent
+from kora.runner.identity import NativeIdentityReader
+from tests.plugins.harness.codex.live_chatgpt import (
+    CheckFailed,
+    checked_report,
+    finish,
+    group_quiet,
+    verified_copy,
+)
+from tests.plugins.harness.codex.test_app_server_output import (
+    item,
+    terminal_frame,
+    terminal_params,
+)
+from tests.plugins.harness.codex.test_app_server_turn import (
+    STARTED,
+    TURN,
+    completed,
+    frame,
+)
+from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
+from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
+from tests.plugins.harness.codex.test_selected_startup import (
+    PRIVATE_CANARY,
+    THREAD_ID,
+    remaining_bytes,
+)
+from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
+
+HOME = Path("/fixture/codex")
+WORK = Path("/fixture/work")
+TAGS = '{"M1":"delivery","M2":"billing","M3":"delivery","M4":"delivery"}'
+
+
+def start(
+    connection: Wire, stop: asyncio.Event, sink: ConformanceSink
+) -> asyncio.Task[ChatGPTTurn]:
+    return connection.start(
+        run_chatgpt_turn(
+            connection.rpc,
+            home=HOME,
+            workspace=WORK,
+            prompt="Classify the messages",
+            output_schema={"type": "object"},
+            deadline=future_deadline(),
+            sink=sink,
+            source_time=lambda: datetime(2026, 12, 16, tzinfo=UTC),
+            next_usage_stamp=lambda: UsageStamp("observation-1", 1),
+            stop=stop,
+        )
+    )
+
+
+async def request(connection: Wire, method: str) -> dict[str, object]:
+    message = fields(json.loads(await connection.peer_reader.readline()))
+    assert message["method"] == method
+    return fields(message.get("params"))
+
+
+def reply(index: int, value: object) -> bytes:
+    return frame({"id": index, "result": value})
+
+
+async def prepare(connection: Wire, fault: str = "") -> None:
+    await request(connection, "initialize")
+    await connection.send(
+        reply(
+            1,
+            {
+                "userAgent": f"kora/{CODEX_VERSION} (test)",
+                "platformFamily": "unix",
+                "platformOs": "macos",
+                "codexHome": str(HOME),
+            },
+        )
+    )
+    await request(connection, "initialized")
+    assert await request(connection, "account/read") == {"refreshToken": False}
+    account = {
+        "type": "apiKey" if fault == "api_key" else "chatgpt",
+        "email": PRIVATE_CANARY,
+    }
+    await connection.send(reply(2, {"requiresOpenaiAuth": True, "account": account}))
+    if fault == "api_key":
+        return
+    await request(connection, "config/read")
+    features = dict.fromkeys(DISABLED_FEATURES, False)
+    features["shell_tool"] = fault == "shell"
+    await connection.send(
+        reply(
+            3,
+            {
+                "config": {
+                    "model_provider": "openai",
+                    "web_search": "disabled",
+                    "features": features,
+                    "mcp_servers": {"personal": {"env": {"USER": PRIVATE_CANARY}}},
+                }
+            },
+        )
+    )
+    if fault == "shell":
+        return
+    params = await request(connection, "thread/start")
+    assert params["config"] == {"mcp_servers.personal.enabled": False}
+    assert params["environments"] == []
+    assert params["ephemeral"] is True
+    assert PRIVATE_CANARY not in str(params)
+    shared = {"model": "fixture", "modelProvider": "openai", "cwd": str(WORK)}
+    await connection.send(
+        reply(
+            4,
+            {
+                **shared,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "sandbox": {"type": "readOnly", "networkAccess": fault == "network"},
+                "runtimeWorkspaceRoots": [],
+                "thread": {
+                    **shared,
+                    "id": THREAD_ID,
+                    "ephemeral": True,
+                    "environments": [],
+                    "cliVersion": CODEX_VERSION,
+                    "path": None,
+                    "turns": [],
+                    "forkedFromId": None,
+                    "parentThreadId": None,
+                },
+            },
+        )
+    )
+    if fault == "network":
+        return
+    listing = await request(connection, "mcpServerStatus/list")
+    assert listing["threadId"] == THREAD_ID
+    server: dict[str, object] = {
+        "name": "personal",
+        "runtimeStatus": "ready" if fault == "active" else "disabled",
+        "tools": {},
+    }
+    await connection.send(
+        reply(
+            5,
+            {
+                "data": [] if fault == "missing" else [server],
+                "nextCursor": "more" if fault == "paged" else None,
+            },
+        )
+    )
+
+
+async def begin(connection: Wire) -> None:
+    await prepare(connection)
+    params = await request(connection, "turn/start")
+    assert params["threadId"] == THREAD_ID
+    assert params["outputSchema"] == {"type": "object"}
+    await connection.send(reply(6, STARTED))
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_accepts_one_checked_result_and_subscription_usage() -> None:
+    sink = ConformanceSink(32, Trace())
+    usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
+    tokens = frame({"method": usage.method, "params": usage.params})
+    answer = terminal_frame(terminal_params([item(TAGS)], thread=THREAD_ID, turn=TURN))
+    async with wire() as connection:
+        task = start(connection, asyncio.Event(), sink)
+        await begin(connection)
+
+        await connection.send(tokens, tokens, answer)
+        turn = await task
+        report = checked_report(turn, sink)
+
+    assert report["distinct_customers"] == {"delivery": 2, "billing": 1}
+    assert report["tokens"] == {
+        "native_input": 100,
+        "cache_read": 20,
+        "cache_write": 30,
+        "output": 10,
+        "reasoning": 4,
+    }
+    (event,) = sink.events
+    assert isinstance(event, UsageEvent)
+    assert event.data.billing_class == "subscription"
+    assert event.data.input_tokens == 50
+    assert event.data.reported_usd is None
+    assert PRIVATE_CANARY not in str(report)
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("api_key", ChatGPTFailure.AUTH),
+        ("shell", ChatGPTFailure.CONFIG),
+        ("network", ChatGPTFailure.THREAD),
+        ("active", ChatGPTFailure.TOOLS),
+        ("missing", ChatGPTFailure.TOOLS),
+        ("paged", ChatGPTFailure.TOOLS),
+    ],
+)
+@pytest.mark.asyncio
+async def test_chatgpt_refuses_before_sending_prompt(
+    fault: str, reason: ChatGPTFailure
+) -> None:
+    sink = ConformanceSink(32, Trace())
+    async with wire() as connection:
+        task = start(connection, asyncio.Event(), sink)
+
+        await prepare(connection, fault)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason == reason
+        assert not sink.events
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize("text", [TAGS, "{}", '{"M1":"billing"}', "not JSON"])
+@pytest.mark.asyncio
+async def test_report_rejects_unknown_usage_and_wrong_classification(text: str) -> None:
+    sink = ConformanceSink(32, Trace())
+    answer = terminal_frame(terminal_params([item(text)], thread=THREAD_ID, turn=TURN))
+    async with wire() as connection:
+        task = start(connection, asyncio.Event(), sink)
+        await begin(connection)
+
+        await connection.send(answer)
+        result = await task
+        with pytest.raises(CheckFailed) as refused:
+            checked_report(result, sink)
+
+    assert str(refused.value) == (
+        "usage_unconfirmed" if text == TAGS else "classification_failed"
+    )
+    assert result.tokens is None
+
+
+@pytest.mark.asyncio
+async def test_interruption_joins_the_original_chatgpt_turn() -> None:
+    stop = asyncio.Event()
+    async with wire() as connection:
+        task = start(connection, stop, ConformanceSink(32, Trace()))
+        await begin(connection)
+
+        stop.set()
+        interrupt = await request(connection, "turn/interrupt")
+        await connection.send(
+            reply(7, {}), completed(thread=THREAD_ID, status="interrupted")
+        )
+        turn = await task
+
+    assert interrupt == {"threadId": THREAD_ID, "turnId": TURN}
+    assert turn.result.data.subtype == "codex_interrupted"
+    assert turn.result.output is None
+    assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+async def test_stop_before_initialization_writes_nothing() -> None:
+    stop = asyncio.Event()
+    stop.set()
+    async with wire() as connection:
+        task = start(connection, stop, ConformanceSink(32, Trace()))
+        with pytest.raises(TurnError) as refused:
+            await task
+
+        assert refused.value.reason == TurnFailure.STOP_BEFORE_START
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.asyncio
+async def test_disconnect_releases_turn_reader_and_stop_waiter() -> None:
+    async with wire() as connection:
+        task = start(connection, asyncio.Event(), ConformanceSink(32, Trace()))
+        await begin(connection)
+
+        connection.peer_writer.write_eof()
+        with pytest.raises(RpcError) as refused:
+            await task
+
+    assert refused.value.reason == RpcFailure.DISCONNECTED
+    assert not owned_tasks()
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "reason"),
+    [
+        ("account/updated", {"authMode": "apikey"}, ChatGPTFailure.AUTH),
+        ("item/started", {"item": {"type": "mcpToolCall"}}, ChatGPTFailure.TOOLS),
+    ],
+)
+@pytest.mark.asyncio
+async def test_turn_refuses_changed_account_or_tool(
+    method: str, params: dict[str, object], reason: ChatGPTFailure
+) -> None:
+    sink = ConformanceSink(32, Trace())
+    async with wire() as connection:
+        task = start(connection, asyncio.Event(), sink)
+        await begin(connection)
+
+        await connection.send(frame({"method": method, "params": params}))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+    assert refused.value.reason == reason
+    assert not sink.events
+    assert not owned_tasks()
+
+
+def test_unverified_binary_is_never_executable(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.write_bytes(b"wrong release")
+
+    with pytest.raises(CheckFailed, match="binary_mismatch"):
+        verified_copy(source, tmp_path)
+
+    assert not (tmp_path / "codex").stat().st_mode & 0o111
+
+
+def test_shutdown_timeout_reaps_unresponsive_process() -> None:
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read()"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    ) as process:
+        with pytest.raises(CheckFailed, match="shutdown_timeout"):
+            finish(process, NativeIdentityReader(), grace=0)
+
+        assert process.returncode == -signal.SIGKILL
+
+
+def test_leader_exit_does_not_leave_a_running_descendant() -> None:
+    reader = NativeIdentityReader()
+    child = "import sys; sys.stdin.buffer.read()"
+    leader = (
+        "import subprocess,sys\n"
+        "subprocess.Popen([sys.executable,'-I','-c',sys.argv[1]],"
+        "stdout=subprocess.DEVNULL)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", leader, child],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    ) as process:
+        assert process.stdout is not None
+        assert select.select([process.stdout], [], [], 5)[0]
+        assert process.stdout.read(1) == b""
+
+        with pytest.raises(CheckFailed, match="shutdown_timeout"):
+            finish(process, reader, grace=0.1)
+
+        assert process.returncode == 0
+        assert group_quiet(reader, process.pid, 1)
