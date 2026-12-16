@@ -258,11 +258,11 @@ export async function readResponse(
   return detached.response
 }
 
-function runBudget(caller: AbortSignal | undefined) {
+function runBudget(caller: AbortSignal | undefined, duration = deadlineMs) {
   const timeout = new AbortController()
-  const expires = performance.now() + deadlineMs
+  const expires = performance.now() + duration
   const signal = caller === undefined ? timeout.signal : AbortSignal.any([caller, timeout.signal])
-  const timer = globalThis.setTimeout(() => { timeout.abort() }, deadlineMs)
+  const timer = globalThis.setTimeout(() => { timeout.abort() }, duration)
   const check = () => {
     if (caller?.aborted) throw new RunEventsFailure('cancelled')
     if (timeout.signal.aborted || performance.now() >= expires) {
@@ -347,4 +347,4 @@ export function readBrowserRunEvents(input: BrowserSelection): Promise<RunEvents
   return readPage({ ...input, authorization: undefined, origin: window.location.origin, fetch: request => window.fetch(request) }, true)
 }
 
-export { browserOriginPattern, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern, runBudget }
+export { browserOriginPattern, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern, runBudget, validJsonUnicode }
