@@ -36,6 +36,7 @@ def run_lifecycle(
         for case in (*common, *stress):
             exercise(case)
     storage = array("q", [0] * ((BATCHES + 1) * WIDTH))
+    cycles = array("q", [0] * (BATCHES + 1))
     summaries = [bytearray(SUMMARY_BYTES), bytearray(SUMMARY_BYTES)]
     baseline: tracemalloc.Snapshot | None = None
     gc.collect()
@@ -45,7 +46,6 @@ def run_lifecycle(
     sample(storage, 0, traced)
 
     successes = refusals = 0
-    cycles = [0] * (BATCHES + 1)
     started = time.perf_counter()
     for batch in range(BATCHES):
         for case in (*common, stress[batch % len(stress)]):
