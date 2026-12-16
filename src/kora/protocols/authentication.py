@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, Self, cast
 
-from pydantic import ConfigDict, StrictBool, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from kora.ir.json import JsonObject
@@ -18,6 +18,18 @@ class NamespaceGrant(BoundaryModel):
     transcripts: StrictBool
 
 
+class TeamNamespaceGrant(BoundaryModel):
+    model_config = ConfigDict(strict=True, revalidate_instances="always")
+
+    namespace_id: Identifier
+    viewer: StrictBool
+    operator: StrictBool
+    editor: StrictBool
+    admin: StrictBool
+    transcripts: StrictBool
+    approve: StrictBool
+
+
 class Principal(BoundaryModel):
     model_config = ConfigDict(strict=True, revalidate_instances="always")
 
@@ -28,17 +40,25 @@ class Principal(BoundaryModel):
     approve: StrictBool
     platform: StrictBool
     runtime: Identifier | None
+    team_grants: tuple[TeamNamespaceGrant, ...] = Field(
+        default=(), exclude_if=lambda grants: not grants
+    )
 
-    @field_validator("namespaces", mode="before")
+    @field_validator("namespaces", "team_grants", mode="before")
     @classmethod
     def namespace_sequence(cls, value: object) -> object:
         return tuple(cast("list[object]", value)) if isinstance(value, list) else value
 
     @model_validator(mode="after")
     def consistent_authority(self) -> Self:
-        if len({grant.namespace_id for grant in self.namespaces}) != len(
-            self.namespaces
+        if self.team_grants and (
+            self.kind != "user" or self.namespaces or self.approve or self.platform
         ):
+            raise PydanticCustomError(
+                "principal_invalid", "team grants require a separate user identity"
+            )
+        grants = self.team_grants or self.namespaces
+        if len({grant.namespace_id for grant in grants}) != len(grants):
             raise PydanticCustomError(
                 "principal_invalid", "namespace grants must be unique"
             )

@@ -14,6 +14,7 @@ from kora.db.retention import (
     resolve_retention_snapshot,
 )
 from kora.db.tables import OUTSTANDING_RUN_STATUSES, graph, namespace, run
+from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
 from kora.ir.runtime import Retention
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
@@ -121,10 +122,8 @@ async def check_manual_start_capacity(
     graph_retention: Retention | MISSING | None = None,
 ) -> StartCapacity:
     locks.require_connection(connection)
-    if (
-        principal.kind != "user"
-        or not any(grant.namespace_id == namespace_id for grant in principal.namespaces)
-        or not all(is_identifier(value) for value in (namespace_id, graph_id, run_id))
+    if not permits(principal, namespace_id, NamespaceOperation.START) or not all(
+        is_identifier(value) for value in (namespace_id, graph_id, run_id)
     ):
         return capacity_result(CapacityOutcome.REFUSED)
     locks.require(run_id, manual_start_scopes(namespace_id, graph_id))

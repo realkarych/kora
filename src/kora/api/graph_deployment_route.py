@@ -32,6 +32,7 @@ from kora.db.namespace_reads import (
     granted_namespace_id,
     read_namespace_secret_policy,
 )
+from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.ir.agent_secrets import NamespaceSecretPolicy
 from kora.ir.vcs_ref_json import finite_float, refuse_constant, unique_object
@@ -78,9 +79,9 @@ async def read_json_body(request: Request, model: type[Body], max_bytes: int) ->
 
 
 async def authorized_namespace(
-    database: Database, principal: Principal, name: str
+    database: Database, principal: Principal, name: str, operation: NamespaceOperation
 ) -> str | None:
-    granted = tuple(grant.namespace_id for grant in principal.namespaces)
+    granted = authorized_namespace_ids(principal, operation)
 
     async def unit(connection: AsyncConnection) -> str | None:
         return await granted_namespace_id(connection, name, granted)
@@ -115,7 +116,7 @@ async def _deploy(
     request_id = current_exchange().request_id
     namespace_name, graph = names
     namespace_id = await authorized_namespace(
-        services.database, principal, namespace_name
+        services.database, principal, namespace_name, NamespaceOperation.PUBLISH
     )
     if namespace_id is None:
         return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)

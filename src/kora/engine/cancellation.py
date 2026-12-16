@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
 from kora.db.tables import event, graph, graph_version, node_instance, run
 from kora.db.types import as_json_value, normalise_timestamp
+from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.authentication import Principal
@@ -119,10 +120,8 @@ async def cancel_pending_run(
     identifiers: IdentifierGenerator,
 ) -> CancellationResult:
     locks.require_connection(connection)
-    if (
-        principal.kind != "user"
-        or not any(grant.namespace_id == namespace_id for grant in principal.namespaces)
-        or not all(is_identifier(value) for value in (namespace_id, graph_id, run_id))
+    if not permits(principal, namespace_id, NamespaceOperation.MANAGE_RUNS) or not all(
+        is_identifier(value) for value in (namespace_id, graph_id, run_id)
     ):
         return CancellationResult(CancellationOutcome.REFUSED)
     locks.require(
