@@ -10,14 +10,13 @@ from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, HarnessName, NodeId
-from kora.ir.text import utf8_length
+from kora.ir.text import PLACEHOLDERS, utf8_length
 
 MAX_TOKENS = 256
 MAX_NESTING = 16
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
 RESERVED_NAMES = frozenset({"approval", "graph", "node", "__debug__"})
-PLACEHOLDERS = ("{{", "{%", "{#", "{resource_root}", "{input_root}")
 CHANGE_OPERAND = "{input_root}/change.json"
 NODE_ID: TypeAdapter[NodeId] = TypeAdapter(NodeId)
 HARNESS_NAME: TypeAdapter[HarnessName] = TypeAdapter(HarnessName)

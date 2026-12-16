@@ -1,3 +1,6 @@
+PLACEHOLDERS = ("{{", "{%", "{#", "{resource_root}", "{input_root}")
+
+
 def utf8_length(text: str) -> int | None:
     try:
         return len(text.encode("utf-8"))

@@ -30,6 +30,7 @@ from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
 from kora.ir.subgraph_interfaces import validate_subgraph_interfaces
 from kora.ir.target_parameter_types import validate_known_target_parameter_types
+from kora.ir.text import PLACEHOLDERS
 from kora.ir.tool_policies import validate_tool_policies
 from kora.ir.topology import AgentNode, HumanInputNode, Node
 from kora.ir.trigger_expressions import validate_sensor_trigger_expressions
@@ -219,7 +220,10 @@ def _personal_graph(document: GraphDocument) -> bool:
         and config.model_dump(mode="json", by_alias=True).keys()
         == {"harness", "workspace", "output_schema", "prompt"}
         and config.workspace.model_dump(mode="json", by_alias=True) == {"repo": "local"}
+        and config.output_schema is not MISSING
+        and config.output_schema.get("type") == "object"
         and bool(config.prompt.strip())
+        and not any(marker in config.prompt for marker in PLACEHOLDERS)
         and len(config.model_dump_json(by_alias=True).encode()) <= 65536
         and {
             name: value.model_dump(mode="json", by_alias=True)

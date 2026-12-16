@@ -146,15 +146,33 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
             assert isinstance(nodes, dict)
             triage = nodes["triage"]
             assert isinstance(triage, dict)
+            config = triage["config"]
+            assert isinstance(config, dict)
+            invalid_configs: tuple[JsonObject, ...] = (
+                {"output_schema": {"type": "number"}},
+                {"prompt": "{{ data }}"},
+                {"model": "unsupported"},
+            )
+            for invalid_config in invalid_configs:
+                triage["config"] = {**config, **invalid_config}
+                with pytest.raises(ApiError) as invalid:
+                    await operator.deploy(
+                        "default",
+                        DeployRequest(
+                            graph="feedback", ir=OpaqueObject(unsupported), resources=()
+                        ),
+                    )
+                assert invalid.value.status == 422
+            triage["config"] = config
             triage["limits"] = {"timeout": "1s"}
-            with pytest.raises(ApiError) as invalid:
+            with pytest.raises(ApiError) as deadline:
                 await operator.deploy(
                     "default",
                     DeployRequest(
                         graph="feedback", ir=OpaqueObject(unsupported), resources=()
                     ),
                 )
-            assert invalid.value.status == 422
+            assert deadline.value.status == 422
             with pytest.raises(ApiError) as too_large:
                 await operator.trigger(
                     "default",

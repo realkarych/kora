@@ -27,7 +27,36 @@ uv run --no-sync python -m tests.plugins.harness.codex.live_chatgpt /path/to/cod
 
 The [check](../tests/plugins/harness/codex/live_chatgpt.py) verifies a private copy of the binary, starts it in an empty temporary workspace and uses the existing personal Codex profile, including its user-level instructions. It requires ChatGPT authentication, disabled MCP servers and an ephemeral read-only thread without execution environments. It checks each message ID and topic, counts two distinct customers for delivery and one for billing, and prints JSON after shutdown. Missing token counts remain unknown. No API price is inferred.
 
-This exercises one native session outside CI. It does not qualify an installed worker, authorize arbitrary inputs or demonstrate graph completion. The [wire tests](../tests/plugins/harness/codex/test_chatgpt.py) run without credentials or a model.
+This exercises one native session outside CI. Use the installed check below for graph execution. The [wire tests](../tests/plugins/harness/codex/test_chatgpt.py) run without credentials or a model.
+
+### Run the feedback graph on a Mac
+
+From a trusted checkout use the versions above, the [pinned Codex executable](#codex-with-a-chatgpt-subscription) and a ChatGPT sign-in. Choose a new private installation and state directory. The [live check](../tests/plugins/harness/codex/live_graph.py) spends subscription usage on two synthetic batches. It compiles and deploys once, triggers twice, verifies the classifications, stops the server, then compares both saved results and usage after restart.
+
+```sh
+base="$HOME/.local/share/kora"
+codex=/absolute/path/to/codex-aarch64-apple-darwin
+scripts/install_personal.sh "$base/app"
+"$base/app/bin/python" -I tests/plugins/harness/codex/live_graph.py "$codex" "$base/feedback"
+```
+
+The check leaves the service stopped. Keep the private `credentials` file and `.kora-data` together. To resume, run the following in a foreground terminal. The opt-in applies to every eligible graph submitted to this instance.
+
+```sh
+cd "$base/feedback"
+KORA_PERSONAL_CODEX="$codex" "$base/app/bin/kora" api --port 8000
+```
+
+In another terminal set `base` as above. Use the run ID printed by the check.
+
+```sh
+cd "$base/feedback"
+export KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
+export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
+"$base/app/bin/kora" result run_ID --json
+```
+
+On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
 
 ## Source checks and distributions
 
