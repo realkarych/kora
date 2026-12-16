@@ -70,6 +70,8 @@ def _observe(notice: Notification) -> None:
     params = fields(notice.params)
     if notice.method == "account/updated" and params.get("authMode") != "chatgpt":
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
+    if notice.method == "model/rerouted":
+        raise ChatGPTRefused(ChatGPTFailure.THREAD)
     if notice.method in ("item/started", "item/completed") and fields(
         params.get("item")
     ).get("type") not in ("userMessage", "reasoning", "agentMessage"):

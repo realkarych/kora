@@ -323,11 +323,21 @@ async def test_disconnect_releases_turn_reader_and_stop_waiter() -> None:
     ("method", "params", "reason"),
     [
         ("account/updated", {"authMode": "apikey"}, ChatGPTFailure.AUTH),
+        (
+            "model/rerouted",
+            {
+                "threadId": THREAD_ID,
+                "turnId": TURN,
+                "fromModel": "fixture",
+                "toModel": "other",
+            },
+            ChatGPTFailure.THREAD,
+        ),
         ("item/started", {"item": {"type": "mcpToolCall"}}, ChatGPTFailure.TOOLS),
     ],
 )
 @pytest.mark.asyncio
-async def test_turn_refuses_changed_account_or_tool(
+async def test_turn_refuses_changed_account_model_or_tool(
     method: str, params: dict[str, object], reason: ChatGPTFailure
 ) -> None:
     sink = ConformanceSink(32, Trace())
