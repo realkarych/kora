@@ -659,8 +659,8 @@ async def test_graph_admission_migration_recovers_without_rewriting_history(
         )
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0008",
-            "first_claim_catalog_0035",
-            27,
+            "team_authorization_0036",
+            28,
         )
         assert before == after
         assert dict(rolled_back_preparation) == preparation

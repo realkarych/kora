@@ -47,7 +47,13 @@ Bind every upload to its producer, destination, declared size and content. Reser
 
 A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
 
-ADR-0031 reserves one controlled maintenance window for the ordinary migration from `first_claim_catalog_0035` to `run_event_position_0036`. The [migration tree](../src/kora/db/migrations/versions/) contains the former at this baseline. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
+The [ordinary migration chain](../src/kora/db/migrations/versions/) goes from `first_claim_catalog_0035` to `team_authorization_0036` on SQLite and PostgreSQL. It adds five empty tables. Existing identities, API tokens, graph versions, run receipts, outputs and events stay in place. A legacy run has no execution account binding. Never derive historical permissions from current membership.
+
+Stop the service and back up the database and artifact store together before upgrading. On a personal Mac keep the existing state directory and file permissions. From that directory, set `KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db"` for `kora db upgrade` only. Restart with the original state directory, credentials and HTTPS settings. Startup refuses an older schema. A cancelled upgrade from 0035 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
+
+The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
+
+ADR-0031 reserves a controlled maintenance window for event positions. Use the next free ordinary revision after the deployed head when preparing that change. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
 
 ## Cost of one useful result
 

@@ -16,10 +16,7 @@ from sqlalchemy import Column, Connection, MetaData, Table, inspect, select, tex
 from sqlalchemy.exc import DBAPIError
 
 from kora.db.connection import Database, DatabaseSettings, Dialect
-from kora.db.first_claim_catalog_v1 import (
-    CATALOG_TABLE_NAMES,
-    FIRST_CLAIM_CATALOG_REVISION,
-)
+from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.migrations import (
     current_revision,
     schema_differences,
@@ -28,11 +25,12 @@ from kora.db.migrations import (
 )
 from kora.db.migrations import environment as environment_module
 from kora.db.tables import metadata
+from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
 from kora.db.types import OutcomePayloadText
 from kora.db.usage_source import UsageSourceText
 from tests.support.warning_filters import expression_index_warnings_ignored
 
-HEAD_REVISION: str = FIRST_CLAIM_CATALOG_REVISION
+HEAD_REVISION: str = TEAM_AUTHORIZATION_REVISION
 
 
 def differences_ignoring_expression_indexes(connection: Connection) -> list[str]:
@@ -73,7 +71,7 @@ async def test_migration_reaches_head_and_matches_the_tables(
     assert (report.from_revision, report.to_revision, report.steps) == (
         None,
         HEAD_REVISION,
-        35,
+        36,
     )
     assert (rerun.from_revision, rerun.to_revision, rerun.steps) == (
         HEAD_REVISION,

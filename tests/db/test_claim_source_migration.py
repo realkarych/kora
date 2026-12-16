@@ -123,7 +123,7 @@ async def test_claim_source_revision_refuses_downgrade(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 10), ("0026", 9)])
+@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 11), ("0026", 10)])
 async def test_claim_source_migration_preserves_legacy_without_admission(
     empty_database_settings: DatabaseSettings, predecessor: str, steps: int
 ) -> None:
@@ -167,9 +167,7 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
         async with database.migration_connection() as writer:
             with pytest.raises(
                 RuntimeError,
-                match=(
-                    "^restore a compatible backup to downgrade the first-Claim catalog$"
-                ),
+                match="^restore a compatible backup to downgrade team authorization$",
             ):
                 await writer.run_sync(downgrade)
         async with database.read_transaction() as reader:
@@ -179,14 +177,14 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         predecessor,
-        "first_claim_catalog_0035",
+        "team_authorization_0036",
         steps,
     )
     assert after == before
     assert offset is None
     assert admitted == []
     assert differences == []
-    assert version == "first_claim_catalog_0035"
+    assert version == "team_authorization_0036"
     if predecessor == "0026":
         assert_attempt_schema_extension(
             schema_before, schema_after, database.dialect, worker_slots=True

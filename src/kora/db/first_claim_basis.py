@@ -23,18 +23,20 @@ from kora.db.run_event_page_v1 import (
 )
 from kora.db.tables import attempt_first_claim_basis as basis
 from kora.db.tables import event
+from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
 from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, SQLITE
 from kora.db.worker_claim_poll_v1 import CANDIDATE_INDEX, CANDIDATE_ROWS
 
 SQLITE_DDL: str = str(CreateTable(basis).compile(dialect=sqlite_dialect())).strip()
+CATALOG_REVISIONS = (FIRST_CLAIM_CATALOG_REVISION, TEAM_AUTHORIZATION_REVISION)
 MIGRATION_REVISION = {
     SQLITE: text("""
-        SELECT CASE WHEN version_num IN ('0032', '0033', :run_events, :catalog)
+        SELECT CASE WHEN version_num IN ('0032', '0033', :run_events, :catalog, :team)
                     THEN version_num END FROM main.alembic_version LIMIT 2
         """),
     POSTGRESQL: text("""
-        SELECT CASE WHEN version_num IN ('0032', '0033', :run_events, :catalog)
+        SELECT CASE WHEN version_num IN ('0032', '0033', :run_events, :catalog, :team)
                     THEN version_num END FROM alembic_version LIMIT 2
         """),
 }
@@ -255,11 +257,15 @@ class FirstClaimBasis:
     harness_selection_revision: int | None
 
 
-async def _claim_basis_revision(connection: AsyncConnection) -> str:
+async def claim_basis_revision(connection: AsyncConnection) -> str:
     revision = (
         await connection.scalars(
             MIGRATION_REVISION[connection.dialect.name],
-            {"run_events": RUN_EVENT_REVISION, "catalog": FIRST_CLAIM_CATALOG_REVISION},
+            {
+                "run_events": RUN_EVENT_REVISION,
+                "catalog": FIRST_CLAIM_CATALOG_REVISION,
+                "team": TEAM_AUTHORIZATION_REVISION,
+            },
         )
     ).all()
     if len(revision) != 1 or not isinstance(revision[0], str):
@@ -269,7 +275,7 @@ async def _claim_basis_revision(connection: AsyncConnection) -> str:
 
 async def _require_sqlite_catalog(connection: AsyncConnection, revision: str) -> None:
     if not await sqlite_catalog_matches(
-        connection, expected=revision == FIRST_CLAIM_CATALOG_REVISION
+        connection, expected=revision in CATALOG_REVISIONS
     ):
         raise ClaimSourcesRejected()
 
@@ -277,7 +283,7 @@ async def _require_sqlite_catalog(connection: AsyncConnection, revision: str) ->
 async def require_sqlite_claim_catalog(connection: AsyncConnection) -> None:
     if connection.dialect.name == SQLITE:
         await _require_sqlite_catalog(
-            connection, await _claim_basis_revision(connection)
+            connection, await claim_basis_revision(connection)
         )
 
 
@@ -290,8 +296,8 @@ async def first_claim_basis_available(connection: AsyncConnection) -> bool:
         or backend not in (SQLITE, POSTGRESQL)
     ):
         raise ClaimSourcesRejected()
-    revision = await _claim_basis_revision(connection)
-    catalog_head = revision == FIRST_CLAIM_CATALOG_REVISION
+    revision = await claim_basis_revision(connection)
+    catalog_head = revision in CATALOG_REVISIONS
     if backend == SQLITE:
         await _require_sqlite_catalog(connection, revision)
         absent, matched, shadow = (

@@ -21,21 +21,32 @@ from kora.db.migrations import current_revision, database_is_at_head, upgrade_da
 from kora.db.migrations.environment import alembic_config
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.tables import metadata
+from tests.db.test_ordinary_sqlite_upgrade import prepare_revision
 from tests.support.databases import copy_sqlite_template, encoded_sqlite_settings
 
 
 @pytest.mark.asyncio
 async def test_first_claim_catalog_refuses_downgrade_without_changing_its_revision(
-    database: Database,
+    empty_database_settings: DatabaseSettings,
 ) -> None:
-    with pytest.raises(RuntimeError, match="restore a compatible backup"):
-        async with database.migration_connection() as migrator:
-            await migrator.run_sync(
-                lambda sync: command.downgrade(alembic_config(sync), RUN_EVENT_REVISION)
+    await prepare_revision(empty_database_settings, FIRST_CLAIM_CATALOG_REVISION)
+    database = Database(empty_database_settings)
+    try:
+        with pytest.raises(RuntimeError, match="restore a compatible backup"):
+            async with database.migration_connection() as migrator:
+                await migrator.run_sync(
+                    lambda sync: command.downgrade(
+                        alembic_config(sync), RUN_EVENT_REVISION
+                    )
+                )
+
+        async with database.read_snapshot() as reader:
+            assert (
+                await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
             )
-    async with database.read_snapshot() as reader:
-        assert await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
-        assert await first_claim_basis_available(reader)
+            assert await first_claim_basis_available(reader)
+    finally:
+        await database.close()
 
 
 @pytest.mark.asyncio
