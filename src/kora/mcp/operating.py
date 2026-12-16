@@ -8,6 +8,8 @@ from pydantic import StrictInt, StrictStr, ValidationError
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.transport import (
     IDEMPOTENCY_KEY,
+    GraphDetails,
+    GraphListing,
     ListedRunEvents,
     SavedRunResult,
     TriggeredRun,
@@ -21,6 +23,7 @@ from kora.observability import ProcessDiagnostics
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
 RESULT_TOOL = "kora_result"
+LAUNCHABLE_TOOL = "kora_launchable_graphs"
 TRIGGER_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -51,6 +54,13 @@ TRIGGER_DESCRIPTION = (
 OPTIONAL = frozenset(
     {"graph_version", "idempotency_key", "allow_unenforced_secrets", "params"}
 )
+
+
+class GraphArguments(WireRecord):
+    namespace: StrictStr
+    graph: StrictStr | None = None
+    limit: StrictInt | None = None
+    cursor: StrictStr | None = None
 
 
 class ResultArguments(WireRecord):
@@ -94,6 +104,15 @@ class OperatingTools:
                     description="Read a successful run's saved JSON output and usage.",
                     input_schema=ResultArguments.model_json_schema(),
                 ),
+                types.Tool(
+                    name=LAUNCHABLE_TOOL,
+                    description=(
+                        "List active versions by name. Pass graph alone with namespace "
+                        "to inspect inputs before starting that graph_version. "
+                        "Repeat limit with next_cursor to continue even on empty pages."
+                    ),
+                    input_schema=GraphArguments.model_json_schema(),
+                ),
             ]
         )
 
@@ -103,6 +122,30 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name == LAUNCHABLE_TOOL:
+            try:
+                selected = GraphArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass a namespace and either a graph or page selectors."
+                )
+            if selected.graph is not None:
+                if selected.cursor is not None or selected.limit is not None:
+                    return usage_error("Page selectors apply only to the list.")
+                return await self.invoke(
+                    LAUNCHABLE_TOOL,
+                    self.client.get_launchable_graph(
+                        selected.namespace, selected.graph
+                    ),
+                )
+            return await self.invoke(
+                LAUNCHABLE_TOOL,
+                self.client.list_launchable_graphs(
+                    selected.namespace,
+                    limit=None if selected.limit is None else str(selected.limit),
+                    cursor=selected.cursor,
+                ),
+            )
         if params.name == RESULT_TOOL:
             try:
                 target = ResultArguments.model_validate(arguments)
@@ -158,7 +201,13 @@ class OperatingTools:
     async def invoke(
         self,
         tool: str,
-        request: Awaitable[ListedRunEvents | TriggeredRun | SavedRunResult],
+        request: Awaitable[
+            ListedRunEvents
+            | TriggeredRun
+            | SavedRunResult
+            | GraphListing
+            | GraphDetails
+        ],
     ) -> types.CallToolResult:
         try:
             result = await request

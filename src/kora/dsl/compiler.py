@@ -115,7 +115,7 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
     if isinstance(syntax, ParameterGraph):
         agent = syntax.agent
         types: tuple[str, ...] = ("AgentSession", "StructuredOutput")
-        params: JsonObject = {"type": "object"}
+        params: JsonObject = syntax.params
         nodes: JsonObject = {
             agent.name: {
                 "kind": "agent",

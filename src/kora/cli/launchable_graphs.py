@@ -1,0 +1,76 @@
+import json
+from collections.abc import Mapping
+
+import typer
+
+from kora.cli.app import CLI_COMPONENT
+from kora.cli.graphs import EXIT_USAGE, report
+from kora.client.settings import (
+    CLI_CREDENTIAL_VARIABLE,
+    read_client_settings,
+    read_namespace,
+)
+from kora.client.transport import GraphDetails, GraphListing
+from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
+
+FINISHED = CATALOG.register(
+    EventSpec(
+        "cli.launchable_graphs.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "kora launchable-graphs finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+
+def launchable_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    graph: str | None,
+    namespace: str | None,
+    limit: str | None,
+    cursor: str | None,
+    as_json: bool,
+) -> None:
+    if graph is not None and (limit is not None or cursor is not None):
+        typer.echo("kora: page selectors apply only to the graph list", err=True)
+        raise typer.Exit(EXIT_USAGE)
+
+    async def call() -> GraphListing | GraphDetails:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        ns = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            if graph is not None:
+                return await client.get_launchable_graph(ns, graph)
+            return await client.list_launchable_graphs(ns, limit=limit, cursor=cursor)
+
+    def summary(result: GraphListing | GraphDetails) -> str:
+        ns = read_namespace(environment, namespace)
+        if isinstance(result, GraphDetails):
+            details = result.response
+            return (
+                f"{details.graph} v{details.number}\n"
+                f"Input schema\n{json.dumps(details.params_schema, indent=2)}\n"
+                f"kora trigger {details.graph} --namespace {ns} "
+                f"--graph-version {details.graph_version_id}\n"
+                "Add --param KEY=JSON for each input."
+            )
+        lines = [
+            f"{item.graph} v{item.number} {item.graph_version_id}"
+            for item in result.response.items
+        ]
+        if result.response.next_cursor is not None:
+            lines.append(
+                f"Continue with kora launchable-graphs --namespace {ns} "
+                f"--limit {limit or '100'} --cursor {result.response.next_cursor}"
+            )
+        if result.response.items:
+            lines.append(
+                f"Inspect inputs with kora launchable-graphs GRAPH --namespace {ns}"
+            )
+        return "\n".join(lines) or "No active graphs on this page."
+
+    report(
+        diagnostics, FINISHED, call, as_json, summary, lambda result: result.document
+    )

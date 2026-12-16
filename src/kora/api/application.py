@@ -17,6 +17,7 @@ from kora.api.errors import RequestRejection, definitive_error, request_rejectio
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_deployment_route import deployment_handler
 from kora.api.graph_services import GraphServices
+from kora.api.launchable_graphs import LaunchableGraphsRoute
 from kora.api.private_registration import PRIVATE_EXCHANGE, PrivateRegistration
 from kora.api.responses import (
     error_response,
@@ -43,6 +44,11 @@ from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
 from kora.models.graphs import DeployRequest, DeployResponse, Sha256Hex
+from kora.models.launchable_graphs import (
+    LaunchableGraphDetails,
+    LaunchableGraphs,
+    LaunchableGraphsQuery,
+)
 from kora.models.run_events import RunEventPage, RunEventsQuery
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
@@ -136,6 +142,11 @@ class ApiDispatch:
                 return
         if matched is not None:
             exchange.route = matched.name.value
+            if matched.name in (
+                RouteName.LAUNCHABLE_GRAPHS,
+                RouteName.LAUNCHABLE_GRAPH,
+            ):
+                exchange.response_policy = ((b"cache-control", b"no-store"),)
         method = method_of(scope)
         private = PRIVATE_EXCHANGE.get()
         registration = (
@@ -171,6 +182,8 @@ class ApiDispatch:
                     RouteName.WORKER_CLAIMS,
                     RouteName.GRAPH_VERSIONS,
                     RouteName.GRAPH_RUNS,
+                    RouteName.LAUNCHABLE_GRAPHS,
+                    RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_RESULT,
                     RouteName.LOGIN_LINKS,
@@ -384,6 +397,36 @@ def create_application(
                     },
                 }
             },
+        )
+
+        launchable = LaunchableGraphsRoute(deployment)
+        graph_errors: dict[int | str, dict[str, object]] = {
+            status: {"model": ApiErrorEnvelope}
+            for status in (401, 403, 404, 409, 422, 500, 503)
+        }
+        framework.add_api_route(
+            RouteName.LAUNCHABLE_GRAPHS.value,
+            launchable.page,
+            methods=["GET"],
+            operation_id="list_launchable_graphs",
+            response_model=LaunchableGraphs,
+            responses=graph_errors,
+            openapi_extra={
+                "parameters": [
+                    {"name": name, "in": "query", "schema": schema}
+                    for name, schema in LaunchableGraphsQuery.model_json_schema()[
+                        "properties"
+                    ].items()
+                ]
+            },
+        )
+        framework.add_api_route(
+            RouteName.LAUNCHABLE_GRAPH.value,
+            launchable.details,
+            methods=["GET"],
+            operation_id="get_launchable_graph",
+            response_model=LaunchableGraphDetails,
+            responses=graph_errors,
         )
 
     if worker_registration is not None:

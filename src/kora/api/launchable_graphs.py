@@ -1,0 +1,294 @@
+import asyncio
+import base64
+import re
+from dataclasses import dataclass
+from functools import partial
+from typing import Literal
+from urllib.parse import parse_qsl
+
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncConnection
+from starlette.requests import Request
+from starlette.responses import Response
+
+from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.graph_services import GraphServices
+from kora.api.run_event_query import RAW_QUERY_BYTES, CanonicalId
+from kora.api.run_event_route import READ_BUDGET, bounded_run_read, refusal
+from kora.api.run_trigger_limits import START_PREPARATION
+from kora.cel_eval.thread import Evaluator
+from kora.db.connection import DatabaseSnapshotFailure, DatabaseSnapshotRejected
+from kora.db.graph_catalog import GRAPH_NAME, InvalidGraphEntry, read_graph_entries
+from kora.db.graph_value_json import (
+    GraphValueFailure,
+    GraphValueRejected,
+    ObjectReader,
+    TextBudget,
+)
+from kora.db.namespace_reads import granted_namespace_id
+from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
+from kora.engine.graph_execution_contract import check_detached_execution_contract
+from kora.engine.graph_parameters import parameter_schema_text
+from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.graph_snapshot import AcquiredGraphSnapshot, acquire_graph_snapshot
+from kora.engine.graph_types import read_document
+from kora.engine.graph_version_identity import GraphVersionPin
+from kora.engine.start_facts import declares_agent_secrets
+from kora.ir.contracts import permits_parameter_object
+from kora.ir.deployment_checks import (
+    DeploymentSelection,
+    approval_installation_findings,
+    installation_findings,
+)
+from kora.models.errors import ApiErrorCode, WireRecord
+from kora.models.graphs import GRAPH_VERSION_PREFIX, OpaqueObject
+from kora.models.launchable_graphs import (
+    GRAPH_RESPONSE_BYTES,
+    GraphName,
+    LaunchableGraph,
+    LaunchableGraphDetails,
+    LaunchableGraphs,
+    LaunchableGraphsQuery,
+)
+from kora.models.run_events import EventLimit
+from kora.observability import CATALOG, EventSpec, FieldKind, Level
+
+MAX_VERSION_CHECKS = 10
+RESPONSE_RESERVE_SECONDS = 0.25
+FINISHED = CATALOG.register(
+    EventSpec(
+        "api.launchable_graphs.finished",
+        COMPONENT,
+        Level.DEBUG,
+        "launchable graph read finished",
+        {
+            "code": FieldKind.STRING,
+            "rows": FieldKind.INTEGER,
+            "bytes": FieldKind.INTEGER,
+            "duration_ms": FieldKind.INTEGER,
+        },
+    )
+)
+
+
+class GraphPosition(WireRecord):
+    operation: Literal["launchable_graphs"] = "launchable_graphs"
+    version: Literal[1] = 1
+    namespace: CanonicalId
+    limit: EventLimit
+    after: GraphName
+
+    def encode(self) -> str:
+        return (
+            base64.urlsafe_b64encode(self.model_dump_json().encode())
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+
+
+def page_selector(raw: bytes, namespace: str) -> tuple[int, str | None]:
+    if len(raw) > RAW_QUERY_BYTES:
+        raise ValueError
+    pairs = parse_qsl(
+        raw.decode("ascii"),
+        strict_parsing=True,
+        keep_blank_values=True,
+        encoding="ascii",
+        errors="strict",
+        max_num_fields=2,
+    )
+    values = dict(pairs)
+    limit = values.get("limit", "100")
+    if len(pairs) != len(values) or not re.fullmatch(r"[1-9][0-9]{0,2}", limit):
+        raise ValueError
+    query = LaunchableGraphsQuery.model_validate({**values, "limit": int(limit)})
+    cursor = query.cursor
+    if cursor is None:
+        return query.limit, None
+    data = base64.b64decode(
+        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
+    )
+    position = GraphPosition.model_validate_json(data)
+    if (
+        position.namespace != namespace
+        or position.limit != query.limit
+        or position.encode() != cursor
+    ):
+        raise ValueError
+    return query.limit, position.after
+
+
+async def describe(
+    selection: DeploymentSelection,
+    ns: str,
+    row: LaunchableGraph,
+    scope: GraphResourceScope,
+    snapshot: AcquiredGraphSnapshot,
+    _: Evaluator,
+) -> bytes | ApiErrorCode:
+    START_PREPARATION.admit()
+    limits = START_PREPARATION.snapshot.graph
+    graph = snapshot.graph
+    try:
+        pin = GraphVersionPin(
+            scope.graph_id, scope.version_id, graph.digests[1].decode(graph.encoding)
+        )
+        checked = check_detached_execution_contract(
+            graph, pin, scope, snapshot.physical, snapshot.owners, limits=limits
+        )
+        document = read_document(
+            checked.canonical_ir, TextBudget(limits.resources.logical.ir_bytes)
+        )
+        if (document.graph.namespace, document.graph.id) != (ns, row.graph):
+            return ApiErrorCode.INTERNAL
+        if (
+            checked.parameter_evaluation is None
+            or declares_agent_secrets(document)
+            or not installation_findings(document, selection).valid
+            or not approval_installation_findings(document).valid
+        ):
+            return ApiErrorCode.NOT_FOUND
+        schema = parameter_schema_text(document, TextBudget(GRAPH_RESPONSE_BYTES))
+        params = ObjectReader(schema).object()
+        if not permits_parameter_object(params):
+            return ApiErrorCode.NOT_FOUND
+        details = LaunchableGraphDetails(
+            graph=row.graph,
+            graph_version_id=row.graph_version_id,
+            number=row.number,
+            params_schema=OpaqueObject(params),
+        )
+        content = details.model_dump_json().encode()
+        if len(content) > GRAPH_RESPONSE_BYTES:
+            return ApiErrorCode.CONFLICT
+        return content
+    except GraphValueRejected as error:
+        if error.reason is GraphValueFailure.BUDGET:
+            return ApiErrorCode.CONFLICT
+        return ApiErrorCode.INTERNAL
+    except (UnicodeError, ValidationError):
+        return ApiErrorCode.INTERNAL
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchableGraphsRoute:
+    services: GraphServices
+
+    async def page(self, ns: str, request: Request) -> Response:
+        return await bounded_run_read(
+            request, FINISHED, partial(self.read, ns, None, request), max_body=0
+        )
+
+    async def details(self, ns: str, graph: str, request: Request) -> Response:
+        return await bounded_run_read(
+            request, FINISHED, partial(self.read, ns, graph, request), max_body=0
+        )
+
+    async def read(
+        self,
+        ns: str,
+        name: str | None,
+        request: Request,
+        deadline: float,
+        scoped: asyncio.Event,
+        body: asyncio.Future[bool],
+    ) -> tuple[Response, int]:
+        principal = current_exchange().principal
+        if principal is None:
+            raise RuntimeError("a personal principal is required")
+        try:
+            async with self.services.database.read_snapshot(
+                deadline=deadline - RESPONSE_RESERVE_SECONDS
+            ) as connection:
+                namespace = await granted_namespace_id(
+                    connection,
+                    ns,
+                    authorized_namespace_ids(principal, NamespaceOperation.READ),
+                )
+                if namespace is None:
+                    return refusal(ApiErrorCode.FORBIDDEN), 0
+                scoped.set()
+                if body.done() and not body.result():
+                    return refusal(ApiErrorCode.VALIDATION), 0
+                raw = request.scope.get("query_string", b"")
+                try:
+                    if name is None:
+                        limit, after = page_selector(raw, namespace)
+                    else:
+                        GRAPH_NAME.validate_python(name)
+                        if raw:
+                            raise ValueError
+                        limit, after = 1, None
+                except ValueError:
+                    return refusal(ApiErrorCode.VALIDATION), 0
+                entries = await read_graph_entries(
+                    connection, namespace, name=name, after=after, limit=limit + 1
+                )
+                items: list[LaunchableGraph] = []
+                examined = 0
+                checked = 0
+                for entry in entries[:limit]:
+                    if checked == MAX_VERSION_CHECKS:
+                        break
+                    examined += 1
+                    if entry.version is None:
+                        continue
+                    checked += 1
+                    row = LaunchableGraph(
+                        graph=entry.name,
+                        graph_version_id=GRAPH_VERSION_PREFIX
+                        + entry.version.version_id,
+                        number=entry.version.number,
+                    )
+                    scope = GraphResourceScope(
+                        namespace, entry.graph_id, entry.version.version_id
+                    )
+                    content = await self.checked_details(connection, ns, scope, row)
+                    if content is ApiErrorCode.NOT_FOUND:
+                        continue
+                    if content is ApiErrorCode.CONFLICT:
+                        return refusal(content, READ_BUDGET), 0
+                    if isinstance(content, ApiErrorCode):
+                        return refusal(content), 0
+                    if name is not None:
+                        return Response(content, media_type="application/json"), 1
+                    items.append(row)
+                    del content
+            if name is not None:
+                return refusal(ApiErrorCode.NOT_FOUND), 0
+            cursor = None
+            if len(entries) > examined:
+                cursor = GraphPosition(
+                    namespace=namespace, limit=limit, after=entries[examined - 1].name
+                ).encode()
+            page = LaunchableGraphs(items=tuple(items), next_cursor=cursor)
+            return Response(page.model_dump_json(), media_type="application/json"), len(
+                items
+            )
+        except DatabaseSnapshotRejected as error:
+            if error.reason is DatabaseSnapshotFailure.DEADLINE:
+                return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
+            return refusal(ApiErrorCode.UNAVAILABLE), 0
+        except GraphValueRejected as error:
+            if error.reason is GraphValueFailure.BUDGET:
+                return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
+            return refusal(ApiErrorCode.INTERNAL), 0
+        except (InvalidGraphEntry, ValidationError):
+            return refusal(ApiErrorCode.INTERNAL), 0
+
+    async def checked_details(
+        self,
+        connection: AsyncConnection,
+        ns: str,
+        scope: GraphResourceScope,
+        row: LaunchableGraph,
+    ) -> bytes | ApiErrorCode:
+        async with self.services.preparer.reserve() as reservation:
+            if reservation is None:
+                return ApiErrorCode.UNAVAILABLE
+            snapshot = await acquire_graph_snapshot(
+                connection, scope, START_PREPARATION.snapshot
+            )
+            return await reservation.run(
+                partial(describe, self.services.selection, ns, row, scope, snapshot)
+            )
