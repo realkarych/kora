@@ -70,6 +70,8 @@ def _observe(notice: Notification) -> None:
     params = fields(notice.params)
     if notice.method == "account/updated" and params.get("authMode") != "chatgpt":
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
+    if notice.method == "model/rerouted":
+        raise ChatGPTRefused(ChatGPTFailure.THREAD)
     if notice.method in ("item/started", "item/completed") and fields(
         params.get("item")
     ).get("type") not in ("userMessage", "reasoning", "agentMessage"):
@@ -236,6 +238,7 @@ async def run_chatgpt_turn(
         next_stamp=next_usage_stamp,
         check_deadline=lambda: rpc.check_deadline(deadline),
         billing_class="subscription",
+        model=model,
     )
     session = AppServerTurnSession(thread_id, max_messages=8, max_tools=1)
     await session.run(
