@@ -1352,6 +1352,7 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
     contenders: list[Database] = []
     ledgers: list[ConnectionLedger] = []
     watches: list[PricingMigrationWatch] = []
+    second_started = asyncio.Event()
 
     def open_contender(value: DatabaseSettings) -> Database:
         watch = PricingMigrationWatch(report, kind, value, "contended_cancel")
@@ -1360,6 +1361,10 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
         contenders.append(contender)
         ledgers.append(ConnectionLedger(contender))
         return contender
+
+    async def compete() -> None:
+        second_started.set()
+        await upgrade_database(settings, open_contender)
 
     try:
         await pricing_dataset(database)
@@ -1387,11 +1392,13 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
                     lambda: bool(contenders) and contenders[0].units_in_flight() == 1
                 )
                 invalid = 0
-            second = asyncio.create_task(upgrade_database(settings, open_contender))
-            await until(
-                lambda: len(contenders) == 2 and contenders[1].units_in_flight() == 1
-            )
+            second = asyncio.create_task(compete())
             if kind is DatabaseKind.POSTGRESQL:
+                await until(
+                    lambda: (
+                        len(contenders) == 2 and contenders[1].units_in_flight() == 1
+                    )
+                )
                 async with asyncio.timeout(4):
                     waiting = 0
                     while not waiting:
@@ -1402,6 +1409,8 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
                                     "locktype = 'advisory' AND NOT granted"
                                 )
                             )
+            else:
+                await until(second_started.is_set)
             started = time.perf_counter()
             second.cancel()
             first.cancel()
@@ -1411,6 +1420,7 @@ async def pricing_interruption(settings: DatabaseSettings, report: Report) -> No
             await second
         with pytest.raises(asyncio.CancelledError):
             await first
+        assert len(contenders) == (1 if kind is DatabaseKind.SQLITE else 2)
         for watch in watches:
             await watch.finish()
         record(

@@ -4,7 +4,24 @@ from kora.db.connection import Database, DatabaseSettings
 from kora.db.migrations import current_revision, upgrade_database
 from tests.db.test_migrations import HEAD_REVISION
 from tests.measurements.harness import new_report
-from tests.measurements.pricing_lifetime_support import pricing_close_recovery
+from tests.measurements.pricing_lifetime_support import (
+    pricing_close_recovery,
+    pricing_interruption,
+)
+
+
+@pytest.mark.asyncio
+async def test_pricing_interruption_cancels_both_upgrades(
+    empty_database_settings: DatabaseSettings,
+) -> None:
+    report = new_report()
+    workload = f"{empty_database_settings.dialect.value}_pricing_contended_cancel"
+
+    await pricing_interruption(empty_database_settings, report)
+
+    assert [
+        sample.count for sample in report.samples if sample.workload == workload
+    ] == [2]
 
 
 @pytest.mark.asyncio
