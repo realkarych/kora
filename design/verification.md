@@ -17,6 +17,18 @@ uv run --no-sync pytest tests/architecture/test_documentation_budget.py \
 
 For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`, `typecheck` and `build` scripts. Use the [CI workflow](../.github/workflows/ci.yml) for browser dependencies, host fixtures, database services, the exact environment of each platform and the jobs required on the final revision.
 
+### Codex with a ChatGPT subscription
+
+On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.166.0 release](https://github.com/openai/codex/releases/tag/rust-v0.166.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
+
+```sh
+uv run --no-sync python -m tests.plugins.harness.codex.live_chatgpt /path/to/codex-aarch64-apple-darwin
+```
+
+The [check](../tests/plugins/harness/codex/live_chatgpt.py) verifies a private copy of the binary, starts it in an empty temporary workspace and uses the existing personal Codex profile, including its user-level instructions. It requires ChatGPT authentication, disabled MCP servers and an ephemeral read-only thread without execution environments. It checks each message ID and topic, counts two distinct customers for delivery and one for billing, and prints JSON after shutdown. Missing token counts remain unknown. No API price is inferred.
+
+This exercises one native session outside CI. It does not qualify an installed worker, authorize arbitrary inputs or demonstrate graph completion. The [wire tests](../tests/plugins/harness/codex/test_chatgpt.py) run without credentials or a model.
+
 ## Source checks and distributions
 
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.

@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -44,11 +45,13 @@ class CodexUsageEvents:
         message_id: str,
         next_stamp: Callable[[], UsageStamp],
         check_deadline: Callable[[], None] | None = None,
+        billing_class: Literal["api_key", "subscription"] = "api_key",
     ) -> None:
         try:
             self._message_id = MESSAGE_ID.validate_python(message_id)
         except ValidationError:
             raise UsageEventRefused(UsageEventFailure.INVALID_OBSERVATION) from None
+        self._billing_class: Literal["api_key", "subscription"] = billing_class
         self._sink = sink
         self._next_stamp = next_stamp
         self._check_deadline = check_deadline
@@ -86,7 +89,7 @@ class CodexUsageEvents:
                     COUNTS_WITH_CACHE_WRITES if writes is not None else KNOWN_COUNTS
                 ),
                 basis="price_table",
-                billing_class="api_key",
+                billing_class=self._billing_class,
                 coverage=UsageCoverage(
                     version=1,
                     observation_id=stamp.observation_id,
