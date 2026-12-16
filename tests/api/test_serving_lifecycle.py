@@ -15,12 +15,49 @@ from kora.db.connection import Database, Lifecycle, parse_database_url
 from kora.db.migrations import upgrade_database
 from tests.api.serving_lifecycle_child import PRIVATE_LIFESPAN_REASON, serving_event
 from tests.api.support import api_capture
-from tests.client.support import write_tls_material
+from tests.client.support import tls_pair, write_tls_material
 from tests.support.databases import copy_sqlite_template
 
 __all__ = ["api_capture"]
 
 SERVER_WAIT: float = 20.0
+
+
+@pytest.mark.asyncio
+async def test_tls_worker_stop_during_startup_closes_lifespan_before_bind(
+    api_capture: Capture, tmp_path: Path
+) -> None:
+    tls, _ = tls_pair(tmp_path)
+    settled = asyncio.Event()
+
+    async def stopping(scope: Scope, receive: Receive, send: Send) -> None:
+        assert scope["type"] == "lifespan"
+        assert (await receive())["type"] == "lifespan.startup"
+        server.handle_exit(signal.SIGTERM, None)
+        await send({"type": "lifespan.startup.complete"})
+        assert (await receive())["type"] == "lifespan.shutdown"
+        await send({"type": "lifespan.shutdown.complete"})
+        settled.set()
+
+    server = ApiServer(
+        stopping,
+        0,
+        api_capture.diagnostics.logger(COMPONENT),
+        worker_startup=True,
+        tls_context=tls,
+    )
+    server.config.load()
+    server.lifespan = server.config.lifespan_class(server.config)
+
+    try:
+        async with asyncio.timeout(SERVER_WAIT):
+            await server.startup()
+            await server.drain()
+    finally:
+        server.finish_startup_watch()
+
+    assert settled.is_set()
+    assert not server.started
 
 
 @pytest.mark.asyncio

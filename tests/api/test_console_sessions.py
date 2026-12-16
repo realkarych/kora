@@ -126,7 +126,6 @@ async def console_exercise(
         ConsoleSessions(clock),
         credential_digest,
         authenticator.authenticate_digest,
-        events,
         database,
     )
     app = create_application(

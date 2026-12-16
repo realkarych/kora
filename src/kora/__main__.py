@@ -814,13 +814,12 @@ def serve_api(
     log = diagnostics.logger(COMPONENT)
     personal = environment.get("KORA_PERSONAL_CODEX")
     if personal is not None:
-        if (
-            any(name.startswith("KORA_API_") for name in environment)
-            or "KORA_DATABASE_URL" in environment
-        ):
-            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, EXIT_CONFIGURATION)
-        from kora.standalone.personal_service import serve_personal
+        from kora.standalone.personal_service import personal_https, serve_personal
 
+        try:
+            https = personal_https(environment, port)
+        except ServingFailure as error:
+            return refuse(log, error.reason, EXIT_CONFIGURATION)
         clock = SystemClock()
         return serve_personal(
             Path(personal),
@@ -829,6 +828,7 @@ def serve_api(
             diagnostics,
             log,
             serving_deployment_preparer(clock),
+            https=https,
         )
 
     try:
@@ -912,9 +912,6 @@ def serve_sqlite_api(
     console_origin: str | None,
 ) -> int:
     from kora.api.application import create_application
-    from kora.api.console_assets import ConsoleAssetError, load_console_assets
-    from kora.api.console_routes import ConsoleRoutes
-    from kora.api.console_sessions import ConsoleSessions
     from kora.api.exchange import ApiExchange
     from kora.api.graph_services import GraphServices, deployment_selection
     from kora.api.installed_scheduler import installed_root_admission
@@ -933,24 +930,22 @@ def serve_sqlite_api(
     from kora.db.identifiers import IdentifierGenerator
     from kora.engine.admission_initialization import AdmissionInitialization
     from kora.engine.worker_claim_poll import WorkerClaimPoll
-    from kora.plugins.authentication.static_token import (
-        StaticTokenAuthenticator,
-        credential_digest,
-    )
+    from kora.plugins.authentication.static_token import StaticTokenAuthenticator
     from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
     from kora.protocols.errors import KoraProtocolError
     from kora.protocols.loading import load_provider
     from kora.protocols.metadata import ProtocolName
     from kora.scheduler.loop import first_claim_scheduler
+    from kora.standalone.console import InstalledConsole
 
     try:
-        assets = (
-            None
-            if console_origin is None
-            else load_console_assets(Path(__file__).parent / "api" / "static")
+        console = (
+            InstalledConsole.load(console_origin)
+            if console_origin is not None
+            else None
         )
-    except ConsoleAssetError:
-        return refuse(log, ServingRefusal.CONSOLE_CONFIGURATION, EXIT_CONFIGURATION)
+    except ServingFailure as error:
+        return refuse(log, error.reason, EXIT_CONFIGURATION)
     clock = SystemClock()
     worker = None
     if worker_uncertainty is not None:
@@ -1014,28 +1009,16 @@ def serve_sqlite_api(
             )
             initialization = AdmissionInitialization(database, clock, identifiers.new)
         authentication = factory({}, database)
-        run_events = RunEventRoute(database, clock)
-        console = (
-            None
-            if assets is None or console_origin is None
-            else ConsoleRoutes(
-                console_origin.removesuffix(":443"),
-                assets,
-                ConsoleSessions(clock),
-                credential_digest,
-                authentication.authenticate_digest,
-                run_events,
-                database,
-            )
-        )
         return create_application(
             authentication,
             diagnostics,
             clock,
             new_instance_id,
             deployment,
-            run_events=run_events,
-            console=console,
+            run_events=RunEventRoute(database, clock),
+            console=console.routes(database, clock, authentication)
+            if console
+            else None,
             worker_registration=registration,
             worker_claims=claims,
             admission_initialization=initialization,

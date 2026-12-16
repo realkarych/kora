@@ -21,6 +21,8 @@ Check the caller's access within the namespace on every lookup, even with an exa
 
 The four roles and team OIDC extend ADR-0011 for the MVP. Both remain to be implemented. The current [static token provider](../src/kora/plugins/authentication/) uses [namespace grants and individual flags](../src/kora/protocols/authentication.py). [Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
 
+The [personal HTTPS console](interfaces.md#open-a-saved-run-on-a-personal-mac) uses the same login link and secure session cookies. The bearer token stays with the CLI. A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
+
 ### Graph service accounts
 
 Each graph has its own service account. A user, agent, schedule or webhook needs permission to start that graph. All four use the same account for execution. Starting a run grants the caller no direct access to the account or its secrets.
