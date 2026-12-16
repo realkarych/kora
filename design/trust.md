@@ -15,11 +15,15 @@ A namespace groups a team's graphs, runs and results. In the MVP, Kora signs the
 | Editor | Create graphs and publish versions |
 | Admin | Manage access, secrets and limits on tools and resources |
 
-Grant approval rights separately. For example, an operator can start the SQL graph while a maintainer approves the resulting patch.
+Assign roles explicitly. A teammate who needs to inspect and start a graph needs both Viewer and Operator in its namespace. Editor and Admin grant neither role. Reading saved output requires Viewer and `transcripts` in the same namespace. Grant approval rights separately. For example, an operator can start the SQL graph while a maintainer approves the resulting patch.
 
 Check the caller's access within the namespace on every lookup, even with an exact run ID. Check the operation and current ownership before accepting a change. A worker can report a result only for an attempt it currently owns. Its grant cannot stand in for a user's approval. Authenticate the caller before returning receipts or sensitive inputs.
 
-The four roles and team OIDC extend ADR-0011 for the MVP. Both remain to be implemented. The current [static token provider](../src/kora/plugins/authentication/) uses [namespace grants and individual flags](../src/kora/protocols/authentication.py). [Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
+The [authorization checks](../src/kora/engine/authorization.py) implement these role combinations. The API requests current authority when admitting publication, manual starts including receipt replay, event history and saved results. [Local test identities](../tests/api/test_namespace_authorization.py) exercise the team checks. Team OIDC and membership storage remain pending.
+
+The installed [static token provider](../src/kora/plugins/authentication/) retains the [personal grants and flags](../src/kora/protocols/authentication.py) from ADR-0011. A personal namespace grant permits publication, manual starts and history reads. Results also require `transcripts` in that namespace. Neither `approve` nor `platform` substitutes for a missing grant.
+
+[Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
 
 The [personal HTTPS console](interfaces.md#open-a-saved-run-on-a-personal-mac) uses the same login link and secure session cookies. The bearer token stays with the CLI. A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
 

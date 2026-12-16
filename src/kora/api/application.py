@@ -169,6 +169,8 @@ class ApiDispatch:
                 or matched.name
                 in (
                     RouteName.WORKER_CLAIMS,
+                    RouteName.GRAPH_VERSIONS,
+                    RouteName.GRAPH_RUNS,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_RESULT,
                     RouteName.LOGIN_LINKS,

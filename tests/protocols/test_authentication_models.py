@@ -13,6 +13,7 @@ from kora.protocols.authentication import (
     NamespaceGrant,
     Principal,
     RequestInfo,
+    TeamNamespaceGrant,
 )
 from kora.protocols.time import SystemClock
 
@@ -265,3 +266,40 @@ def test_authentication_context_is_frozen_and_has_only_borrowed_logger_and_clock
     assert context.clock is clock
     assert not hasattr(context, "namespace_id")
     require_frozen_attribute(context, "clock")
+
+
+def test_team_identity_is_distinct_and_revalidates_grants() -> None:
+    grant = TeamNamespaceGrant(
+        namespace_id="one",
+        viewer=True,
+        operator=False,
+        editor=False,
+        admin=False,
+        transcripts=True,
+        approve=False,
+    )
+    source = document() | {
+        "namespaces": [],
+        "approve": False,
+        "platform": False,
+        "team_grants": [grant],
+    }
+
+    team = Principal.model_validate(source)
+    invalid = grant.model_copy(update={"operator": 1})
+
+    assert Principal.model_validate_json(team.model_dump_json()) == team
+    assert team.team_grants == (grant,)
+    assert team.namespaces == ()
+    for changes in (
+        {"team_grants": [grant, grant]},
+        {"team_grants": [invalid]},
+        {"namespaces": document()["namespaces"]},
+        {"approve": True},
+        {"platform": True},
+        {"kind": "service", "runtime": "local"},
+    ):
+        with pytest.raises(ValidationError):
+            Principal.model_validate(source | changes)
+    with pytest.raises(ValidationError):
+        Principal.model_validate(document() | {"namespaces": [grant.model_dump()]})

@@ -37,6 +37,7 @@ from kora.db.run_event_reads import (
 )
 from kora.db.run_failure_summary import ENCODINGS
 from kora.db.types import normalise_timestamp
+from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.errors import (
     ApiError,
@@ -140,19 +141,13 @@ def refusal(
 
 
 async def authorized_run(
-    connection: AsyncConnection, ns: str, run: str, *, require_transcripts: bool
+    connection: AsyncConnection, ns: str, run: str, operation: NamespaceOperation
 ) -> tuple[str, str] | Response:
     principal = current_exchange().principal
     if principal is None:
-        raise RuntimeError("an admitted personal principal is required")
+        raise RuntimeError("An authenticated user is required.")
     namespace = await granted_namespace_id(
-        connection,
-        ns,
-        tuple(
-            grant.namespace_id
-            for grant in principal.namespaces
-            if not require_transcripts or grant.transcripts
-        ),
+        connection, ns, authorized_namespace_ids(principal, operation)
     )
     if namespace is None:
         return refusal(ApiErrorCode.FORBIDDEN)
@@ -263,7 +258,7 @@ class RunEventRoute:
         try:
             async with self.database.read_snapshot(deadline=deadline) as connection:
                 target = await authorized_run(
-                    connection, ns, run, require_transcripts=False
+                    connection, ns, run, NamespaceOperation.READ
                 )
                 if isinstance(target, Response):
                     return target, 0
