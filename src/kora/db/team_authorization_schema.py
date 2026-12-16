@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from kora.db.claim_source_values import ClaimSourcesRejected
-from kora.db.first_claim_basis import claim_basis_revision
+from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.tables import metadata
 from kora.db.team_authorization_v1 import (
     TABLES,
@@ -28,8 +28,8 @@ _SQLITE_DDL.update(
         if index.name is not None
     }
 )
-_SQLITE_SHAPE = """
-    WITH expected(name, ddl) AS (VALUES (?, ?), (?, ?), (?, ?), (?, ?), (?, ?), (?, ?)),
+_SQLITE_SHAPE = text("""
+    WITH expected(name, ddl) AS :definitions,
     owned AS (
         SELECT name, sql FROM main.sqlite_schema
         WHERE name COLLATE NOCASE IN (SELECT name FROM expected)
@@ -45,8 +45,9 @@ _SQLITE_SHAPE = """
                OR tbl_name COLLATE NOCASE IN (SELECT name FROM expected)
         )
     FROM owned
-    """
-_SQLITE_PARAMETERS = tuple(value for pair in _SQLITE_DDL.items() for value in pair)
+    """).bindparams(
+    bindparam("definitions", expanding=True, value=tuple(_SQLITE_DDL.items()))
+)
 
 _POSTGRES_COLUMNS = tuple(
     f"{table.name}.{column.name}:{kind}:{int(column.nullable is True)}"
@@ -153,13 +154,18 @@ _POSTGRES_SHAPE = text("""
             FROM pg_catalog.pg_constraint c JOIN teams t ON t.oid = c.conrelid
             WHERE c.contype <> 'n' ORDER BY c.conname COLLATE "C"
         ) = CAST(:constraints AS text[])
-        AND (SELECT count(*) = 8 AND bool_and(
+        AND (SELECT count(*) = 8 AND count(*) FILTER (
+            WHERE i.indexrelid = pg_catalog.to_regclass(:owner_index)
+        ) = 1 AND bool_and(
             i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
             AND i.indpred IS NULL AND i.indexprs IS NULL
-            AND (i.indisunique OR (t.relname = 'team_token'
-                AND i.indexrelid = pg_catalog.to_regclass(:owner_index)
-                AND i.indnatts = 1 AND i.indkey[0] = 2))
-        ) FROM pg_catalog.pg_index i JOIN teams t ON t.oid = i.indrelid)
+            AND CASE WHEN i.indexrelid = pg_catalog.to_regclass(:owner_index)
+                THEN pg_catalog.pg_get_indexdef(i.indexrelid) = pg_catalog.format(
+                    'CREATE INDEX %I ON %I.team_token USING btree (owner_id)',
+                    CAST(:owner_index AS text), ns.nspname)
+                ELSE i.indisunique END
+        ) FROM pg_catalog.pg_index i JOIN teams t ON t.oid = i.indrelid
+            JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace)
     """).bindparams(
     bindparam("names", expanding=True, value=(*_NAMES, TEAM_OWNER_INDEX)),
     owner_index=TEAM_OWNER_INDEX,
@@ -174,14 +180,14 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         raise ClaimSourcesRejected()
     revision = await claim_basis_revision(connection)
     if connection.dialect.name == SQLITE:
-        row = (
-            await connection.exec_driver_sql(_SQLITE_SHAPE, _SQLITE_PARAMETERS)
-        ).one()
+        row = (await connection.execute(_SQLITE_SHAPE)).one()
         absent = row == (0, 0, 0)
         exact = row == (len(_SQLITE_DDL), len(_SQLITE_DDL), 0)
     else:
         absent, exact = (await connection.execute(_POSTGRES_SHAPE)).one()
     current = revision == TEAM_AUTHORIZATION_REVISION
+    if not current:
+        await first_claim_basis_available(connection)
     if (
         not transaction.is_active
         or connection.get_transaction() is not transaction

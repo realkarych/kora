@@ -17,6 +17,7 @@ from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgrade
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.tables import (
     graph_account_revision,
     metadata,
@@ -349,6 +350,9 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
         )
         for statement in (grants, token, account):
             await writer.execute(statement)
+        await writer.execute(
+            token.values(id=seed.new_id(), digest="c" * 64, purpose="cli")
+        )
         another = token.values(id=seed.new_id(), digest="d" * 64)
         for invalid in (
             grants,
@@ -389,9 +393,7 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
                 )
             )
         ).one() == (True, False, True)
-        assert (
-            await reader.execute(select(team_token.c.purpose))
-        ).scalar_one() == "mcp"
+        assert set(await reader.scalars(select(team_token.c.purpose))) == {"cli", "mcp"}
         assert (
             await reader.execute(
                 select(
@@ -410,7 +412,9 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["stamp", "table", "index", "shadow", "constraint"])
+@pytest.mark.parametrize(
+    "change", ["stamp", "table", "index", "unique", "shadow", "constraint"]
+)
 async def test_mixed_authorization_schema_never_means_legacy(
     database: Database, change: str
 ) -> None:
@@ -424,8 +428,13 @@ async def test_mixed_authorization_schema_never_means_legacy(
             )
         elif change == "table":
             await writer.exec_driver_sql("DROP TABLE run_account")
-        elif change == "index":
+        elif change in ("index", "unique"):
             await writer.exec_driver_sql("DROP INDEX ix_team_token_owner_id")
+            if change == "unique":
+                await writer.exec_driver_sql(
+                    "CREATE UNIQUE INDEX ix_team_token_owner_id "
+                    "ON team_token (owner_id)"
+                )
         elif change == "shadow":
             await writer.exec_driver_sql("CREATE TEMP TABLE run_account (run_id TEXT)")
         else:
@@ -437,6 +446,40 @@ async def test_mixed_authorization_schema_never_means_legacy(
             await team_authorization_available(writer)
     if change != "shadow":
         assert not await database_is_at_head(database)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revision", ["0032", "0033", RUN_EVENT_REVISION, FIRST_CLAIM_CATALOG_REVISION]
+)
+async def test_only_verified_predecessors_allow_unbound_claims(
+    empty_database_settings: DatabaseSettings, revision: str
+) -> None:
+    settings = empty_database_settings
+    await prepare_revision(settings, revision)
+    database = Database(settings)
+    try:
+        async with database.transaction() as writer:
+            assert not await team_authorization_available(writer)
+
+            if revision == "0032":
+                await writer.exec_driver_sql(
+                    "CREATE TABLE attempt_first_claim_basis (id INTEGER)"
+                )
+            elif (
+                revision == FIRST_CLAIM_CATALOG_REVISION
+                and writer.dialect.name == "sqlite"
+            ):
+                await writer.exec_driver_sql(
+                    "DROP TABLE first_claim_verified_worker_launch"
+                )
+            else:
+                await writer.exec_driver_sql("DROP TABLE attempt_first_claim_basis")
+
+            with pytest.raises(ClaimSourcesRejected):
+                await team_authorization_available(writer)
+    finally:
+        await database.close()
 
 
 @pytest.mark.asyncio

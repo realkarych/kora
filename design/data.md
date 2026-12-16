@@ -49,7 +49,14 @@ A client following one run needs a stable event order across restarts. Store dom
 
 The [ordinary migration chain](../src/kora/db/migrations/versions/) goes from `first_claim_catalog_0035` to `team_authorization_0036` on SQLite and PostgreSQL. It adds five empty tables. Existing identities, API tokens, graph versions, run receipts, outputs and events stay in place. A legacy run has no execution account binding. Never derive historical permissions from current membership.
 
-Stop the service and back up the database and artifact store together before upgrading. On a personal Mac keep the existing state directory and file permissions. From that directory, set `KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db"` for `kora db upgrade` only. Restart with the original state directory, credentials and HTTPS settings. Startup refuses an older schema. A cancelled upgrade from 0035 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
+On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Keep the original state directory, artifact root and file permissions in place. Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly.
+
+```sh
+test -f .kora-data/kora.db &&
+    KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" /path/to/new/app/bin/kora db upgrade
+```
+
+After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a saved result and its usage. A cancelled upgrade from 0035 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
 
 The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
 
