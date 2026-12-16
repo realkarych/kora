@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../README.md#from-
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, manual starts, run events and saved results. Scheduling and full administration remain MVP targets.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, graph discovery, manual starts, run events and saved results. Scheduling and full administration remain MVP targets.
 
 ## Trace a request
 
@@ -23,11 +23,31 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Probe the service | `/healthz` | Report service health without exposing protected data |
 | Inspect the schema | `/api/v1/openapi.json` | Respect the installation's access policy |
 | Register a graph version | `/api/v1/namespaces/{ns}/graphs/{graph}/versions` | Validate, freeze and identify the accepted version |
+| Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the highest active version of each compatible graph in name order |
+| Inspect inputs | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the current version, its number and its parameter schema |
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
+
+### Start a published graph
+
+With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [HTTPS console](#open-a-saved-run-on-a-personal-mac).
+
+```sh
+kora launchable-graphs
+kora launchable-graphs weekly_report
+kora trigger weekly_report --graph-version gv_ID --json \
+  --param 'messages=[{"id":"M1","customer_id":"C1","text":"Late delivery"}]'
+kora open run_ID
+```
+
+Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment can change the next lookup. Pinning the version preserves the schema you inspected.
+
+Both reads require current namespace read access (Viewer in team mode). They check the highest active version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
+
+A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
 ### Run identity
 

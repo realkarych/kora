@@ -175,6 +175,62 @@ export type EmptyDetails = {
 };
 
 /**
+ * LaunchableGraph
+ */
+export type LaunchableGraph = {
+    /**
+     * Graph
+     */
+    graph: string;
+    /**
+     * Graph Version Id
+     */
+    graph_version_id: string;
+    /**
+     * Number
+     */
+    number: number;
+};
+
+/**
+ * LaunchableGraphDetails
+ */
+export type LaunchableGraphDetails = {
+    /**
+     * Graph
+     */
+    graph: string;
+    /**
+     * Graph Version Id
+     */
+    graph_version_id: string;
+    /**
+     * Number
+     */
+    number: number;
+    /**
+     * Params Schema
+     */
+    params_schema: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * LaunchableGraphs
+ */
+export type LaunchableGraphs = {
+    /**
+     * Items
+     */
+    items: Array<LaunchableGraph>;
+    /**
+     * Next Cursor
+     */
+    next_cursor: string | null;
+};
+
+/**
  * LimitScope
  */
 export type LimitScope = {
@@ -401,6 +457,127 @@ export type ReadCurrentSessionResponses = {
 };
 
 export type ReadCurrentSessionResponse = ReadCurrentSessionResponses[keyof ReadCurrentSessionResponses];
+
+export type ListLaunchableGraphsData = {
+    body?: never;
+    path: {
+        /**
+         * Ns
+         */
+        ns: string;
+    };
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+    };
+    url: '/api/v1/namespaces/{ns}/launchable-graphs';
+};
+
+export type ListLaunchableGraphsErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorEnvelope;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorEnvelope;
+    /**
+     * Not Found
+     */
+    404: ApiErrorEnvelope;
+    /**
+     * Conflict
+     */
+    409: ApiErrorEnvelope;
+    /**
+     * Unprocessable Entity
+     */
+    422: ApiErrorEnvelope;
+    /**
+     * Internal Server Error
+     */
+    500: ApiErrorEnvelope;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorEnvelope;
+};
+
+export type ListLaunchableGraphsError = ListLaunchableGraphsErrors[keyof ListLaunchableGraphsErrors];
+
+export type ListLaunchableGraphsResponses = {
+    /**
+     * Successful Response
+     */
+    200: LaunchableGraphs;
+};
+
+export type ListLaunchableGraphsResponse = ListLaunchableGraphsResponses[keyof ListLaunchableGraphsResponses];
+
+export type GetLaunchableGraphData = {
+    body?: never;
+    path: {
+        /**
+         * Ns
+         */
+        ns: string;
+        /**
+         * Graph
+         */
+        graph: string;
+    };
+    query?: never;
+    url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}';
+};
+
+export type GetLaunchableGraphErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorEnvelope;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorEnvelope;
+    /**
+     * Not Found
+     */
+    404: ApiErrorEnvelope;
+    /**
+     * Conflict
+     */
+    409: ApiErrorEnvelope;
+    /**
+     * Unprocessable Entity
+     */
+    422: ApiErrorEnvelope;
+    /**
+     * Internal Server Error
+     */
+    500: ApiErrorEnvelope;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorEnvelope;
+};
+
+export type GetLaunchableGraphError = GetLaunchableGraphErrors[keyof GetLaunchableGraphErrors];
+
+export type GetLaunchableGraphResponses = {
+    /**
+     * Successful Response
+     */
+    200: LaunchableGraphDetails;
+};
+
+export type GetLaunchableGraphResponse = GetLaunchableGraphResponses[keyof GetLaunchableGraphResponses];
 
 export type ListRunEventsData = {
     body?: never;

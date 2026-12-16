@@ -1248,6 +1248,25 @@ def compose_application(
         deploy_command(environment, diagnostics, path, as_json)
 
     @app.command(
+        name="launchable-graphs",
+        help="List active graphs or inspect one graph's input schema.",
+    )
+    def launchable_graphs(
+        graph: Annotated[str | None, typer.Argument(help="Graph to inspect.")] = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(
+            None, "--limit", help="Registry names per page (1-100)."
+        ),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.launchable_graphs import launchable_command
+
+        launchable_command(
+            environment, diagnostics, graph, namespace, limit, cursor, as_json
+        )
+
+    @app.command(
         name="trigger", help="Start a deployed graph with validated parameters."
     )
     def trigger(

@@ -16,6 +16,8 @@ RECOGNIZED_METHODS: frozenset[str] = frozenset(
 class RouteName(StrEnum):
     HEALTH = "/healthz"
     SCHEMA = "/api/v1/openapi.json"
+    LAUNCHABLE_GRAPHS = "/api/v1/namespaces/{ns}/launchable-graphs"
+    LAUNCHABLE_GRAPH = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
@@ -51,6 +53,8 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
 ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.HEALTH: frozenset({"GET"}),
     RouteName.SCHEMA: frozenset({"GET"}),
+    RouteName.LAUNCHABLE_GRAPHS: frozenset({"GET"}),
+    RouteName.LAUNCHABLE_GRAPH: frozenset({"GET"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
@@ -67,6 +71,8 @@ REQUIRED_ROUTES: frozenset[RouteName] = frozenset({RouteName.HEALTH, RouteName.S
 PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
     {
         RouteName.SCHEMA,
+        RouteName.LAUNCHABLE_GRAPHS,
+        RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_RUNS,
         RouteName.RUN_EVENTS,

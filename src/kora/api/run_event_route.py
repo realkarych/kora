@@ -124,12 +124,13 @@ def refusal(
 ) -> Response:
     message = MESSAGES[code]
     if details is not None:
-        message = (
-            "The saved result exceeded the read limit."
-            if current_exchange().route
-            in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT)
-            else "Reduce the page limit and retry."
-        )
+        route = current_exchange().route
+        if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):
+            message = "The saved result exceeded the read limit."
+        elif route == RouteName.LAUNCHABLE_GRAPH:
+            message = "The graph details exceeded the read limit."
+        else:
+            message = "Reduce the page limit and retry."
     error = ApiError(
         code=code,
         message=message,
@@ -160,9 +161,8 @@ async def authorized_run(
 
 
 async def watch_request(
-    request: Request, scoped: asyncio.Event, body: asyncio.Future[bool]
+    request: Request, scoped: asyncio.Event, body: asyncio.Future[bool], remaining: int
 ) -> ApiErrorCode:
-    remaining = MAX_REQUEST_BYTES
     browser = current_exchange().authorize_run_read is not None
     while (message := await request.receive())["type"] != "http.disconnect":
         remaining = max(-1, remaining - len(message.get("body", b"")))
@@ -182,6 +182,8 @@ async def bounded_run_read(
     load: Callable[
         [float, asyncio.Event, asyncio.Future[bool]], Awaitable[tuple[Response, int]]
     ],
+    *,
+    max_body: int = MAX_REQUEST_BYTES,
 ) -> Response:
     exchange = current_exchange()
     loop = asyncio.get_running_loop()
@@ -200,7 +202,7 @@ async def bounded_run_read(
         return await load(deadline, scoped, body)
 
     page = asyncio.create_task(read())
-    ingress = asyncio.create_task(watch_request(request, scoped, body))
+    ingress = asyncio.create_task(watch_request(request, scoped, body, max_body))
     try:
         try:
             await asyncio.wait((page, ingress), return_when=asyncio.FIRST_COMPLETED)

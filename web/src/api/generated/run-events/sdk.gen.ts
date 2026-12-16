@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
+import type { GetLaunchableGraphData, GetLaunchableGraphErrors, GetLaunchableGraphResponses, ListLaunchableGraphsData, ListLaunchableGraphsErrors, ListLaunchableGraphsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -22,6 +22,16 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
  * Current Session
  */
 export const readCurrentSession = <ThrowOnError extends boolean = false>(options?: Options<ReadCurrentSessionData, ThrowOnError>): RequestResult<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError> => (options?.client ?? client).get<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError>({ url: '/api/v1/auth/current-session', ...options });
+
+/**
+ * Page
+ */
+export const listLaunchableGraphs = <ThrowOnError extends boolean = false>(options: Options<ListLaunchableGraphsData, ThrowOnError>): RequestResult<ListLaunchableGraphsResponses, ListLaunchableGraphsErrors, ThrowOnError> => (options.client ?? client).get<ListLaunchableGraphsResponses, ListLaunchableGraphsErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/launchable-graphs', ...options });
+
+/**
+ * Details
+ */
+export const getLaunchableGraph = <ThrowOnError extends boolean = false>(options: Options<GetLaunchableGraphData, ThrowOnError>): RequestResult<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError> => (options.client ?? client).get<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}', ...options });
 
 /**
  * Runeventroute

@@ -589,7 +589,29 @@ async def test_run_events_codegen_matches_installed_schema(
     installed_api_passed = process.returncode == 0 and not stdout
     assert expected_schema, "The authenticated installed schema was unavailable."
     assert installed_api_passed, "The installed API reported unexpected process output."
-    verify_run_events_codegen(response.content, tmp_path)
+    graph_process = await asyncio.create_subprocess_exec(
+        *api_command(console_installation, 0),
+        cwd=tmp_path,
+        env={**api_environment(str(settings.url)), DOMAIN_HARNESS: "claude"},
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        bound, early = await read_bound_port(graph_process)
+        async with httpx.AsyncClient(
+            base_url=f"http://{LOOPBACK}:{bound}", trust_env=False, timeout=10
+        ) as client:
+            graphs = await client.get(SCHEMA, headers={"Authorization": authorization})
+    finally:
+        stdout, stderr = await terminate_installed_api(graph_process)
+
+    assert_private_channels(stdout, early + stderr, markers)
+    assert_private_channels(graphs.content, b"", markers)
+    assert graph_process.returncode == 0
+    assert not stdout
+    assert graphs.status_code == 200
+    verify_run_events_codegen(response.content, graphs.content, tmp_path)
 
 
 @pytest.mark.asyncio
@@ -1726,6 +1748,8 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         RouteName.HEALTH.value,
         RouteName.GRAPH_VERSIONS.value,
         RouteName.GRAPH_RUNS.value,
+        RouteName.LAUNCHABLE_GRAPHS.value,
+        RouteName.LAUNCHABLE_GRAPH.value,
         RouteName.RUN_EVENTS.value,
     }
     assert wrong_namespace.status_code == 403

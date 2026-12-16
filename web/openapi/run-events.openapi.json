@@ -346,6 +346,99 @@
         "title": "EmptyDetails",
         "type": "object"
       },
+      "LaunchableGraph": {
+        "additionalProperties": false,
+        "properties": {
+          "graph": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Graph",
+            "type": "string"
+          },
+          "graph_version_id": {
+            "pattern": "^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Graph Version Id",
+            "type": "string"
+          },
+          "number": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "graph",
+          "graph_version_id",
+          "number"
+        ],
+        "title": "LaunchableGraph",
+        "type": "object"
+      },
+      "LaunchableGraphDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "graph": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Graph",
+            "type": "string"
+          },
+          "graph_version_id": {
+            "pattern": "^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Graph Version Id",
+            "type": "string"
+          },
+          "number": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "params_schema": {
+            "title": "Params Schema",
+            "type": "object"
+          }
+        },
+        "required": [
+          "graph",
+          "graph_version_id",
+          "number",
+          "params_schema"
+        ],
+        "title": "LaunchableGraphDetails",
+        "type": "object"
+      },
+      "LaunchableGraphs": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LaunchableGraph"
+            },
+            "maxItems": 100,
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "LaunchableGraphs",
+        "type": "object"
+      },
       "LimitScope": {
         "additionalProperties": false,
         "properties": {
@@ -764,6 +857,241 @@
           }
         },
         "summary": "Current Session"
+      }
+    },
+    "/api/v1/namespaces/{ns}/launchable-graphs": {
+      "get": {
+        "operationId": "list_launchable_graphs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ns",
+            "required": true,
+            "schema": {
+              "title": "Ns",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 8192,
+                  "pattern": "^[A-Za-z0-9_-]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchableGraphs"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Page"
+      }
+    },
+    "/api/v1/namespaces/{ns}/launchable-graphs/{graph}": {
+      "get": {
+        "operationId": "get_launchable_graph",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ns",
+            "required": true,
+            "schema": {
+              "title": "Ns",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "graph",
+            "required": true,
+            "schema": {
+              "title": "Graph",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchableGraphDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Details"
       }
     },
     "/api/v1/namespaces/{ns}/runs/{run}/events": {

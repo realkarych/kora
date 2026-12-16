@@ -7,7 +7,7 @@ from typing import TypeGuard, cast
 from pydantic import TypeAdapter, ValidationError
 
 from kora.dsl.source import SourceRefusal
-from kora.ir.contracts import SCHEMA_DIALECT
+from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, HarnessName, NodeId
@@ -72,6 +72,7 @@ class ParameterGraph:
     namespace: str
     agent: Agent
     output_schema: JsonObject
+    params: JsonObject
     line: int
     report: Report | None
 
@@ -172,20 +173,21 @@ def fields(
     unknown_code: str = "DSL011",
     *,
     missing_code: str = "DSL016",
+    optional: tuple[str, ...] = (),
 ) -> dict[str, ast.expr]:
     result: dict[str, ast.expr] = {}
     for keyword in call.keywords:
         name = keyword.arg
         if name is None or name in result:
             raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
-        if name not in required:
+        if name not in required and name not in optional:
             raise SourceRefusal(
                 "This declaration has an unsupported keyword.",
                 keyword.lineno,
                 unknown_code,
             )
         result[name] = keyword.value
-    if result.keys() != required:
+    if not required <= result.keys():
         raise SourceRefusal(
             "This declaration is missing a required keyword.", call.lineno, missing_code
         )
@@ -295,6 +297,15 @@ def schema_literal(value: ast.expr) -> JsonValue:
     return literal(value, value.lineno)
 
 
+def literal_schema(schema: ast.expr) -> JsonObject:
+    try:
+        return parse_json_object(schema_literal(schema))
+    except JsonShapeError:
+        raise SourceRefusal(
+            "Declare a literal JSON schema object.", schema.lineno
+        ) from None
+
+
 def feedback_report(
     statement: ast.stmt, reserved_names: frozenset[str], binding: str, producer: Agent
 ) -> Report:
@@ -337,7 +348,7 @@ def feedback_report(
 def parameter_graph(
     function: ast.FunctionDef, decorator: ast.Call, reserved_names: frozenset[str]
 ) -> ParameterGraph:
-    graph = fields(decorator, {"namespace", "runtime"}, "DSL016")
+    graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
     fixed_value(graph["runtime"], "local")
     binding, source = assignment(function.body[0], reserved_names)
     call = node_call(source, "agent", source.lineno)
@@ -351,13 +362,14 @@ def parameter_graph(
         and literal(inputs.values[0], inputs.lineno) == "$params"
     ):
         raise SourceRefusal("Bind data to $params.", inputs.lineno, "DSL003")
-    schema = config["output_schema"]
-    try:
-        output_schema = parse_json_object(schema_literal(schema))
-    except JsonShapeError:
+    output_schema = literal_schema(config["output_schema"])
+    params: JsonObject = (
+        literal_schema(graph["params"]) if "params" in graph else {"type": "object"}
+    )
+    if not permits_parameter_object(params):
         raise SourceRefusal(
-            "Declare a literal JSON schema object.", schema.lineno
-        ) from None
+            "The parameter schema must allow an object.", graph["params"].lineno
+        )
     output_schema.setdefault("$schema", SCHEMA_DIALECT)
     producer = agent(call, config, commit_reference=False)
     report = None
@@ -368,6 +380,7 @@ def parameter_graph(
         ir_literal(graph["namespace"], NODE_ID),
         producer,
         output_schema,
+        params,
         function.lineno,
         report,
     )
