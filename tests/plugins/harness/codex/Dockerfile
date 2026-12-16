@@ -1,8 +1,10 @@
-FROM python:3.11.17-slim-bookworm@sha256:8fb0b110b022c70cbe09d3ff1fb313654f31f9c814abb0d48180af56d906a199 AS upstream
+FROM python:3.11.18-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1 AS base
+
+FROM base AS upstream
 ADD --checksum=sha256:0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-x86_64-unknown-linux-musl.tar.gz /tmp/codex.tar.gz
 RUN tar -xzf /tmp/codex.tar.gz -C /tmp codex-x86_64-unknown-linux-musl && install -m 0755 /tmp/codex-x86_64-unknown-linux-musl /usr/local/bin/codex
 
-FROM python:3.11.17-slim-bookworm@sha256:8fb0b110b022c70cbe09d3ff1fb313654f31f9c814abb0d48180af56d906a199 AS probe
+FROM base AS probe
 COPY --from=upstream /usr/local/bin/codex /usr/local/bin/codex
 COPY requirements.toml /etc/codex/requirements.toml
 COPY probe.py managed_hook.py interrupt_child.py /opt/kora-probe/
