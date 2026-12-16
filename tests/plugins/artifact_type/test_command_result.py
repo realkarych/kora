@@ -34,6 +34,11 @@ from tests.ir.command_result_cases import (
     with_resources,
     with_stream,
 )
+from tests.plugins.artifact_type.binding import (
+    changed_descriptor,
+    descriptor_paths,
+    nested,
+)
 from tests.plugins.artifact_type.command_result_support import MARKER, binding, payload
 from tests.plugins.artifact_type.support import binding as vcs_ref_binding
 from tests.support.observability import run_python
@@ -43,39 +48,11 @@ def provider() -> CommandResultArtifactType:
     return CommandResultArtifactType({}, binding())
 
 
-def nested(document: JsonObject, name: str) -> JsonObject:
-    return cast("JsonObject", document[name])
-
-
-def changed_descriptor(
-    path: tuple[str, ...], value: JsonValue
-) -> BuiltinArtifactTypeBinding:
-    supplied = binding()
-    target = supplied.revision_descriptor
-    for name in path[:-1]:
-        target = nested(target, name)
-    target[path[-1]] = value
-    return supplied
-
-
-def descriptor_paths(
-    value: JsonObject, prefix: tuple[str, ...] = ()
-) -> list[tuple[str, ...]]:
-    result: list[tuple[str, ...]] = []
-    for name, item in value.items():
-        path = (*prefix, name)
-        if isinstance(item, dict):
-            result.extend(descriptor_paths(item, path))
-        else:
-            result.append(path)
-    return result
-
-
 @pytest.mark.parametrize("path", descriptor_paths(binding().revision_descriptor))
 def test_command_result_provider_refuses_incompatible_binding(
     path: tuple[str, ...],
 ) -> None:
-    supplied = changed_descriptor(path, "private-binding-marker")
+    supplied = changed_descriptor(binding(), path, "private-binding-marker")
 
     with pytest.raises(KoraProtocolError) as raised:
         CommandResultArtifactType({}, supplied)
@@ -180,7 +157,9 @@ def test_command_result_provider_preserves_exact_binding_types(
 def test_command_result_provider_preserves_descriptor_integer_types(
     replacement: JsonValue,
 ) -> None:
-    supplied = changed_descriptor(("validation", "max_tail_bytes"), replacement)
+    supplied = changed_descriptor(
+        binding(), ("validation", "max_tail_bytes"), replacement
+    )
 
     with pytest.raises(KoraProtocolError) as raised:
         CommandResultArtifactType({}, supplied)
@@ -216,10 +195,11 @@ def test_command_result_provider_owns_bound_contract(kora_capture: Capture) -> N
     nested(nested(other, "properties"), "repo")["minLength"] = 0
 
     assert subject.schema == expected
+    assert subject.summary(
+        payload(), context_for(kora_capture)
+    ) == summarize_command_result(parse_command_result(payload()))
     assert provider().schema == expected
     assert vars(subject)["_schema"] is not supplied.schema
-    assert vars(subject)["_revision_descriptor"] is not supplied.revision_descriptor
-    assert vars(subject)["_revision_descriptor"] == binding().revision_descriptor
     assert subject.validate(payload(), context_for(kora_capture)) == []
 
 
@@ -537,7 +517,7 @@ def test_command_result_artifact_type_provider_lifetime(kora_capture: Capture) -
     subject = provider()
     context = context_for(kora_capture)
     initial = {name: id(value) for name, value in vars(subject).items()}
-    assert set(initial) == {"_schema", "_revision_descriptor", "config_schema"}
+    assert set(initial) == {"_schema", "config_schema"}
 
     for _ in range(100):
         value = payload()

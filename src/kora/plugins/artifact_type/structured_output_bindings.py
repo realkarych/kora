@@ -1,9 +1,7 @@
 from types import MappingProxyType
 
-from kora.plugins.artifact_type.structured_output import (
-    StructuredOutputArtifactType,
-    binding_error,
-)
+from kora.plugins.artifact_type.binding import binding_error
+from kora.plugins.artifact_type.structured_output import StructuredOutputArtifactType
 from kora.protocols.effective_artifact_type import (
     InstalledBehaviors,
     SelectionBinding,
