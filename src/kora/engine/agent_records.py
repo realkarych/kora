@@ -20,7 +20,13 @@ from kora.db.cost_reads import (
     scalar_projection,
 )
 from kora.db.graph_version_reads import acquire_graph_version
-from kora.db.identifiers import IdentifierGenerator
+from kora.db.identifiers import IdentifierGenerator, is_identifier
+from kora.db.run_input_reads import (
+    RunInputBinding,
+    RunInputField,
+    RunInputReadLimits,
+    acquire_run_input_on_connection,
+)
 from kora.db.tables import (
     artifact_version,
     attempt,
@@ -30,14 +36,18 @@ from kora.db.tables import (
     run,
 )
 from kora.db.worker_usage import StoredUsage, read_attempt_usage
+from kora.engine.attempt_inputs import AttemptInputsRejected, read_attempt_inputs
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     GraphVersionPin,
     read_graph_version_identity,
 )
+from kora.engine.report_inputs import ReportSource, report_digest
+from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.cost import UsageCoverage, UsageRow
+from kora.ir.feedback import feedback_node
 from kora.ir.graph_json import GraphValueRejected
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import MAX_JSON_BYTES
@@ -67,6 +77,7 @@ class AgentArtifact:
     validation_result: JsonObject
     digest_selection: JsonObject
     session_payload: bytes | None = None
+    version_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -77,6 +88,7 @@ class AgentPublication:
     price_table_id: str
     output_contract: tuple[JsonObject, ...]
     source_binding_digest: str
+    kind: str = "agent"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +101,10 @@ _DIGEST = re.compile("[0-9a-f]{64}")
 _OUTPUTS = (
     ("summary", "StructuredOutput", MAX_JSON_BYTES),
     ("session", "AgentSession", MAX_LOGICAL_BYTES),
+)
+_REPORT_OUTPUTS = (
+    ("report", "StructuredOutput", MAX_JSON_BYTES),
+    ("result", "CommandResult", 8192),
 )
 _CHECK_BYTES = 2048
 
@@ -106,7 +122,13 @@ def _digest(value: object) -> str:
 
 
 async def _target(
-    connection: AsyncConnection, namespace_id: str, run_id: str, *, publishing: bool
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    *,
+    publishing: bool,
+    kind: str = "agent",
+    running: bool = False,
 ) -> RowMapping | None:
     node = node_instance.c
     active = attempt.c
@@ -117,11 +139,13 @@ async def _target(
             run.c.graph_version_id,
             bounded_text(connection, graph_version.c.execution_contract_digest, 64),
             node.id.label("node_id"),
+            node.kind,
             bounded_text(connection, node.node_path, 1024),
             active.id.label("attempt_id"),
             bounded_text(connection, active.worker_id, 256),
             bounded_text(connection, active.price_table_id, 26),
             dispatcher.id.label("dispatcher_id"),
+            *payload_projection(connection, active.input_bindings, _CHECK_BYTES),
             *payload_projection(connection, active.usage_coverage, COVERAGE_BYTE_LIMIT),
             *payload_projection(
                 connection, active.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES
@@ -155,8 +179,8 @@ async def _target(
         .where(
             run.c.namespace_id == namespace_id,
             run.c.id == run_id,
-            run.c.status == ("running" if publishing else "succeeded"),
-            node.kind == "agent",
+            run.c.status == ("running" if publishing or running else "succeeded"),
+            node.kind == kind,
             node.top_level.is_(True),
             node.status.in_(("queued", "running") if publishing else ("succeeded",)),
             active.status.in_(
@@ -179,7 +203,7 @@ async def _contracts(
     target: RowMapping,
     limits: GraphVersionIdentityLimits,
     output_contract: tuple[JsonObject, ...] | None = None,
-) -> dict[str, str]:
+) -> tuple[dict[str, str], str | None]:
     pin = GraphVersionPin(
         required_text(target["graph_id"]),
         required_text(target["graph_version_id"]),
@@ -196,7 +220,43 @@ async def _contracts(
         raise AgentRecordsRefused()
     checked = read_graph_version_identity(version, pin, limits=limits)
     outputs = checked.values.execution_contract.get("outputs")
-    if not isinstance(outputs, list) or len(outputs) != 2:
+    nodes = _object(_object(checked.values.ir.get("graph")).get("nodes"))
+    commands = [
+        name for name, node in nodes.items() if _object(node).get("kind") == "command"
+    ]
+    command = commands[0] if commands else None
+    if (
+        not isinstance(outputs, list)
+        or len(nodes) != 1 + len(commands)
+        or len(commands) > 1
+        or len(outputs) != len(nodes) * 2
+        or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
+    ):
+        raise AgentRecordsRefused()
+    if command is not None:
+        agent = next(name for name in nodes if name != command)
+        declared = {
+            key: value
+            for key, value in _object(nodes[command]).items()
+            if key not in ("source", "description")
+        }
+        if (
+            declared != feedback_node(agent)
+            or _object(nodes[agent]).get("kind") != "agent"
+        ):
+            raise AgentRecordsRefused()
+    selected: list[JsonObject] = []
+    for item in outputs:
+        path = _object(item).get("path")
+        if isinstance(path, list) and path[:4] == [
+            "graph",
+            "nodes",
+            target["node_path"],
+            "outputs",
+        ]:
+            selected.append(_object(item))
+    outputs = selected
+    if len(outputs) != 2:
         raise AgentRecordsRefused()
     if output_contract is not None and (
         len(output_contract) != 2
@@ -209,7 +269,9 @@ async def _contracts(
     results: dict[str, str] = {}
     for item in outputs:
         entry = _object(item)
-        for name, kind, _ in _OUTPUTS:
+        for name, kind, _ in (
+            _REPORT_OUTPUTS if target["kind"] == "command" else _OUTPUTS
+        ):
             if (
                 entry.get("path")
                 == ["graph", "nodes", target["node_path"], "outputs", name]
@@ -218,7 +280,7 @@ async def _contracts(
                 results[name] = _digest(entry.get("contract_digest"))
     if len(results) != 2:
         raise AgentRecordsRefused()
-    return results
+    return results, command
 
 
 def _validation(
@@ -235,6 +297,20 @@ def _validation(
         or descriptor.payload_state != "present"
     ):
         raise AgentRecordsRefused()
+    if target["kind"] == "command":
+        revision = _digest(artifacts[0].validation_result.get("script_revision"))
+        return {
+            "outcome": "valid",
+            "script_revision": revision,
+            "execution_contract_digest": _digest(target["execution_contract_digest"]),
+            "worker_id": required_text(target["worker_id"]),
+            "attempt_id": required_text(target["attempt_id"]),
+            "source_binding_digest": report_digest(
+                descriptor.digest, artifacts[0].digest, artifacts[1].digest
+            ),
+            "report_digest": _digest(artifacts[0].digest),
+            "result_digest": _digest(artifacts[1].digest),
+        }
     model = required_text(artifacts[0].validation_result.get("model"))
     source = rules.source_digest(
         required_text(target["attempt_id"]),
@@ -262,7 +338,8 @@ def _check(
     artifacts: tuple[AgentArtifact, AgentArtifact],
     contracts: dict[str, str],
 ) -> None:
-    for item, (name, kind, maximum) in zip(artifacts, _OUTPUTS, strict=True):
+    spec = _REPORT_OUTPUTS if target["kind"] == "command" else _OUTPUTS
+    for item, (name, kind, maximum) in zip(artifacts, spec, strict=True):
         if (
             item.run_id != run_id
             or item.attempt_id != target["attempt_id"]
@@ -289,6 +366,7 @@ def _check(
 
 def _artifact(row: RowMapping) -> AgentArtifact:
     return AgentArtifact(
+        version_id=required_text(row["id"]),
         run_id=required_text(row["run_id"]),
         attempt_id=required_text(row["attempt_id"]),
         output_name=required_text(row["output_name"]),
@@ -309,10 +387,11 @@ async def _pair(
     run_id: str,
     target: RowMapping,
     rules: AgentRecordRules,
-) -> tuple[AgentArtifact, AgentArtifact] | None:
+) -> tuple[tuple[AgentArtifact, AgentArtifact], str | None] | None:
     saved = artifact_version.c
     statement = (
         select(
+            saved.id,
             saved.run_id,
             saved.attempt_id,
             bounded_text(connection, saved.output_name, 16),
@@ -342,19 +421,20 @@ async def _pair(
     ):
         raise AgentRecordsRefused()
     items = {row["output_name"]: _artifact(row) for row in rows}
-    if items.keys() != {"summary", "session"}:
-        raise AgentRecordsRefused()
-    artifacts = (items["summary"], items["session"])
-    _check(
-        target,
-        run_id,
-        artifacts,
-        await _contracts(connection, namespace_id, target, rules.limits),
+    first, second = (
+        ("report", "result") if target["kind"] == "command" else ("summary", "session")
     )
+    if items.keys() != {first, second}:
+        raise AgentRecordsRefused()
+    artifacts = (items[first], items[second])
+    contracts, command = await _contracts(
+        connection, namespace_id, target, rules.limits
+    )
+    _check(target, run_id, artifacts, contracts)
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
-    return artifacts
+    return artifacts, command
 
 
 def _usage(
@@ -401,6 +481,12 @@ class SavedAgentRecords:
     artifacts: tuple[AgentArtifact, AgentArtifact]
     rows: tuple[StoredUsage, ...]
     coverage: UsageCoverage
+    report_path: str | None
+
+    def request(self) -> ClaimRequestDescriptor:
+        return ClaimRequestDescriptor.model_validate(
+            payload(self.target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
+        )
 
     def usage(self, session: JsonObject) -> tuple[UsageRow, ...]:
         return _usage(
@@ -413,9 +499,16 @@ class SavedAgentRecords:
 
 
 async def read_agent_records(
-    connection: AsyncConnection, namespace_id: str, run_id: str, rules: AgentRecordRules
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    rules: AgentRecordRules,
+    *,
+    running: bool = False,
 ) -> SavedAgentRecords | None:
-    target = await _target(connection, namespace_id, run_id, publishing=False)
+    target = await _target(
+        connection, namespace_id, run_id, publishing=False, running=running
+    )
     if target is None:
         return None
     pair = await _pair(connection, namespace_id, run_id, target, rules)
@@ -424,12 +517,98 @@ async def read_agent_records(
     attempt_id = required_text(target["attempt_id"])
     return SavedAgentRecords(
         target,
-        pair,
+        pair[0],
         await read_attempt_usage(connection, namespace_id, attempt_id),
         UsageCoverage.model_validate(
             payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
         ),
+        pair[1],
     )
+
+
+async def report_source(
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    saved: SavedAgentRecords,
+) -> ReportSource:
+    if saved.report_path is None:
+        raise AgentRecordsRefused()
+    target = saved.target
+    version = required_text(target["graph_version_id"])
+    binding = RunInputBinding(
+        namespace_id, required_text(target["graph_id"]), version, run_id
+    )
+    params = await acquire_run_input_on_connection(
+        connection,
+        binding,
+        RunInputField.PARAMS,
+        RunInputReadLimits(4096, 65536, 65536),
+    )
+    if params is None:
+        raise AgentRecordsRefused()
+    summary = saved.artifacts[0]
+    if not is_identifier(required_text(summary.version_id)):
+        raise AgentRecordsRefused()
+    return ReportSource(
+        run_id,
+        version,
+        saved.report_path,
+        summary.attempt_id,
+        required_text(summary.version_id),
+        summary.digest,
+        decode_run_input_value(params, max_bytes=65536),
+    )
+
+
+def _verify_report_source(
+    target: RowMapping, source: ReportSource, revision: str
+) -> None:
+    descriptor = ClaimRequestDescriptor.model_validate(
+        payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
+    )
+    request = source.request(required_text(target["attempt_id"]), revision)
+    inputs = read_attempt_inputs(
+        payload(target, "input_bindings", _CHECK_BYTES), {"groups": {"optional": False}}
+    )
+    if (
+        target["node_path"] != source.node_path
+        or target["graph_version_id"] != source.graph_version_id
+        or descriptor.digest != "sha256:" + sha256(request).hexdigest()
+        or descriptor.storage_ref.total_size != len(request)
+        or inputs.claim_map() != {"groups": source.bindings()["groups"]}
+    ):
+        raise AgentRecordsRefused()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SavedReport:
+    source: ReportSource
+    report: AgentArtifact
+    receipt: AgentArtifact
+
+
+async def read_report_records(
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    saved: SavedAgentRecords,
+    rules: AgentRecordRules,
+) -> SavedReport:
+    source = await report_source(connection, namespace_id, run_id, saved)
+    target = await _target(
+        connection, namespace_id, run_id, publishing=False, kind="command"
+    )
+    if target is None:
+        raise AgentRecordsRefused()
+    result = await _pair(connection, namespace_id, run_id, target, rules)
+    if result is None or result[1] != source.node_path:
+        raise AgentRecordsRefused()
+    report, receipt = result[0]
+    _verify_report_source(
+        target, source, _digest(report.validation_result.get("script_revision"))
+    )
+    return SavedReport(source, report, receipt)
 
 
 async def publish_agent_records(
@@ -443,7 +622,11 @@ async def publish_agent_records(
     claim = publication.claim
     try:
         target = await _target(
-            connection, claim.namespace_id, claim.run_id, publishing=True
+            connection,
+            claim.namespace_id,
+            claim.run_id,
+            publishing=True,
+            kind=publication.kind,
         )
         if (
             target is None
@@ -464,7 +647,7 @@ async def publish_agent_records(
             is not None
         ):
             raise AgentRecordsRefused()
-        contracts = await _contracts(
+        contracts, _ = await _contracts(
             connection,
             claim.namespace_id,
             target,
@@ -479,7 +662,7 @@ async def publish_agent_records(
                 "outcome",
                 "execution_contract_digest",
                 "worker_id",
-                "model",
+                "script_revision" if publication.kind == "command" else "model",
             )
         }
         data = artifacts[1].session_payload
@@ -491,15 +674,30 @@ async def publish_agent_records(
             or sha256(data).hexdigest() != artifacts[1].payload_digest
         ):
             raise AgentRecordsRefused()
-        _usage(
-            target,
-            parse_agent_session_json(data).value,
-            required_text(validation["model"]),
-            await read_attempt_usage(connection, claim.namespace_id, claim.attempt_id),
-            UsageCoverage.model_validate(
-                payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
-            ),
-        )
+        if publication.kind == "command":
+            saved = await read_agent_records(
+                connection, claim.namespace_id, claim.run_id, rules, running=True
+            )
+            if saved is None:
+                raise AgentRecordsRefused()
+            source = await report_source(
+                connection, claim.namespace_id, claim.run_id, saved
+            )
+            _verify_report_source(
+                target, source, _digest(validation["script_revision"])
+            )
+        else:
+            _usage(
+                target,
+                parse_agent_session_json(data).value,
+                required_text(validation["model"]),
+                await read_attempt_usage(
+                    connection, claim.namespace_id, claim.attempt_id
+                ),
+                UsageCoverage.model_validate(
+                    payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
+                ),
+            )
         now = clock.now()
         await connection.execute(
             insert(artifact_version).values(
@@ -534,5 +732,7 @@ async def publish_agent_records(
         SQLAlchemyError,
         ValidationError,
         AgentSessionValidationError,
+        AttemptInputsRejected,
+        RunInputValueRejected,
     ):
         raise_safe(AgentRecordsRefused())

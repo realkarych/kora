@@ -47,8 +47,8 @@ class Scheduler:
 def first_claim_scheduler(
     admission: AdmissionProcessor, *, read_seconds: float = 10.0, page_size: int = 100
 ) -> Scheduler:
-    if not admission.initial_root_only or admission.global_limit != 1:
-        raise ValueError("first-Claim scheduling requires single-root admission")
+    if not admission.installed or admission.global_limit != 1:
+        raise ValueError("first-Claim scheduling requires single-slot admission")
     database, limits = admission.database, admission.limits
     clock, identifiers = admission.clock, admission.identifiers
     source = limits.preparation.snapshot
@@ -70,6 +70,7 @@ def first_claim_scheduler(
                 clock,
                 identifiers,
                 admission.selection.runtime,
+                personal_codex=admission.installation.personal_codex,
             ),
         )
     )

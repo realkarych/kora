@@ -68,8 +68,28 @@ async def saved_result(database: Database) -> tuple[EventScope, RunResult]:
 
 
 @pytest.mark.asyncio
-async def test_run_result_parity(database: Database, api_capture: Capture) -> None:
+@pytest.mark.parametrize("report", [False, True], ids=["agent", "report"])
+async def test_run_result_parity(
+    database: Database, api_capture: Capture, report: bool
+) -> None:
     scope, saved = await saved_result(database)
+    if report:
+        saved = saved.model_copy(
+            update={
+                "node_path": "rank",
+                "output": OpaqueObject(
+                    {
+                        "topics": [
+                            {
+                                "topic": "delivery",
+                                "customers": 1,
+                                "message_ids": ["M1", "M2"],
+                            }
+                        ]
+                    }
+                ),
+            }
+        )
     reads: list[tuple[str, str]] = []
 
     async def read(namespace_id: str, run_id: str) -> RunResult:

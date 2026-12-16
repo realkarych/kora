@@ -10,6 +10,7 @@ from kora.engine.attempt_preparation_budget import (
     AttemptPreparationLimits,
     admit_attempt_preparation,
 )
+from kora.engine.attempt_publication import PublishedInput
 from kora.engine.claim_material import ClaimRuntimeSelection, prepare_claim_material
 from kora.engine.claim_timing import prepare_claim_timeout
 from kora.engine.graph_execution_contract import CheckedExecutionContract
@@ -91,6 +92,7 @@ def prepare_attempt_admission(
     *,
     sources: ClaimSourceReadLimits,
     limits: AttemptPreparationLimits,
+    published: dict[str, PublishedInput] | None = None,
 ) -> PreparedAttemptAdmission:
     try:
         scope, pin = checked.scope, checked.pin
@@ -118,8 +120,7 @@ def prepare_attempt_admission(
                 decode_run_input_value(params, max_bytes=MAX_PARAMS_BYTES),
             )
         if any(
-            entry.producer != "$params"
-            and (not entry.optional or entry.producer not in node.predecessors)
+            entry.producer != "$params" and entry.producer not in node.predecessors
             for entry in node.inputs
         ):
             raise ClaimWireRejected()
@@ -133,7 +134,10 @@ def prepare_attempt_admission(
         value = policy.value()
         _compatible(checked, value, installation)
         artifacts, parameters = split_attempt_inputs(node.declared_inputs(), params)
-        inputs = prepare_attempt_inputs(artifacts, dict.fromkeys(artifacts))
+        available = published or {}
+        versions: dict[str, str | None] = dict.fromkeys(artifacts)
+        versions.update((name, item.version_id) for name, item in available.items())
+        inputs = prepare_attempt_inputs(artifacts, versions)
         material = prepare_claim_material(
             checked,
             params,
@@ -142,6 +146,8 @@ def prepare_attempt_admission(
             price,
             selection,
         )
+        if material.published_inputs != tuple(available.values()):
+            raise ClaimWireRejected()
         prepare_claim_policy(value, policy.revision, material.node_policy)
         prepared_sources = prepare_claim_sources(
             {
@@ -166,10 +172,14 @@ def prepare_attempt_admission(
             tuple(
                 path
                 for path in node.predecessors
-                if any(entry.producer == path for entry in node.inputs)
+                if any(
+                    entry.producer == path and entry.name not in available
+                    for entry in node.inputs
+                )
             ),
             prepare_claim_timeout(material.run_timeout),
             prepare_claim_timeout(material.attempt_timeout),
+            material.published_inputs,
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation

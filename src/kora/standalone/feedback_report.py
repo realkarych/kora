@@ -1,0 +1,114 @@
+import json
+import os
+import re
+import sys
+from typing import cast
+
+MAX_INPUT_BYTES = 1024 * 1024
+MAX_MESSAGES = 1000
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_TOPICS = ("billing", "delivery")
+
+
+class FeedbackInvalid(ValueError):
+    pass
+
+
+def _object(value: object, fields: set[str]) -> dict[str, object]:
+    if type(value) is not dict or value.keys() != fields:
+        raise FeedbackInvalid()
+    return cast(dict[str, object], value)
+
+
+def _items(value: object, maximum: int) -> list[object]:
+    if type(value) is not list or not 1 <= len(cast(list[object], value)) <= maximum:
+        raise FeedbackInvalid()
+    return cast(list[object], value)
+
+
+def _identifier(value: object) -> str:
+    if type(value) is not str or not _IDENTIFIER.fullmatch(value):
+        raise FeedbackInvalid()
+    return value
+
+
+def _customers(data: object) -> dict[str, str]:
+    messages = _object(data, {"messages"})["messages"]
+    customers: dict[str, str] = {}
+    for item in _items(messages, MAX_MESSAGES):
+        message = _object(item, {"id", "customer_id", "text"})
+        identity = _identifier(message["id"])
+        text = message["text"]
+        if (
+            identity in customers
+            or type(text) is not str
+            or not 0 < len(text) <= 16384
+            or len(text.encode("utf-8")) > 16384
+            or not text.strip()
+        ):
+            raise FeedbackInvalid()
+        customers[identity] = _identifier(message["customer_id"])
+    return customers
+
+
+def validate_data(data: object) -> None:
+    _customers(data)
+
+
+def build_report(data: object, groups: object) -> dict[str, object]:
+    messages = _customers(data)
+    assigned: set[str] = set()
+    counts: dict[str, int] = {}
+    topics: dict[str, list[str]] = {}
+    for item in _items(_object(groups, {"groups"})["groups"], len(_TOPICS)):
+        group = _object(item, {"topic", "message_ids"})
+        topic = group["topic"]
+        if type(topic) is not str or topic not in _TOPICS or topic in topics:
+            raise FeedbackInvalid()
+        members: set[str] = set()
+        for raw in _items(group["message_ids"], len(messages)):
+            identity = _identifier(raw)
+            if identity not in messages or identity in assigned:
+                raise FeedbackInvalid()
+            assigned.add(identity)
+            members.add(identity)
+        counts[topic] = len({messages[key] for key in members})
+        topics[topic] = [key for key in messages if key in members]
+    if len(assigned) != len(messages):
+        raise FeedbackInvalid()
+    return {
+        "topics": [
+            {"topic": topic, "customers": counts[topic], "message_ids": topics[topic]}
+            for topic in sorted(topics, key=lambda name: (-counts[name], name))
+        ]
+    }
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise FeedbackInvalid()
+    return result
+
+
+def _main() -> int:
+    try:
+        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        if len(raw) > MAX_INPUT_BYTES:
+            raise FeedbackInvalid()
+        document: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+        request = _object(document, {"data", "groups"})
+        report = build_report(request["data"], request["groups"])
+        output = json.dumps(report, sort_keys=True, separators=(",", ":")).encode(
+            "ascii"
+        )
+    except (ValueError, RecursionError):
+        return 65
+    os.umask(0o077)
+    with open("report.json", "xb") as stream:
+        stream.write(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

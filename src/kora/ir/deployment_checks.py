@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from pydantic import MISSING
@@ -19,6 +20,7 @@ from kora.ir.edge_types import validate_edge_types
 from kora.ir.export_types import validate_export_types
 from kora.ir.expression_syntax import validate_expression_syntax
 from kora.ir.fan_out_types import validate_fan_out_types
+from kora.ir.feedback import valid_feedback_node
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import COMPONENT, safe_source, validate_graph_links
 from kora.ir.inline_schemas import validate_inline_schemas
@@ -65,6 +67,7 @@ class DeploymentSelection:
     harness: str
     runtime: RuntimeEnforcement
     personal_codex: bool = False
+    accepts_report_params: Callable[[bytes], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,17 +194,25 @@ class InstallationChecks:
 def _personal_graph(document: GraphDocument) -> bool:
     graph = document.graph
     if (
-        len(graph.nodes) != 1
+        len(graph.nodes) not in (1, 2)
         or document.runtime.model_dump(mode="json", by_alias=True)
         != {"runtime": "local", "vcs": "git"}
         or document.secrets is not MISSING
     ):
         return False
-    node = next(iter(graph.nodes.values()))
-    if (
-        not isinstance(node, AgentNode)
-        or node.inputs is MISSING
-        or len(node.inputs) != 1
+    agents = [
+        (name, node)
+        for name, node in graph.nodes.items()
+        if isinstance(node, AgentNode)
+    ]
+    if len(agents) != 1:
+        return False
+    name, node = agents[0]
+    if node.inputs is MISSING or len(node.inputs) != 1:
+        return False
+    if len(graph.nodes) == 2 and (
+        "data" not in node.inputs
+        or not any(valid_feedback_node(other, name) for other in graph.nodes.values())
     ):
         return False
     imported = next(iter(node.inputs.values()))
@@ -249,7 +260,8 @@ def installation_findings(
                 path=("graph", "nodes"),
                 hint=(
                     "Use one local Codex step with a literal prompt, one $params "
-                    "input, a summary schema and no additional execution settings."
+                    "input and a summary schema. Only the installed feedback report "
+                    "command can follow it."
                 ),
             )
         )

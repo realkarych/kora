@@ -46,7 +46,9 @@ class FirstAgentInstallation(BoundaryModel):
     harness: FirstAgentProvider
 
 
-def _check_grant(claim: WorkerClaim, installation: FirstAgentInstallation) -> None:
+def check_personal_grant(
+    claim: WorkerClaim, installation: FirstAgentInstallation, kind: str
+) -> None:
     context = claim.execution_context
     if (
         claim.mode != "execute"
@@ -58,7 +60,7 @@ def _check_grant(claim: WorkerClaim, installation: FirstAgentInstallation) -> No
         or claim.execution_request is not None
         or claim.handle is not None
         or claim.acknowledged_segment_offset != 0
-        or context.kind != "agent"
+        or context.kind != kind
         or context.runtime != "local"
         or context.vcs != "git"
         or context.execution_semantics != "kora.execution.v1"
@@ -72,13 +74,15 @@ def _check_grant(claim: WorkerClaim, installation: FirstAgentInstallation) -> No
         or context.protected_paths
         or claim.price_table_id != claim.price_table.id
         or claim.resolved_config.get("workspace") != {"repo": "local"}
-        or not isinstance(claim.resolved_config.get("prompt"), str)
+        or (
+            kind == "agent" and not isinstance(claim.resolved_config.get("prompt"), str)
+        )
     ):
         raise FirstAgentMismatch()
 
 
 def _check_profile(claim: WorkerClaim, installation: FirstAgentInstallation) -> None:
-    _check_grant(claim, installation)
+    check_personal_grant(claim, installation, "agent")
     if (
         claim.node_path != "agent"
         or installation.harness.implementation_version != "fake-1"
@@ -179,7 +183,7 @@ class PersonalRequest:
 def prepare_personal_request(
     claim: WorkerClaim, installation: FirstAgentInstallation, *, version: str
 ) -> PersonalRequest:
-    _check_grant(claim, installation)
+    check_personal_grant(claim, installation, "agent")
     config = claim.resolved_config
     schema = config.get("output_schema")
     prompt = config.get("prompt")

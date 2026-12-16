@@ -16,9 +16,11 @@ One attempt represents one runtime submission and one unit of usage accounting (
 
 The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). The original deadline sets the nominal time to request interruption and, 30 seconds later, forced termination. Actual termination can occur later. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
 
-The personal SQLite service runs one local Codex step at a time. It checks the graph at deployment, start and admission, binds the entire parameter object to the run and seals the literal prompt and JSON input before launch. The agent runs in an empty directory. This path has no checkout, Git output or approval. Configuration and parameters each have a 64 KiB limit. The model turn is limited to 90 seconds with time reserved for shutdown.
+The personal SQLite service runs one local attempt at a time. A Codex step may feed one installed Python report command. It checks the graph at deployment, start and admission, binds the entire parameter object to the run and seals the literal prompt and JSON input before launch. The agent runs in an empty directory. This path has no checkout, Git output or approval. Configuration and parameters each have a 64 KiB limit. The model turn is limited to 90 seconds with time reserved for shutdown.
 
 The embedded worker sends usage and closure through the private API. Completion verifies the live grant, request, answer schema, session and saved usage before committing both artifact references and the terminal state together. Failed or incomplete turns publish no answer. Storage can retain unreferenced content after an interrupted publication. Reads recheck the pair and its source binding. Unknown prices remain unknown.
+
+The report uses a separate claim. Admission binds the published summary version to the originating run. The service checks that binding again at claim and replay, then compares the parameters with the sealed Codex request. A failed agent leaves the dependent command upstream-failed. A missing or corrupt input prevents launch and closes the command attempt. The API validates the report and publishes it with its command receipt. For a two-step graph, `result` identifies the command attempt and returns the agent's usage and coverage.
 
 ## Implementation anchors
 

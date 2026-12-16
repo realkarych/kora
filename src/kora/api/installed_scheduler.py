@@ -14,7 +14,7 @@ from kora.engine.admission_processing import (
 from kora.engine.admission_snapshot import AdmissionSnapshotLimits
 from kora.engine.attempt_preparation_budget import (
     AttemptPreparationLimits,
-    initial_root_preparation_reservation,
+    installed_preparation_reservation,
 )
 from kora.engine.claim_material import ClaimRuntimeSelection
 from kora.engine.worker_claim_poll import ClaimPollLimits
@@ -25,7 +25,9 @@ SCHEDULER_VARIABLE: str = "KORA_API_SCHEDULER"
 FIRST_CLAIM: str = "first-claim"
 
 
-def initial_admission_limits(claim: ClaimPollLimits) -> AdmissionProcessingLimits:
+def initial_admission_limits(
+    claim: ClaimPollLimits, *, personal_codex: bool = False
+) -> AdmissionProcessingLimits:
     source = claim.snapshot
     snapshot = AdmissionSnapshotLimits(
         source.graph,
@@ -41,8 +43,9 @@ def initial_admission_limits(claim: ClaimPollLimits) -> AdmissionProcessingLimit
         replace(snapshot, native_bytes=native, raw_bytes=raw), 1, 1
     )
     owned = admission_preparation_reservation(preparation)
-    max_claim = initial_root_preparation_reservation(
-        AttemptPreparationLimits(source.graph, owned.retained_units, 1, 1)
+    max_claim = installed_preparation_reservation(
+        AttemptPreparationLimits(source.graph, owned.retained_units, 1, 1),
+        personal_codex=personal_codex,
     )
     return AdmissionProcessingLimits(
         replace(
@@ -66,7 +69,7 @@ def installed_root_admission(
 ) -> AdmissionProcessor:
     return AdmissionProcessor(
         database,
-        initial_admission_limits(worker),
+        initial_admission_limits(worker, personal_codex=selection.personal_codex),
         ClaimRuntimeSelection("local", "git", capabilities.default_stall_after),
         selection,
         clock,
@@ -74,5 +77,5 @@ def installed_root_admission(
         1,
         capabilities.max_concurrent,
         timedelta(seconds=1),
-        initial_root_only=True,
+        initial_root_only=not selection.personal_codex,
     )

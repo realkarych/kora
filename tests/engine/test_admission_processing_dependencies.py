@@ -9,6 +9,7 @@ from kora.db.connection import Database
 from kora.db.tables import attempt, node_instance
 from kora.engine.admission_processing import AdmissionProcessingFailed
 from kora.engine.attempt_admission import AttemptAdmissionState
+from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from tests.api.deployment_cases import preparer, skeleton_ir
 from tests.api.support import api_capture
@@ -78,11 +79,28 @@ async def test_admission_without_producer_output(
         assert await process(owner, case.node_id) is expected
     after = await case.promotion.snapshot(database)
     async with database.read_transaction() as reader:
-        saved = await reader.scalar(select(attempt.c.id))
+        result = await reader.execute(select(attempt.c.id, attempt.c.input_bindings))
+        saved = result.one_or_none()
 
-    queued = expected is AttemptAdmissionState.QUEUED
-    assert (saved is not None) is queued
-    assert (after != before) is queued
+    if expected is AttemptAdmissionState.QUEUED:
+        absent = {
+            "name": "session",
+            "source": {"kind": "absent"},
+            "path": None,
+            "relation": "consumed",
+        }
+        assert saved is not None
+        attempt_id, bindings = saved
+        assert attempt_id is not None
+        assert isinstance(bindings, str)
+        assert ObjectReader(bindings).object() == {
+            "version": 1,
+            "inputs": [absent] if optional else [],
+        }
+        assert before != after
+    else:
+        assert saved is None
+        assert before == after
     assert next(node for node in after[1] if node["node_path"] == "agent") == next(
         node for node in before[1] if node["node_path"] == "agent"
     )

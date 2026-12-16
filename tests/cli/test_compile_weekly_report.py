@@ -1,0 +1,156 @@
+from pathlib import Path
+
+import pytest
+
+from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.ir.agent_secrets import UNENFORCED
+from kora.ir.deployment_checks import (
+    DeploymentSelection,
+    check_deployment_document,
+    installation_findings,
+)
+from kora.ir.document import GraphDocument
+from kora.ir.json import JsonObject
+from kora.ir.standard_schema_policy import SchemaDomain
+from kora.ir.standard_schema_validation import validate_standard_schema
+from tests.api.deployment_cases import DEFAULT_POLICY
+from tests.engine.graph_output_cases import child
+from tests.ir.standard_schema_cases import binding, source
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples/weekly-report/graph.py"
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal_codex=True)
+
+
+@pytest.fixture
+def report_ir() -> JsonObject:
+    compiled = compile_graph(EXAMPLE)
+    assert isinstance(compiled, CompiledGraph)
+    return compiled.document
+
+
+def test_weekly_report_deploys_with_both_required_inputs(report_ir: JsonObject) -> None:
+    graph = child(report_ir, "graph")
+    agent = child(graph, "nodes", "triage")
+    command = child(graph, "nodes", "rank")
+    data = {"type": "StructuredOutput", "from": "$params"}
+    document = GraphDocument.model_validate(report_ir)
+
+    result = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert result.deployable
+    assert (graph["id"], graph["namespace"]) == ("weekly_report", "default")
+    assert graph["params"] == {"type": "object"}
+    assert agent["inputs"] == {"data": data}
+    assert agent["outputs"] == {
+        "session": {"type": "AgentSession"},
+        "summary": {"type": "StructuredOutput"},
+    }
+    assert command["inputs"] == {
+        "data": data,
+        "groups": {"type": "StructuredOutput", "from": "triage", "output": "summary"},
+    }
+    assert command["config"] == {
+        "cmd": ["python", "-m", "kora.standalone.feedback_report"],
+        "workspace": {"repo": "local"},
+        "output_file": "report.json",
+    }
+    assert command["outputs"] == {
+        "result": {"type": "CommandResult"},
+        "report": {"type": "StructuredOutput"},
+    }
+
+
+def test_report_uses_declared_ids_in_either_ir_order(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    text = EXAMPLE.read_text().replace("classify", "assign")
+    path.write_text(text.replace('"triage"', '"sort"').replace('"rank"', '"count"'))
+
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph)
+    ir = compiled.document
+    nodes = child(ir, "graph", "nodes")
+    child(ir, "graph")["nodes"] = dict(reversed(nodes.items()))
+    result = check_deployment_document(
+        GraphDocument.model_validate(ir), PERSONAL, DEFAULT_POLICY
+    )
+
+    assert result.deployable
+    assert child(nodes, "count", "inputs", "groups")["from"] == "sort"
+
+
+@pytest.mark.parametrize(
+    ("group", "expected"),
+    [
+        ({"topic": "delivery", "message_ids": ["M1", "M3"]}, "valid"),
+        ({"topic": "billing", "message_ids": ["M2"]}, "valid"),
+        ({"topic": "other", "message_ids": ["M2"]}, "invalid"),
+        ({"topic": "billing", "message_ids": []}, "invalid"),
+        ({"topic": "billing", "message_ids": ["M2"], "count": 1}, "invalid"),
+    ],
+)
+def test_weekly_report_group_schema(
+    report_ir: JsonObject, group: JsonObject, expected: str
+) -> None:
+    schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
+
+    decision = validate_standard_schema(
+        {"groups": [group]}, source(schema), SchemaDomain.OUTPUT, binding()
+    )
+
+    assert decision.outcome == expected
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('"rank"', '"triage"'),
+        ("_rank =", "classify ="),
+        ('"python"', '"python", "-I"'),
+        ('"python"', 'load("python")'),
+        ("kora.standalone.feedback_report", "another.module"),
+        ("classify.summary", "another.summary"),
+        ("classify.summary", "classify.session"),
+        ('"groups": classify.summary', '"data": "$params"'),
+        ('"report": StructuredOutput', '"report": CommandResult'),
+        ("report.json", "../report.json"),
+    ],
+)
+def test_report_source_rejects_substitution(tmp_path: Path, old: str, new: str) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(EXAMPLE.read_text().replace(old, new))
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert result.diagnostics.errors
+
+
+@pytest.mark.parametrize(
+    ("path", "change"),
+    [
+        (("config",), {"cmd": ["python", "-m", "another.module"]}),
+        (
+            ("config",),
+            {"cmd": ["python", "-m", "kora.standalone.feedback_report", "x"]},
+        ),
+        (("config",), {"workspace": {"repo": "other"}}),
+        (("config",), {"output_file": "../report.json"}),
+        (("config",), {"env": {"PATH": "other"}}),
+        (("inputs", "groups"), {"output": "session"}),
+        (("inputs", "groups"), {"from": "other"}),
+        (("inputs", "groups"), {"optional": True}),
+        (("inputs", "data"), {"optional": True}),
+        (("inputs", "data"), {"path": "messages"}),
+        (("outputs", "report"), {"type": "AgentSession"}),
+        ((), {"trigger_rule": "all_done"}),
+    ],
+)
+def test_direct_ir_cannot_change_the_report_command(
+    report_ir: JsonObject, path: tuple[str, ...], change: JsonObject
+) -> None:
+    child(report_ir, "graph", "nodes", "rank", *path).update(change)
+    document = GraphDocument.model_validate(report_ir)
+
+    findings = installation_findings(document, PERSONAL)
+
+    assert "IR028" in {error.code for error in findings.errors}

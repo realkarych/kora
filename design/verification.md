@@ -39,6 +39,14 @@ scripts/install_personal.sh "$base/app"
 "$base/app/bin/python" -I tests/plugins/harness/codex/live_graph.py "$codex" "$base/feedback"
 ```
 
+To run the [weekly report check](../tests/plugins/harness/codex/live_report.py), use the same installation with a fresh state directory. It spends subscription usage on two runs of 32 synthetic messages each. The second run swaps the topics while keeping the IDs. The check verifies both completed attempts, the ranked counts, message IDs and usage after restart.
+
+```sh
+"$base/app/bin/python" -I tests/plugins/harness/codex/live_report.py "$codex" "$base/weekly"
+```
+
+The [offline report test](../tests/api/test_report_scenario.py) uses a recorded agent and the real Python command. It covers an invented ID, changed inputs, lost content and an invalid topic. Use `$base/weekly` in place of `$base/feedback` below for this graph.
+
 The check leaves the service stopped. Keep the private `credentials` file and `.kora-data` together. To resume, run the following in a foreground terminal. The opt-in applies to every eligible graph submitted to this instance.
 
 ```sh

@@ -1,0 +1,193 @@
+import asyncio
+import math
+import os
+import shutil
+import signal
+import stat
+import sys
+import tempfile
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from kora.db.completion import complete
+from kora.observability.errors import raise_safe
+from kora.plugins.harness.codex.personal_closure import PersonalClosure
+from kora.protocols.lifetime import ProcessDomain, ProcessLaunch, new_operation_id
+from kora.protocols.time import SystemClock
+from kora.runner.channels import ChannelError, ChannelFailure
+from kora.runner.filesystem import (
+    FilesystemError,
+    open_local_directory,
+    read_private_file,
+)
+from kora.runner.processes import GatedProcess, ProcessError, start_gated
+from kora.standalone.feedback_report import MAX_INPUT_BYTES
+
+_REVISION = "6425c0d642a76a8b876d883724ae65f0041daf9a3ffab0faf34f31232f18f2eb"
+_MODULE = Path(__file__).with_name("feedback_report.py")
+_MAX_SCRIPT_BYTES = 65536
+_MAX_REPORT_BYTES = 256 * 1024
+
+
+class ReportProcessError(Exception):
+    pass
+
+
+class ReportInvalid(ReportProcessError):
+    pass
+
+
+def report_revision() -> str:
+    return _REVISION
+
+
+def report_launch() -> ProcessLaunch:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(_MODULE, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_SCRIPT_BYTES:
+            raise ReportProcessError()
+        script = stream.read(_MAX_SCRIPT_BYTES + 1)
+    if sha256(script).hexdigest() != report_revision():
+        raise ReportProcessError()
+    return ProcessLaunch(
+        executable=sys.executable,
+        argv=(sys.executable, "-I", "-S", "-B", "-c", script.decode("ascii")),
+        environment=(),
+        working_directory_resource_id=new_operation_id(),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        domain=ProcessDomain.DETACHED,
+    )
+
+
+async def _exchange(gate: GatedProcess, payload: bytes, stop: asyncio.Event) -> None:
+    await gate.prepare()
+    if stop.is_set():
+        raise ReportProcessError()
+    await gate.acknowledge()
+    reader, writer = gate.borrow_stdio()
+    writer.write(payload)
+    await writer.drain()
+    writer.write_eof()
+    if await reader.read(1):
+        raise ReportProcessError()
+
+
+async def _settle(
+    gate: GatedProcess, clock: SystemClock, closure: PersonalClosure, interrupted: bool
+) -> None:
+    gate.close_gate()
+    if gate.closed:
+        raise ReportProcessError()
+    cutoff = clock.monotonic_ns() + 5_000_000_000
+    retirement = new_operation_id() if interrupted else None
+    if not interrupted:
+        try:
+            await gate.settle(cutoff)
+        except ChannelError as error:
+            if error.reason != ChannelFailure.DEADLINE:
+                raise
+            retirement = new_operation_id()
+    if retirement is not None:
+        cutoff = clock.monotonic_ns() + 5_000_000_000
+        gate.signal(signal.SIGKILL, cutoff)
+        await gate.settle(cutoff)
+    code = gate.release(cutoff)
+    await asyncio.to_thread(closure.settled, gate, retirement, clock.now())
+    if interrupted:
+        return
+    if retirement is not None:
+        raise ReportProcessError()
+    if code == 65:
+        raise ReportInvalid()
+    if code:
+        raise ReportProcessError()
+
+
+async def _drive(
+    gate: GatedProcess,
+    clock: SystemClock,
+    closure: PersonalClosure,
+    payload: bytes,
+    deadline: float,
+    stop: asyncio.Event,
+) -> None:
+    finished = False
+    try:
+        registration = gate.registration
+        if registration is None:
+            raise ReportProcessError()
+        await complete(asyncio.to_thread(closure.register, registration))
+        if stop.is_set() or asyncio.get_running_loop().time() >= deadline:
+            raise ReportProcessError()
+        work = asyncio.create_task(_exchange(gate, payload, stop))
+        stopping = asyncio.create_task(stop.wait())
+        try:
+            async with asyncio.timeout_at(deadline):
+                await asyncio.wait(
+                    (work, stopping), return_when=asyncio.FIRST_COMPLETED
+                )
+            if stop.is_set() or not work.done():
+                raise ReportProcessError()
+            work.result()
+            finished = True
+        finally:
+            work.cancel()
+            stopping.cancel()
+            await complete(asyncio.gather(work, stopping, return_exceptions=True))
+    finally:
+        await complete(_settle(gate, clock, closure, not finished))
+
+
+async def run_report(
+    *,
+    payload: bytes,
+    deadline: float,
+    stop: asyncio.Event,
+    closure: PersonalClosure,
+) -> bytes:
+    root = None
+    gate = None
+    clock = SystemClock()
+    loop = asyncio.get_running_loop()
+    try:
+        try:
+            await complete(asyncio.to_thread(closure.reserve))
+            if type(payload) is not bytes or not 0 < len(payload) <= MAX_INPUT_BYTES:
+                raise ReportInvalid()
+            if stop.is_set() or not math.isfinite(deadline) or deadline <= loop.time():
+                raise ReportProcessError()
+            launch = report_launch()
+            root = Path(tempfile.mkdtemp(prefix="kora-report-")).resolve()
+            with closing(open_local_directory(root)) as workspace:
+                remaining = min(deadline - loop.time(), 10)
+                if remaining <= 0 or stop.is_set():
+                    raise ReportProcessError()
+                cutoff = clock.monotonic_ns() + int(remaining * 1_000_000_000)
+                closure.request_launch()
+                gate = start_gated(
+                    launch,
+                    new_operation_id(),
+                    workspace.descriptor,
+                    cutoff,
+                    clock,
+                    stdio_limit=4096,
+                )
+                await _drive(gate, clock, closure, payload, deadline, stop)
+                if stop.is_set() or loop.time() >= deadline:
+                    raise ReportProcessError()
+                return read_private_file(workspace, "report.json", _MAX_REPORT_BYTES)
+        finally:
+            try:
+                if closure.awaiting_launch:
+                    await complete(asyncio.to_thread(closure.not_started, clock.now()))
+            finally:
+                if root is not None and (gate is None or gate.closed):
+                    await complete(asyncio.to_thread(shutil.rmtree, root))
+    except (OSError, FilesystemError, ChannelError, ProcessError, ValidationError):
+        raise_safe(ReportProcessError())
