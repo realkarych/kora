@@ -79,10 +79,12 @@ from kora.engine.claim_sources import claim_sources_current
 from kora.engine.expiry import finish_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed
 from kora.engine.grant_history import acquire_history, prepare_history
+from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT, LockError, TransitionLocks
 from kora.engine.run_promotion_read import PromotionReadLimits
+from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, Level, ProcessDiagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
@@ -185,6 +187,8 @@ class WorkerClaimPoll:
         clock: Clock,
         limits: ClaimPollLimits,
         uncertainty: timedelta,
+        *,
+        team: TeamExecution | None = None,
     ) -> None:
         if uncertainty < timedelta(0):
             raise ValueError("worker Claim clock uncertainty cannot be negative")
@@ -193,6 +197,7 @@ class WorkerClaimPoll:
         self.clock = clock
         self.limits = limits
         self.uncertainty = uncertainty
+        self.team = team
         self.identifiers = IdentifierGenerator(clock.now)
 
     async def _guard(
@@ -313,6 +318,7 @@ class WorkerClaimPoll:
             lambda selected: self._runtime(selected, target.attempt.runtime),
             self.limits.snapshot,
             basis,
+            team=self.team,
         )
 
     def _context(
@@ -427,6 +433,7 @@ class WorkerClaimPoll:
                     self.limits.history,
                     self.limits.worker_bytes,
                     self.uncertainty,
+                    team=self.team,
                     settle_deadline_refusal=True,
                 )
                 if decision.outcome is not ClaimOutcome.DEADLINE_CROSSED:
@@ -454,12 +461,21 @@ class WorkerClaimPoll:
             target = await claim_target(
                 reader, attempt_id, self.limits.snapshot.sources
             )
-        if target is None:
-            return ClaimDecision(ClaimOutcome.INELIGIBLE)
-        if target.run.namespace_id not in {
-            grant.namespace_id for grant in principal.namespaces
-        }:
-            return ClaimDecision(ClaimOutcome.INELIGIBLE)
+            if (
+                target is None
+                or target.run.namespace_id
+                not in {grant.namespace_id for grant in principal.namespaces}
+                or (self.team is not None and not self.team.matches(query))
+                or not await GraphAccounts().permits_claim(
+                    reader,
+                    target.run.namespace_id,
+                    target.run.graph_id,
+                    target.run.id,
+                    team=self.team is not None,
+                    lock=False,
+                )
+            ):
+                return ClaimDecision(ClaimOutcome.INELIGIBLE)
         saved = target.attempt
         now = normalise_timestamp(self.clock.now())
         legacy = (
@@ -492,6 +508,7 @@ class WorkerClaimPoll:
                     self.limits.history,
                     self.limits.worker_bytes,
                     self.uncertainty,
+                    team=self.team,
                 )
                 if decision.outcome in (
                     ClaimOutcome.REDIRECT,
@@ -557,6 +574,7 @@ class WorkerClaimPoll:
             self.limits.history.dispatcher_row,
             self.limits.snapshot.sources,
             self.clock,
+            team=self.team,
         )
         if admit is not None:
             admit()

@@ -1,0 +1,67 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pydantic import MISSING
+
+from kora.engine.claim_context import ClaimQuery
+from kora.ir.document import GraphDocument
+from kora.ir.json import JsonObject
+from kora.ir.node import ToolPolicy
+from kora.ir.topology import AgentNode
+
+AGENT_FIELDS = frozenset(
+    {"harness", "prompt", "workspace", "tool_policy", "output_schema"}
+)
+
+
+def supported_tools(policy: ToolPolicy | MISSING) -> bool:
+    return policy is MISSING or (not policy.allow and not policy.deny)
+
+
+def supported_attempt_policy(policy: JsonObject) -> bool:
+    rules = ToolPolicy.model_validate(policy.get("tool_policy", {}))
+    return (
+        "daily_budget_usd" not in policy
+        and policy.get("require_protected_execution") is not True
+        and policy.get("require_protected_resources") is not True
+        and supported_tools(rules)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TeamExecution:
+    harness: str
+    runtime: str
+    worker_id: str
+    incarnation_id: str
+    execution_domain_id: str
+    confirmed: Callable[[], bool]
+
+    def matches(self, query: ClaimQuery) -> bool:
+        return (
+            self.runtime == query.runtime
+            and self.worker_id == query.worker_id
+            and self.incarnation_id == query.incarnation_id
+            and self.execution_domain_id == query.execution_domain_id
+            and self.confirmed() is True
+        )
+
+    def supports(self, document: GraphDocument) -> bool:
+        graph = document.graph
+        return (
+            self.confirmed() is True
+            and document.runtime.runtime == self.runtime
+            and document.runtime.protected_paths in (MISSING, ())
+            and document.secrets is MISSING
+            and graph.subgraphs is MISSING
+            and bool(graph.nodes)
+            and all(
+                isinstance(node, AgentNode)
+                and node.config.harness == self.harness
+                and node.protected_paths in (MISSING, ())
+                and supported_tools(node.config.tool_policy)
+                and not node.config.extensions
+                and node.config.model_fields_set - {"extensions"} <= AGENT_FIELDS
+                for node in graph.nodes.values()
+            )
+        )

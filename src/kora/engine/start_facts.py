@@ -29,6 +29,7 @@ from kora.engine.start_parameter_cut import (
 from kora.engine.start_preparation import StartPreparationLimits
 from kora.engine.start_records import PreparedManualStartRequest
 from kora.engine.start_replay import ManualStartCandidate
+from kora.engine.team_execution import TeamExecution
 from kora.ir.config import AgentConfig
 from kora.ir.deployment_checks import (
     DeploymentSelection,
@@ -47,6 +48,7 @@ class StartRefusal(StrEnum):
     PARAMETERS = "parameters"
     PARAMETERS_UNAVAILABLE = "parameters_unavailable"
     SECRETS = "secrets"
+    TEAM_EXECUTION = "team_execution"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,7 @@ class ManualStartFacts:
         "_request_digest",
         "_candidate",
         "projection",
+        "team",
     )
     namespace_id: str
     pin: GraphVersionPin
@@ -85,6 +88,7 @@ class ManualStartFacts:
     _request_digest: str
     _candidate: ManualStartCandidate
     projection: bytes
+    team: TeamExecution | None
 
     def __new__(
         cls,
@@ -94,6 +98,7 @@ class ManualStartFacts:
         settings: tuple[Overlap, str | None, Retention | MISSING],
         candidate: ManualStartCandidate,
         projection: bytes,
+        team: TeamExecution | None = None,
     ) -> Self:
         if issuer is not _MANUAL_START_FACTS:
             del issuer, request, pin, settings, candidate, projection
@@ -107,6 +112,7 @@ class ManualStartFacts:
             ("retention", settings[2]),
             ("_candidate", candidate),
             ("projection", projection),
+            ("team", team),
             ("_request_digest", request.identity.request_digest),
         ):
             object.__setattr__(facts, name, value)
@@ -168,6 +174,7 @@ def _facts(
     selection: DeploymentSelection,
     key: str,
     limits: StartPreparationLimits,
+    team: TeamExecution | None,
 ) -> StartFactsResult:
     limits.admit()
     identity = request.identity
@@ -199,6 +206,13 @@ def _facts(
         return StartRefusal.PARAMETERS_UNAVAILABLE
     maximum = limits.snapshot.graph.resources.logical.ir_bytes
     document = read_document(checked.canonical_ir, TextBudget(maximum))
+    if team is not None and (
+        selection.personal_codex
+        or selection.harness != team.harness
+        or request.allow_unenforced_secrets
+        or not team.supports(document)
+    ):
+        return StartRefusal.TEAM_EXECUTION
     if declares_agent_secrets(document):
         return StartRefusal.SECRETS
     findings = merge_diagnostics(
@@ -256,6 +270,7 @@ def _facts(
         settings,
         selected.candidate,
         cut.projection_bytes(),
+        team,
     )
 
 
@@ -266,9 +281,10 @@ def read_manual_start_facts(
     *,
     key: str,
     limits: StartPreparationLimits,
+    team: TeamExecution | None = None,
 ) -> StartFactsResult:
     try:
-        return _facts(selected, request, selection, key, limits)
+        return _facts(selected, request, selection, key, limits, team)
     except ParameterCutRejected as rejected:
         return (
             StartRefusal.PARAMETERS_UNAVAILABLE

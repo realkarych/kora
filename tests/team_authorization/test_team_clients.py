@@ -15,7 +15,7 @@ import pytest
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from httpx import AsyncClient
-from sqlalchemy import insert, update
+from sqlalchemy import insert, select, update
 from starlette.types import ASGIApp
 
 from kora.api.application import create_application
@@ -26,7 +26,10 @@ from kora.api.run_result_route import RunResultRoute
 from kora.api.team_routes import TokenReceipt
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.db.tables import event, graph, run_account
 from kora.db.team_authentication import TeamDirectory
+from kora.engine.graph_accounts import GraphAccounts
+from kora.engine.team_execution import TeamExecution
 from kora.ir.json import JsonObject
 from kora.models.run_result import RunResult
 from kora.plugins.authentication.oidc_identity import OidcClient
@@ -140,6 +143,10 @@ async def test_direct_oidc_session_and_revocable_clients_over_https(
         reads.append((namespace_id, run_id))
         return saved
 
+    available = asyncio.Event()
+    profile = TeamExecution(
+        HARNESS, "local", "worker", "incarnation", "domain", available.is_set
+    )
     owner = await person(database, directory)
     await grant(database, directory, owner, scope.namespace_id)
     clock = AuthorityClock()
@@ -162,7 +169,9 @@ async def test_direct_oidc_session_and_revocable_clients_over_https(
             api_capture.diagnostics,
             clock,
             RequestIds(),
-            deployment_services(database, preparer, HARNESS),
+            replace(
+                deployment_services(database, preparer, HARNESS), team_execution=profile
+            ),
             run_events=RunEventRoute(database, clock),
             run_result=RunResultRoute(database, read),
             team=team,
@@ -211,19 +220,40 @@ async def test_direct_oidc_session_and_revocable_clients_over_https(
                     "graph_version": version,
                     "idempotency_key": "bound",
                 }
+                trigger = [
+                    "trigger",
+                    GRAPH,
+                    "--graph-version",
+                    version,
+                    "--idempotency-key",
+                    "bound",
+                    "--json",
+                ]
                 no_profile = await tool("trigger", **args)
-                refused = await kora(
-                    [
-                        "trigger",
-                        GRAPH,
-                        "--graph-version",
-                        version,
-                        "--idempotency-key",
-                        "bound",
-                        "--json",
-                    ],
-                    env,
-                )
+                refused = await kora(trigger, env)
+                available.set()
+                no_account = await tool("trigger", **args)
+                async with database.transaction() as writer:
+                    graph_id = await writer.scalar(
+                        select(graph.c.id).where(graph.c.name == GRAPH)
+                    )
+                    assert isinstance(graph_id, str)
+                    await GraphAccounts().set_enabled(
+                        writer, scope.namespace_id, graph_id, True, clock.now()
+                    )
+                started = await kora(trigger, env)
+                replay = await tool("trigger", **args)
+                async with database.transaction() as writer:
+                    binding = (
+                        (await writer.execute(select(run_account))).mappings().one()
+                    )
+                    actor = await writer.scalar(
+                        select(event.c.actor).where(event.c.run_id == binding["run_id"])
+                    )
+                    await GraphAccounts().set_enabled(
+                        writer, scope.namespace_id, graph_id, False, clock.now()
+                    )
+                no_replay = await tool("trigger", **args)
                 async with database.transaction() as writer:
                     await writer.execute(
                         update(directory.membership)
@@ -262,7 +292,13 @@ async def test_direct_oidc_session_and_revocable_clients_over_https(
     assert json.loads(cli_denied.stdout)["error"]["code"] == "API005"
     assert refused.code == 1
     assert json.loads(refused.stdout)["error"]["code"] == "API005"
-    for result in (mcp_denied, no_profile, reduced):
+    assert started.code == 0
+    assert json.loads(started.stdout) == replay
+    assert replay["run_id"] == "run_" + binding["run_id"]
+    assert binding["graph_id"] == graph_id
+    assert binding["revision"] == 1
+    assert actor == {"kind": "user", "owner": owner, "token_id": cli.token_id}
+    for result in (mcp_denied, no_profile, no_account, no_replay, reduced):
         assert child(result, "error")["code"] == "API005"
         assert CANARY not in json.dumps(result)
     assert (

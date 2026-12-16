@@ -13,6 +13,7 @@ from kora.engine.locks import COMPONENT
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
+from kora.engine.team_execution import AGENT_FIELDS, TeamExecution
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import (
     ObjectReader,
@@ -255,6 +256,7 @@ def _prepare(
     price: PriceRevision,
     selection: RuntimeSelector,
     basis: FirstClaimBasis | None,
+    team: TeamExecution | None,
 ) -> PreparedClaimMaterial:
     scope = checked.scope
     binding = params.binding
@@ -267,6 +269,26 @@ def _prepare(
         raise ClaimWireRejected()
     node = select_claim_node(checked, node_name, input_bindings)
     selected_runtime = selection(node) if callable(selection) else selection
+    if team is not None:
+        if (
+            team.confirmed() is not True
+            or node.context["kind"] != "agent"
+            or node.config.get("harness") != team.harness
+            or node.context["runtime"] != team.runtime
+            or selected_runtime.runtime != team.runtime
+            or node.config.keys() - AGENT_FIELDS
+            or node.secret_aliases
+            or node.resources
+        ):
+            raise ClaimWireRejected()
+        policy_value = node.config.get("tool_policy", {})
+        if not isinstance(policy_value, dict):
+            raise ClaimWireRejected()
+        denied = policy_value.get("deny", [])
+        if not isinstance(denied, list):
+            raise ClaimWireRejected()
+        if "*" not in denied:
+            node.config["tool_policy"] = {**policy_value, "deny": [*denied, "*"]}
     if input_bindings.keys() != set(node.input_names):
         raise ClaimWireRejected()
     params_bytes = encode_run_input_value(params.value, max_bytes=MAX_PARAMS_BYTES)
@@ -327,10 +349,12 @@ def prepare_claim_material(
     price: PriceRevision,
     selection: RuntimeSelector,
     basis: FirstClaimBasis | None = None,
+    *,
+    team: TeamExecution | None = None,
 ) -> PreparedClaimMaterial:
     try:
         result = _prepare(
-            checked, params, node_name, input_bindings, price, selection, basis
+            checked, params, node_name, input_bindings, price, selection, basis, team
         )
     except ValueError:
         del checked, params, node_name, input_bindings, price, selection

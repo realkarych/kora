@@ -18,8 +18,10 @@ from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
 from kora.db.tables import event, graph_version, inbound_event, run, run_inputs
+from kora.db.team_authentication import TeamDirectory
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import normalise_timestamp
+from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
 from kora.engine.locks import COMPONENT, TransitionLocks
@@ -57,6 +59,7 @@ from kora.engine.start_replay import (
     read_manual_start_candidate,
     recheck_locked_manual_start_version,
 )
+from kora.engine.team_execution import TeamExecution
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
@@ -200,6 +203,46 @@ def _snapshot_refusal(error: DatabaseSnapshotRejected) -> StartAcceptance:
     raise_private_metadata_error(StartReadFailed())
 
 
+async def _require_operator(
+    connection: AsyncConnection,
+    principal: Principal,
+    namespace_id: str,
+    team: TeamExecution,
+    clock: Callable[[], datetime] | None,
+    *,
+    lock: bool,
+) -> None:
+    if (
+        clock is None
+        or not principal.team_grants
+        or not await TeamDirectory().permits_mutation(
+            connection,
+            principal.owner,
+            principal.token_id,
+            namespace_id,
+            "operator",
+            clock,
+            lock=lock,
+        )
+        or team.confirmed() is not True
+    ):
+        raise GraphAccountRejected()
+
+
+async def _require_replay_account(
+    connection: AsyncConnection,
+    request: PreparedManualStartRequest,
+    replay: StartReplay,
+) -> None:
+    if isinstance(replay.response, AcceptedStart):
+        await GraphAccounts().require_current(
+            connection,
+            request.identity.namespace_id,
+            request.identity.graph_id,
+            replay.response.run_id,
+        )
+
+
 async def select_manual_start(
     database: Database,
     principal: Principal,
@@ -207,6 +250,8 @@ async def select_manual_start(
     key: str,
     *,
     deadline: float,
+    team: TeamExecution | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> StartAcceptance | StartCandidate:
     candidate: ManualStartCandidate | None = None
     try:
@@ -216,6 +261,23 @@ async def select_manual_start(
                     candidate = await read_manual_start_candidate(
                         connection, principal, request, key
                     )
+                    if (
+                        team is not None
+                        and candidate.replay.outcome is not ReplayOutcome.ABSENT
+                    ):
+                        await _require_operator(
+                            connection,
+                            principal,
+                            request.identity.namespace_id,
+                            team,
+                            clock,
+                            lock=False,
+                        )
+                        await _require_replay_account(
+                            connection, request, candidate.replay
+                        )
+                except GraphAccountRejected:
+                    return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
                 except SNAPSHOT_READ_FAILURES as error:
                     clear_exception_details(error)
                     raise
@@ -232,8 +294,15 @@ async def select_manual_start(
 
 
 class ManualStartSelection:
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self,
+        database: Database,
+        team: TeamExecution | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         self.database: Database = database
+        self.team = team
+        self.clock = clock
         self._capacity: int = database.snapshot_capacity
         self._in_flight: int = 0
 
@@ -252,7 +321,13 @@ class ManualStartSelection:
         self._in_flight += 1
         try:
             return await select_manual_start(
-                self.database, principal, request, key, deadline=deadline
+                self.database,
+                principal,
+                request,
+                key,
+                deadline=deadline,
+                team=self.team,
+                clock=self.clock,
             )
         finally:
             self._in_flight -= 1
@@ -480,6 +555,10 @@ async def _accept(
         facts.pin.version_id,
     )
     if recheck.replay.outcome is not ReplayOutcome.ABSENT:
+        if facts.team is not None:
+            await _require_replay_account(
+                connection, acceptance.request, recheck.replay
+            )
         return _replayed(recheck.replay)
     if not recheck.version_matches:
         return StartAcceptance(AcceptanceOutcome.STALE)
@@ -492,6 +571,7 @@ async def _accept(
         acceptance.run_id,
         facts.overlap,
         graph_retention=facts.retention,
+        team=facts.team,
     )
     refusal = CAPACITY_REFUSALS.get(capacity.outcome)
     if refusal is not None:
@@ -507,7 +587,10 @@ async def _accept(
     locks.require_connection(connection)
     if isinstance(response, AcceptedStart):
         run_values = _run_values(acceptance, capacity, trigger)
-        await connection.execute(insert(run).values(**run_values))
+        if facts.team is None:
+            await connection.execute(insert(run).values(**run_values))
+        else:
+            await GraphAccounts().insert_run(connection, run_values)
         await connection.execute(
             insert(run_inputs).values(
                 run_id=acceptance.run_id,
@@ -548,6 +631,7 @@ async def commit_manual_start(
     run_id: str,
     identifiers: IdentifierGenerator,
     at: datetime,
+    clock: Callable[[], datetime] | None = None,
 ) -> StartAcceptance:
     acceptance = _Acceptance(
         principal, request, key, facts, run_id, normalise_timestamp(at)
@@ -559,10 +643,21 @@ async def commit_manual_start(
         await locks.acquire_scopes(
             manual_start_scopes(facts.namespace_id, facts.pin.graph_id)
         )
+        if facts.team is not None:
+            await _require_operator(
+                connection,
+                acceptance.principal,
+                facts.namespace_id,
+                facts.team,
+                clock,
+                lock=True,
+            )
         return await _accept(connection, locks, acceptance, identifiers)
 
     try:
         result = await database.run(unit)
+    except GraphAccountRejected:
+        result = StartAcceptance(AcceptanceOutcome.REFUSED)
     except asyncio.CancelledError as error:
         clear_exception_details(error)
         raise
@@ -607,6 +702,8 @@ async def accept_manual_start(
         prepared = await prepare(candidate, deadline)
         if not isinstance(prepared, ManualStartFacts):
             return prepared
+        if prepared.team is not selection.team:
+            return StartAcceptance(AcceptanceOutcome.REFUSED)
         committed = await commit_manual_start(
             selection.database,
             principal,
@@ -616,6 +713,7 @@ async def accept_manual_start(
             run_id=identifiers.new(),
             identifiers=identifiers,
             at=clock(),
+            clock=clock,
         )
         if committed.outcome is not AcceptanceOutcome.STALE:
             return committed
