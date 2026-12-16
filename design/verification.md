@@ -140,6 +140,8 @@ NFR-3 retains three separate obligations. Measure scheduling from dependencies s
 
 ## Measurements and qualification
 
+To measure [independent runs](../tests/measurements/test_independent_runs.py), run `uv run --offline --no-sync pytest -q -s -x -m measurement tests/measurements/test_independent_runs.py` in the prepared environment. Each batch submits 10, 100 or 1,000 distinct inputs to one graph version on SQLite. A local agent fixture returns one invalid answer per batch. The check follows each result and attempt, verifies the single slot is released and checks that scheduling drains. The 1,000-run case can take hours.
+
 Keep numerical checks in their approved categories. A bounded queue, byte cap, physical release, cancellation deadline or other blocking condition stays blocking. Report process-wide deltas and diagnostic elapsed time separately, including failures to meet a target. Do not average away a violation.
 
 - The pricing 256-second and metadata 120-second comparisons are diagnostic. Keep all 63 pricing cases, 18 parent resource identities, child and cleanup limits, byte limits and job deadlines. Preserve the 60-second cooperative cleanup default outside the shorter adverse test.
