@@ -333,3 +333,82 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .run-destination button { min-height: 44px; }
 .run-destination button[type="submit"] { color: var(--canvas); background: var(--text); }
 .run-destination p:empty { margin-top: -8px; }
+
+.run-summary {
+  --muted: light-dark(#525d6a, #b6becc);
+  --accent: light-dark(#155ab2, #89bdff);
+  --positive: light-dark(#06754d, #75dfb3);
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(20rem, 1fr);
+  column-gap: 40px;
+  margin-top: 16px;
+  padding-block: 20px;
+  border-block: 1px solid var(--fill-gray);
+}
+.run-output:only-child { grid-column: 1 / -1; }
+.result-status, .output-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.result-status { min-height: 24px; }
+.result-status div:empty { display: none; }
+.result-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.result-status code, .output-heading code { display: inline; }
+.run-state { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
+.run-state span { font: bold 16px/1 var(--font-sans); }
+.run-state[data-state="succeeded"] { color: var(--positive); }
+.run-state[data-state="failed"] { color: light-dark(#ba2424, #ff9c9c); }
+.run-state:is([data-state="cancelled"], [data-state="created"]) { color: var(--muted); }
+.output-heading { margin: 10px 0 16px; align-items: baseline; }
+.output-heading h2 { font-size: 24px; line-height: 32px; }
+.output-heading span { margin-left: auto; color: var(--muted); }
+.output-heading code { font-size: 14px; color: var(--text); }
+.topic-report { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
+.topic-report th, .topic-report td { padding: 12px; border-bottom: 1px solid var(--fill-gray); }
+.topic-report thead th { padding-block: 9px; background: var(--fill-gray); font-size: 13px; }
+.topic-report th:first-child { width: 30%; }
+.topic-report th:nth-child(2) { width: 32%; }
+.topic-report tbody th { font-size: 16px; }
+.customer-count { display: flex; align-items: center; gap: 12px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.customer-count svg { flex-shrink: 1; min-width: 0; fill: var(--accent); background: var(--fill-gray); border-radius: 2px; }
+.message-ids { display: flex; gap: 4px; flex-wrap: wrap; }
+.message-ids code { padding: 3px 6px; background: var(--fill-gray); border-radius: 3px; }
+.topic-report bdi { white-space: pre-wrap; }
+.run-summary details { margin-top: 4px; }
+.run-summary summary { cursor: pointer; padding-block: 10px; font-weight: bold; }
+.run-summary summary:hover { color: var(--accent); }
+.run-summary pre {
+  max-height: 20rem;
+  margin: 0 0 12px;
+  padding: 16px;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--fill-gray);
+  font: 13px/20px var(--font-mono);
+}
+.run-usage summary span { margin-left: 8px; font-weight: normal; color: var(--muted); }
+.run-usage > div { margin-block: 8px; }
+.run-usage bdi { font-family: var(--font-mono); }
+.run-summary dl { margin: 8px 0; }
+.run-summary dd { margin: 0; }
+.run-usage dl { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+.run-usage dd { font-weight: bold; font-variant-numeric: tabular-nums; }
+.run-steps { padding-left: 28px; border-left: 1px solid var(--fill-gray); }
+.run-steps p, .run-summary dt { color: var(--muted); font-size: 13px; }
+.run-steps ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.run-steps li { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; padding-block: 12px; }
+.run-steps li, .run-steps details { border-top: 1px solid var(--fill-gray); }
+.run-steps li code:last-child { flex-basis: 100%; }
+.run-steps dd { margin: 2px 0 12px; }
+
+@media (max-width: 959px) {
+  .run-summary { grid-template-columns: minmax(0, 1fr); row-gap: 16px; }
+  .run-steps { border: none; padding-left: 0; }
+}
+@media (max-width: 767px) {
+  .run-summary { margin-top: 8px; padding-block: 16px; }
+  .run-summary summary { padding-block: 12px; }
+  .output-heading span { margin-left: 0; }
+  .topic-report th, .topic-report td { padding: 10px 6px; }
+  .topic-report tbody th { font-size: 14px; }
+  .customer-count svg { display: none; }
+  .customer-count { justify-content: center; }
+  .topic-report thead th:nth-child(2) { text-align: center; }
+}

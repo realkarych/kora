@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventKind, HistoryTime } from './EventInspector'
 import RunDestination from './RunDestination'
+import RunSummary, { type ResultAccess } from './RunSummary'
 import type { RunNavigation, Selection } from './runNavigation'
 import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
@@ -71,6 +72,7 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
 }
 
 type TimelineProps = Scope & {
+  access: ResultAccess
   navigation: RunNavigation
   visit: (run: string, offset: number) => boolean
   marker: string
@@ -81,7 +83,7 @@ type TimelineProps = Scope & {
 }
 
 export default function RunTimeline({
-  namespace, run, marker, suspended, signOut, expire, refreshed, navigation, visit,
+  namespace, run, access, marker, suspended, signOut, expire, refreshed, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Selection | null>(null)
@@ -247,6 +249,8 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {!source && !origin && destination}
+    {view.kind === 'ready' && <RunSummary namespace={namespace} run={run} events={view.displayed.page.items}
+      access={access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>

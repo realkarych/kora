@@ -1,0 +1,234 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { csrfToken } from './api/currentSession'
+import type { RunEvent } from './api/generated/run-events'
+import { hasExactKeys, isRecord } from './api/runEvents'
+import { readRunResult, tokenLabels, type ResultRead, type RunResult } from './api/runResult'
+import { localMessages } from './historyFailure'
+import { EventKind } from './EventInspector'
+
+type Topic = { topic: string; customers: number; message_ids: string[] }
+type Saved = Extract<ResultRead, { kind: 'ready' }>
+export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable'
+type Props = {
+  namespace: string
+  run: string
+  marker: string
+  expire: () => void
+  access: ResultAccess
+  events: RunEvent[]
+  inspecting: boolean
+}
+
+function label(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(value)
+}
+
+function report(output: RunResult['output']): Topic[] | null {
+  const { topics } = output
+  if (!hasExactKeys(output, ['topics']) || !Array.isArray(topics) || topics.length > 100) return null
+  let messages = 0
+  const valid = topics.every((item: unknown): item is Topic => {
+    if (!isRecord(item) || !hasExactKeys(item, ['topic', 'customers', 'message_ids'])) return false
+    const { topic, customers, message_ids } = item
+    if (!Array.isArray(message_ids)) return false
+    messages += message_ids.length
+    return messages <= 1000 && label(topic) && typeof customers === 'number'
+      && Number.isSafeInteger(customers) && customers >= 0 && message_ids.every(label)
+  })
+  return valid ? topics : null
+}
+
+function Report({ topics }: { topics: Topic[] }) {
+  if (!topics.length) return <p>The report contains no topics.</p>
+  const maximum = Math.max(1, ...topics.map(row => row.customers))
+  return <table className="topic-report" aria-label="Feedback report">
+    <thead><tr>
+      <th scope="col">Topic</th>
+      <th scope="col">Unique customers</th>
+      <th scope="col">Source message IDs</th>
+    </tr></thead>
+    <tbody>{topics.map(({ topic, customers, message_ids }, index) => <tr key={index}>
+      <th scope="row"><bdi>{topic}</bdi></th>
+      <td><div className="customer-count">
+        {customers}
+        <svg width="96" height="8" aria-hidden="true">
+          <rect width={`${String(100 * customers / maximum)}%`} height="8" rx="2" />
+        </svg>
+      </div></td>
+      <td><div className="message-ids">
+        {message_ids.length ? message_ids.map((id, position) =>
+          <code key={position}><bdi>{id}</bdi></code>) : 'None listed'}
+      </div></td>
+    </tr>)}</tbody>
+  </table>
+}
+
+function Usage({ result }: { result: RunResult }) {
+  const { usage, usage_coverage: coverage } = result
+  return <details className="run-usage">
+    <summary>Run usage <span>{coverage.completeness} coverage</span></summary>
+    {coverage.observation_gap && <p>Some usage observations are missing.</p>}
+    {coverage.attribution_gap && <p>Some usage could not be attributed.</p>}
+    {!usage.length && <p>No token counts reported.</p>}
+    {usage.map((row, index) => <div key={index}>
+      <p><bdi>{row.model}</bdi> ({row.billing_class}, {row.completeness})</p>
+      <dl>{Object.entries(tokenLabels).map(([field, name]) => {
+        const key = row.known_token_fields.find(item => item === field)
+        return <div key={field}><dt>{name}</dt><dd>{key ? row[key].toLocaleString('en-US') : 'Unknown'}</dd></div>
+      })}</dl>
+    </div>)}
+  </details>
+}
+
+const states = new Map([
+  ['succeeded', ['', 'Succeeded']],
+  ['failed', ['×', 'Failed']],
+  ['cancelled', ['–', 'Cancelled']],
+  ['ready', ['●', 'Ready']],
+  ['queued', ['●', 'Queued']],
+  ['waiting', ['●', 'Waiting']],
+  ['started', ['●', 'Started']],
+  ['created', ['–', 'Created']],
+])
+
+function State({ state, run }: { state: string; run?: boolean }) {
+  const word = states.get(state)
+  return word && <strong className="run-state" data-state={state}>
+    {state === 'succeeded' ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 8l4 4 8-9" fill="none" stroke="currentColor" strokeWidth="2" />
+    </svg> : <span aria-hidden="true">{word[0]}</span>}
+    {run ? 'Run ' + state : word[1]}
+  </strong>
+}
+
+function Steps({ events, result }: { events: RunEvent[]; result?: RunResult }) {
+  const nodes = new Map<string, RunEvent>()
+  for (const event of events) {
+    const node = event.node_instance_id
+    if (node && !nodes.has(node) && event.kind.startsWith('node.')) nodes.set(node, event)
+  }
+  if (!nodes.size && !result) return null
+  return <div className="run-steps">
+    {nodes.size > 0 && <>
+      <h2>Step events on this page</h2>
+      <p>Latest node events, newest first</p>
+      <ul>{Array.from(nodes, ([node, event]) => {
+        const state = event.kind.slice('node.'.length)
+        const final = result && event.attempt_id === 'att_' + result.attempt_id
+        return <li key={node}>
+          {states.has(state) ? <State state={state} /> : <EventKind event={event} />}
+          {final && <code>{result.node_path}</code>}
+          <code>{node}</code>
+        </li>
+      })}</ul>
+    </>}
+    {result && <details>
+      <summary>Run identifiers</summary>
+      <dl>
+        <dt>Graph version</dt><dd><code>{result.graph_version_id}</code></dd>
+        <dt>Final attempt</dt><dd><code>{result.attempt_id}</code></dd>
+      </dl>
+    </details>}
+  </div>
+}
+
+function Output({ saved }: { saved: Saved }) {
+  const topics = report(saved.result.output)
+  const title = saved.full ? 'Result JSON' : 'Output JSON'
+  const json = <pre tabIndex={0} aria-label={title}>{saved.json.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))}</pre>
+  return <>
+    <div className="output-heading">
+      <h2>{topics ? 'Feedback report' : title}</h2>
+      <span>Final step <code>{saved.result.node_path}</code></span>
+    </div>
+    {topics ? <>
+      <Report topics={topics} />
+      <details><summary>{title}</summary>{json}</details>
+    </> : json}
+    <Usage result={saved.result} />
+  </>
+}
+
+const denied = 'You need transcript access in this namespace to read saved results.'
+
+function Failure({ read }: { read: Exclude<ResultRead, Saved | { kind: 'cancelled' }> }) {
+  const code = read.kind === 'client-error' ? read.code : read.error.error.code
+  const request = read.requestId ?? (read.kind === 'api-error' ? read.errorRequestId : null)
+  const message = read.kind === 'client-error' ? localMessages[read.code]
+    : code === 'API001' ? 'No saved result is available for this run.'
+      : code === 'API005' ? denied
+        : code === 'API002' ? 'The saved result exceeded the read limit.'
+          : 'Could not read the saved result.'
+  return <p><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
+}
+
+function runEvent(events: RunEvent[]) {
+  return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
+}
+
+function Summary({ events, saved, children }: {
+  events: RunEvent[]
+  saved?: Saved
+  children?: React.ReactNode
+}) {
+  const state = saved?.result.status ?? runEvent(events)?.kind.slice('run.'.length)
+  return <section className="run-summary" aria-label="Run summary" tabIndex={-1}>
+    <div className="run-output">
+      <div className="result-status">
+        {state && states.has(state) ? <State run state={state} /> : <strong>Saved result</strong>}
+        {children}
+      </div>
+      {saved && <Output saved={saved} />}
+    </div>
+    <Steps events={events} result={saved?.result} />
+  </section>
+}
+
+function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
+  const [revision, check] = useState(() => runEvent(events)?.kind === 'run.succeeded' ? 1 : 0)
+  const [read, setRead] = useState<ResultRead | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    if (!revision) return
+    const request = new AbortController()
+    async function load() {
+      if (csrfToken() !== marker) { expire(); return }
+      const response = await readRunResult(namespace, run, request.signal)
+      if (request.signal.aborted) return
+      if (csrfToken() !== marker || (response.kind === 'api-error' && response.status === 401)) {
+        expire()
+        return
+      }
+      if (response.kind === 'ready' && button.current === document.activeElement) {
+        button.current?.closest('section')?.focus({ preventScroll: true })
+      }
+      setRead(response)
+    }
+    queueMicrotask(() => { if (!request.signal.aborted) void load() })
+    return () => { request.abort() }
+  }, [namespace, run, marker, expire, revision])
+
+  const loading = revision > 0 && !read
+  return <Summary events={events} saved={read?.kind === 'ready' ? read : undefined}>
+    <div aria-live="polite">
+      {loading && 'Loading saved result…'}
+      {read?.kind === 'ready' && <span className="result-announcement">Saved result loaded.</span>}
+      {read && read.kind !== 'ready' && read.kind !== 'cancelled' && <Failure read={read} />}
+    </div>
+    {!inspecting && read?.kind !== 'ready' && <button ref={button} type="button" aria-disabled={loading} onClick={() => {
+      if (loading) return
+      setRead(null)
+      check(previous => previous + 1)
+    }}>{read ? 'Retry result' : 'Check for result'}</button>}
+  </Summary>
+}
+
+export default function RunSummary(props: Props) {
+  const { access, events } = props
+  if (access === 'checking') return <Summary events={events}>Checking access…</Summary>
+  if (access === 'unavailable') return <Summary events={events}>Check your access in Account and access.</Summary>
+  if (access === 'denied') return <Summary events={events}>{denied}</Summary>
+  return <Result {...props} />
+}

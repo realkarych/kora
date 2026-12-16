@@ -18,6 +18,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   const [marker] = useState(csrfToken)
   const [phase, setPhase] = useState<Phase>(marker ? 'active' : 'signed-out')
   const [access, setAccess] = useState<SessionResult | null>(null)
+  const [transcriptsDenied, denyTranscripts] = useState(false)
   const [open, setOpen] = useState(false)
   const [theme, setTheme] = useState<Theme>('system')
   const read = useRef<AbortController | null>(null)
@@ -29,6 +30,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
     setCurrentVisit(generation)
     setOpen(false)
     setAccess(null)
+    denyTranscripts(false)
   }
 
   const discard = useCallback(() => {
@@ -58,8 +60,13 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
       return
     }
     if (result.kind === 'api-error' && result.error.error.code === 'API005') navigation.clear()
+    if (scope && result.kind === 'ready') {
+      const grant = result.page.items.find(item => item.name === scope.namespace)
+      if (grant) denyTranscripts(!grant.transcripts)
+      else if (!result.continued && !result.page.next_cursor) denyTranscripts(true)
+    }
     setAccess(result)
-  }, [marker, discard, expire, navigation])
+  }, [scope, marker, discard, expire, navigation])
 
   const refresh = useCallback(() => { void load() }, [load])
 
@@ -115,6 +122,8 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   }
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null
+  const resultAccess = !access ? 'checking' : access.kind !== 'ready' ? 'unavailable'
+    : transcriptsDenied ? 'denied' : 'requestable'
 
   return <main className="run-timeline" data-theme={theme}>
     <header className="run-header">
@@ -137,7 +146,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>
-      {scope && <RunTimeline key={generation} {...scope} marker={marker} suspended={open} expire={expire}
+      {scope && <RunTimeline key={generation} {...scope} access={resultAccess} marker={marker} suspended={open} expire={expire}
         navigation={navigation} visit={visit}
         refreshed={refresh} signOut={() => { void signOut() }} />}
       {(!scope || open) && <SessionPanel access={access} dialog={open} close={close}

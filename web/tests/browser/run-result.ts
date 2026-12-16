@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import type { Page, Route } from 'playwright'
+import { webRoot } from './build.ts'
+import { checkCleanup, Ownership } from './ownership.ts'
+import { contextFor, Diagnostics } from './page.ts'
+
+const origin = 'https://127.0.0.1:44443'
+const first = 'run_01JCE8H63M86YBS2P0NN4R3JDH'
+const second = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
+const path = '/console/api/v1/namespaces/default/runs/'
+const observed = '2026-12-16T09:00:00.123456Z'
+const final = '01JCE8H63M86YBS2P0NN4R3JDK'
+const earlier = '01JCE8H63M86YBS2P0NN4R3JDM'
+const observation = {
+  observation_id: 'usage-1', observation_sequence: 1, observed_at: observed, completeness: 'partial',
+}
+const saved = {
+  run_id: first, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN',
+  node_path: 'report', attempt_id: final, status: 'succeeded',
+  output: { topics: [
+    { topic: 'delivery', customers: 2, message_ids: ['M1', 'M3', 'M4'] },
+    { topic: 'billing', customers: 1, message_ids: ['M2'] },
+  ] },
+  usage: [{
+    ...observation, model: 'gpt-5', billing_class: 'subscription', basis: 'price_table',
+    input_tokens: 0, cached_input_tokens: 256, cache_creation_tokens: 0, output_tokens: 143, reasoning_tokens: 34,
+    known_token_fields: ['cached_input_tokens', 'output_tokens', 'reasoning_tokens'],
+    cache_creation_by_ttl: null, reported_usd: null, delta_of_session_totals: false, source: {},
+  }],
+  usage_coverage: { ...observation, version: 1, attribution_gap: false, observation_gap: false },
+}
+const single = {
+  ...saved, run_id: second, node_path: 'triage', attempt_id: earlier,
+  output: { M1: 'delivery', M2: 'billing', M3: 'delivery', M4: 'delivery' },
+}
+
+function events(run: string, finished: boolean) {
+  const rows = run === first
+    ? finished ? [['run.succeeded'], ['node.succeeded', final], ['node.queued', final], ['node.succeeded', earlier]]
+      : [['run.succeeded', earlier], ['node.waiting', final], ['run.started']]
+    : [['run.succeeded'], ['node.succeeded', earlier]]
+  const items = rows.map(([kind, attempt], index) => ({
+    id: 'event_01JCE8H63M86YBS2P0NN4R3JD' + String(9 - index), kind, run_id: run, at: observed,
+    actor: { kind: 'system', component: 'scheduler' }, attempt_id: attempt ? 'att_' + attempt : null,
+    node_instance_id: attempt ? 'node_' + (attempt === final ? final : earlier) : null,
+  }))
+  return { observed_at: observed, next_cursor: null, items }
+}
+
+async function appearance(page: Page, directory: string) {
+  const table = page.getByRole('table', { name: 'Feedback report' })
+  await table.waitFor()
+  await page.evaluate(async () => { await document.fonts.ready })
+
+  const row = table.getByRole('row', { name: /delivery/u })
+  const steps = page.locator('.run-steps li')
+  const cells = await row.getByRole('cell').allTextContents()
+
+  assert.deepEqual(cells, ['2', 'M1M3M4'])
+  assert.deepEqual(await row.locator('code').allTextContents(), ['M1', 'M3', 'M4'])
+  assert.equal(await steps.count(), 2)
+  assert.equal(await steps.first().locator('code').first().textContent(), 'report')
+  assert.equal(await steps.last().locator('code').count(), 1)
+  assert.equal(await steps.getByText('Succeeded', { exact: false }).count(), 2)
+  for (const width of [1280, 768, 375, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ colorScheme: width === 375 ? 'dark' : 'light' })
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(directory, `result-${String(width)}.png`) })
+  }
+
+  await page.getByText('Run usage').press('Enter')
+  const usage = page.locator('.run-usage')
+  const counts = await usage.locator('dd').allTextContents()
+
+  assert.deepEqual(counts, ['Unknown', '256', 'Unknown', '143', '34'])
+  assert.match(await usage.innerText(), /partial coverage/u)
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+}
+
+function refusal(status: number, code: string) {
+  return { status, json: { error: {
+    code, message: status === 401 ? 'Authentication is required.' : 'private error details',
+    location: null, details: {}, request_id: 'req_synthetic', retryable: false,
+  } } }
+}
+
+export async function runResultChecks(directory: string) {
+  const owner = new Ownership()
+  owner.origin = origin
+  const diagnostics = new Diagnostics()
+  const assets = join(webRoot, '../src/kora/api/static')
+  let transcripts = true
+  let finished = true
+  let reads = 0
+  let respond = (route: Route) => route.fulfill({ json: saved })
+  try {
+    const browser = await owner.startBrowser()
+    const context = await contextFor(browser, origin, diagnostics)
+    const page = await context.newPage()
+    const summary = page.getByRole('region', { name: 'Run summary' })
+    const reload = page.getByRole('button', { name: 'Reload latest' })
+    const output = summary.locator('pre')
+    await context.addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic', secure: true,
+      httpOnly: true, sameSite: 'Strict' }])
+    await page.route(origin + '/**', async (route, request) => {
+      const { pathname, search } = new URL(request.url())
+      if (pathname === '/console/runs/default/' + first) {
+        await route.fulfill({ path: join(assets, 'index.html'), headers: {
+          'Set-Cookie': '__Host-kora_csrf=' + 'a'.repeat(64) + '; Secure; Path=/; SameSite=Strict',
+          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src data:",
+        } })
+      } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(pathname)) {
+        await route.fulfill({ path: join(assets, pathname) })
+      } else if (pathname === '/api/v1/auth/current-session' && ['?limit=100', '?limit=100&cursor=next'].includes(search)) {
+        const continued = search.endsWith('cursor=next')
+        await route.fulfill({ json: {
+          owner: 'operator', approve: false, platform: false,
+          items: continued ? [{ name: 'support', transcripts: true }] : [{ name: 'default', transcripts }],
+          next_cursor: continued || transcripts ? null : 'next', observed_at: observed,
+        } })
+      } else if (search === '?limit=20' && [first, second].some(run => pathname === path + run + '/events')) {
+        await route.fulfill({ json: events(pathname === path + first + '/events' ? first : second, finished) })
+      } else if (search === '' && [first, second].some(run => pathname === path + run + '/result')) {
+        assert.equal(request.method(), 'GET')
+        assert.equal(await request.headerValue('authorization'), null)
+        assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
+        reads++
+        if (pathname === path + second + '/result') await route.fulfill({ json: single })
+        else await respond(route)
+      } else {
+        diagnostics.add('unexpected', 'request')
+        await route.abort()
+      }
+    })
+
+    await page.goto(origin + '/console/runs/default/' + first)
+    await appearance(page, directory)
+
+    assert.equal(reads, 1)
+    diagnostics.check()
+
+    transcripts = false
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await summary.getByText(/need transcript access/u).waitFor()
+
+    assert.equal(await output.count(), 0)
+    assert.equal(reads, 1)
+
+    const account = page.getByRole('dialog', { name: 'Account and access' })
+    await page.getByRole('button', { name: 'Account and access' }).click()
+    await account.getByRole('button', { name: 'Next page' }).press('Enter')
+    await account.getByText('support').waitFor()
+    await page.keyboard.press('Escape')
+
+    assert(await summary.getByText(/need transcript access/u).isVisible())
+    assert.equal(reads, 1)
+
+    const hold = new AbortController()
+    respond = async route => {
+      await once(hold.signal, 'abort')
+      await route.fulfill({ json: saved })
+    }
+    transcripts = true
+    const pending = page.waitForRequest(origin + path + first + '/result')
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await pending
+    await summary.getByText('Loading saved result…').waitFor()
+    const stopped = page.waitForEvent('requestfailed', { predicate: request => request.url().endsWith('/result') })
+    await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
+    await page.getByLabel('Run ID in default').fill(second)
+    await page.keyboard.press('Enter')
+    await output.waitFor()
+    hold.abort()
+    const failure = await stopped
+
+    assert.equal(failure.failure()?.errorText, 'net::ERR_ABORTED')
+    assert.deepEqual(JSON.parse(await output.innerText()), single.output)
+    assert.equal(await summary.locator('table').count(), 0)
+    assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length && !location.search && !location.hash))
+
+    const inert = { topics: [{ topic: '<img src=x>', customers: '2', message_ids: ['M1'] }] }
+    respond = route => route.fulfill({ json: { ...saved, output: inert } })
+    await page.evaluate(() => { history.back() })
+    await output.getByText(/img src=x/u).waitFor()
+
+    assert.deepEqual(JSON.parse(await output.innerText()), inert)
+    assert.equal(await summary.locator('img, table').count(), 0)
+
+    const before = reads
+    finished = false
+    respond = route => route.fulfill({ contentType: 'application/json',
+      body: JSON.stringify({ ...saved, output: { value: 'large' } }).replace('"large"', '9007199254740993') })
+
+    await reload.click()
+    await summary.getByText(/Waiting/u).waitFor()
+
+    assert.equal(await output.count(), 0)
+    assert.equal(reads, before)
+    assert(await summary.getByText(/Run started/u).isVisible())
+    assert.equal(await summary.getByText(/Run succeeded/u).count(), 0)
+    assert.equal(await summary.getByText('report', { exact: true }).count(), 0)
+
+    await summary.getByRole('button', { name: 'Check for result' }).press('Enter')
+    await output.waitFor()
+
+    assert.match(await output.innerText(), /9007199254740993/u)
+    assert(await summary.evaluate(element => document.activeElement === element))
+
+    finished = true
+    for (const invalid of [single, { ...saved, output: { large: 'x'.repeat(1024 * 1024) } },
+      { ...saved, usage: [{ ...saved.usage[0], source: { raw: 'private' } }] }]) {
+      respond = route => route.fulfill({ json: invalid })
+      const response = page.waitForResponse(origin + path + first + '/result')
+
+      await reload.click()
+      await response
+      await summary.getByText(/CLT003/u).waitFor()
+
+      assert.equal(await output.count(), 0)
+    }
+
+    for (const [status, code] of [[404, 'API001'], [403, 'API005'], [401, 'API009']] as const) {
+      respond = route => route.fulfill(refusal(status, code))
+
+      await summary.getByRole('button', { name: 'Retry result' }).click()
+      if (status === 401) await page.getByText(/Sign in to view/u).waitFor()
+      else await summary.getByText(new RegExp(code, 'u')).waitFor()
+
+      assert.equal(await output.count(), 0)
+      assert.equal(await page.getByText('private error details').count(), 0)
+      assert.equal(await page.locator('.history-list').count(), status === 401 ? 0 : 1)
+    }
+    assert.deepEqual(diagnostics.events.map(event => event.kind), [
+      'requestfailed', 'http', 'console', 'http', 'console', 'http', 'console',
+    ])
+    await context.close()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+}
