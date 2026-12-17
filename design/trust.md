@@ -46,7 +46,7 @@ The [team application](../src/kora/standalone/team_authentication.py) requires a
 
 Only a direct OIDC session can issue or revoke tokens. Both operations require the same origin, a matching CSRF header and cookie, and no bearer header. The responses forbid caching. Keep callback query strings out of access logs. Supply the CLI token through `KORA_TOKEN` and the MCP token through `KORA_MCP_TOKEN`. Neither client manages browser credentials.
 
-An OIDC [console session](../src/kora/api/console_sessions.py) keeps the owner ID and a separate audit ID in server memory. Team sessions expire after 15 minutes without renewal. A session opened with a team CLI link also rechecks its original token. The [session page](../tests/api/test_team_sessions.py) shows only namespaces where the user has Viewer. Its transcripts flag reflects the current grant. A namespace approval grant never enables the global approval flag.
+An OIDC [console session](../src/kora/api/console_sessions.py) keeps the owner ID and a separate audit ID in server memory. Team sessions expire after 15 minutes without renewal. For a direct OIDC start, check the same live session during acceptance and receipt replay. Check the enabled owner and current Operator grant in the database transaction. Record the session audit ID in the event without issuing a bearer token. A session opened with a team CLI link still requires its original token. The [session page](../tests/api/test_team_sessions.py) shows only namespaces where the user has Viewer. Its transcripts flag reflects the current grant. A namespace approval grant never enables the global approval flag.
 
 ### Graph service accounts
 

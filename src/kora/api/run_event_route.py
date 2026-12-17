@@ -127,7 +127,7 @@ def refusal(
         route = current_exchange().route
         if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):
             message = "The saved result exceeded the read limit."
-        elif route == RouteName.LAUNCHABLE_GRAPH:
+        elif route in (RouteName.LAUNCHABLE_GRAPH, RouteName.CONSOLE_GRAPH):
             message = "The graph details exceeded the read limit."
         else:
             message = "Reduce the page limit and retry."

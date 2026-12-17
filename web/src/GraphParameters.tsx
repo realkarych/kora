@@ -1,0 +1,124 @@
+import { useState } from 'react'
+import type { LaunchableGraphDetails } from './api/generated/run-events'
+import { isRecord, validJsonUnicode } from './api/runEvents'
+import { boundedJsonStructure } from './api/runEventsBody'
+
+export type Draft = Map<string | null, string>
+type Field = { name: string; required: boolean; type: string; description: string }
+type Props = {
+  details: LaunchableGraphDetails
+  draft: Draft
+  change: (draft: Draft) => void
+  submit: (body: string) => void
+  locked: boolean
+  canStart: boolean
+}
+
+const maximum = 4 * 1024 * 1024
+
+function fields(schema: Record<string, unknown>): Field[] {
+  const properties = isRecord(schema.properties) ? schema.properties : {}
+  const required = new Set(Array.isArray(schema.required)
+    ? schema.required.filter((name: unknown): name is string => typeof name === 'string') : [])
+  const names = new Set([...required, ...Object.keys(properties)])
+  if (names.size > 32) return []
+  return Array.from(names, name => {
+    const entry = properties[name]
+    const property = isRecord(entry) ? entry : {}
+    return {
+      name, required: required.has(name),
+      type: typeof property.type === 'string' ? property.type : 'JSON',
+      description: typeof property.description === 'string' ? property.description : '',
+    }
+  })
+}
+
+function valid(text: string, object = false) {
+  try {
+    if (text.length > maximum || !boundedJsonStructure(text)) return false
+    const value: unknown = JSON.parse(text)
+    return (!object || isRecord(value)) && validJsonUnicode(value)
+  } catch (error) {
+    if (error instanceof SyntaxError) return false
+    throw error
+  }
+}
+
+export default function GraphParameters({ details, draft, change, submit, locked, canStart }: Props) {
+  const [error, setError] = useState<{ name: string | null; message: string } | null>(null)
+  const schema = details.params_schema
+  const inputs = fields(schema)
+  const extra = !inputs.length || schema.additionalProperties !== false
+
+  function send() {
+    if (locked || !canStart) return
+    const entries = []
+    for (const field of inputs) {
+      const text = draft.get(field.name) ?? ''
+      if (!text.trim() && !field.required) continue
+      if (!valid(text)) {
+        setError({ name: field.name, message: 'Enter a JSON value for this parameter. Put strings in double quotes.' })
+        return
+      }
+      entries.push(`${JSON.stringify(field.name)}:${text}`)
+    }
+    const other = draft.get(null)?.trim()
+    if (other) {
+      if (!valid(other, true)) {
+        setError({ name: null, message: 'Enter one JSON object with unique keys.' })
+        return
+      }
+      const contents = other.slice(1, -1).trim()
+      if (contents) entries.push(contents)
+    }
+    const params = `{${entries.join(',')}}`
+    const body = `{"graph_version":"${details.graph_version_id}","params":${params}}`
+    if (new TextEncoder().encode(body).length > maximum) {
+      setError({ name: null, message: 'Reduce the request to 4 MiB or less.' })
+    } else if (!valid(params, true)) {
+      setError({ name: null, message: 'Supply each parameter only once.' })
+    } else submit(body)
+  }
+
+  function editor(name: string | null, index: number, rows: number, placeholder: string, required = false) {
+    return <textarea id={`parameter-${String(index)}`} value={draft.get(name) ?? ''} rows={rows}
+      autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
+      placeholder={placeholder} readOnly={locked} aria-invalid={error?.name === name}
+      aria-describedby={error?.name === name ? 'input-error' : undefined}
+      onChange={event => {
+        const updated = new Map(draft).set(name, event.currentTarget.value)
+        let size = 0
+        for (const text of updated.values()) size += text.length
+        if (size > maximum) {
+          setError({ name, message: 'Input too large. The last edit was discarded. Reduce the request to 4 MiB or less.' })
+          return
+        }
+        setError(null)
+        change(updated)
+      }} />
+  }
+
+  return <form className="graph-parameters" autoComplete="off" aria-label="Run parameters"
+    onSubmit={event => { event.preventDefault(); send() }}>
+    <h3>Run parameters</h3>
+    {canStart && <p>Use JSON values. Kora checks the inputs when you start the run.</p>}
+    {inputs.map(({ name, type, description, required }, index) =>
+      <div key={name} className="parameter">
+        <label htmlFor={`parameter-${String(index)}`}>
+          <code><bdi>{name || '""'}</bdi></code>
+          <span>{type}</span><strong>{required ? 'Required' : 'Optional'}</strong>
+        </label>
+        {description && <p><bdi>{description}</bdi></p>}
+        {canStart && editor(name, index, type === 'array' || type === 'object' ? 6 : 2,
+          type === 'array' ? '[…]' : type === 'string' ? '"…"' : type === 'object' ? '{…}' : '', required)}
+      </div>)}
+    {canStart && extra && <div className="parameter">
+      <label htmlFor={`parameter-${String(inputs.length)}`}>
+        {inputs.length ? 'Additional parameters (optional)' : 'Parameters as a JSON object'}
+      </label>
+      {editor(null, inputs.length, inputs.length ? 2 : 7, '{}')}
+    </div>}
+    {error && <p id="input-error" role="alert">{error.name !== null && <bdi>{error.name} — </bdi>}{error.message}</p>}
+    {canStart && !locked && <button type="submit">Start run</button>}
+  </form>
+}

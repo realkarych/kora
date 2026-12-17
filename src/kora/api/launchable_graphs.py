@@ -26,7 +26,11 @@ from kora.db.graph_value_json import (
     TextBudget,
 )
 from kora.db.namespace_reads import granted_namespace_id
-from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
+from kora.engine.authorization import (
+    NamespaceOperation,
+    authorized_namespace_ids,
+    permits,
+)
 from kora.engine.graph_execution_contract import check_detached_execution_contract
 from kora.engine.graph_parameters import parameter_schema_text
 from kora.engine.graph_resource_references import GraphResourceScope
@@ -251,7 +255,16 @@ class LaunchableGraphsRoute:
                     if isinstance(content, ApiErrorCode):
                         return refusal(content), 0
                     if name is not None:
-                        return Response(content, media_type="application/json"), 1
+                        response = Response(content, media_type="application/json")
+                        if current_exchange().authorize_run_read is not None:
+                            response.headers["X-Kora-Start"] = (
+                                "request"
+                                if permits(
+                                    principal, namespace, NamespaceOperation.START
+                                )
+                                else "denied"
+                            )
+                        return response, 1
                     items.append(row)
                     del content
             if name is not None:

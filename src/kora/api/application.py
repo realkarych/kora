@@ -415,9 +415,14 @@ def create_application(
             },
         )
 
+        trigger = trigger_handler(deployment, clock, team=team is not None)
+
+        async def start_run(request: Request, ns: str, graph: str) -> Response:
+            return await trigger(request, ns, graph, None, None)
+
         framework.add_api_route(
             RouteName.GRAPH_RUNS.value,
-            trigger_handler(deployment, clock, team=team is not None),
+            start_run,
             methods=["POST"],
             operation_id="trigger_run",
             status_code=201,
@@ -441,6 +446,8 @@ def create_application(
         )
 
         launchable = LaunchableGraphsRoute(deployment)
+        if console is not None:
+            console.register_graphs(framework, launchable, trigger)
         graph_errors: dict[int | str, dict[str, object]] = {
             status: {"model": ApiErrorEnvelope}
             for status in (401, 403, 404, 409, 422, 500, 503)

@@ -49,6 +49,14 @@ Both reads require current namespace read access (Viewer in team mode). They che
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
+### Graph access from the console
+
+When both the console and graph services are enabled, the [HTTPS console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
+
+The details response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. An unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
+
+The console POST requires the configured origin, matching CSRF cookie and header, an idempotency key and a JSON body pinning `graph_version`. It rejects secret enforcement overrides and query parameters. The server rechecks the session after reading the body. Both entry points share the [trigger handler](../src/kora/api/run_trigger_route.py), including permission, replay, graph account, input and capacity checks. Viewing a release or receiving a run ID grants no result access.
+
 ### Run identity
 
 A request key identifies a delivery. A target key identifies the thing being worked on. A release identifies the graph to use. These values have different lifetimes.

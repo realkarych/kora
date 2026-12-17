@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import type { Page, Route } from 'playwright'
+import { webRoot } from './build.ts'
+import { checkCleanup, Ownership } from './ownership.ts'
+import { contextFor, Diagnostics } from './page.ts'
+import { events, saved } from './run-result.ts'
+
+const origin = 'https://127.0.0.1:44443'
+const root = '/console/api/v1/namespaces/default/'
+const list = root + 'launchable-graphs'
+const graph = { graph: 'weekly_report', number: 7, graph_version_id: saved.graph_version_id }
+const details = list + '/' + graph.graph
+const start = root + 'graphs/' + graph.graph + '/runs'
+const run = '/console/runs/default/' + saved.run_id
+const session = '/console/session'
+const assets = join(webRoot, '../src/kora/api/static')
+const csrf = 'a'.repeat(64)
+const card = { ...graph, params_schema: {
+  type: 'object', required: ['messages'],
+  properties: { messages: { type: 'array', description: 'Supply 1 to 1000 messages with id, customer_id and text.' } },
+} }
+const receipt = { outcome: 'accepted', status: 'pending', run_id: saved.run_id, graph_version_id: graph.graph_version_id }
+
+async function inspect(page: Page) {
+  await page.getByRole('button', { name: 'default' }).press('Enter')
+  await page.getByText('No compatible graphs on this page.').waitFor()
+  await page.getByRole('button', { name: 'Next page' }).press('Enter')
+  await page.getByRole('button', { name: 'weekly_report Version 7' }).press('Enter')
+}
+
+async function appearance(page: Page, output: string) {
+  await page.getByText('Published input schema').press('Enter')
+  await page.evaluate(async () => { await document.fonts.ready })
+
+  assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), card.params_schema)
+  assert(await page.getByText('Required', { exact: true }).isVisible())
+  assert(await page.getByRole('form').getByText('Supply 1 to 1000', { exact: false }).isVisible())
+  for (const width of [1280, 768, 375, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ colorScheme: width === 375 ? 'dark' : 'light' })
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(output, `launch-${String(width)}.png`), fullPage: true })
+  }
+}
+
+function refusal(status: number, code: string) {
+  return { status, json: { error: {
+    code, message: status === 401 ? 'Authentication is required.'
+      : status === 503 ? 'Required service is unavailable.' : 'private details',
+    location: null, details: {}, request_id: 'req_synthetic', retryable: false,
+  } } }
+}
+
+export async function graphLaunchChecks(output: string) {
+  const owner = new Ownership()
+  owner.origin = origin
+  const diagnostics = new Diagnostics()
+  const submissions: { key: string | null; body: string | null }[] = []
+  const respond = (route: Route, access = 'request', json: object = card) =>
+    route.fulfill({ json, headers: { 'X-Kora-Start': access } })
+  let read = (route: Route) => respond(route)
+  let submit = (route: Route) => route.fulfill({ status: 201, json: receipt })
+  const hold = new AbortController()
+  try {
+    const browser = await owner.startBrowser()
+    const context = await contextFor(browser, origin, diagnostics)
+    const page = await context.newPage()
+    const field = page.getByRole('textbox', { name: /messages/u })
+    const send = page.getByRole('button', { name: 'Start run' })
+    const reload = page.getByRole('button', { name: 'Reload graphs' })
+    const back = page.getByRole('button', { name: 'Back to graphs' })
+    const select = page.getByRole('button', { name: 'weekly_report Version 7' })
+    await context.addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic',
+      secure: true, httpOnly: true, sameSite: 'Strict' }])
+    await page.route(origin + '/**', async (route, request) => {
+      const url = new URL(request.url())
+      const path = url.pathname + url.search
+      assert.equal(await request.headerValue('authorization'), null)
+      if (path === session || path === run) {
+        await route.fulfill({ path: join(assets, 'index.html'), headers: {
+          'Set-Cookie': '__Host-kora_csrf=' + csrf + '; Secure; Path=/; SameSite=Strict',
+          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src data:; form-action 'none'",
+        } })
+      } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
+        await route.fulfill({ path: join(assets, path) })
+      } else if (path === '/api/v1/auth/current-session?limit=100') {
+        await route.fulfill({ json: { owner: 'operator', approve: false, platform: false,
+          items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
+      } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
+        await route.fulfill({ status: 204 })
+      } else if (path === start && request.method() === 'POST') {
+        assert.equal(await request.headerValue('x-csrf-token'), csrf)
+        assert.equal(await request.headerValue('content-type'), 'application/json')
+        assert.equal(await request.headerValue('origin'), origin)
+        submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
+        await submit(route)
+      } else {
+        assert.equal(request.method(), 'GET')
+        assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
+        if (path === list + '?limit=100') await route.fulfill({ json: { items: [], next_cursor: 'more' } })
+        else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
+        else if (path === details) await read(route)
+        else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') await route.fulfill({ json: events(saved.run_id, true) })
+        else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
+        else { diagnostics.add('unexpected', 'request'); await route.abort() }
+      }
+    })
+
+    await page.goto(origin + session)
+    await inspect(page)
+    await appearance(page, output)
+
+    await field.fill('[invalid]')
+    await send.press('Enter')
+    await page.getByText(/Enter a JSON value/u).waitFor()
+
+    assert.equal(submissions.length, 0)
+    const messages = '[{"id":"M1","customer_id":"C1","text":"Late delivery"}]'
+    const extra = page.getByRole('textbox', { name: /Additional/u })
+    await field.fill(messages)
+    await extra.fill('{"messages":[]}')
+    await send.click()
+    await page.getByText('Supply each parameter only once.').waitFor()
+
+    assert.equal(submissions.length, 0)
+    await extra.fill('{"count":9007199254740993}')
+    await send.click()
+    await page.getByRole('table', { name: 'Feedback report' }).waitFor()
+
+    assert.equal(page.url(), origin + run)
+    assert.equal(submissions.length, 1)
+    assert.equal(submissions[0]?.body, `{"graph_version":"${graph.graph_version_id}","params":{"messages":${messages},"count":9007199254740993}}`)
+    assert.equal(submissions[0].key?.length, 36)
+    assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length && history.state === null))
+    diagnostics.check()
+
+    await page.goBack()
+    read = route => respond(route, 'request', { ...card, number: 8 })
+    await inspect(page)
+    await page.getByText(/active version changed/u).waitFor()
+
+    assert.equal(await field.count(), 0)
+    read = route => respond(route, 'request', { ...graph, params_schema: { $ref: 'artifact:messages', minimum: 0.5 } })
+    await back.click()
+    await select.click()
+    const raw = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
+    await raw.fill('{"secret":"draft"}')
+    await page.getByText('Full release with input schema').click()
+
+    assert.match(await page.locator('pre').innerText(), /"minimum":0\.5/u)
+    const recheck = page.waitForResponse(origin + details)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await recheck
+
+    assert.equal(await raw.inputValue(), '{"secret":"draft"}')
+    read = route => respond(route, 'denied')
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.getByText(/need Operator access/u).waitFor()
+
+    assert.equal(await page.locator('textarea').count(), 0)
+    for (const grant of ['cli-session', 'denied', 'unavailable', 'unrecognized']) {
+      read = route => respond(route, grant)
+
+      await back.press('Enter')
+      await select.press('Enter')
+      await page.getByText('Published input schema').waitFor()
+
+      assert.equal(await send.count(), 0)
+      assert.equal(await page.locator('textarea').count(), 0)
+    }
+    read = route => respond(route)
+    await back.click()
+    await select.click()
+    await field.fill(messages)
+    submit = route => route.fulfill({ json: { ...receipt, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDJ' } })
+
+    await send.click()
+    const retry = page.getByRole('button', { name: 'Retry same request' })
+    await retry.waitFor()
+
+    assert.equal(page.url(), origin + session)
+    assert(!await field.isEditable())
+    assert.notEqual(submissions[0].key, submissions[1]?.key)
+    submit = route => route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+
+    await retry.click()
+    await page.getByText(/Skipped because/u).waitFor()
+
+    assert.deepEqual(submissions[2], submissions[1])
+    assert.equal(page.url(), origin + session)
+    diagnostics.check()
+
+    submit = route => route.fulfill(refusal(422, 'API003'))
+    await send.click()
+    await page.getByText(/API003/u).waitFor()
+
+    assert.equal(await field.inputValue(), messages)
+    assert.equal(await page.getByText(/private details/u).count(), 0)
+    submit = route => route.fulfill(refusal(403, 'API005'))
+
+    await send.click()
+    await page.getByText(/API005/u).waitFor()
+
+    assert.equal(await field.count(), 0)
+    assert.equal(submissions.length, 5)
+    assert(await page.getByText(/refused this start/u).isVisible())
+    for (const action of ['focus', 'retry']) {
+      read = route => respond(route)
+      await back.click()
+      await select.click()
+      await field.fill(messages)
+      read = route => route.fulfill(refusal(503, 'API011'))
+
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      const recheckAccess = page.getByRole('button', { name: 'Recheck access' })
+      await recheckAccess.waitFor()
+
+      assert.equal(await field.count(), 0)
+      read = route => respond(route)
+      await recheckAccess.click()
+      await field.waitFor()
+
+      assert.equal(await field.inputValue(), messages)
+      submit = route => route.fulfill({ status: 201, json: {} })
+      await send.click()
+      await retry.waitFor()
+      read = route => route.fulfill(refusal(403, 'API005'))
+      submit = read
+
+      if (action === 'focus') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      else await retry.click()
+      await page.getByText(/original run may have started/u).waitFor()
+
+      assert.equal(await field.count(), 0)
+      assert.equal(await retry.count(), 0)
+      assert.equal(await send.count(), 0)
+      assert.equal(await page.locator('pre').count(), 0)
+    }
+    assert.equal(submissions.length, 8)
+    assert.deepEqual(submissions[6], submissions[7])
+    read = route => route.fulfill(refusal(401, 'API009'))
+
+    await reload.click()
+    await page.getByRole('button', { name: 'Next page' }).click()
+    await select.click()
+    await page.getByText(/Sign in to view/u).waitFor()
+
+    assert.equal(await page.locator('[data-personal]').count(), 0)
+    assert(await page.getByText(/check whether it started/u).isVisible())
+    read = async route => {
+      await once(hold.signal, 'abort')
+      await respond(route)
+    }
+    await page.goto(origin + session)
+    const pending = page.waitForRequest(origin + details)
+
+    await inspect(page)
+    const held = await pending
+    const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === held })
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByText(/Sign in to view/u).waitFor()
+    hold.abort()
+
+    assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(await page.locator('textarea').count(), 0)
+    const errors = ['422', '403', '503', '403', '503', '403', '401']
+    assert.deepEqual(diagnostics.events.map(event => event.kind),
+      [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
+    assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)
+    await context.close()
+  } finally {
+    hold.abort()
+    checkCleanup(await owner.close())
+  }
+}

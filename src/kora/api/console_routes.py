@@ -28,12 +28,16 @@ from kora.api.errors import (
     dependency_unavailable,
 )
 from kora.api.exchange import current_exchange
+from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.graph_deployment_route import BodyRejected, read_json_body
+from kora.api.launchable_graphs import LaunchableGraphsRoute
 from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
+from kora.api.run_trigger_route import TriggerHandler
 from kora.db.connection import Database
+from kora.engine.start_acceptance import BrowserStart
 from kora.models.console import (
     CODE_PATTERN,
     CurrentSessionPage,
@@ -44,6 +48,7 @@ from kora.models.console import (
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_events import CURSOR_BYTES, CURSOR_PATTERN, DEFAULT_LIMIT
+from kora.models.runs import TriggerRequest
 from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
 
 SESSION = "__Host-kora_session"
@@ -203,6 +208,89 @@ class ConsoleRoutes:
                     methods=list(CONSOLE_ROUTES[name]),
                     include_in_schema=False,
                 )
+
+    def register_graphs(
+        self, framework: FastAPI, graphs: LaunchableGraphsRoute, trigger: TriggerHandler
+    ) -> None:
+        if graphs.services.database is not self.database:
+            raise ValueError("Console and graphs must use the same database.")
+
+        async def page(ns: str, request: Request) -> Response:
+            if not self.prepare_graph_read(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            return await graphs.page(ns, request)
+
+        async def details(ns: str, graph: str, request: Request) -> Response:
+            if not self.prepare_graph_read(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            response = await graphs.details(ns, graph, request)
+            if response.status_code == 200:
+                active = self.session(request)
+                if active is None:
+                    return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+                if (
+                    self.authenticate_browser is not None
+                    and response.headers.get("X-Kora-Start") == "request"
+                ):
+                    profile = graphs.services.team_execution
+                    if profile is None or profile.confirmed() is not True:
+                        response.headers["X-Kora-Start"] = "unavailable"
+            return response
+
+        async def start(ns: str, graph: str, request: Request) -> Response:
+            if not self.same_origin(request) or "authorization" in request.headers:
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            active = self.mutation_session(request)
+            if isinstance(active, Response):
+                return active
+            if (
+                request.scope.get("query_string")
+                or request.headers.getlist("content-type") != ["application/json"]
+                or "idempotency-key" not in request.headers
+            ):
+                return console_error(request, ApiErrorCode.VALIDATION)
+            try:
+                body = await read_json_body(request, TriggerRequest, MAX_REQUEST_BYTES)
+            except BodyRejected:
+                return console_error(request, ApiErrorCode.VALIDATION)
+            if body.graph_version is None or body.allow_unenforced_secrets:
+                return console_error(request, ApiErrorCode.VALIDATION)
+            access = await self.authorize_session(request)
+            if isinstance(access, Response):
+                return access
+            key, session = active
+            if access[0] is not session:
+                return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+            credential = session.credential
+            browser = None
+            if isinstance(credential, BrowserIdentity):
+                browser = BrowserStart(
+                    credential.owner,
+                    credential.token_id,
+                    lambda: self.sessions.current(key) is session,
+                )
+            response = await trigger(request, ns, graph, body, browser)
+            if self.sessions.current(key) is not session:
+                return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+            return response
+
+        for name, handler in (
+            (RouteName.CONSOLE_GRAPHS, page),
+            (RouteName.CONSOLE_GRAPH, details),
+            (RouteName.CONSOLE_START, start),
+        ):
+            framework.add_api_route(
+                name.value,
+                handler,
+                methods=list(CONSOLE_ROUTES[name]),
+                include_in_schema=False,
+            )
+
+    def prepare_graph_read(self, request: Request) -> bool:
+        if not self.same_origin(request) or "authorization" in request.headers:
+            return False
+        current_exchange().authorize_run_read = partial(self.authorize_read, request)
+        return True
 
     def admit(self, scope: Scope, name: RouteName) -> bool:
         path = scope["path"]
