@@ -185,10 +185,13 @@ class ApiExchange:
         application: ASGIApp,
         diagnostics: ProcessDiagnostics,
         request_id: Callable[[], str],
+        *,
+        redact_queries: bool = False,
     ) -> None:
         self.application = application
         self.diagnostics = diagnostics
         self.request_id = request_id
+        self.redact_queries = redact_queries
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -199,6 +202,11 @@ class ApiExchange:
     async def http_exchange(
         self, scope: Scope, receive: Receive, send: Send, embedded: EmbeddedClaim | None
     ) -> None:
+        projected: Scope = {
+            key: scope[key] for key in HTTP_SCOPE_FIELDS if key in scope
+        }
+        if self.redact_queries:
+            scope["query_string"] = b""
         saved_context: dict[str, object] = structlog.contextvars.get_contextvars()
         telemetry = attach(Context())
         previous = CURRENT.set(None)
@@ -264,9 +272,6 @@ class ApiExchange:
                     exchange.acquire_live_response = open_live_response
 
                 try:
-                    projected: Scope = {
-                        key: scope[key] for key in HTTP_SCOPE_FIELDS if key in scope
-                    }
                     await self.application(projected, receive, canonical_send)
                 finally:
                     exchange.acquire_live_response = None

@@ -518,13 +518,8 @@ def test_refresh_records_milliseconds_and_tests_per_module(
             "1",
             "one green complete master run",
         ),
-        (
-            "storage-installed-2",
-            "macos-15",
-            "0",
-            "2",
-            "unexpected lane for its platform",
-        ),
+        ("storage-installed-2", "macos-15", "0", "2", None),
+        ("storage-installed-2", "macos-15", "1", "2", "one green complete master run"),
         ("local-runtime-pi", "macos-15", "1", "2", "one green complete master run"),
         ("local-runtime-pi", "macos-15", "0", "1", "one green complete master run"),
         (

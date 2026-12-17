@@ -54,6 +54,7 @@ from kora.engine.start_records import (
     StartRecordRejected,
     prepare_manual_start_request,
 )
+from kora.engine.team_execution import TeamExecution
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
@@ -106,10 +107,11 @@ async def _prepare_facts(
     request: PreparedManualStartRequest,
     selection: DeploymentSelection,
     key: str,
+    team: TeamExecution | None,
     _: Evaluator,
 ) -> StartFactsResult:
     return read_manual_start_facts(
-        selected, request, selection, key=key, limits=START_PREPARATION
+        selected, request, selection, key=key, limits=START_PREPARATION, team=team
     )
 
 
@@ -133,7 +135,14 @@ def manual_start_preparation(
                 return selected
 
             operation = reservation.run(
-                partial(_prepare_facts, selected, request, services.selection, key)
+                partial(
+                    _prepare_facts,
+                    selected,
+                    request,
+                    services.selection,
+                    key,
+                    services.team_execution,
+                )
             )
             del selected
             return await operation
@@ -152,6 +161,8 @@ def _response(
         return deployment_validation_error(result.diagnostics, request_id=request_id)
     if result is StartRefusal.PARAMETERS_UNAVAILABLE:
         return internal_error(request_id=request_id)
+    if result is StartRefusal.TEAM_EXECUTION:
+        return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
     if isinstance(result, StartRefusal):
         return request_rejection(REJECTIONS[result], request_id=request_id)
     outcome = result.outcome
@@ -236,13 +247,27 @@ async def _trigger(
     return _response(result, namespace_name, request_id)
 
 
-def trigger_handler(services: GraphServices, clock: Clock) -> TriggerHandler:
-    selection = ManualStartSelection(services.database)
+def trigger_handler(
+    services: GraphServices, clock: Clock, *, team: bool = False
+) -> TriggerHandler:
+    selection = ManualStartSelection(
+        services.database, services.team_execution, clock.now
+    )
 
     async def trigger(request: Request, ns: str, graph: str) -> Response:
         principal = current_exchange().principal
         if principal is None:
             raise RuntimeError("A start requires an authenticated principal.")
+        if team and (
+            services.team_execution is None
+            or services.team_execution.confirmed() is not True
+        ):
+            return error_response(
+                definitive_error(
+                    ApiErrorCode.FORBIDDEN, request_id=current_exchange().request_id
+                ),
+                method=request.method,
+            )
         result = await _trigger(
             services, selection, clock, request, principal, (ns, graph)
         )

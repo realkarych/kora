@@ -15,6 +15,7 @@ from tests.scaffold_evidence import (
     STORAGE_ARGUMENTS,
     STORAGE_SOURCE_ARGUMENTS,
     STORAGE_SOURCE_LANE,
+    installed_storage_partition,
     lane_arguments,
 )
 from tests.support.workflows import job_of, repository_workflows, table
@@ -190,17 +191,25 @@ def test_upper_linux_storage_keeps_its_complete_selection() -> None:
 
 
 def test_macos_storage_partitions_the_original_selection() -> None:
-    source = lane_arguments("macos-15", "3.11.18", STORAGE_SOURCE_LANE)
-    installed = lane_arguments("macos-15", "3.11.18", "storage")
-    ignores = storage_selection("macos-15", STORAGE_SOURCE_LANE)
     expected_ignores = tuple(
         f"--ignore={path}" for path in SCHEDULED_MACOS_STORAGE_MODULES
     )
+    nodes = (
+        f"{INSTALLED_CONFORMANCE}::test_installed_conformance_owns_storage_cases",
+        f"{INSTALLED_CONFORMANCE}::test_installed_conformance_keeps_imports_isolated",
+    )
+
+    source = lane_arguments("macos-15", "3.11.18", STORAGE_SOURCE_LANE)
+    ignores = storage_selection("macos-15", STORAGE_SOURCE_LANE)
+    partitions = installed_storage_partition(nodes)
+    installed = {node.split("::")[0] for cases in partitions.values() for node in cases}
 
     assert ignores == expected_ignores
     assert (*ignores, *STORAGE_SOURCE_ARGUMENTS) == source
-    assert installed == (INSTALLED_CONFORMANCE,)
-    assert storage_selection("macos-15", "storage") == ()
+    assert partitions == {"storage": (nodes[0],), "storage-installed-2": (nodes[1],)}
+    for lane in partitions:
+        assert lane_arguments("macos-15", "3.11.18", lane) == ("@selection.txt",)
+        assert storage_selection("macos-15", lane) == ()
     assert selected_files(list(source)).isdisjoint(selected_files(list(installed)))
     assert selected_files([*source, *installed]) == selected_files(
         [*expected_ignores, *STORAGE_ARGUMENTS]

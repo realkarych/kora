@@ -21,13 +21,13 @@ from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_facts import declares_agent_secrets
 from kora.engine.start_records import MAX_PARAMS_BYTES
+from kora.engine.team_execution import supported_attempt_policy, supported_tools
 from kora.ir.agent_secrets import NamespaceSecretPolicy, agent_secret_findings
 from kora.ir.config import AgentConfig, CommandConfig
 from kora.ir.cost import PriceRevision
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.graph_json import TextBudget
 from kora.ir.json import JsonObject
-from kora.ir.node import ToolPolicy
 from kora.observability.errors import raise_safe
 from kora.protocols.identity import Identifier
 from kora.protocols.worker_claim_policy import prepare_claim_policy
@@ -44,17 +44,10 @@ def _compatible(
     document = read_document(
         checked.canonical_ir, TextBudget(len(checked.canonical_ir))
     )
-    namespace_rules = ToolPolicy.model_validate(policy.get("tool_policy", {}))
     if (
         declares_agent_secrets(document)
         or not installation_findings(document, installation).valid
-        or "daily_budget_usd" in policy
-        or any(
-            policy.get(name) is True
-            for name in ("require_protected_execution", "require_protected_resources")
-        )
-        or namespace_rules.allow
-        or namespace_rules.deny
+        or not supported_attempt_policy(policy)
         or document.runtime.protected_paths not in (MISSING, ())
     ):
         raise ClaimWireRejected()
@@ -75,9 +68,8 @@ def _compatible(
             and not installation.runtime.enforces_network_policy
         ):
             raise ClaimWireRejected()
-        if isinstance(config, AgentConfig) and config.tool_policy is not MISSING:
-            if config.tool_policy.allow or config.tool_policy.deny:
-                raise ClaimWireRejected()
+        if isinstance(config, AgentConfig) and not supported_tools(config.tool_policy):
+            raise ClaimWireRejected()
 
 
 def prepare_attempt_admission(

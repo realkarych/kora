@@ -34,11 +34,13 @@ from kora.db.graph_read_admission import GraphVersionReadAdmission
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.namespace_reads import read_namespace_secret_policy
+from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import GraphVersionDigests
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.authentication import Principal
+from kora.protocols.time import Clock
 
 METADATA_BYTES = 4096
 POSTGRESQL_FIXED_COLUMN_BYTES = 1024
@@ -57,6 +59,11 @@ COMPLETED: EventSpec = CATALOG.register(
 class GraphDeploymentTarget:
     namespace_id: str
     principal: Principal
+    team_clock: Clock | None = None
+
+
+class PublicationRefused(Exception):
+    pass
 
 
 class NamespacePolicyChanged(Exception):
@@ -140,6 +147,16 @@ async def _publish(
     )
     locks = TransitionLocks(connection)
     await locks.acquire_scopes((Scope(ScopeKind.NAMESPACE, (target.namespace_id,)),))
+    if target.team_clock is not None and not await TeamDirectory().permits_mutation(
+        connection,
+        target.principal.owner,
+        target.principal.token_id,
+        target.namespace_id,
+        "editor",
+        target.team_clock.now,
+        lock=True,
+    ):
+        raise PublicationRefused()
     current = await read_namespace_secret_policy(connection, target.namespace_id)
     if current != deployment.secret_policy:
         raise NamespacePolicyChanged()

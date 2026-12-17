@@ -2505,7 +2505,12 @@ def planned_lane_names() -> frozenset[str]:
 def test_recovery_tables_match_the_ci_workflow() -> None:
     jobs = recovery_ci_jobs()
     names = {identity: expanded_names(job) for identity, job in jobs.items()}
-    storage = frozenset({"Scaffold tests (macos-15, Python 3.11.18, storage)"})
+    storage = frozenset(
+        {
+            "Scaffold tests (macos-15, Python 3.11.18, storage)",
+            "Scaffold tests (macos-15, Python 3.11.18, storage-installed-2)",
+        }
+    )
     joins = {
         join.names: (
             frozenset(join.needs),
@@ -2564,7 +2569,7 @@ def test_macos_storage_checks_and_consumes_only_its_same_attempt_preparation() -
     producer = job_of(workflows, "ci.yml", MACOS_STORAGE_PREPARER)
     matrix = job_of(workflows, "ci.yml", "scaffold-tests-macos")
     evidence = job_of(workflows, "ci.yml", "scaffold-evidence")
-    route = "${{ matrix.lane == 'storage' }}"
+    route = "${{ matrix.lane == 'storage' || matrix.lane == 'storage-installed-2' }}"
     gate = lane_job_step(workflows, "scaffold-tests-macos", "frontend_prepared")
     upload = lane_job_step(workflows, MACOS_STORAGE_PREPARER, "upload")
     download = next(
@@ -2622,6 +2627,14 @@ def test_macos_storage_checks_and_consumes_only_its_same_attempt_preparation() -
         ),
         "path": "${{ runner.temp }}/kora-macos-storage-download",
     }
+    assert store["run"] == (
+        "if [[ $KORA_SCAFFOLD_LANE == storage || "
+        "$KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then\n"
+        "  bash scripts/ci/macos_storage_frontend.sh consume\n"
+        "else\n"
+        "  pnpm --dir web install --frozen-lockfile\n"
+        "fi\n"
+    )
     assert table(store["env"]) == {
         "KORA_FRONTEND_PAYLOAD_SHA256": (
             "${{ needs.scaffold-macos-storage-prepare.outputs.payload_sha256 }}"

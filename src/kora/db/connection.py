@@ -88,6 +88,7 @@ from kora.db.maintenance import (
 )
 from kora.db.maintenance import PostgreSQLDurabilityError as PostgreSQLDurabilityError
 from kora.db.transactions import (
+    CommitChecks,
     WriterTransactionError,
     managed_writer,
     raise_private_metadata_error,
@@ -1621,8 +1622,9 @@ class Database:
             return
         self._require_ordinary_database()
         if admission_deadline is None:
-            async with self._lease(transactional=True) as connection:
-                with managed_writer(connection):
+            checks: CommitChecks = []
+            async with self._lease(transactional=True, checks=checks) as connection:
+                with managed_writer(connection, checks):
                     yield connection
             return
         async with self._timed_writer(admission_deadline) as connection:
@@ -1895,16 +1897,19 @@ class Database:
             )
         timer = asyncio.timeout_at(deadline)
         admission = _WriterAdmission(deadline)
+        checks: CommitChecks = []
         connection = None
         try:
             async with AsyncExitStack() as stack:
                 self._require_writer_entry(deadline)
                 async with timer:
                     connection = await stack.enter_async_context(
-                        self._lease(transactional=True, admission=admission)
+                        self._lease(
+                            transactional=True, admission=admission, checks=checks
+                        )
                     )
                 self._require_writer_entry(deadline)
-                with managed_writer(connection):
+                with managed_writer(connection, checks):
                     admission.handed_off = True
                     yield connection
             return
@@ -2041,7 +2046,11 @@ class Database:
 
     @asynccontextmanager
     async def _lease(
-        self, transactional: bool, *, admission: _WriterAdmission | None = None
+        self,
+        transactional: bool,
+        *,
+        admission: _WriterAdmission | None = None,
+        checks: CommitChecks | None = None,
     ) -> AsyncGenerator[AsyncConnection, None]:
         writer = self.writer_engine
         self._enter_unit()
@@ -2052,7 +2061,7 @@ class Database:
                     if not self._sqlite_writer_usable:
                         raise DatabaseClosedError("the database writer is unavailable")
                     async with self._unit(
-                        writer, transactional, admission=admission
+                        writer, transactional, admission=admission, checks=checks
                     ) as connection:
                         yield connection
             else:
@@ -2064,6 +2073,7 @@ class Database:
                     transactional,
                     admission=admission,
                     verify_postgresql_writer=verify_postgresql_writer,
+                    checks=checks,
                 ) as connection:
                     if admission is None and verify_postgresql_writer:
                         await complete(verify_postgresql_wal_settings(connection))
@@ -2471,6 +2481,7 @@ class Database:
         snapshot: bool = False,
         admission: _WriterAdmission | None = None,
         verify_postgresql_writer: bool = False,
+        checks: CommitChecks | None = None,
     ) -> AsyncGenerator[AsyncConnection, None]:
         self._refuse_when_closed()
         connection = (
@@ -2488,8 +2499,12 @@ class Database:
             try:
                 yield connection
                 self._refuse_when_closed()
-                if verify_postgresql_writer and connection.in_transaction():
-                    await complete(self._commit_verified_postgresql_writer(connection))
+                if (verify_postgresql_writer or checks) and connection.in_transaction():
+                    await complete(
+                        self._commit_checked_writer(
+                            connection, verify_postgresql_writer, checks
+                        )
+                    )
                 elif transactional:
                     await self._run_snapshot_phase(deadline, connection.commit)
             except BaseException as error:
@@ -2574,11 +2589,18 @@ class Database:
             if not connection.closed:
                 self._snapshot_admission.fence()
 
-    async def _commit_verified_postgresql_writer(
-        self, connection: AsyncConnection
+    async def _commit_checked_writer(
+        self,
+        connection: AsyncConnection,
+        verify_postgresql_writer: bool,
+        checks: CommitChecks | None,
     ) -> None:
-        await verify_postgresql_wal_settings(connection)
+        if verify_postgresql_writer:
+            await verify_postgresql_wal_settings(connection)
         self._refuse_when_closed()
+        if checks:
+            for check in checks:
+                check()
         await connection.commit()
 
     def _record_rollback(self, error: BaseException) -> None:

@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import Literal
 
 from sqlalchemy import and_, insert, select, update
@@ -26,6 +27,7 @@ from kora.db.grant_history import (
     read_history_rows,
 )
 from kora.db.tables import attempt, attempt_dispatcher, event, namespace
+from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, normalise_timestamp
 from kora.db.worker_claims import claim_row, worker_slot_available
 from kora.engine.attempt_publication import inputs_current
@@ -58,6 +60,7 @@ from kora.engine.expiry_context import (
     ExpiryFailed,
 )
 from kora.engine.grant_history import append_grant, save_history_batch
+from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.lease_recovery import (
     LeaseState,
     close_undispatched_attempt,
@@ -65,6 +68,7 @@ from kora.engine.lease_recovery import (
     recover_expired_lease,
 )
 from kora.engine.locks import COMPONENT
+from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import postgres_transaction_is_writable
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
@@ -150,6 +154,8 @@ async def claim_replay_authority(
     dispatcher_bytes: int,
     limits: ClaimSourceReadLimits,
     clock: Clock,
+    *,
+    team: TeamExecution | None = None,
 ) -> ClaimReplayAuthority:
     _, incarnation = await claim_worker(connection, query, principal, worker_bytes)
     receipt = await claim_receipt(connection, query, dispatcher_bytes)
@@ -162,6 +168,15 @@ async def claim_replay_authority(
         grant.namespace_id == target.run.namespace_id for grant in principal.namespaces
     ):
         raise ClaimAccessRejected("forbidden")
+    if not await GraphAccounts().permits_claim(
+        connection,
+        target.run.namespace_id,
+        target.run.graph_id,
+        target.run.id,
+        team=team is not None,
+        lock=False,
+    ) or (team is not None and not team.matches(query)):
+        raise ClaimAccessRejected("stale")
     saved = target.attempt
     until = saved.lease_until
     if (
@@ -450,6 +465,7 @@ async def _claim(
     uncertainty: timedelta,
     *,
     settle_deadline_refusal: bool,
+    team: TeamExecution | None,
 ) -> ClaimDecision:
     connection = context.connection
     context.locks.require_connection(connection)
@@ -484,6 +500,19 @@ async def _claim(
     ) or parent.namespace_id not in {
         entry.namespace_id for entry in principal.namespaces
     }:
+        return ClaimDecision(ClaimOutcome.INELIGIBLE)
+    if (
+        (prepared is not None and prepared.snapshot.team is not team)
+        or not await GraphAccounts().permits_claim(
+            connection,
+            parent.namespace_id,
+            parent.graph_id,
+            parent.id,
+            team=team is not None,
+            lock=True,
+        )
+        or (team is not None and not team.matches(query))
+    ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     now = normalise_timestamp(context.clock())
     if (
@@ -665,6 +694,7 @@ async def claim_attempt(
     uncertainty: timedelta,
     *,
     settle_deadline_refusal: bool = False,
+    team: TeamExecution | None = None,
 ) -> ClaimDecision:
     try:
         result = await _claim(
@@ -678,7 +708,13 @@ async def claim_attempt(
             worker_bytes,
             uncertainty,
             settle_deadline_refusal=settle_deadline_refusal,
+            team=team,
         )
+        if result.outcome is ClaimOutcome.GRANTED and team is not None:
+            team.require_match(query)
+            writer_transaction(context.connection).before_commit(
+                partial(team.require_match, query)
+            )
     except asyncio.CancelledError as error:
         clear_exception_details(error)
         raise
