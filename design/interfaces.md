@@ -69,7 +69,9 @@ For authoring MCP, call `kora_compile` with the extracted `path` and `format` se
 
 The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
 
-The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. Even after another release, this returns the old ID without changing the default. The catalog and new unpinned starts still select the highest active version. Changing that default for rollback remains pending.
+The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2. Changing the default for rollback remains pending.
+
+The catalog filters for active versions first. An unpinned manual start checks the highest stored version and can fail if that version is inactive. It never falls back to an older version.
 
 ### Start a published graph
 

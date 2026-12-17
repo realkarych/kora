@@ -264,8 +264,8 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         ],
         team.operator,
     )
-    same = await team.authoring.compile(old)
-    repeated = await team.authoring.call(document)
+    same = child(await team.authoring.compile(old), "structuredContent")
+    repeated = await team.authoring.call(written(tmp_path, "same.json", same))
     changed = child(await team.authoring.compile(new), "structuredContent")
     next_file = written(tmp_path, "next.json", changed)
     deployed = child(await team.authoring.call(next_file), "structuredContent")
@@ -296,7 +296,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     )
     assert compiled.code == published.code == started.code == 0
     assert documents == [json.loads(compiled.stdout), changed]
-    assert same["structuredContent"] == documents[0]
+    assert same == documents[0]
     for source, ir in zip((original, updated), documents, strict=True):
         assert (
             child(ir, "meta")["source_digest"] == "sha256:" + sha256(source).hexdigest()
