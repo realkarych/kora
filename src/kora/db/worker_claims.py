@@ -63,11 +63,10 @@ async def claim_row(
         checked = (
             select(case((valid, rowid)).label("admitted_row"))
             .where(predicate)
-            .cte()
-            .prefix_with("MATERIALIZED")
+            .subquery()
         )
         statement = select(
-            checked.c.admitted_row.is_not(None).label("admitted"),
+            rowid.is_not(None).label("admitted"),
             *(owner.c[name] for name in fields),
         ).select_from(checked.outerjoin(owner, rowid == checked.c.admitted_row))
     else:
