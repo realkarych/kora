@@ -107,6 +107,8 @@ Keep the JSON, YAML and CSV source files at their existing paths under [knowledg
 
 The three required Scaffold status names keep the Python patch numbers registered in branch protection. The [test matrix](../tests/scaffold_evidence.py) identifies the interpreters that actually run. The [lane planner](../scripts/ci/lane_plan.py) uses the previous patch releases’ timings as estimates until the next measurement.
 
+On Linux and macOS with Python 3.11, the two installed conformance jobs share a [partition](../tests/scaffold_evidence.py) of the collected tests. Both macOS jobs verify the frontend artifact from the same workflow attempt. The evidence check compares each selection and its results with the complete collection and rejects gaps, duplicates and tests run by the wrong job.
+
 Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Preserve release qualification independently.
 
 ## Component checklist

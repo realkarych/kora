@@ -32,6 +32,10 @@ BEARER = "bearer-value"
 REPOSITORY = "realkarych/kora"
 TRIGGER = 42261532071
 STORAGE_LANE = "Scaffold tests (macos-15, Python 3.11.18, storage)"
+STORAGE_LANES = (
+    STORAGE_LANE,
+    "Scaffold tests (macos-15, Python 3.11.18, storage-installed-2)",
+)
 STORAGE_PREPARER = "Prepare macOS storage frontend"
 PREPARER_CHECK = "Require successful macOS storage preparation job"
 
@@ -124,28 +128,31 @@ def with_jobs(evidence: Evidence, *added: Job) -> Evidence:
     return dataclasses.replace(evidence, jobs=(*kept, *added))
 
 
-def unacquired_lane() -> Job:
-    return next(
-        job
-        for job in recorded("unacquired_storage_lane").jobs
-        if job.name == STORAGE_LANE
-    )
+def storage_case(lane: str) -> tuple[Evidence, Job]:
+    base = recorded("unacquired_storage_lane")
+    original = next(job for job in base.jobs if job.name == STORAGE_LANE)
+    selected = dataclasses.replace(original, name=lane)
+    jobs = tuple(selected if job is original else job for job in base.jobs)
+    return dataclasses.replace(base, jobs=jobs), selected
 
 
-def test_unacquired_storage_lane_reruns() -> None:
-    evidence = recorded("unacquired_storage_lane")
+@pytest.mark.parametrize("lane", STORAGE_LANES)
+def test_unacquired_storage_lane_reruns(lane: str) -> None:
+    evidence, _ = storage_case(lane)
 
     decision = classify(evidence)
     classes = kinds(evidence)
 
     assert decision.verdict == "rerun"
-    assert classes[STORAGE_LANE] == "no_runner"
+    assert classes[lane] == "no_runner"
     assert classes["Scaffold evidence"] == "dependent"
 
 
-def test_unacquired_storage_preparation_and_its_evidence_refusals_rerun() -> None:
-    base = recorded("unacquired_storage_lane")
-    original = unacquired_lane()
+@pytest.mark.parametrize("lane", STORAGE_LANES)
+def test_unacquired_storage_preparation_and_its_evidence_refusals_rerun(
+    lane: str,
+) -> None:
+    base, original = storage_case(lane)
     prepare = dataclasses.replace(original, id=42, name=STORAGE_PREPARER)
     evidence = with_jobs(
         dataclasses.replace(
@@ -153,9 +160,7 @@ def test_unacquired_storage_preparation_and_its_evidence_refusals_rerun() -> Non
             annotations={**base.annotations, prepare.id: base.annotations[original.id]},
         ),
         prepare,
-        gate_job(
-            original.id, STORAGE_LANE, PREPARER_CHECK, "Require complete lane execution"
-        ),
+        gate_job(original.id, lane, PREPARER_CHECK, "Require complete lane execution"),
     )
 
     decision = classify(evidence)
@@ -163,31 +168,29 @@ def test_unacquired_storage_preparation_and_its_evidence_refusals_rerun() -> Non
     by_name = {item.job.name: item.kind for item in decision.jobs}
     assert decision.verdict == "rerun"
     assert by_name[STORAGE_PREPARER] == "no_runner"
-    assert by_name[STORAGE_LANE] == by_name["Scaffold evidence"] == "dependent"
+    assert by_name[lane] == by_name["Scaffold evidence"] == "dependent"
 
 
 @pytest.mark.parametrize(
     ("prepared", "storage_step"),
     [(False, PREPARER_CHECK), (True, "Install locked frontend dependencies")],
 )
+@pytest.mark.parametrize("lane", STORAGE_LANES)
 def test_storage_preparation_timeout_or_invalid_payload_is_not_a_runner_failure(
-    prepared: bool, storage_step: str
+    lane: str, prepared: bool, storage_step: str
 ) -> None:
-    base = recorded("unacquired_storage_lane")
-    original = unacquired_lane()
+    base, original = storage_case(lane)
     prepare = dataclasses.replace(
         gate_job(42, STORAGE_PREPARER, "Verify and pack locked frontend dependencies"),
         conclusion="success" if prepared else "cancelled",
     )
-    evidence = with_jobs(
-        base, prepare, gate_job(original.id, STORAGE_LANE, storage_step)
-    )
+    evidence = with_jobs(base, prepare, gate_job(original.id, lane, storage_step))
 
     decision = classify(evidence)
 
     by_name = {item.job.name: item.kind for item in decision.jobs}
     assert decision.verdict != "rerun"
-    assert by_name[STORAGE_LANE] == "kora"
+    assert by_name[lane] == "kora"
     if not prepared:
         assert by_name[STORAGE_PREPARER] == "kora"
 
@@ -474,7 +477,8 @@ def with_runner_name(job: Job) -> Job:
 def test_unassigned_job_with_runner_facts_does_not_rerun(
     change: Callable[[Job], Job],
 ) -> None:
-    evidence = with_jobs(recorded("unacquired_storage_lane"), change(unacquired_lane()))
+    base, original = storage_case(STORAGE_LANE)
+    evidence = with_jobs(base, change(original))
 
     decision = classify(evidence)
     classes = kinds(evidence)

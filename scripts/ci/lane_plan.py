@@ -14,6 +14,7 @@ CHILDREN = 3
 MAXIMUM_LANES = 23
 UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
 UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.18"
+SPLIT_STORAGE_ENVIRONMENTS = (UBUNTU_PYTHON_FLOOR, "macos-15-3.11.18")
 EXTRA_RUNTIME_LANE = "local-runtime-2"
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
@@ -322,7 +323,7 @@ def recorded_table(
             )
             or (
                 lane == STORAGE_EXTRA_INSTALLED_LANE
-                and environment != UBUNTU_PYTHON_FLOOR
+                and environment not in SPLIT_STORAGE_ENVIRONMENTS
             )
         ):
             raise PlanFailure(

@@ -46,6 +46,7 @@ LANE_OUTCOMES = {
     "general-20": TESTS_ONLY,
     f"general-{MAXIMUM_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
+    "storage-installed-2": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
     "local-runtime-2": WITHOUT_STATIC_CHECKS,
     **dict.fromkeys(local_runtime_launch_lanes(MACOS), TESTS_ONLY),
@@ -55,7 +56,8 @@ PLATFORM_LANES = tuple(
     (platform, lane)
     for platform in (LINUX, MACOS)
     for lane in LANE_OUTCOMES
-    if lane not in MACOS_ONLY_LAUNCH_LANES or platform == MACOS
+    if (lane not in MACOS_ONLY_LAUNCH_LANES and lane != "storage-installed-2")
+    or platform == MACOS
 )
 UNPLANNED_LANES = (
     "general-0",
@@ -241,7 +243,7 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
         ),
         **(
             {"FRONTEND_PREPARATION_OUTCOME": "success"}
-            if (platform, lane) == (MACOS, "storage")
+            if platform == MACOS and lane in ("storage", "storage-installed-2")
             else {}
         ),
         "DISTRIBUTIONS_OUTCOME": "success" if lane == "static-checks" else "skipped",
@@ -453,16 +455,17 @@ def test_linux_floor_static_guard_requires_storage_tests_and_upload(
     [
         (LINUX, "3.11.18", True),
         (LINUX, "3.15.3", False),
-        (MACOS, "3.11.18", False),
+        (MACOS, "3.11.18", True),
+        (MACOS, "3.15.3", False),
     ],
 )
-def test_extra_installed_storage_guard_requires_linux_floor(
+def test_extra_installed_storage_guard_requires_python_floor(
     tmp_path: Path, system: str, python: str, admitted: bool
 ) -> None:
     result = run_gate(
         ["scaffold-lane"],
         {
-            **expected_lane_outcomes(LINUX, "storage"),
+            **expected_lane_outcomes(system, "storage-installed-2"),
             "KORA_SCAFFOLD_OS": system,
             "KORA_SCAFFOLD_PYTHON": python,
             "KORA_SCAFFOLD_LANE": "storage-installed-2",
