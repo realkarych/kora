@@ -2,12 +2,22 @@ import pytest
 
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.migrations import current_revision, upgrade_database
+from kora.db.migrations.environment import alembic_config, head_revision, pending_steps
 from tests.db.test_migrations import HEAD_REVISION
 from tests.measurements.harness import new_report
 from tests.measurements.pricing_lifetime_support import (
+    PRICING_MIGRATION_STEPS,
     pricing_close_recovery,
     pricing_interruption,
 )
+
+
+def test_pricing_migration_count_matches_the_path_from_0001_to_head() -> None:
+    config = alembic_config()
+
+    steps = pending_steps(config, "0001", head_revision(config))
+
+    assert steps == PRICING_MIGRATION_STEPS
 
 
 @pytest.mark.asyncio

@@ -87,8 +87,8 @@ async def test_graph_version_value_encoding_migration(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0006",
-            "first_claim_catalog_0035",
-            29,
+            "team_authorization_0036",
+            30,
         )
         assert after == before.history
         assert versions == [None]
@@ -256,8 +256,8 @@ async def test_graph_value_migration_recovery_releases_resources(
         assert locks == 0
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0006",
-            "first_claim_catalog_0035",
-            29,
+            "team_authorization_0036",
+            30,
         )
         assert differences == []
         assert stage.database is not None
@@ -306,7 +306,7 @@ async def test_graph_value_migration_failure_preserves_history_and_recovers(
         assert schema_after == schema_before
         assert after == before.history
         assert locks == 0
-        assert recovered.to_revision == "first_claim_catalog_0035"
+        assert recovered.to_revision == "team_authorization_0036"
         assert observed.ledger is not None
         assert (
             observed.ledger.outstanding == observed.ledger.closed_while_checked_out == 0
@@ -355,7 +355,7 @@ async def test_graph_value_migration_handles_prepared_schema(
                 differences_ignoring_expression_indexes
             )
 
-        assert report.to_revision == "first_claim_catalog_0035"
+        assert report.to_revision == "team_authorization_0036"
         assert after == before.history
         assert differences == []
     finally:

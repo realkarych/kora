@@ -141,10 +141,10 @@ async def test_retention_snapshot_migration_preserves_legacy_rows(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0002",
-            "first_claim_catalog_0035",
-            33,
+            "team_authorization_0036",
+            34,
         )
-        assert revision == "first_claim_catalog_0035"
+        assert revision == "team_authorization_0036"
         assert after == before.history
         assert differences == []
         assert foreign_keys == before.foreign_keys
@@ -214,8 +214,8 @@ async def test_retention_snapshot_migration_recovers_compatible_schema(
                 ).scalar_one()
                 assert validated is True
 
-        assert report.to_revision == "first_claim_catalog_0035"
-        assert report.steps == 33
+        assert report.to_revision == "team_authorization_0036"
+        assert report.steps == 34
         assert after == before.history
         assert differences == []
         assert snapshot == UnversionedRetention()
