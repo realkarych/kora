@@ -54,9 +54,20 @@ from kora.runner.sink import BATCH_WINDOW_NS, JournalWriter, RunnerSink
 from tests.plugins.harness.fake.fake_support import step
 from tests.protocols.runtime_documents import ATTEMPT, workload
 
+SECOND: Final[int] = 1_000_000_000
 FIXED_NOW: Final[datetime] = datetime(2026, 11, 12, tzinfo=UTC)
 TEST_DEADLINE_SECONDS: Final[float] = 60.0
 T = TypeVar("T")
+
+
+def deadline(seconds: int, uncertainty: int = 0) -> ExecutionDeadline:
+    return ExecutionDeadline(
+        at=FIXED_NOW + timedelta(seconds=seconds),
+        scope_kind="run",
+        scope_id="run-1",
+        clock_uncertainty=timedelta(seconds=uncertainty),
+        grace=timedelta(seconds=30),
+    )
 
 
 def run(work: Coroutine[object, object, T]) -> T:

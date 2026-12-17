@@ -258,7 +258,7 @@ def test_claude_event_projection_counts_one_turn_per_message_id() -> None:
     events.assistant("msg-1", None, (TextPiece("one"),))
     events.assistant("msg-2", None, (TextPiece("two"),))
 
-    events.finish()
+    events.finish_session()
 
     turns = [event for event in sink.events if isinstance(event, TurnEvent)]
     assert [event.kind for event in sink.events] == [
@@ -275,7 +275,7 @@ def test_claude_event_projection_truncates_turn_text() -> None:
     events.observe_init(init_fields())
     events.assistant("msg-1", None, (TextPiece("a" * MAX_TEXT_BYTES),))
 
-    events.finish()
+    events.finish_session()
 
     turn = sink.events[1]
     assert isinstance(turn, TurnEvent)
@@ -376,7 +376,7 @@ def test_claude_event_projection_keeps_the_last_usage_delta() -> None:
     )
     events.usage_delta({"output_tokens": 2})
 
-    events.finish()
+    events.finish_session()
 
     usage = [event for event in sink.events if isinstance(event, UsageEvent)]
     assert [event.kind for event in sink.events] == [
@@ -521,7 +521,7 @@ def test_claude_projection_keeps_calls_above_final_output() -> None:
             }
         },
     )
-    events.finish()
+    events.finish_session()
 
     usage = sink.events[1]
     ended = sink.events[2]
@@ -575,7 +575,7 @@ def test_claude_event_projection_keeps_reasoning_inside_the_final_output() -> No
             }
         },
     )
-    events.finish()
+    events.finish_session()
 
     usage = sink.events[1]
     assert isinstance(usage, UsageEvent)
@@ -629,6 +629,30 @@ def test_claude_event_projection_refuses_a_non_integer_final_token_count() -> No
     assert [event.kind for event in sink.events] == ["session_started", "usage"]
     assert events.observation().usage.rows[0].input_tokens == 25
     assert events.observation().usage.completeness == "partial"
+
+
+def test_claude_event_projection_refuses_turns_before_init() -> None:
+    sink, events = projector()
+
+    with pytest.raises(KoraProtocolError) as caught:
+        events.assistant("msg-1", None, (TextPiece("one"),))
+
+    assert caught.value.code == "harness_error"
+    assert sink.events == []
+
+
+def test_claude_event_projection_refuses_a_second_init() -> None:
+    sink, events = projector()
+    events.observe_init(init_fields())
+    original = events.facts
+
+    with pytest.raises(KoraProtocolError) as caught:
+        events.observe_init({**init_fields(), "session_id": "replacement"})
+
+    assert caught.value.code == "harness_error"
+    assert original is not None
+    assert events.facts is original
+    assert [event.kind for event in sink.events] == ["session_started"]
 
 
 def test_claude_event_projection_refuses_an_unknown_api_key_source() -> None:

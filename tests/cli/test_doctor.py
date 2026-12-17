@@ -54,8 +54,8 @@ def url_text(url: URL) -> str:
     return url.render_as_string(hide_password=False)
 
 
-def postgresql_url(port: int, password: str = HIDDEN_MARKER) -> str:
-    return f"postgresql+asyncpg://kora:{password}@127.0.0.1:{port}/kora"
+def postgresql_url(port: int) -> str:
+    return f"postgresql+asyncpg://kora:{HIDDEN_MARKER}@127.0.0.1:{port}/kora"
 
 
 def configure_installation(root: Path) -> None:

@@ -82,16 +82,14 @@ from tests.plugins.runtime.local.testing_support import attempt, composition
 from tests.runner.agent_support import (
     FAKE_SPEC,
     FIXED_NOW,
+    SECOND,
     FakeResolver,
     GatedScript,
     ObservedFakeHarness,
     SteppedClock,
+    deadline,
     make_world,
     script,
-)
-from tests.runner.test_runner_outcome_covers_every_stop_deadline_escalation import (
-    SECOND,
-    deadline,
 )
 from tests.runner.test_session_result_protection import observation
 from tests.support.local_delivery import delivery_server

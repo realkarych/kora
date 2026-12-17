@@ -30,7 +30,7 @@ from kora.testing.seed_checkout import (
     SeedCheckout,
     SeedSourceObserver,
 )
-from kora.testing.seed_repository import create_seed_repository
+from kora.testing.seed_repository import configured_seed_repository
 
 T = TypeVar("T")
 TESTING_PROMPT: Final[str] = "run the script"
@@ -128,9 +128,7 @@ class TestingLocal:
         root = original_root.path
         remote = original_remote.path
         home = root / "home"
-        provider, seed_checkout = create_seed_repository(
-            original_root, original_remote, ctx.clock
-        )
+        seed = configured_seed_repository(original_root, original_remote, ctx.clock)
         (root / "state").mkdir(mode=0o700)
         runtime = await LocalRuntime.open(
             LocalRuntimeConfiguration(state_root=str(root / "state")),
@@ -140,7 +138,7 @@ class TestingLocal:
             socket_directory=sockets,
             runner=testing_runner_command(),
         )
-        return cls(runtime, provider, root, remote, seed_checkout, ctx)
+        return cls(runtime, seed.provider, root, remote, seed.checkout, ctx)
 
     def _seed_binding_current(self) -> bool:
         if self._close_task is not None:

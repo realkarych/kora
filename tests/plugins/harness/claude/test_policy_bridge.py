@@ -200,7 +200,7 @@ async def test_adapter_exception_order(
     if not exhausted:
         events.assistant("message", agent, (ToolPiece(tool, "call"),))
         events.tool_result("call", not allowed, "done")
-        events.finish()
+        events.finish_session()
 
     assert reply.get("hookSpecificOutput") == {
         "hookEventName": "PreToolUse",

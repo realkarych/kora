@@ -182,9 +182,7 @@ def prepare_wheelhouse(
                 pending.append(requirement)
 
 
-def build_wheel(
-    source: Path, output: Path, *, environment: Mapping[str, str] | None = None
-) -> None:
+def build_wheel(source: Path, output: Path) -> None:
     run_setup(
         [
             "uv",
@@ -197,8 +195,7 @@ def build_wheel(
             "--out-dir",
             str(output),
             str(source),
-        ],
-        environment=environment,
+        ]
     )
 
 

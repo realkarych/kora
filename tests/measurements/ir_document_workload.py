@@ -115,8 +115,8 @@ def materialized_document(
     return value
 
 
-def refused_document(position: str, size: int = 1000) -> dict[str, object]:
-    value = materialized_document(size)
+def refused_document(position: str) -> dict[str, object]:
+    value = materialized_document(1000)
     nodes = cast(
         "dict[str, dict[str, object]]",
         cast("dict[str, object]", value["graph"])["nodes"],
