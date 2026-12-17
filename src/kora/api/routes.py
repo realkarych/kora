@@ -22,6 +22,10 @@ class RouteName(StrEnum):
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_RESULT = "/api/v1/namespaces/{ns}/runs/{run}/result"
+    OIDC_LOGIN = "/api/v1/auth/oidc/login"
+    OIDC_CALLBACK = "/api/v1/auth/oidc/callback"
+    TEAM_TOKENS = "/api/v1/auth/tokens"
+    REVOKE_TEAM_CREDENTIAL = "/api/v1/auth/tokens/{token_id}"
     LOGIN_LINKS = LOGIN_LINK_PATH
     REDEEM_LOGIN = REDEEM_PATH
     CONSOLE_LOGOUT = "/api/v1/auth/session"
@@ -40,6 +44,10 @@ class RouteName(StrEnum):
 
 
 CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
+    RouteName.OIDC_LOGIN: frozenset({"GET"}),
+    RouteName.OIDC_CALLBACK: frozenset({"GET"}),
+    RouteName.TEAM_TOKENS: frozenset({"POST"}),
+    RouteName.REVOKE_TEAM_CREDENTIAL: frozenset({"DELETE"}),
     RouteName.LOGIN_LINKS: frozenset({"POST"}),
     RouteName.REDEEM_LOGIN: frozenset({"GET"}),
     RouteName.CONSOLE_LOGOUT: frozenset({"DELETE"}),

@@ -16,6 +16,8 @@ from kora.api.console_assets import ConsoleAssets
 from kora.api.console_session_page import SessionAccess, read_session_page
 from kora.api.console_sessions import (
     SESSION_LIFETIME,
+    TEAM_SESSION_LIFETIME,
+    BrowserIdentity,
     ConsoleSession,
     ConsoleSessions,
     Credential,
@@ -83,13 +85,19 @@ def _secret(values: list[str]) -> str | None:
     return values[0] if re.fullmatch(CODE_PATTERN, values[0]) else None
 
 
-def _cookie(request: Request, key: str) -> str | None:
+def unique_cookie(request: Request, key: str) -> str | None:
     pieces = (
         value.strip().partition("=")
         for header in request.headers.getlist("cookie")
         for value in header.split(";")
     )
-    return _secret([value for name, equals, value in pieces if equals and name == key])
+    values = [value for name, equals, value in pieces if equals and name == key]
+    return values[0] if len(values) == 1 else None
+
+
+def _cookie(request: Request, key: str) -> str | None:
+    value = unique_cookie(request, key)
+    return _secret([value]) if value is not None else None
 
 
 def _set_cookies(response: Response, session: str, csrf: str, max_age: int) -> None:
@@ -113,6 +121,9 @@ class ConsoleRoutes:
     digest: Callable[[RequestInfo], str | None]
     authenticate_digest: Callable[[str, AuthenticationContext], Awaitable[Principal]]
     database: Database
+    authenticate_browser: (
+        Callable[[str, str, AuthenticationContext], Awaitable[Principal]] | None
+    ) = None
 
     def register(
         self,
@@ -222,14 +233,42 @@ class ConsoleRoutes:
         url = self.origin + RouteName.REDEEM_LOGIN.value.format(code=code)
         return JSONResponse({"url": url}, status_code=201)
 
+    def start_team_session(self, owner: str) -> RedirectResponse | None:
+        if self.authenticate_browser is None:
+            return None
+        started = self.sessions.start_team(owner)
+        if started is None:
+            return None
+        key, session = started
+        response = RedirectResponse(RouteName.SESSION_PAGE.value, status_code=303)
+        _set_cookies(
+            response, key, session.csrf, int(TEAM_SESSION_LIFETIME.total_seconds())
+        )
+        return response
+
     async def authority(
-        self, credential: Credential
+        self, credential: Credential | BrowserIdentity
     ) -> Principal | ApiErrorEnvelope | None:
+        check: Callable[[AuthenticationContext], Awaitable[Principal]]
+        if isinstance(credential, BrowserIdentity):
+            if self.authenticate_browser is None:
+                return None
+            check = partial(
+                self.authenticate_browser, credential.owner, credential.token_id
+            )
+        else:
+            check = partial(self.authenticate_digest, credential.digest)
         principal = await authenticate_personal_or_service(
-            lambda ctx: self.authenticate_digest(credential.digest, ctx),
+            check,
             self.sessions.clock,
             "user",
         )
+        if (
+            isinstance(credential, BrowserIdentity)
+            and isinstance(principal, Principal)
+            and (principal.namespaces or principal.platform or principal.approve)
+        ):
+            return None
         if isinstance(principal, Principal) and (
             principal.token_id,
             principal.owner,
@@ -269,7 +308,8 @@ class ConsoleRoutes:
             now = self.sessions.clock.now()
             if principal is None or link.expires <= now:
                 return console_error(request, ApiErrorCode.UNAUTHENTICATED)
-            started = self.sessions.start(link, now)
+            team = self.authenticate_browser is not None
+            started = self.sessions.start(link, now, team=team)
             if started is None:
                 return console_error(request, ApiErrorCode.UNAVAILABLE)
             key, session = started
@@ -280,7 +320,8 @@ class ConsoleRoutes:
                 else f"/console/runs/{selection.namespace}/{selection.run_id}"
             )
             response = RedirectResponse(target, status_code=303)
-            max_age = int(SESSION_LIFETIME.total_seconds())
+            lifetime = TEAM_SESSION_LIFETIME if team else SESSION_LIFETIME
+            max_age = int(lifetime.total_seconds())
             _set_cookies(response, key, session.csrf, max_age)
             return response
 
@@ -296,7 +337,9 @@ class ConsoleRoutes:
         session = self.sessions.current(key)
         return None if key is None or session is None else (key, session)
 
-    async def logout(self, request: Request) -> Response:
+    def mutation_session(
+        self, request: Request
+    ) -> tuple[str, ConsoleSession] | Response:
         if request.headers.getlist("origin") != [self.origin]:
             return console_error(request, ApiErrorCode.FORBIDDEN)
         active = self.session(request)
@@ -312,6 +355,13 @@ class ConsoleRoutes:
             or not compare_digest(csrf, session.csrf)
         ):
             return console_error(request, ApiErrorCode.FORBIDDEN)
+        return key, session
+
+    async def logout(self, request: Request) -> Response:
+        active = self.mutation_session(request)
+        if isinstance(active, Response):
+            return active
+        key, _ = active
         del self.sessions.sessions[key]
         response = Response(status_code=204)
         _set_cookies(response, "", "", 0)

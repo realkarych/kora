@@ -236,13 +236,22 @@ async def _trigger(
     return _response(result, namespace_name, request_id)
 
 
-def trigger_handler(services: GraphServices, clock: Clock) -> TriggerHandler:
+def trigger_handler(
+    services: GraphServices, clock: Clock, *, team: bool = False
+) -> TriggerHandler:
     selection = ManualStartSelection(services.database)
 
     async def trigger(request: Request, ns: str, graph: str) -> Response:
         principal = current_exchange().principal
         if principal is None:
             raise RuntimeError("A start requires an authenticated principal.")
+        if team:
+            return error_response(
+                definitive_error(
+                    ApiErrorCode.FORBIDDEN, request_id=current_exchange().request_id
+                ),
+                method=request.method,
+            )
         result = await _trigger(
             services, selection, clock, request, principal, (ns, graph)
         )

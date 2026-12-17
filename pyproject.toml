@@ -86,6 +86,10 @@ serve = [
     "kora[cel]",
     "uvicorn==0.57.0",
 ]
+team = [
+    "cryptography==51.0.1",
+    "pyjwt[crypto]==2.15.1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kora"]
