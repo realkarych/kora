@@ -2,6 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Boolean,
+    Integer,
     Table,
     Text,
     and_,
@@ -58,10 +59,21 @@ async def claim_row(
             ),
         )
         valid = case((row_fits(owner, maximum), valid), else_=False)
-    statement = select(
-        valid.label("admitted"),
-        *(case((valid, owner.c[name])).label(name) for name in fields),
-    ).where(predicate)
+        rowid = literal_column("rowid", Integer())
+        checked = (
+            select(case((valid, rowid)).label("admitted_row"))
+            .where(predicate)
+            .subquery()
+        )
+        statement = select(
+            rowid.is_not(None).label("admitted"),
+            *(owner.c[name] for name in fields),
+        ).select_from(checked.outerjoin(owner, rowid == checked.c.admitted_row))
+    else:
+        statement = select(
+            valid.label("admitted"),
+            *(case((valid, owner.c[name])).label(name) for name in fields),
+        ).where(predicate)
     if lock:
         writer_transaction(connection).require_active()
         statement = statement.with_for_update(skip_locked=skip_locked)

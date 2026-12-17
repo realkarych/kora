@@ -171,13 +171,13 @@ class UtcTimestamp(TypeDecorator[datetime]):
             return moment.isoformat(timespec="microseconds")
         return moment
 
-    def process_result_value(
-        self, value: datetime | str | None, dialect: Dialect
-    ) -> datetime | None:
+    def process_result_value(self, value: object, dialect: Dialect) -> datetime | None:
         if value is None:
             return None
         if isinstance(value, str):
             return datetime.strptime(value, TIMESTAMP_TEXT_FORMAT).replace(tzinfo=UTC)
+        if not isinstance(value, datetime):
+            raise ValueRejected("invalid timestamp representation")
         return normalise_timestamp(value)
 
 

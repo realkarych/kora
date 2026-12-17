@@ -153,18 +153,26 @@ async def read_pending_promotion_scope(
     return GraphResourceScope(namespace_id, graph_id, version_id)
 
 
+def promotion_receipt_match(
+    scope: GraphResourceScope, run_id: str, limits: PromotionReadLimits
+) -> ColumnElement[bool]:
+    fields = run_promotion_admission.c
+    return and_(
+        _admitted_promotion(run_id, limits),
+        fields.namespace_id == scope.namespace_id,
+        fields.graph_id == scope.graph_id,
+        fields.graph_version_id == scope.version_id,
+    )
+
+
 async def admitted_promotion_receipt(
     connection: AsyncConnection,
     scope: GraphResourceScope,
     run_id: str,
     limits: PromotionReadLimits,
 ) -> str | None:
-    fields = run_promotion_admission.c
-    statement = select(fields.receipt_id).where(
-        _admitted_promotion(run_id, limits),
-        fields.namespace_id == scope.namespace_id,
-        fields.graph_id == scope.graph_id,
-        fields.graph_version_id == scope.version_id,
+    statement = select(run_promotion_admission.c.receipt_id).where(
+        promotion_receipt_match(scope, run_id, limits)
     )
     value: object = await connection.scalar(statement)
     return value if type(value) is str else None

@@ -3,11 +3,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from pydantic import ValidationError
-from sqlalchemy import and_, case, func, literal_column, or_, select
+from sqlalchemy import and_, case, func, literal_column, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
@@ -22,9 +20,18 @@ from kora.db.identifiers import (
     IdentifierGenerator,
     is_identifier,
 )
-from kora.db.tables import approval_request, attempt, node_instance, run, wait
+from kora.db.tables import (
+    FINISHED_NODE_STATUSES,
+    approval_request,
+    attempt,
+    node_instance,
+    run,
+    wait,
+)
 from kora.db.types import PATH_LENGTH, normalise_timestamp
+from kora.engine.cancellation import CancellationOutcome, read_pending_state
 from kora.engine.claim_context import ClaimRun, claim_record
+from kora.engine.completion_models import REPORT_OUTCOMES
 from kora.engine.expiry import observe_attempt_expiry, record_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
@@ -106,6 +113,34 @@ async def admit_staging_inventory(
     return await connection.scalar(admitted) is not None
 
 
+async def retire_scheduling_mark(context: ExpiryContext) -> None:
+    nodes = select(node_instance.c.id).where(node_instance.c.run_id == context.run_id)
+    unfinished = nodes.where(node_instance.c.status.not_in(FINISHED_NODE_STATUSES))
+    pending = select(1).where(
+        attempt.c.node_instance_id.in_(nodes),
+        or_(
+            attempt.c.status.not_in(REPORT_OUTCOMES),
+            attempt.c.execution_state.not_in(("stopped", "not_started")),
+            attempt.c.recovery_required,
+        ),
+    )
+    waiting = select(1).where(
+        wait.c.node_instance_id.in_(nodes), wait.c.status == "open"
+    )
+    await context.connection.execute(
+        update(run)
+        .where(
+            run.c.id == context.run_id,
+            run.c.needs_scheduling,
+            run.c.target_held_since.is_(None),
+            ~unfinished.exists(),
+            ~pending.exists(),
+            ~waiting.exists(),
+        )
+        .values(needs_scheduling=False)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class StagingMaintenance:
     database: Database
@@ -121,7 +156,7 @@ class StagingMaintenance:
             row = await claim_record(
                 reader, ClaimRun, run, run.c.id == run_id, self.limits.parent_bytes
             )
-        except (ClaimSourcesRejected, ValidationError):
+        except ValueError:
             return None
         if row is not None and all(
             map(is_identifier, (row.namespace_id, row.graph_id, row.graph_version_id))
@@ -176,8 +211,14 @@ class StagingMaintenance:
                 scope = GraphResourceScope(
                     parent.namespace_id, parent.graph_id, parent.graph_version_id
                 )
+                cancelled_early = (
+                    parent.status == "cancelled"
+                    and parent.started_at is None
+                    and attempt_id is None
+                    and observed_at is None
+                )
                 if not lease:
-                    if not await admit_staging_inventory(
+                    if not cancelled_early and not await admit_staging_inventory(
                         writer, run_id, personal_codex=self.personal_codex
                     ):
                         return False
@@ -189,6 +230,20 @@ class StagingMaintenance:
                     )
                     await locks.acquire_scopes(scopes, deadline=deadline)
                 if stopped():
+                    return False
+                if cancelled_early:
+                    try:
+                        saved = await read_pending_state(
+                            writer, parent.namespace_id, parent.graph_id, run_id
+                        )
+                    except ValueError:
+                        return False
+                    if saved and saved.outcome() is CancellationOutcome.UNCHANGED:
+                        await writer.execute(
+                            update(run)
+                            .where(run.c.id == run_id, run.c.needs_scheduling)
+                            .values(needs_scheduling=False)
+                        )
                     return False
                 context = ExpiryContext(
                     writer,
@@ -215,7 +270,7 @@ class StagingMaintenance:
                         return False
                     if parent.deadline_expired_at is None:
                         await record_run_expiry(context, observed_at)
-                return await self._settle(context)
+                return await self._settle(context, parent)
         except (ScopeDeadlineExpired, DatabaseWriterRejected, TimeoutError) as error:
             if (
                 startup
@@ -270,8 +325,14 @@ class StagingMaintenance:
             return False
         return await self._apply(run_id, deadline, stopped, observed_at=now)
 
-    async def _settle(self, context: ExpiryContext) -> bool:
+    async def _settle(self, context: ExpiryContext, parent: ClaimRun) -> bool:
         state = await settle_run(context)
+        if state is RunSettlementState.UNCHANGED and parent.status in (
+            "succeeded",
+            "failed",
+            "cancelled",
+        ):
+            await retire_scheduling_mark(context)
         if state is RunSettlementState.EXPIRED:
             candidate = await context.connection.scalar(
                 select(attempt.c.id)

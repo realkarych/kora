@@ -1,10 +1,10 @@
 import re
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.tables import attempt, run
+from kora.db.tables import attempt, run, run_promotion_admission
 from kora.db.types import SQLITE
 from kora.engine.deadline_records import duration_us
 from kora.engine.expiry_context import ExpiryContext, bounded_json
@@ -12,7 +12,7 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.run_promotion_read import (
     ManualPromotionHeader,
     PromotionReadLimits,
-    admitted_promotion_receipt,
+    promotion_receipt_match,
     sqlite_record_width,
 )
 from kora.ir.scalars import Duration
@@ -90,37 +90,41 @@ async def read_expiry_run_source(
     run_id: str,
     limits: PromotionReadLimits,
 ) -> ExpiryRun | None:
-    receipt = await admitted_promotion_receipt(connection, scope, run_id, limits)
-    if receipt is None:
-        return None
+    fields = run_promotion_admission.c
+    admission = select(fields.run_id, fields.receipt_id).where(
+        promotion_receipt_match(scope, run_id, limits)
+    )
+    matches = and_(
+        run.c.namespace_id == scope.namespace_id,
+        run.c.graph_id == scope.graph_id,
+        run.c.graph_version_id == scope.version_id,
+    )
     if connection.dialect.name == SQLITE:
-        fits = await connection.scalar(
-            select(sqlite_record_width(list(run.c)) <= limits.parent_bytes).where(
-                run.c.id == run_id
-            )
-        )
-        if fits is not True:
-            return None
-    with await connection.execute(
+        admission = admission.where(func.typeof(fields.receipt_id) == "text")
+        fits = sqlite_record_width(list(run.c)) <= limits.parent_bytes
+        matches = case((fits, matches), else_=False)
+    admitted = admission.cte().prefix_with("MATERIALIZED")
+    statement = (
         select(
+            admitted.c.receipt_id,
             run.c.status,
             run.c.started_at,
             run.c.deadline_expired_at,
             run.c.rerun_of_run_id,
             bounded_json(run.c.trigger, limits.parent_bytes).label("trigger"),
             bounded_json(run.c.limits, limits.parent_bytes).label("limits"),
-        ).where(
-            run.c.id == run_id,
-            run.c.namespace_id == scope.namespace_id,
-            run.c.graph_id == scope.graph_id,
-            run.c.graph_version_id == scope.version_id,
         )
-    ) as result:
+        .select_from(admitted.join(run, run.c.id == admitted.c.run_id))
+        .where(matches)
+    )
+    with await connection.execute(statement) as result:
         row = result.mappings().one_or_none()
     if row is None:
         return None
+    values = dict(row)
+    receipt = values.pop("receipt_id")
     try:
-        saved = ExpiryRun.model_validate(dict(row))
+        saved = ExpiryRun.model_validate(values)
     except ValueError:
         return None
     return saved if saved.trigger.occurrence_key == receipt else None
