@@ -20,7 +20,11 @@ from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
 from kora.ir.structured_output import StructuredOutputValidationError
 from kora.models.errors import ApiErrorCode
-from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
+from kora.models.first_agent import (
+    FirstAgentInstallation,
+    prepare_personal_request,
+    prepare_team_request,
+)
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_claim
 from kora.observability import ComponentLogger
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -80,6 +84,12 @@ class PersonalClaims(WorkerClaimsRoute):
         log: ComponentLogger,
     ) -> None:
         super().__init__(poll)
+        if (
+            poll.team is not execution.team
+            or (None if poll.team is None else poll.team.namespace_id)
+            != records.team_namespace
+        ):
+            raise AgentExecutionRefused()
         self.execution = execution
         self.records = records
         self.storage = records.storage
@@ -114,6 +124,7 @@ class PersonalClaims(WorkerClaimsRoute):
             ).claim
             if (
                 self.claim is not None
+                and self.execution.team is None
                 and self.claim.execution_context.kind == "command"
             ):
                 try:
@@ -146,7 +157,11 @@ class PersonalClaims(WorkerClaimsRoute):
         )
         try:
             if body.phase == "seal":
-                if claim.execution_context.kind == "command":
+                if self.execution.team is not None:
+                    payload = prepare_team_request(
+                        claim, self.installation, version=CODEX_VERSION
+                    ).payload
+                elif claim.execution_context.kind == "command":
                     if self.channel.report is None:
                         return self.refuse()
                     payload = self.channel.report.sealed(claim, self.installation)
@@ -182,7 +197,8 @@ class PersonalClaims(WorkerClaimsRoute):
                     error = outcome
                 elif isinstance(outcome, ReportResult):
                     if (
-                        not isinstance(self.channel.report, ReportRequest)
+                        self.execution.team is not None
+                        or not isinstance(self.channel.report, ReportRequest)
                         or claim.execution_context.kind != "command"
                     ):
                         return self.refuse()

@@ -62,6 +62,16 @@ The initial permissions document permits only `{"version":1,"tools":[],"secrets"
 
 The current [service principal](../src/kora/protocols/authentication.py) identifies a worker. Its grant authorizes work on a specific attempt.
 
+### Installed team execution
+
+The internal [team service](../src/kora/standalone/team_service.py) composes the scheduler and a [single-slot worker](../src/kora/standalone/team_worker.py) with a separate private HTTP application. It rejects personal bootstrap state and static user tokens. The installation supplies dedicated team storage and a service credential scoped to one namespace, without transcripts, approvals or platform access. OIDC and team user tokens never go to the supervisor. The service checks the current credential, worker registration, incarnation and execution domain. The service initializes the empty default price revision before scheduler recovery. A PostgreSQL writer holds shared locks on the worker and its service credential until commit. A start takes these locks before capacity locks. Bound the wait for concurrent updates and recheck the current identity under the locks. A superseded registration cannot authorize a new run or recover its old profile by replaying registration.
+
+Only a qualified supervisor for isolated Codex with a separate team API key may enable real execution. No installed command or environment setting selects one. Without that qualification keep starts closed. Never use the personal ChatGPT profile, its credentials or the personal exception for leader and process group evidence. The [offline test](../tests/team_authorization/test_team_worker.py) supplies the only supervisor used here. Its responses and closure evidence cannot qualify an installation.
+
+The first profile accepts one literal Codex node, one whole-object `$params` input, a summary schema and an agent session. Config and parameters each have a 64 KiB limit. It excludes commands, graph secrets and additional namespace execution policy. Check the namespace policy before acceptance, attempt creation and the first grant. A change to an unsupported policy withholds the grant until the policy is compatible again. An obsolete account revision cannot recover this way. A queued attempt without a deadline can keep the slot occupied after revocation. A denied claim alone does not prove that the attempt is safe to release. The private API and worker reconstruct the same request and require a deny-all tool policy in both the config and effective policy. Recheck the pinned account before sealing the request and when accepting results. A revoked revision cannot publish an answer. A closed attempt can settle as failed with usage retained. Unconfirmed shutdown leaves capacity charged.
+
+Read the saved pair only for a bound run in the worker's namespace. Check API-key billing on both session and usage records. Reading history after the worker stops requires the reader's current namespace grants. Access to the output still requires Viewer and `transcripts`.
+
 ### Tools and isolation
 
 Apply restrictions from the graph, preset and node together. A denial at any level takes precedence. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.

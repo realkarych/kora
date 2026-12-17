@@ -116,7 +116,11 @@ def _checked_grant(current: HeartbeatContext, now: datetime) -> GrantBinding:
 
 
 def _report(
-    current: HeartbeatContext, error: ErrorClass | None, kind: str
+    current: HeartbeatContext,
+    error: ErrorClass | None,
+    kind: str,
+    *,
+    personal_codex: bool,
 ) -> TerminalReport:
     saved, grant = current.attempt, current.grant
     recovery = None if saved.recovery is None else saved.recovery.worker
@@ -162,7 +166,7 @@ def _report(
         evidence,
         (grant,),
         saved.grant_history_count,
-        personal_codex=True,
+        personal_codex=personal_codex,
     )
     return TerminalReport(
         outcome="succeeded" if error is None else "failed",
@@ -285,6 +289,7 @@ async def _finish(
     error: ErrorClass | None,
     kind: str,
     graph: tuple[GraphVersionPin, GraphVersionIdentityLimits] | None,
+    personal_codex: bool,
 ) -> None:
     connection = authority.connection
     saved, node, grant = current.attempt, current.node, current.grant
@@ -316,7 +321,7 @@ async def _finish(
     await _outputs(authority, current, source_binding_digest, kind)
     now = normalise_timestamp(authority.clock())
     binding = _checked_grant(current, now)
-    report = _report(current, error, kind)
+    report = _report(current, error, kind, personal_codex=personal_codex)
     outcome = prepare_outcome_record(
         authority.scope.namespace_id, saved.id, binding, report, saved.desired_state
     )
@@ -434,6 +439,7 @@ async def finish_agent(
     error: ErrorClass | None,
     kind: str = "agent",
     graph: tuple[GraphVersionPin, GraphVersionIdentityLimits] | None = None,
+    personal_codex: bool = True,
 ) -> None:
     try:
         await _finish(
@@ -444,6 +450,7 @@ async def finish_agent(
             error,
             kind,
             graph,
+            personal_codex,
         )
     except (
         ValueError,

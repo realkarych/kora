@@ -9,6 +9,7 @@ from kora.ir.json import (
     JsonShapeError,
     parse_json_object,
 )
+from kora.ir.text import PLACEHOLDERS
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.worker_claims import WorkerClaim
 from kora.protocols.boundary import BoundaryModel
@@ -183,6 +184,22 @@ class PersonalRequest:
 def prepare_personal_request(
     claim: WorkerClaim, installation: FirstAgentInstallation, *, version: str
 ) -> PersonalRequest:
+    return _literal_request(claim, installation, version=version, team=False)
+
+
+def prepare_team_request(
+    claim: WorkerClaim, installation: FirstAgentInstallation, *, version: str
+) -> PersonalRequest:
+    return _literal_request(claim, installation, version=version, team=True)
+
+
+def _literal_request(
+    claim: WorkerClaim,
+    installation: FirstAgentInstallation,
+    *,
+    version: str,
+    team: bool,
+) -> PersonalRequest:
     check_personal_grant(claim, installation, "agent")
     config = claim.resolved_config
     schema = config.get("output_schema")
@@ -192,17 +209,32 @@ def prepare_personal_request(
         "run_id": claim.run_id,
         "path": [],
     }
+    keys = {"harness", "prompt", "output_schema", "workspace"}
+    policy: JsonObject = {}
+    if team:
+        keys.add("tool_policy")
+        policy = {"deny": ["*"]}
+        if (
+            config.get("tool_policy") != policy
+            or not isinstance(prompt, str)
+            or not prompt.strip()
+            or any(marker in prompt for marker in PLACEHOLDERS)
+            or not isinstance(schema, dict)
+            or schema.get("type") != "object"
+            or len(canonical_bytes(claim.params)) > 65536
+        ):
+            raise FirstAgentMismatch()
     if (
         installation.harness.implementation_version != version
         or version == "fake-1"
-        or config.keys() != {"harness", "prompt", "output_schema", "workspace"}
+        or config.keys() != keys
         or config["harness"] != "codex"
         or not isinstance(schema, dict)
         or not isinstance(prompt, str)
         or len(claim.input_bindings) != 1
         or next(iter(claim.input_bindings.values())) != binding
         or claim.execution_policy.get("values")
-        != {"namespace": {}, "node": {"tool_policy": {}}}
+        != {"namespace": {}, "node": {"tool_policy": policy}}
         or claim.execution_policy.get("semantics")
         != claim.execution_context.execution_semantics
     ):

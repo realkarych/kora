@@ -187,6 +187,32 @@ def prepare_personal_result(
             unconfirmed_calls=UnconfirmedSample(items=(), total=0),
             policy_bypass=False,
         )
+        return prepare_codex_artifacts(
+            result,
+            model=turn.model,
+            price=price,
+            worker_id=worker_id,
+            attempt_id=attempt_id,
+            node_path=node_path,
+            duration_ms=duration_ms,
+            request_digest=request_digest,
+        )
+    except ValidationError:
+        raise_safe(PersonalResultError())
+
+
+def prepare_codex_artifacts(
+    result: SessionResult,
+    *,
+    model: str,
+    price: PriceRevision,
+    worker_id: str,
+    attempt_id: str,
+    node_path: str,
+    duration_ms: int,
+    request_digest: str,
+) -> PersonalResult:
+    try:
         output = checked_structured_output(result)
         summary = output.value
         if not isinstance(summary, dict):
@@ -204,7 +230,7 @@ def prepare_personal_result(
             attempt_id=attempt_id,
             node_path=node_path,
             request_digest=request_digest,
-            model=turn.model,
+            model=model,
             summary_digest=sha256(output.canonical_bytes()).hexdigest(),
             session_digest=sha256(session.canonical_bytes()).hexdigest(),
         )
@@ -214,7 +240,7 @@ def prepare_personal_result(
             digest,
             result.usage,
             result.usage_coverage,
-            turn.model,
+            model,
         )
     except (
         AgentSessionValidationError,

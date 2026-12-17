@@ -223,7 +223,7 @@ def _facts(
     )
     if not findings.valid:
         return InstallationRefusal(findings)
-    if selection.personal_codex:
+    if selection.personal_codex or selection.team_codex:
         parameters = request.parameter_bytes()
         if len(parameters) > 65536 or (
             len(document.graph.nodes) == 2

@@ -67,6 +67,14 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 
 On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
 
+### Offline team worker
+
+Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.
+
+The [scenario](../tests/team_authorization/test_team_worker.py) compiles the feedback graph and exercises OIDC with a local signing key, the scheduler, authenticated private worker requests, artifact storage and authorized result reads after reopening the database. The recorded supervisor uses an in-memory Codex exchange and supplies process evidence. The test covers revocation, cancellation and refusal of personal billing and weaker closure evidence. It spends no model quota and establishes neither native isolation nor real provider access.
+
+At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
+
 ## Source checks and distributions
 
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
