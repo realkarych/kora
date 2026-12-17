@@ -333,7 +333,7 @@ jobs:
         run: printf 'KORA_LANE_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - name: Require successful macOS storage preparation job
         id: frontend_prepared
-        if: ${{ matrix.lane == 'storage' }}
+        if: ${{ matrix.lane == 'storage' || matrix.lane == 'storage-installed-2' }}
         env:
           PREPARATION_RESULT: ${{ needs.scaffold-macos-storage-prepare.result }}
         run: test "$PREPARATION_RESULT" = success
@@ -357,7 +357,7 @@ jobs:
         with:
           package_json_file: web/package.json
           run_install: false
-          cache: ${{ matrix.lane != 'storage' }}
+          cache: ${{ matrix.lane != 'storage' && matrix.lane != 'storage-installed-2' }}
           cache_dependency_path: web/pnpm-lock.yaml
       - name: Prepare verified uv and Python
         env:
@@ -374,12 +374,12 @@ jobs:
         id: dependencies
         run: bash scripts/ci/scaffold_lane.sh dependencies
       - name: Validate macOS storage artifact ID
-        if: ${{ matrix.lane == 'storage' }}
+        if: ${{ matrix.lane == 'storage' || matrix.lane == 'storage-installed-2' }}
         env:
           FRONTEND_ARTIFACT_ID: ${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}
         run: '[[ "$FRONTEND_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: ${{ matrix.lane == 'storage' }}
+        if: ${{ matrix.lane == 'storage' || matrix.lane == 'storage-installed-2' }}
         with:
           artifact-ids: ${{ needs.scaffold-macos-storage-prepare.outputs.artifact_id }}
           path: ${{ runner.temp }}/kora-macos-storage-download
@@ -389,7 +389,7 @@ jobs:
         env:
           KORA_FRONTEND_PAYLOAD_SHA256: ${{ needs.scaffold-macos-storage-prepare.outputs.payload_sha256 }}
         run: |
-          if test "$KORA_SCAFFOLD_LANE" = storage; then
+          if [[ $KORA_SCAFFOLD_LANE == storage || $KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then
             bash scripts/ci/macos_storage_frontend.sh consume
           else
             pnpm --dir web install --frozen-lockfile

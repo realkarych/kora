@@ -66,8 +66,7 @@ from tests.measurements.metadata_lifetime_support import (
     slow_statement,
 )
 from tests.support.databases import (
-    POSTGRES_DIGEST,
-    POSTGRES_TAG,
+    POSTGRES_IMAGE,
     DatabaseKind,
     PostgresServer,
     selected_databases,
@@ -159,9 +158,7 @@ def test_metadata_database_lifetime(
             step_started += report.durations[f"{kind.value}_fixture"]
             if server is not None:
                 report.environment["asyncpg"] = version("asyncpg")
-                report.environment["postgres_image"] = (
-                    f"{POSTGRES_TAG}@{POSTGRES_DIGEST}"
-                )
+                report.environment["postgres_image"] = POSTGRES_IMAGE
             (tmp_path / kind.value).mkdir(exist_ok=True)
             factory = DatabaseFactory(kind, tmp_path / kind.value, server)
             try:

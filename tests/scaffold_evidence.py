@@ -22,6 +22,7 @@ from scripts.ci.lane_plan import (
     MACOS_PI_TOOLS_LANE,
     MAXIMUM_LANES,
     SPECIAL_LANES,
+    SPLIT_STORAGE_ENVIRONMENTS,
     STORAGE_EXTRA_INSTALLED_LANE,
     STORAGE_SOURCE_LANE,
     TABLE,
@@ -127,7 +128,7 @@ PI_LAUNCH_EXCEPTIONS = frozenset(
 )
 SELECTION_FILE = "selection.txt"
 SELECTION_ARGUMENT = f"@{SELECTION_FILE}"
-FLOOR_INSTALLED_LANES = ("storage", STORAGE_EXTRA_INSTALLED_LANE)
+INSTALLED_STORAGE_LANES = ("storage", STORAGE_EXTRA_INSTALLED_LANE)
 EXTRA_INSTALLED_TESTS = frozenset(
     {
         "test_installed_storage_stops_blocked_native_work_before_tree_release",
@@ -239,11 +240,12 @@ def general_lanes(count: int) -> tuple[str, ...]:
 
 
 def special_lanes(operating_system: str, python: str) -> tuple[str, ...]:
+    lanes = SPECIAL_LANES
     if operating_system == MACOS:
-        return (*SPECIAL_LANES, *MACOS_ONLY_LAUNCH_LANES)
-    if environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR:
-        return (*SPECIAL_LANES, STORAGE_EXTRA_INSTALLED_LANE)
-    return SPECIAL_LANES
+        lanes = (*lanes, *MACOS_ONLY_LAUNCH_LANES)
+    if environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS:
+        return (*lanes, STORAGE_EXTRA_INSTALLED_LANE)
+    return lanes
 
 
 def evidenced_general_lanes(
@@ -259,8 +261,8 @@ def evidenced_general_lanes(
 def evidenced_lanes(
     operating_system: str, python: str, count: int, event: str
 ) -> tuple[str, ...]:
-    source_owner = operating_system == MACOS or (
-        environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR
+    source_owner = (
+        environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS
     )
     return (
         *special_lanes(operating_system, python),
@@ -270,13 +272,8 @@ def evidenced_lanes(
 
 
 def matrix_arguments(operating_system: str, python: str, lane: str) -> tuple[str, ...]:
-    if operating_system == MACOS:
-        if lane == "storage":
-            return (INSTALLED_CONFORMANCE,)
-        if lane == STATIC_CHECK_LANE:
-            return STORAGE_SOURCE_ARGUMENTS
-    if environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR:
-        if lane in FLOOR_INSTALLED_LANES:
+    if environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS:
+        if lane in INSTALLED_STORAGE_LANES:
             return (SELECTION_ARGUMENT,)
         if lane == STATIC_CHECK_LANE:
             return STORAGE_SOURCE_ARGUMENTS
@@ -616,8 +613,8 @@ def write_storage_selection(
     complete: Path, operating_system: str, python: str, lane: str, runner_temp: Path
 ) -> Path:
     if (
-        environment_key(operating_system, python) != UBUNTU_PYTHON_FLOOR
-        or lane not in FLOOR_INSTALLED_LANES
+        environment_key(operating_system, python) not in SPLIT_STORAGE_ENVIRONMENTS
+        or lane not in INSTALLED_STORAGE_LANES
     ):
         raise EvidenceFailure("unknown native installed Storage environment or lane")
     selected = installed_storage_partition(validated_collection(complete))[lane]
@@ -649,8 +646,8 @@ def expected_files(operating_system: str, python: str, lane: str) -> frozenset[s
     if lane in SINGLE_REPORT_LANES:
         files.add("junit.xml")
         selected = lane in local_runtime_launch_lanes(operating_system) or (
-            environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR
-            and lane in FLOOR_INSTALLED_LANES
+            environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS
+            and lane in INSTALLED_STORAGE_LANES
         )
         if selected or lane == STORAGE_SOURCE_LANE:
             files.update(COLLECTION_FILES)
@@ -1039,21 +1036,7 @@ def storage_inventory(
     return tuple(source), tuple(installed)
 
 
-def verify_macos_storage(
-    directory: Path, reports: Mapping[str, Mapping[str, frozenset[str]]]
-) -> None:
-    source, installed = storage_inventory(
-        directory / "complete.txt", SCHEDULED_MACOS_STORAGE_MODULES
-    )
-    if reports[STORAGE_SOURCE_LANE]["junit"] != identities(source) or (
-        reports["storage"]["junit"] != identities(installed)
-    ):
-        raise EvidenceFailure(
-            "macOS storage results differ from their collection partition"
-        )
-
-
-def verify_linux_floor_storage(
+def verify_split_storage(
     root: Path,
     run_attempt: str,
     operating_system: str,
@@ -1063,24 +1046,21 @@ def verify_linux_floor_storage(
     source_directory = root / artifact_name(
         run_attempt, operating_system, python, STORAGE_SOURCE_LANE
     )
-    source, installed = storage_inventory(source_directory / "complete.txt")
+    excluded = SCHEDULED_MACOS_STORAGE_MODULES if operating_system == MACOS else ()
+    source, installed = storage_inventory(source_directory / "complete.txt", excluded)
     if reports[STORAGE_SOURCE_LANE]["junit"] != identities(source):
-        raise EvidenceFailure("Linux source Storage differs from its collection")
+        raise EvidenceFailure("Source Storage differs from its collection")
     inventory = frozenset(installed)
-    for lane in FLOOR_INSTALLED_LANES:
+    for lane in INSTALLED_STORAGE_LANES:
         directory = root / artifact_name(run_attempt, operating_system, python, lane)
         collected = validated_collection(directory / "complete.txt")
         if frozenset(collected) != inventory:
-            raise EvidenceFailure("Linux installed Storage collections differ")
+            raise EvidenceFailure("Installed Storage collections differ")
         selected = installed_storage_partition(collected)[lane]
         if evidence_bytes(directory / SELECTION_FILE) != selection_bytes(selected):
-            raise EvidenceFailure(
-                "Linux installed Storage selection is not its assignment"
-            )
+            raise EvidenceFailure("Installed Storage selection is not its assignment")
         if reports[lane]["junit"] != identities(selected):
-            raise EvidenceFailure(
-                "Linux installed Storage results are not its assignment"
-            )
+            raise EvidenceFailure("Installed Storage results are not its assignment")
 
 
 def verify_scaffold(
@@ -1128,13 +1108,8 @@ def verify_scaffold(
         if sum(len(nodes) for nodes in inventories) != len(combined):
             raise EvidenceFailure("scaffold lanes contain duplicate tests")
         verify_local_runtime_lanes(root, run_attempt, system, python, reports)
-        if system == MACOS:
-            verify_macos_storage(
-                root / artifact_name(run_attempt, system, python, STORAGE_SOURCE_LANE),
-                reports,
-            )
-        elif environment_key(system, python) == UBUNTU_PYTHON_FLOOR:
-            verify_linux_floor_storage(root, run_attempt, system, python, reports)
+        if environment_key(system, python) in SPLIT_STORAGE_ENVIRONMENTS:
+            verify_split_storage(root, run_attempt, system, python, reports)
         if evidenced_general_lanes(system, count, event):
             complete = verify_general_lanes(
                 root, run_attempt, system, python, count, table, reports

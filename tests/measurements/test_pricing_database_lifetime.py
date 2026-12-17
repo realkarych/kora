@@ -41,8 +41,7 @@ from tests.measurements.pricing_lifetime_support import (
     validate_pricing_child,
 )
 from tests.support.databases import (
-    POSTGRES_DIGEST,
-    POSTGRES_TAG,
+    POSTGRES_IMAGE,
     DatabaseKind,
     PostgresServer,
     selected_databases,
@@ -320,9 +319,7 @@ def test_pricing_database_lifetime(
             report.durations[f"{kind.value}_fixture"] = elapsed
             if kind is DatabaseKind.POSTGRESQL:
                 fixture_seconds += elapsed
-                report.environment["postgres_image"] = (
-                    f"{POSTGRES_TAG}@{POSTGRES_DIGEST}"
-                )
+                report.environment["postgres_image"] = POSTGRES_IMAGE
             directory = tmp_path / kind.value
             directory.mkdir()
             baseline_threads, baseline_descriptors = settled_counts()
@@ -715,7 +712,7 @@ def test_pricing_stopped_container_is_detected_and_removed(
                     "-c",
                     script,
                     docker,
-                    f"{POSTGRES_TAG}@{POSTGRES_DIGEST}",
+                    POSTGRES_IMAGE,
                     str(identity_path),
                     "registered" if registered else "acquiring",
                     "pricing-fixture-owner" if same_session else "unrelated-fixture",
@@ -933,7 +930,7 @@ def test_pricing_reserved_write_failure_still_releases_owned_resources(
                     "-c",
                     script,
                     docker,
-                    f"{POSTGRES_TAG}@{POSTGRES_DIGEST}",
+                    POSTGRES_IMAGE,
                     str(identity_path),
                 ],
             )
@@ -1010,7 +1007,7 @@ def test_pricing_noncooperative_owner_reaches_real_cleanup_deadline(
                     "-c",
                     script,
                     docker,
-                    f"{POSTGRES_TAG}@{POSTGRES_DIGEST}",
+                    POSTGRES_IMAGE,
                     str(identity_path),
                     str(descendant_path),
                 ],

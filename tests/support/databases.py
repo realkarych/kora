@@ -1,5 +1,6 @@
 import asyncio
 import enum
+import os
 import re
 import secrets
 import shutil
@@ -32,7 +33,6 @@ POSTGRES_TAG: str = "postgres:16.16"
 POSTGRES_DIGEST: str = (
     "sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
 )
-POSTGRES_IMAGE: str = f"{POSTGRES_TAG}@{POSTGRES_DIGEST}"
 POSTGRES_PORT: int = 5432
 POSTGRES_USER: str = "kora"
 TEMPLATE_DATABASE: str = "kora_template"
@@ -42,6 +42,16 @@ READINESS_DEADLINE_SECONDS: float = 60.0
 READINESS_INTERVAL_SECONDS: float = 0.1
 DATABASE_NAME_PATTERN: re.Pattern[str] = re.compile(r"[a-z][a-z0-9_]{0,62}")
 SQLITE_TEMPLATE_NAME: str = "template.db"
+
+
+def postgres_image(environ: Mapping[str, str]) -> str:
+    image = f"{POSTGRES_TAG}@{POSTGRES_DIGEST}"
+    if environ.get("GITHUB_ACTIONS") == "true":
+        return f"mirror.gcr.io/library/{image}"
+    return image
+
+
+POSTGRES_IMAGE: str = postgres_image(os.environ)
 
 
 def marker_only_sqlite(path: Path, marker: bytes) -> bytes:

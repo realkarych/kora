@@ -16,6 +16,8 @@ uv run --no-sync pytest tests/architecture/test_import_layers.py tests/architect
 
 For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`, `typecheck` and `build` scripts. Use the [CI workflow](../.github/workflows/ci.yml) for browser dependencies, host fixtures, database services, the exact environment of each platform and the jobs required on the final revision.
 
+The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
+
 ### Codex with a ChatGPT subscription
 
 On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.178.0 release](https://github.com/openai/codex/releases/tag/rust-v0.178.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
@@ -104,6 +106,8 @@ Keep the JSON, YAML and CSV source files at their existing paths under [knowledg
 [CI](../.github/workflows/ci.yml) checks types, formatting, lint, source policy and package boundaries on pull requests. The trusted classifier inspects the entire Git change. The fast path covers eligible Markdown, top-level console views, the console opener and isolated CLI tests. The console path exercises the installed UI, opener and browser. The command test path covers the CLI, API and MCP on both metadata databases. Browser tooling and trigger parsing have additional consumers and require full CI. A change to shared code, the database, dependencies, CI or an unknown path runs the full suite. When adding a consumer outside a focused group, widen the group or return its paths to full CI. Never infer success from a missing check.
 
 The three required Scaffold status names keep the Python patch numbers registered in branch protection. The [test matrix](../tests/scaffold_evidence.py) identifies the interpreters that actually run. The [lane planner](../scripts/ci/lane_plan.py) estimates test durations for each environment using [module timings](../scripts/ci/lane_durations.json) from one complete, successful master run.
+
+On Linux and macOS with Python 3.11, the two installed conformance jobs share a [partition](../tests/scaffold_evidence.py) of the collected tests. Both macOS jobs verify the frontend artifact from the same workflow attempt. The evidence check compares each selection and its results with the complete collection and rejects gaps, duplicates and tests run by the wrong job.
 
 Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Preserve release qualification independently.
 

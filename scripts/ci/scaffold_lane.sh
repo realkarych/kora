@@ -19,13 +19,12 @@ admit_lane() {
       esac
       ;;
     local-runtime-launch-[345]) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18 ;;
-    storage-source)
+    storage-source|storage-installed-2)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
         ubuntu-24.04:3.11.18|macos-15:3.11.18) ;;
         *) exit 1 ;;
       esac
       ;;
-    storage-installed-2) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.18 ;;
     *) exit 1 ;;
   esac
 }
@@ -163,7 +162,7 @@ run_special_lane() {
       "${KORA_SCAFFOLD_SELECTION[@]}" "${test_arguments[@]}" tests/conformance/test_installed_conformance.py
   fi
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON:$KORA_SCAFFOLD_LANE" in
-    ubuntu-24.04:3.11.18:storage|ubuntu-24.04:3.11.18:storage-installed-2)
+    ubuntu-24.04:3.11.18:storage|ubuntu-24.04:3.11.18:storage-installed-2|macos-15:3.11.18:storage|macos-15:3.11.18:storage-installed-2)
       test "${#test_arguments[@]}" -eq 1
       test "${test_arguments[0]}" = @selection.txt
       collect_tests "$KORA_SCAFFOLD_DIRECTORY/complete" uv run --no-sync pytest --collect-only -q \
