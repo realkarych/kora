@@ -1,15 +1,65 @@
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from sqlalchemy import update
 
 from kora.db.connection import Database, Dialect
-from kora.db.tables import attempt
+from kora.db.tables import attempt, run
 from kora.engine.expiry import observe_run_expiry
 from kora.engine.expiry_context import ExpiryFailed, ExpiryState
+from kora.engine.expiry_reads import read_expiry_run
 from kora.engine.lease_recovery import recover_expired_lease
 from tests.db.test_graph_read_admission import executed_queries, sqlite_instructions
+from tests.db.test_run_input_parent import open_sqlite
 from tests.engine.expiry_support import execution_case
+
+
+@pytest.mark.asyncio
+async def test_expiry_checks_the_current_receipt_in_one_statement(
+    database: Database,
+) -> None:
+    case = await execution_case(database)
+    other = case.promotion.identifiers.new()
+    replacement = {"kind": "manual", "overlap": "allow", "occurrence_key": other}
+
+    async with database.transaction() as writer:
+        context = await case.context(writer)
+        with executed_queries(writer) as queries:
+            saved = await read_expiry_run(context)
+        await writer.execute(
+            update(run).where(run.c.id == context.run_id).values(trigger=replacement)
+        )
+        mismatched = await read_expiry_run(context)
+
+    assert len(queries) == 1
+    assert saved is not None
+    assert saved.trigger.occurrence_key == case.promotion.receipt_id
+    assert mismatched is None
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_expiry_refuses_oversized_sqlite_row_before_decoding(
+    tmp_path: Path,
+) -> None:
+    database = await open_sqlite(tmp_path)
+    try:
+        case = await execution_case(database)
+        async with database.transaction() as writer:
+            context = await case.context(writer)
+            await writer.exec_driver_sql(
+                "UPDATE run SET started_at = 'invalid', retention = zeroblob(?) "
+                "WHERE id = ?",
+                (context.limits.parent_bytes, context.run_id),
+            )
+
+            saved = await read_expiry_run(context)
+
+        assert saved is None
+        assert database.units_in_flight() == 0
+    finally:
+        await database.close()
 
 
 @pytest.mark.asyncio

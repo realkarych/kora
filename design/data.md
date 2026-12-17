@@ -23,6 +23,8 @@ Two graphs in the same namespace share a target when they use the same key. At s
 
 The metadata database holds graph versions, runs, instances, attempts, bindings, transitions, receipts, approvals and accounting. The artifact store holds retained content. The execution registry and supervisor journal describe physical work that may still be running. Diagnostic logs are insufficient to reconstruct any of them.
 
+Each [run deadline check](../src/kora/engine/expiry_reads.py) reads the admission record and the matching run in one statement. It checks the scope, byte limits and receipt binding again on every read. On SQLite, [worker claim reads](../src/kora/db/worker_claims.py) check the row width and requested fields once before returning any fields. The row identifier used for that lookup stays inside the statement.
+
 ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
 
 ### Artifact handling
