@@ -75,7 +75,8 @@ def configure(root: Path, kit: PiInstallation, case: str = "success") -> JsonObj
         },
         "credentials": {"ANTHROPIC_API_KEY": "secret://file/ANTHROPIC_PI"},
     }
-    (root / "runner.json").write_text(
+    configuration = root / "runner.json"
+    configuration.write_text(
         json.dumps(
             {
                 "format": "kora.runner/1",
@@ -85,6 +86,7 @@ def configure(root: Path, kit: PiInstallation, case: str = "success") -> JsonObj
             }
         )
     )
+    configuration.chmod(0o600)
     return section
 
 

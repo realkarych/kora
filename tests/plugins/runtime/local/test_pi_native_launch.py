@@ -2640,6 +2640,7 @@ def test_ordinary_installed_doctor_refuses_substituted_members(
     original = receipt.read_bytes()
     receipt.unlink()
     pin = write_manifest(copied_stage)
+    receipt.chmod(0o600)
     clock = SystemClock()
     kit = verify_pi_installation(
         copied_stage,
