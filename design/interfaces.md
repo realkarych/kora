@@ -31,6 +31,46 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
 
+### Publish a graph from Git
+
+Use the [support topic graph](../examples/support-topic/graph.py) with a Codex-compatible installation. Set `KORA_URL` and your own `KORA_TOKEN`. The author needs Editor in `default`. Deployment takes its namespace and graph name from the compiled document. Check both in review.
+
+From a trusted checkout, set `REVIEWED_COMMIT` to the full lowercase ID from that review. The [example script](../examples/graph-from-git.sh) reads a regular Python file of at most 64 KiB from the local commit. It ignores edits, the staging area and Git replacement objects. Compilation stays local. Only the compiled JSON goes to Kora.
+
+```sh
+(
+  set -eu
+  commit=${REVIEWED_COMMIT:?Supply the reviewed commit ID}
+  release=$(mktemp -d)
+  printf 'Private release files in %s\n' "$release"
+  examples/graph-from-git.sh "$commit" examples/support-topic/graph.py > "$release/graph.py"
+  kora compile "$release/graph.py" --format json > "$release/graph.json"
+  kora deploy "$release/graph.json" --json > "$release/$commit.json"
+  cat "$release/$commit.json"
+)
+```
+
+Keep the source, JSON and successful receipt together in private storage. The filename links the receipt to the commit on the author's side. The compiler records the file's SHA-256 in `meta.source_digest`. Kora does not verify the Git review or store the commit ID. Identical files in different commits can produce the same release.
+
+Give your teammate the namespace, graph name, `number` and `graph_version_id` from this publication. With their own credentials, Viewer and Operator access, an enabled graph account and a confirmed team execution profile, they can inspect the release and start it.
+
+```sh
+kora launchable-graphs support_topic --namespace default --json
+```
+
+Check that both the number and ID match the receipt and that `params_schema` requires `message`. Stop on a mismatch. Replace `gv_ID` with that ID and use a fresh request key for each new run.
+
+```sh
+kora trigger support_topic --namespace default --graph-version gv_ID \
+  --param 'message="Late delivery"' --idempotency-key ticket-123 --json
+```
+
+For authoring MCP, call `kora_compile` with the extracted `path` and `format` set to `json`. Save its successful `structuredContent` as JSON without reordering keys and pass that file's `path` to `kora_deploy`. Use [operating MCP](#start-a-published-graph) for inspection and submission.
+
+The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
+
+The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. Even after another release, this returns the old ID without changing the default. The catalog and new unpinned starts still select the highest active version. Changing that default for rollback remains pending.
+
 ### Start a published graph
 
 With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [HTTPS console](#open-a-saved-run-on-a-personal-mac).
