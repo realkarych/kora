@@ -3,11 +3,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from pydantic import ValidationError
 from sqlalchemy import and_, case, func, literal_column, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
@@ -158,7 +156,7 @@ class StagingMaintenance:
             row = await claim_record(
                 reader, ClaimRun, run, run.c.id == run_id, self.limits.parent_bytes
             )
-        except (ClaimSourcesRejected, ValidationError):
+        except ValueError:
             return None
         if row is not None and all(
             map(is_identifier, (row.namespace_id, row.graph_id, row.graph_version_id))
@@ -234,9 +232,12 @@ class StagingMaintenance:
                 if stopped():
                     return False
                 if cancelled_early:
-                    saved = await read_pending_state(
-                        writer, parent.namespace_id, parent.graph_id, run_id
-                    )
+                    try:
+                        saved = await read_pending_state(
+                            writer, parent.namespace_id, parent.graph_id, run_id
+                        )
+                    except ValueError:
+                        return False
                     if saved and saved.outcome() is CancellationOutcome.UNCHANGED:
                         await writer.execute(
                             update(run)

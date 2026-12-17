@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import Connection, event, insert, select, update
+from sqlalchemy import Connection, event, insert, literal, select, update
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlalchemy.util.concurrency import await_
 
@@ -34,8 +34,9 @@ from tests.api.scheduler_claim_support import (
 from tests.api.support import api_capture, client_for
 from tests.api.worker_support import CAPABILITIES
 from tests.cli.test_compile_command import compile_json
+from tests.db.test_run_input_parent import open_sqlite
 from tests.engine.admission_processing_support import process
-from tests.engine.cancellation_support import pending_cancellation
+from tests.engine.cancellation_support import PendingCancellation, pending_cancellation
 
 __all__ = ["api_capture", "preparer"]
 
@@ -392,21 +393,25 @@ async def test_terminal_sweep_keeps_only_runs_with_outstanding_work(
     assert (run_id in page.run_ids) is marked
 
 
-@pytest.mark.asyncio
-async def test_scheduler_consumes_cancellation_before_promotion(
-    database: Database,
-) -> None:
-    case = await pending_cancellation(database)
+def cancellation_maintenance(case: PendingCancellation) -> StagingMaintenance:
     profile = installed_worker_profile("2000", heartbeat=True)
     assert profile is not None
-    maintenance = StagingMaintenance(
-        database,
+    return StagingMaintenance(
+        case.database,
         profile.limits.expiry,
         profile.limits.snapshot.sources.attempt_row,
         case.clock.now,
         case.identifiers(),
         "local",
     )
+
+
+@pytest.mark.asyncio
+async def test_scheduler_consumes_cancellation_before_promotion(
+    database: Database,
+) -> None:
+    case = await pending_cancellation(database)
+    maintenance = cancellation_maintenance(case)
     await case.apply()
     before, events, receipts = await case.snapshot()
 
@@ -421,3 +426,45 @@ async def test_scheduler_consumes_cancellation_before_promotion(
     assert before["status"] == "cancelled"
     assert before["needs_scheduling"] is True
     assert after == (before | {"needs_scheduling": False}, events, receipts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("finished_at", "invalid"),
+        ("target_held_since", b"invalid"),
+        ("started_at", "invalid"),
+    ],
+)
+async def test_unreadable_cancellation_does_not_block_next_mark(
+    tmp_path: Path, column: str, value: str | bytes
+) -> None:
+    database = await open_sqlite(tmp_path)
+    try:
+        case = await pending_cancellation(database)
+        maintenance = cancellation_maintenance(case)
+        await case.apply()
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run)
+                .where(run.c.id == case.original_id)
+                .values({"status": "cancelled", column: literal(value)})
+            )
+        async with database.read_transaction() as reader:
+            before = await MarkedRunSweep().next_page(reader)
+
+        for run_id in before.run_ids:
+            await maintenance.settle_marked(
+                run_id,
+                deadline=asyncio.get_running_loop().time() + 10,
+                stopped=lambda: False,
+            )
+        async with database.read_transaction() as reader:
+            after = await MarkedRunSweep().next_page(reader)
+
+        assert tuple(before.run_ids) == (case.original_id, case.run_id)
+        assert tuple(after.run_ids) == (case.original_id,)
+        assert database.units_in_flight() == 0
+    finally:
+        await database.close()
