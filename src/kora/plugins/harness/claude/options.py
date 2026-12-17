@@ -72,17 +72,19 @@ def session_options(
 def checked_session_options(
     spec: SessionSpec, *, output_format: bool, role: ClaudeRole
 ) -> ClaudeSessionOptions:
-    if spec.files:
+    if (
+        spec.harness != "claude"
+        or spec.adapter_version != CLI_VERSION
+        or spec.resume_handle is not None
+        or spec.files
+    ):
         raise configuration_refused()
     try:
         options = ClaudeSessionOptions.model_validate(spec.options)
     except ValidationError:
         raise configuration_refused() from None
     if role is ClaudeRole.LOCAL_GIT_PUBLISHER and (
-        spec.harness != "claude"
-        or spec.adapter_version != CLI_VERSION
-        or spec.resume_handle is not None
-        or options.model != PUBLISHER_MODEL
+        options.model != PUBLISHER_MODEL
         or options.permission_mode != "dont_ask"
         or options.output_schema is not None
         or output_format

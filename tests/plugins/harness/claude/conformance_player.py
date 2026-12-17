@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import select
@@ -89,7 +90,15 @@ def play(recording: Path, version: str) -> None:
             continue
         if message.get("type") != "user":
             raise ValueError("expected replay prompt")
-        recording.with_suffix(".prompt").write_text("received")
+        body = message.get("message")
+        if not isinstance(body, dict):
+            raise ValueError("invalid replay message")
+        content = cast("dict[str, object]", body).get("content")
+        if not isinstance(content, str):
+            raise ValueError("invalid replay content")
+        recording.with_suffix(".prompt").write_text(
+            hashlib.sha256(content.encode()).hexdigest()
+        )
         break
     interrupted = False
     with recording.open() as handle:
