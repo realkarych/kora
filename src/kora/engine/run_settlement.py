@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from enum import StrEnum
 
 from sqlalchemy import select, update
@@ -16,8 +17,8 @@ from kora.db.run_failure_summary import (
     encoding_code,
     read_run_failure_summary,
 )
-from kora.db.tables import run
-from kora.db.transactions import raise_private_metadata_error
+from kora.db.tables import node_instance, run
+from kora.db.transactions import raise_private_metadata_error, writer_transaction
 from kora.db.types import (
     POSTGRESQL,
     JsonObject,
@@ -29,8 +30,11 @@ from kora.engine.completion import decide_run_completion
 from kora.engine.completion_models import RunCompletionFacts, RunTerminalDecision
 from kora.engine.expiry import expire_run, observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
-from kora.engine.expiry_reads import read_expiry_run, timeout_reached
+from kora.engine.expiry_reads import ExpiryRun, read_expiry_run, timeout_reached
+from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
+from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import COMPONENT, Scope, ScopeKind
+from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
@@ -147,7 +151,68 @@ async def settle_expired_run(
     return RunSettlementState.EXPIRED
 
 
-async def _settle_run(context: ExpiryContext) -> RunSettlementState:
+def _run_payload(context: ExpiryContext, saved: ExpiryRun) -> JsonObject:
+    return {
+        "trigger": as_json_value(saved.trigger.model_dump(mode="json")),
+        "graph_version": context.scope.version_id,
+        "rerun_of": saved.rerun_of_run_id,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedTeamAttempt:
+    team: TeamExecution
+    node_id: str
+    node_path: str
+    attempt_id: str
+
+    def require_profile(self) -> None:
+        if self.team.confirmed() is not True:
+            raise GraphAccountRejected()
+
+
+async def _settle_queued(
+    context: ExpiryContext, saved: ExpiryRun, queued: QueuedTeamAttempt
+) -> RunSettlementState:
+    scope = context.scope
+    if not await GraphAccounts().superseded(
+        context.connection, scope.namespace_id, scope.graph_id, context.run_id
+    ):
+        return RunSettlementState.UNCHANGED
+    now = normalise_timestamp(context.clock())
+    if saved.due_at(now):
+        await observe_run_expiry(context, observed_at=now)
+        return await settle_expired_run(context, False)
+    if not await close_undispatched_attempt(
+        context, queued.attempt_id, refused_at=now, revoked_runtime=queued.team.runtime
+    ):
+        return RunSettlementState.UNCHANGED
+    await context.connection.execute(
+        update(node_instance)
+        .where(node_instance.c.id == queued.node_id)
+        .values(status="cancelled", updated_at=now)
+    )
+    await context.event(
+        "node.cancelled",
+        {"node_path": queued.node_path, "reason": "cancel"},
+        now,
+        queued.node_id,
+    )
+    await context.connection.execute(
+        update(run)
+        .where(run.c.id == context.run_id)
+        .values(
+            status="cancelled", finished_at=now, updated_at=now, needs_scheduling=True
+        )
+    )
+    await context.event("run.cancelled", _run_payload(context, saved), now)
+    writer_transaction(context.connection).before_commit(queued.require_profile)
+    return RunSettlementState.SETTLED
+
+
+async def _settle_run(
+    context: ExpiryContext, queued: QueuedTeamAttempt | None
+) -> RunSettlementState:
     saved = await read_expiry_run(context)
     if saved is None:
         return RunSettlementState.REFUSED
@@ -176,6 +241,8 @@ async def _settle_run(context: ExpiryContext) -> RunSettlementState:
     if state is not ExpiryState.ACTIVE:
         return RunSettlementState.REFUSED
     if await has_unfinished_top_level_instance(context.connection, context.run_id):
+        if queued is not None:
+            return await _settle_queued(context, saved, queued)
         return RunSettlementState.UNCHANGED
     summary = await read_run_failure_summary(
         context.connection, context.scope.namespace_id, context.run_id
@@ -215,20 +282,18 @@ async def _settle_run(context: ExpiryContext) -> RunSettlementState:
     await context.connection.execute(
         update(run).where(run.c.id == context.run_id).values(**values)
     )
-    payload: JsonObject = {
-        "trigger": as_json_value(saved.trigger.model_dump(mode="json")),
-        "graph_version": context.scope.version_id,
-        "rerun_of": saved.rerun_of_run_id,
-    }
+    payload = _run_payload(context, saved)
     if decision.status == "failed":
         payload["failed_nodes"] = failure_payload(summary)
     await context.event(f"run.{decision.status}", payload, now)
     return RunSettlementState.SETTLED
 
 
-async def settle_run(context: ExpiryContext) -> RunSettlementState:
+async def settle_run(
+    context: ExpiryContext, *, queued: QueuedTeamAttempt | None = None
+) -> RunSettlementState:
     async with settlement_transition(context):
-        result = await _settle_run(context)
+        result = await _settle_run(context, queued)
     diagnostics = current_diagnostics()
     if diagnostics is not None:
         diagnostics.logger(COMPONENT).emit(PREPARED, outcome=result.value)

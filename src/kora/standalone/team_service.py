@@ -281,7 +281,7 @@ class TeamService:
             ),
         )
         scheduler = first_claim_scheduler(
-            self.admission, read_seconds=limits.read_seconds
+            self.admission, read_seconds=limits.read_seconds, team=execution
         )
         binding = EmbeddedWorkerBinding(
             task,

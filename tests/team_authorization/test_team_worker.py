@@ -295,12 +295,17 @@ class TeamCase:
             )
 
     async def start(
-        self, browser: AsyncClient, headers: dict[str, str], version: str
+        self,
+        browser: AsyncClient,
+        headers: dict[str, str],
+        version: str,
+        *,
+        key: str = "fixture",
     ) -> str:
         response = await browser.post(
             BASE + "/runs",
             json={"params": PARAMS, "graph_version": version},
-            headers=headers | {"idempotency-key": "fixture"},
+            headers=headers | {"idempotency-key": key},
         )
         assert response.status_code == 201, response.text
         return AcceptedRun.model_validate_json(response.content).run_id
@@ -744,7 +749,7 @@ async def test_committing_profile_pins_credential_and_registration(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["policy", "account"])
+@pytest.mark.parametrize("change", ["policy", "account", "reenabled"])
 async def test_no_grant_if_authority_changes_while_queued(
     case: TeamCase, change: str
 ) -> None:
@@ -762,7 +767,7 @@ async def test_no_grant_if_authority_changes_while_queued(
     async with case.open() as (worker, browser):
         operator = await case.login(browser, SUBJECT)
         graph_id, version = await case.publish(browser, operator)
-        await case.start(browser, operator, version)
+        original = await case.start(browser, operator, version)
         async with asyncio.timeout(30):
             while True:
                 async with database.read_transaction() as reader:
@@ -771,10 +776,30 @@ async def test_no_grant_if_authority_changes_while_queued(
 
         if change == "policy":
             await policy({"require_protected_execution": False})
-        else:
+        elif change == "account":
             await case.enable(graph_id, False)
-            await case.enable(graph_id, True)
+        else:
+            async with database.transaction() as writer:
+                for enabled in (False, True):
+                    await GraphAccounts().set_enabled(
+                        writer,
+                        service.namespace_id,
+                        graph_id,
+                        enabled,
+                        service.clock.now(),
+                    )
         denied = await worker.claim()
+        if change != "policy":
+            async with asyncio.timeout(30):
+                while True:
+                    async with database.read_transaction() as reader:
+                        if (
+                            await reader.scalar(
+                                select(runs.c.status).where(~runs.c.needs_scheduling)
+                            )
+                            == "cancelled"
+                        ):
+                            break
         async with database.read_transaction() as reader:
             state = (
                 await reader.execute(
@@ -783,9 +808,16 @@ async def test_no_grant_if_authority_changes_while_queued(
             ).one()
         if change == "policy":
             await policy({})
-            async with asyncio.timeout(30):
-                await worker.run_once()
+            expected = original
+        else:
+            if change == "account":
+                await case.enable(graph_id, True)
+            expected = await case.start(browser, operator, version, key="following")
+        async with asyncio.timeout(30):
+            claim = await worker.next_claim()
+            await worker.execute(claim)
 
         assert denied is None
-        assert state == ("created", 0, None)
-        assert case.runner.turns == int(change == "policy")
+        assert state == ("created" if change == "policy" else "cancelled", 0, None)
+        assert claim.run_id == expected.removeprefix("run_")
+        assert case.runner.turns == 1

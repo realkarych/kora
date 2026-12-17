@@ -620,7 +620,7 @@ async def _claim(
                 if not await worker_slot_available(
                     connection, query.worker_id, registered.capacity, now
                 ) or not await close_undispatched_attempt(
-                    context, saved.id, deadline_refused_at=now
+                    context, saved.id, refused_at=now
                 ):
                     return ClaimDecision(ClaimOutcome.INELIGIBLE)
             return ClaimDecision(ClaimOutcome.DEADLINE_CROSSED)

@@ -1,8 +1,14 @@
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
+from sqlalchemy.sql.elements import ColumnElement
 
-from kora.db.tables import attempt, attempt_dispatcher, node_instance
+from kora.db.grant_history_v1 import ACK_FIELDS, TIP_FIELDS
+from kora.db.tables import (
+    attempt,
+    attempt_dispatcher,
+    node_instance,
+)
 from kora.db.types import normalise_timestamp
 from kora.engine.expiry_context import (
     ACTIVE_ATTEMPT_STATUSES,
@@ -140,11 +146,36 @@ async def recover_expired_lease(context: ExpiryContext, attempt_id: str) -> bool
         return True
 
 
+def _initial_attempt(runtime: str) -> ColumnElement[bool]:
+    fields = attempt.c
+    return and_(
+        fields.runtime == runtime,
+        fields.number == 1,
+        fields.record_version == 1,
+        fields.infrastructure_retries == 0,
+        fields.acknowledged_segment_offset == 0,
+        fields.cancel_cause.is_(None),
+        fields.deadline.is_(None),
+        fields.deadline_binding.is_(None),
+        fields.deadline_expired_at.is_(None),
+        fields.execution_request.is_(None),
+        fields.execution_policy.is_(None),
+        fields.last_heartbeat_at.is_(None),
+        fields.recovery.is_(None),
+        fields.outcome_payload_state.is_(None),
+        fields.error_class.is_(None),
+        fields.error.is_(None),
+        fields.usage_coverage.is_(None),
+        *(fields[name].is_(None) for name in (*TIP_FIELDS, *ACK_FIELDS)),
+    )
+
+
 async def close_undispatched_attempt(
     context: ExpiryContext,
     attempt_id: str,
     *,
-    deadline_refused_at: datetime | None = None,
+    refused_at: datetime | None = None,
+    revoked_runtime: str | None = None,
 ) -> bool:
     async with expiry_transition(context, "undispatched_closure"):
         if not await admit_attempt_read(context, attempt_id):
@@ -162,8 +193,7 @@ async def close_undispatched_attempt(
                 node_instance.c.run_id == context.run_id,
                 attempt.c.status == "created",
                 node_instance.c.top_level.is_(True),
-                attempt.c.desired_state
-                == ("cancel" if deadline_refused_at is None else "run"),
+                attempt.c.desired_state == ("cancel" if refused_at is None else "run"),
                 attempt.c.execution_state == "not_started",
                 attempt.c.execution_domain_id.is_(None),
                 attempt.c.worker_id.is_(None),
@@ -175,7 +205,7 @@ async def close_undispatched_attempt(
                 ~grants,
             )
         )
-        if deadline_refused_at is not None:
+        if refused_at is not None:
             owner = owner.where(
                 node_instance.c.current_attempt_id == attempt.c.id,
                 node_instance.c.status == "queued",
@@ -185,20 +215,23 @@ async def close_undispatched_attempt(
                 attempt.c.recovery_required.is_(False),
                 attempt.c.recovery_version == 0,
             )
+        if revoked_runtime is not None:
+            if refused_at is None:
+                raise ValueError("revocation requires a refusal time")
+            owner = owner.where(_initial_attempt(revoked_runtime)).with_for_update(
+                of=attempt, skip_locked=True
+            )
         with await context.connection.execute(owner) as result:
             row = result.one_or_none()
         if row is None:
             return False
         context.require_capacity(str(row.runtime))
-        now = (
-            normalise_timestamp(context.clock())
-            if deadline_refused_at is None
-            else deadline_refused_at
-        )
+        now = normalise_timestamp(context.clock()) if refused_at is None else refused_at
+        closure = update(attempt).where(attempt.c.id == attempt_id)
+        if revoked_runtime is not None:
+            closure = closure.values(cancel_cause="cancel")
         await context.connection.execute(
-            update(attempt)
-            .where(attempt.c.id == attempt_id)
-            .values(
+            closure.values(
                 status="cancelled",
                 desired_state="cancel",
                 recovery_required=False,
