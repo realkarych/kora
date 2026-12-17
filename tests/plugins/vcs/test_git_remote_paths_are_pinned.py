@@ -122,17 +122,12 @@ def test_substitution_after_a_push_makes_the_outcome_unknown(
     checkout = world.checkout()
     write(world.candidate(checkout), {"pinned.txt": "pinned\n"})
     prepared = world.prepare(checkout)
-    moved = tmp_path / "moved.git"
-
-    def substitute() -> None:
-        world.remote.rename(moved)
-        shutil.copytree(moved, world.remote, symlinks=True)
-
-    launcher.after_push = substitute
+    launcher.after_push = world.replace_remote_root
 
     outcome = world.publish(prepared)
 
     assert outcome.state == "unknown"
+    assert world.remote_head() == prepared.result.revision.commit
 
 
 def test_a_changed_pin_refuses_reconcile_and_survives_restart(
@@ -142,11 +137,8 @@ def test_a_changed_pin_refuses_reconcile_and_survives_restart(
     checkout = world.checkout()
     write(world.candidate(checkout), {"restart.txt": "restart\n"})
     prepared = world.prepare(checkout)
-    world.publish(prepared)
-    copied = tmp_path / "copied.git"
-    shutil.copytree(world.remote, copied, symlinks=True)
-    shutil.rmtree(world.remote)
-    copied.rename(world.remote)
+    outcome = world.publish(prepared)
+    world.replace_remote_root()
     gone = tmp_path / "gone.git"
     git(world.home, "init", "-q", "--bare", str(gone))
     restarted = GitVcs(
@@ -161,5 +153,7 @@ def test_a_changed_pin_refuses_reconcile_and_survives_restart(
     with pytest.raises(ExecutorError) as after_restart:
         run(executor.reconcile(prepared.result, world.context()))
 
+    assert outcome.state == "pushed"
+    assert world.remote_head() == prepared.result.revision.commit
     assert before_restart.value.code == "destination_changed"
     assert after_restart.value.code == "destination_changed"
