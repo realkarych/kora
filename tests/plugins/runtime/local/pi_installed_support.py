@@ -445,7 +445,16 @@ async def stop_during_read(
     sources = production_sources(capture.diagnostics, config)
     assert sources.pi is not None
     held = HeldRead(file_sections(tmp)["file"], case)
-    sources = replace(sources, pi=replace(sources.pi, provider=held))
+    cancellation_sent = asyncio.Event()
+
+    class ObservedStop(InstalledPi):
+        def stop(self) -> None:
+            super().stop()
+            self.loop.call_soon(cancellation_sent.set)
+
+    sources = replace(
+        sources, pi=replace(sources.pi, provider=held, adapter=ObservedStop)
+    )
     work = detached_workload(inputs(None))
     async with agent_session(tmp, capture, sources, SystemClock()) as (owner, attempt):
         owner.accept(SUBMITTER, None, work)
@@ -478,7 +487,8 @@ async def stop_during_read(
             return
         stopping = asyncio.create_task(owner.stop())
         try:
-            await until(lambda: not active(held))
+            await asyncio.wait_for(cancellation_sent.wait(), 10)
+            assert not held.current()
             retained = not stopping.done() and not held.finished.is_set()
             placed = (attempt / "harness" / "harness_home").is_dir()
         finally:
@@ -497,11 +507,6 @@ async def stop_during_read(
         assert any(r.get("event") == "secrets.file.resolved" for r in records) == (
             case == "admitted"
         )
-
-
-def active(held: HeldRead) -> bool:
-    assert held.current is not None
-    return held.current()
 
 
 async def retry_closure(
