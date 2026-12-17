@@ -22,10 +22,7 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.time import SystemClock
 from kora.runner.native_io import observed
 from kora.testing.seed_checkout import FIXTURE_TIMEOUT_NS
-from kora.testing.seed_repository import (
-    configured_seed_repository,
-    create_seed_repository,
-)
+from kora.testing.seed_repository import configured_seed_repository
 from tests.api.deployment_cases import (
     DEFAULT_POLICY,
     LOCAL_CAPABILITIES,
@@ -349,7 +346,7 @@ def test_seed_creation_refuses_private_home_collision_without_path(
         (root.path / "home").write_bytes(b"private-input")
 
         with pytest.raises(KoraProtocolError) as failed:
-            create_seed_repository(root, remote, SystemClock())
+            configured_seed_repository(root, remote, SystemClock())
 
         assert failed.value.code == "testing_repository_failed"
         assert failed.value.details == {}

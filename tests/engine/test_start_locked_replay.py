@@ -38,6 +38,7 @@ from tests.engine.lock_support import (
 )
 from tests.engine.start_support import KEY, PRIVATE, ReplayScenario, replay_scenario
 from tests.engine.test_start_replay import observed_statements
+from tests.support.database_cases import WRITER_MODE_SQL, WRITER_MODES_WITH_AUTOCOMMIT
 
 NEW_KEY = "manual-locked-race-key"
 MISSING = StartReplay(ReplayOutcome.ABSENT)
@@ -292,9 +293,10 @@ async def test_locked_replay_refuses_corrupt_receipt_without_other_reads(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["readonly", "repeatable", "autocommit"])
+@pytest.mark.parametrize(("database_kind", "mode"), WRITER_MODES_WITH_AUTOCOMMIT)
 async def test_locked_replay_refuses_unsupported_postgres_writer_mode(
-    database: Database, mode: Literal["readonly", "repeatable", "autocommit"]
+    database: Database,
+    mode: Literal["writable", "readonly", "repeatable", "autocommit"],
 ) -> None:
     scenario = await replay_scenario(database)
     request = request_for(scenario)
@@ -341,12 +343,7 @@ async def test_locked_replay_refuses_unsupported_postgres_writer_mode(
                         assert await lock_inventory(database) == []
         else:
             async with database.transaction() as writer:
-                if mode == "readonly":
-                    await writer.execute(text("SET TRANSACTION READ ONLY"))
-                else:
-                    await writer.execute(
-                        text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                    )
+                await writer.execute(WRITER_MODE_SQL[mode])
                 await assert_mode_refusal(writer)
         records = capture.finish()
     async with database.transaction() as writer:

@@ -54,7 +54,6 @@ class PreparationReservation:
         self._worker = worker
         self._evaluator = evaluator
         self._slot = slot
-        self._caller = asyncio.get_running_loop()
         self._running = 0
         self._closed = False
 

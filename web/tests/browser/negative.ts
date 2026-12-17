@@ -29,7 +29,7 @@ async function temporaryIsRemoved(temporary: string): Promise<boolean> {
   }
 }
 
-export async function terminateOwned(roots: number[], output: string, temporary: string, ownershipConfirmed: boolean): Promise<void> {
+async function terminateOwned(roots: number[], output: string, temporary: string, ownershipConfirmed: boolean): Promise<void> {
   const discoveries = await Promise.allSettled([nativeResources(roots)])
   const discovery = discoveries[0]
   assert(discovery)

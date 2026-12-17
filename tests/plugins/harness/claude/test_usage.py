@@ -413,7 +413,7 @@ def exercise_projector(leg: str) -> None:
             if leg == "tail-unknown-reasoning"
             else {"output_tokens": 4, "reasoning_tokens": 1}
         )
-    events.finish()
+    events.finish_session()
     summary = events.observation().usage
 
     assert events.observation().usage == summary

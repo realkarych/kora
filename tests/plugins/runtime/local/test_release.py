@@ -89,9 +89,9 @@ NAMESPACED_RELEASE = "\n".join(
 
 
 async def completed_attempt(
-    runtime: LocalRuntime, ctx: ProtocolContext, script: str = WRITER
+    runtime: LocalRuntime, ctx: ProtocolContext
 ) -> tuple[Handle, str]:
-    handle = await started_legacy(runtime, ctx, script)
+    handle = await started_legacy(runtime, ctx, WRITER)
     running = runtime.registry.entry(runtime.registry.key("attempt-1"))
     assert isinstance(running, Running)
     await quiesced(runtime, handle, ctx)

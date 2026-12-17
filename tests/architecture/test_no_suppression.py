@@ -264,7 +264,7 @@ ALLOWED_WARNING_IMPORTS: dict[str, frozenset[str]] = {
     )
 }
 ALLOWED_HOOKS: dict[str, frozenset[str]] = {
-    "tests/conftest.py": frozenset({"pytest_report_header", "pytest_generate_tests"}),
+    "tests/conftest.py": frozenset({"pytest_report_header"}),
     "tests/observability/conftest.py": frozenset(),
 }
 
@@ -1637,7 +1637,8 @@ def test_checker_flags_comments_docstrings_and_mock_fixtures(tmp_path: Path) -> 
         "    pass\n"
         "match _report:\n"
         "    case pytest_keyboard_interrupt:\n"
-        "        pass\n",
+        "        pass\n"
+        "def pytest_generate_tests(metafunc: object) -> None:\n    return None\n",
     )
     write(
         tmp_path,
@@ -1737,6 +1738,7 @@ def test_checker_flags_comments_docstrings_and_mock_fixtures(tmp_path: Path) -> 
         "tests/conftest.py:24: unlisted pytest hook pytest_sessionfinish",
         "tests/conftest.py:26: unlisted pytest hook pytest_runtest_protocol",
         "tests/conftest.py:28: unlisted pytest hook pytest_keyboard_interrupt",
+        "tests/conftest.py:31: unlisted pytest hook pytest_generate_tests",
         "tests/measurements/test_slow.py:1: comment",
         f"{WARNING_FILTERS_MODULE}:1: content differs from the recorded digest",
         f"{WARNING_FILTERS_MODULE}:2: import of pytest is not allowed",
@@ -1820,9 +1822,7 @@ def test_checker_allows_shebangs_and_listed_generated_files(tmp_path: Path) -> N
     write(
         tmp_path,
         "tests/conftest.py",
-        "import pytest_asyncio\n"
-        "def pytest_report_header() -> str:\n    return 'ok'\n"
-        "def pytest_generate_tests(metafunc: object) -> None:\n    return None\n",
+        "import pytest_asyncio\ndef pytest_report_header() -> str:\n    return 'ok'\n",
     )
     write(tmp_path, "tests/observability/conftest.py", "x = 1\n")
     write(tmp_path, "db/view.sql", "SELECT '-- not a comment', \"/* nor this */\";\n")

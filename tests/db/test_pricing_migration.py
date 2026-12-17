@@ -35,7 +35,8 @@ from tests.db.closing import (
 from tests.db.predecessor import upgraded_predecessor
 from tests.db.seed import START, predecessor_snapshot, seed_predecessor
 from tests.db.test_migrations import differences_ignoring_expression_indexes
-from tests.support.databases import sqlite_settings
+from tests.support.database_cases import database_cases
+from tests.support.databases import DatabaseKind, sqlite_settings
 
 
 @pytest.mark.asyncio
@@ -107,7 +108,7 @@ async def test_price_schema_upgrade_preserves_history(
         await close_idle_sqlite_connections(database)
         retry = await upgrade_database(empty_database_settings)
 
-        assert report.to_revision == revision == "first_claim_catalog_0035"
+        assert report.to_revision == revision == "team_authorization_0036"
         assert after == before
         assert differences == []
         assert retry.steps == 0
@@ -139,27 +140,39 @@ def price_check() -> str:
     )
 
 
+def pricing_default_id(case: DatabaseKind | tuple[str, str, str] | None) -> str:
+    if isinstance(case, DatabaseKind):
+        return case.value
+    return "unchanged" if case is None else "-".join(case)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("table_name", "column_name", "default"),
-    [
-        ("price_table", "model", "'unexpected-price-model'"),
-        ("usage_record", "model", "'unexpected-usage-model'"),
-        ("usage_record", "usd_estimate", "0"),
-    ],
+    ("database_kind", "alteration"),
+    database_cases(
+        sqlite=(None,),
+        postgresql=(
+            ("price_table", "model", "'unexpected-price-model'"),
+            ("usage_record", "model", "'unexpected-usage-model'"),
+            ("usage_record", "usd_estimate", "0"),
+        ),
+    ),
+    ids=pricing_default_id,
 )
 async def test_pricing_migration_refuses_altered_column_defaults(
     empty_database_settings: DatabaseSettings,
-    table_name: str,
-    column_name: str,
-    default: str,
+    alteration: tuple[str, str, str] | None,
 ) -> None:
+    assert (alteration is not None) is (
+        empty_database_settings.dialect is Dialect.POSTGRESQL
+    )
     database = Database(empty_database_settings)
     original_default: str | None = None
     try:
         async with legacy_preparation(database) as connection:
             before = await connection.run_sync(seed_predecessor)
-            if database.dialect is Dialect.POSTGRESQL:
+            if alteration is not None:
+                table_name, column_name, default = alteration
                 await connection.exec_driver_sql(
                     f"ALTER TABLE {table_name} ALTER COLUMN {column_name} "
                     f"SET DEFAULT {default}"
@@ -173,7 +186,8 @@ async def test_pricing_migration_refuses_altered_column_defaults(
                 )
         await database.close()
 
-        if empty_database_settings.dialect is Dialect.POSTGRESQL:
+        if alteration is not None:
+            table_name, column_name, _ = alteration
             with pytest.raises(RuntimeError, match="incompatible schema"):
                 await upgrade_database(empty_database_settings)
             database = Database(empty_database_settings)
@@ -235,8 +249,8 @@ async def test_pricing_migration_refuses_altered_column_defaults(
                 )
             ).one()
 
-        assert recovered.to_revision == "first_claim_catalog_0035"
-        assert recovered.steps == 34
+        assert recovered.to_revision == "team_authorization_0036"
+        assert recovered.steps == 35
         assert after == before
         assert tuple(amounts) == (None, None)
     finally:
@@ -316,8 +330,8 @@ async def test_pricing_migration_recovers_after_failure(
         recovered = await upgrade_database(empty_database_settings)
         again = await upgrade_database(empty_database_settings)
 
-        assert recovered.to_revision == "first_claim_catalog_0035"
-        assert recovered.steps == 34
+        assert recovered.to_revision == "team_authorization_0036"
+        assert recovered.steps == 35
         assert again.steps == 0
     finally:
         await database.close()
@@ -405,7 +419,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
                         await task
             await close_idle_sqlite_connections(database)
             recovered = await upgrade_database(empty_database_settings)
-            assert recovered.to_revision == "first_claim_catalog_0035"
+            assert recovered.to_revision == "team_authorization_0036"
         finally:
             await database.close()
         return
@@ -449,7 +463,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
         assert revision == "0001"
         assert old_index is False
         assert locks == 0
-        assert recovered.to_revision == "first_claim_catalog_0035"
+        assert recovered.to_revision == "team_authorization_0036"
         assert again.steps == 0
     finally:
         await database.close()
@@ -461,6 +475,8 @@ def _revision_tag(revision: str) -> str:
             return "0034"
         if revision == "first_claim_catalog_0035":
             return "0035"
+        if revision == "team_authorization_0036":
+            return "0036"
     return "other"
 
 
@@ -491,7 +507,7 @@ def _upgrade_outcome(result: object) -> str:
         )
         target = _revision_tag(result.to_revision)
         steps = result.steps
-        count = str(steps) if type(steps) is int and 0 <= steps <= 35 else "other"
+        count = str(steps) if type(steps) is int and 0 <= steps <= 36 else "other"
         return f"report from={source} to={target} steps={count}"
     if isinstance(result, DBAPIError):
         original: object = getattr(result, "orig", None)
@@ -526,7 +542,7 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         completed = [
             report for report in results if isinstance(report, MigrationReport)
         ]
-        assert sorted(report.steps for report in completed) == [0, 35], (
+        assert sorted(report.steps for report in completed) == [0, 36], (
             _upgrade_outcomes(results[0], results[1])
         )
         assert (await upgrade_database(empty_database_settings)).steps == 0
@@ -562,7 +578,7 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         finished = await second
         again = await upgrade_database(empty_database_settings)
 
-        assert finished.to_revision == "first_claim_catalog_0035"
+        assert finished.to_revision == "team_authorization_0036"
         assert again.steps == 0
     finally:
         await database.close()
@@ -630,7 +646,7 @@ def test_sqlite_upgrade_queue_releases_each_participant(
             release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-        assert independent.steps == migrated.steps == 35
+        assert independent.steps == migrated.steps == 36
         assert current.steps == 0
         assert all(database.units_in_flight() == 0 for database in opened)
 
@@ -653,8 +669,8 @@ async def test_upgrade_outcomes_preserve_call_order_and_omit_error_content(
         await database.close()
 
     assert _upgrade_outcomes(initial, repeat) == (
-        "call_1=report from=base to=0035 steps=35 "
-        "call_2=report from=0035 to=0035 steps=0"
+        "call_1=report from=base to=0036 steps=36 "
+        "call_2=report from=0036 to=0036 steps=0"
     )
     if empty_database_settings.dialect is Dialect.SQLITE:
         driver = "sqlite_operational code=1"
@@ -662,10 +678,10 @@ async def test_upgrade_outcomes_preserve_call_order_and_omit_error_content(
         assert getattr(wrapped.value.orig, "sqlstate", None) == "42P01"
         driver = "other code=na"
     assert _upgrade_outcomes(wrapped.value, repeat) == (
-        f"call_1=exception dbapi orig={driver} call_2=report from=0035 to=0035 steps=0"
+        f"call_1=exception dbapi orig={driver} call_2=report from=0036 to=0036 steps=0"
     )
     assert _upgrade_outcomes(repeat, wrapped.value) == (
-        f"call_1=report from=0035 to=0035 steps=0 call_2=exception dbapi orig={driver}"
+        f"call_1=report from=0036 to=0036 steps=0 call_2=exception dbapi orig={driver}"
     )
     if empty_database_settings.dialect is Dialect.SQLITE:
         with closing(sqlite3.connect(":memory:")) as direct:

@@ -5,8 +5,9 @@ import math
 import statistics
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, cached_property
 from pathlib import Path
 from typing import Literal, cast
 from xml.parsers.expat import ParserCreate
@@ -40,7 +41,7 @@ from tests.measurements.cost_workload import (
 )
 from tests.measurements.cost_workload import MEASURED as COST_MEASURED
 from tests.measurements.cost_workload import WARM_UP as COST_WARM_UP
-from tests.measurements.diagnostic_workload import Lifecycle
+from tests.measurements.diagnostic_workload import Case, Lifecycle
 from tests.measurements.harness import ExtraValue
 from tests.measurements.ir_config_lifetime import CONFIGURATIONS
 from tests.measurements.ir_declaration_workload import LIFETIME_TRIGGERS
@@ -64,14 +65,14 @@ from tests.measurements.test_ir_models_cost import (
     WORKLOADS,
     cases,
 )
-from tests.measurements.vcs_ref_workload import BATCHES, INTERVAL
 from tests.measurements.vcs_ref_workload import cases as vcs_ref_cases
+from tests.measurements.vcs_ref_workload import lifetime_cases as vcs_ref_lifetime_cases
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "tests/measurements/test_ir_models_cost.py"
 NODE = f"{MODULE}::"
 SELECTED_NODES = TypeAdapter(list[str])
-VCS_REF_MANIFEST = TypeAdapter(dict[str, dict[str, int]])
+ARTIFACT_MANIFEST = TypeAdapter(dict[str, dict[str, int]])
 ACCOUNTING_OUTPUT_LIMIT: int = 262_144
 ACCOUNTING_ENCODED_LIMIT: int = ((ACCOUNTING_OUTPUT_LIMIT + 2) // 3) * 4
 ACCOUNTING_ENVELOPE_LIMIT: int = 2 * ACCOUNTING_ENCODED_LIMIT + 8192
@@ -239,136 +240,73 @@ def expected_schema_models() -> tuple[str, ...]:
     return tuple(sorted(schema_models()))
 
 
-@cache
-def expected_vcs_ref_inventory() -> tuple[tuple[str, ...], str]:
-    actions, manifest = vcs_ref_cases()
-    return tuple(action.name for action in actions), json.dumps(manifest)
+@dataclass(frozen=True)
+class ArtifactWorkload:
+    family: str
+    label: str
+    actions: Callable[[], tuple[list[Case], dict[str, dict[str, int]]]]
+    lifetime: Callable[[], tuple[list[Case], list[Case], dict[str, dict[str, int]]]]
+    successes: int
+    refusals: int
 
+    @cached_property
+    def inventory(self) -> tuple[tuple[str, ...], str]:
+        actions, manifest = self.actions()
+        return tuple(action.name for action in actions), json.dumps(manifest)
 
-@cache
-def expected_structured_inventory() -> tuple[tuple[str, ...], str]:
-    actions, manifest = structured_cases()
-    return tuple(action.name for action in actions), json.dumps(manifest)
+    @cached_property
+    def lifetime_manifest(self) -> dict[str, dict[str, int]]:
+        return self.lifetime()[2]
 
-
-@cache
-def expected_structured_lifetime_manifest() -> dict[str, dict[str, int]]:
-    return structured_lifetime_cases()[2]
-
-
-def structured_output_evidence() -> Evidence:
-    return Evidence(
-        frozenset(
-            {f"{NODE}test_structured_output_action_cost"}
-            | {
-                f"{NODE}test_structured_output_validation_lifetime[{run}-{traced}]"
+    def lifetime_evidence(self) -> Evidence:
+        return Evidence(
+            frozenset(
+                f"{NODE}test_{self.family}_validation_lifetime[{run}-{traced}]"
                 for run in range(3)
                 for traced in (True, False)
-            }
-        ),
-        frozenset(
-            {f"{name}_memory_observed" for name in expected_structured_inventory()[0]}
-            | {
-                f"structured_output_{mode}_{run}_lifecycle_assertions_passed"
+            ),
+            frozenset(
+                f"{self.family}_{mode}_{run}_lifecycle_assertions_passed"
                 for run in range(3)
                 for mode in ("traced", "untraced")
-            }
-        ),
-        Counter(
-            (name, repeat, 1)
-            for name in expected_structured_inventory()[0]
-            for repeat in range(DENSE_MEASURED)
-        )
-        + Counter(
-            (f"structured_output_{mode}_{run}_process", run, 500)
-            for run in range(3)
-            for mode in ("traced", "untraced")
-        ),
-    )
-
-
-@cache
-def expected_command_inventory() -> tuple[tuple[str, ...], str]:
-    actions, manifest = command_cases()
-    return tuple(action.name for action in actions), json.dumps(manifest)
-
-
-@cache
-def expected_command_lifetime_manifest() -> dict[str, dict[str, int]]:
-    return command_lifetime_cases()[2]
-
-
-def command_result_evidence() -> Evidence:
-    return Evidence(
-        frozenset(
-            {f"{NODE}test_command_result_action_cost"}
-            | {
-                f"{NODE}test_command_result_validation_lifetime[{run}-{traced}]"
-                for run in range(3)
-                for traced in (True, False)
-            }
-        ),
-        frozenset(
-            {f"{name}_memory_observed" for name in expected_command_inventory()[0]}
-            | {
-                f"command_result_{mode}_{run}_lifecycle_assertions_passed"
+            ),
+            Counter(
+                (f"{self.family}_{mode}_{run}_process", run, 500)
                 for run in range(3)
                 for mode in ("traced", "untraced")
-            }
-        ),
-        Counter(
-            (name, repeat, 1)
-            for name in expected_command_inventory()[0]
-            for repeat in range(DENSE_MEASURED)
+            ),
         )
-        + Counter(
-            (f"command_result_{mode}_{run}_process", run, 500)
-            for run in range(3)
-            for mode in ("traced", "untraced")
-        ),
-    )
 
-
-@cache
-def expected_session_inventory() -> tuple[tuple[str, ...], str]:
-    actions, manifest = session_cases()
-    return tuple(action.name for action in actions), json.dumps(manifest)
-
-
-@cache
-def expected_session_lifetime_manifest() -> dict[str, dict[str, int]]:
-    return session_lifetime_cases()[2]
-
-
-def agent_session_evidence() -> Evidence:
-    return Evidence(
-        frozenset(
-            {f"{NODE}test_agent_session_action_cost"}
-            | {
-                f"{NODE}test_agent_session_validation_lifetime[{run}-{traced}]"
-                for run in range(3)
-                for traced in (True, False)
-            }
-        ),
-        frozenset(
-            {f"{name}_memory_observed" for name in expected_session_inventory()[0]}
-            | {
-                f"agent_session_{mode}_{run}_lifecycle_assertions_passed"
-                for run in range(3)
-                for mode in ("traced", "untraced")
-            }
-        ),
-        Counter(
-            (name, repeat, 1)
-            for name in expected_session_inventory()[0]
-            for repeat in range(DENSE_MEASURED)
+    def evidence(self) -> Evidence:
+        names, _ = self.inventory
+        actions = Evidence(
+            frozenset({f"{NODE}test_{self.family}_action_cost"}),
+            frozenset(f"{name}_memory_observed" for name in names),
+            Counter(
+                (name, repeat, 1) for name in names for repeat in range(DENSE_MEASURED)
+            ),
         )
-        + Counter(
-            (f"agent_session_{mode}_{run}_process", run, 500)
-            for run in range(3)
-            for mode in ("traced", "untraced")
-        ),
-    )
+        return actions.union(self.lifetime_evidence())
+
+
+VCS_REF = ArtifactWorkload(
+    "vcs_ref", "VcsRef", vcs_ref_cases, vcs_ref_lifetime_cases, 284, 216
+)
+STRUCTURED_OUTPUT = ArtifactWorkload(
+    "structured_output",
+    "StructuredOutput",
+    structured_cases,
+    structured_lifetime_cases,
+    248,
+    252,
+)
+COMMAND_RESULT = ArtifactWorkload(
+    "command_result", "CommandResult", command_cases, command_lifetime_cases, 248, 252
+)
+AGENT_SESSION = ArtifactWorkload(
+    "agent_session", "AgentSession", session_cases, session_lifetime_cases, 248, 252
+)
+ARTIFACT_WORKLOADS = (VCS_REF, STRUCTURED_OUTPUT, COMMAND_RESULT, AGENT_SESSION)
 
 
 def accounting_children(
@@ -625,26 +563,15 @@ def accepted_evidence() -> Evidence:
             nodes.add(f"{NODE}test_shared_diagnostic_resource_lifetime[{run}-{traced}]")
             gates.add(f"diagnostic_{mode}_{run}_resources_released")
             samples[(f"diagnostic_{mode}_{run}_process", run, 1)] += 1
-    nodes.add(f"{NODE}test_vcs_ref_action_cost")
-    for name in expected_vcs_ref_inventory()[0]:
-        gates.add(f"{name}_memory_observed")
-        samples.update((name, repeat, 1) for repeat in range(DENSE_MEASURED))
     for run in range(3):
         nodes.add(f"{NODE}test_vcs_ref_cold_public_import[{run}]")
         gates.add(f"vcs_import_{run}_resources_released")
         for source in ("base", "head"):
             samples[(f"vcs_import_{source}", run, 1)] += 1
-        for traced in (True, False):
-            mode = "traced" if traced else "untraced"
-            nodes.add(f"{NODE}test_vcs_ref_validation_lifetime[{run}-{traced}]")
-            gates.add(f"vcs_ref_{mode}_{run}_lifecycle_assertions_passed")
-            samples[(f"vcs_ref_{mode}_{run}_process", run, BATCHES * INTERVAL)] += 1
     return Evidence(frozenset(nodes), frozenset(gates), samples).union(
         *(configuration_evidence(run) for run in range(3)),
         *(schema_evidence(run) for run in range(3)),
-        structured_output_evidence(),
-        command_result_evidence(),
-        agent_session_evidence(),
+        *(artifact.evidence() for artifact in ARTIFACT_WORKLOADS),
     )
 
 
@@ -660,26 +587,6 @@ def validation_evidence(names: tuple[str, ...]) -> Evidence:
             (name, repeat, WORKLOADS[name][1])
             for name in names
             for repeat in range(WORKLOADS[name][3])
-        ),
-    )
-
-
-def vcs_ref_lifetime_evidence() -> Evidence:
-    return Evidence(
-        frozenset(
-            f"{NODE}test_vcs_ref_validation_lifetime[{run}-{traced}]"
-            for run in range(3)
-            for traced in (True, False)
-        ),
-        frozenset(
-            f"vcs_ref_{mode}_{run}_lifecycle_assertions_passed"
-            for run in range(3)
-            for mode in ("traced", "untraced")
-        ),
-        Counter(
-            (f"vcs_ref_{mode}_{run}_process", run, BATCHES * INTERVAL)
-            for run in range(3)
-            for mode in ("traced", "untraced")
         ),
     )
 
@@ -704,9 +611,9 @@ def shard_evidence() -> tuple[Evidence, ...]:
     remaining = validation_evidence(
         tuple(name for name in WORKLOADS if not name.startswith(assigned))
     )
-    vcs_lifetime = vcs_ref_lifetime_evidence()
-    structured = structured_output_evidence().union(
-        command_result_evidence(), agent_session_evidence()
+    vcs_lifetime = VCS_REF.lifetime_evidence()
+    structured = STRUCTURED_OUTPUT.evidence().union(
+        COMMAND_RESULT.evidence(), AGENT_SESSION.evidence()
     )
     owned = worker1.union(
         worker2, *schemas, *validation, remaining, vcs_lifetime, structured
@@ -938,84 +845,52 @@ def verify_schema_payloads(
                 )
 
 
-def verify_vcs_ref_evidence(report: MeasurementReport, expected: Evidence) -> None:
-    manifest = report.environment.get("vcs_ref_fixture_manifest")
-    if f"{NODE}test_vcs_ref_action_cost" in expected.nodes:
-        if not isinstance(manifest, str):
-            raise ValueError("incomplete IR VcsRef fixture manifest")
-        try:
-            recorded = VCS_REF_MANIFEST.validate_json(manifest, strict=True)
-        except ValidationError:
-            raise ValueError("incomplete IR VcsRef fixture manifest") from None
-        if recorded != VCS_REF_MANIFEST.validate_json(
-            expected_vcs_ref_inventory()[1], strict=True
-        ):
-            raise ValueError("inconsistent IR VcsRef fixture manifest")
-    elif "vcs_ref_fixture_manifest" in report.environment:
-        raise ValueError("unselected IR VcsRef fixture manifest")
+def verify_vcs_imports(report: MeasurementReport, expected: Evidence) -> None:
     for run in range(3):
         if f"{NODE}test_vcs_ref_cold_public_import[{run}]" in expected.nodes:
             for source in ("base", "head"):
                 output = report.environment.get(f"vcs_import_{source}_{run}")
                 if not isinstance(output, str) or not output.strip():
                     raise ValueError("incomplete IR VcsRef import evidence")
-        for traced in (True, False):
-            if (
-                f"{NODE}test_vcs_ref_validation_lifetime[{run}-{traced}]"
-                not in expected.nodes
-            ):
-                continue
-            mode = "traced" if traced else "untraced"
-            prefix = f"vcs_ref_{mode}_{run}"
-            output = report.environment.get(f"{prefix}_stdout")
-            code = report.environment.get(f"{prefix}_exit")
-            if (
-                not isinstance(output, str)
-                or not output.strip()
-                or report.environment.get(f"{prefix}_stderr") != ""
-                or type(code) is not int
-                or code != 0
-            ):
-                raise ValueError("incomplete IR VcsRef lifetime evidence")
 
 
-def verify_structured_output_evidence(
-    report: MeasurementReport, expected: Evidence
+def verify_artifact_evidence(
+    report: MeasurementReport, expected: Evidence, artifact: ArtifactWorkload
 ) -> None:
-    manifest = report.environment.get("structured_output_fixture_manifest")
-    if f"{NODE}test_structured_output_action_cost" in expected.nodes:
+    family = artifact.family
+    label = artifact.label
+    key = f"{family}_fixture_manifest"
+    if f"{NODE}test_{family}_action_cost" in expected.nodes:
+        manifest = report.environment.get(key)
         if not isinstance(manifest, str):
-            raise ValueError("incomplete IR StructuredOutput fixture manifest")
+            raise ValueError(f"incomplete IR {label} fixture manifest")
         try:
-            recorded = VCS_REF_MANIFEST.validate_json(manifest, strict=True)
+            recorded = ARTIFACT_MANIFEST.validate_json(manifest, strict=True)
         except ValidationError:
-            raise ValueError(
-                "incomplete IR StructuredOutput fixture manifest"
-            ) from None
-        if recorded != VCS_REF_MANIFEST.validate_json(
-            expected_structured_inventory()[1], strict=True
+            raise ValueError(f"incomplete IR {label} fixture manifest") from None
+        if recorded != ARTIFACT_MANIFEST.validate_json(
+            artifact.inventory[1], strict=True
         ):
-            raise ValueError("inconsistent IR StructuredOutput fixture manifest")
-    elif manifest is not None:
-        raise ValueError("unselected IR StructuredOutput fixture manifest")
+            raise ValueError(f"inconsistent IR {label} fixture manifest")
+    elif key in report.environment:
+        raise ValueError(f"unselected IR {label} fixture manifest")
+
     for run in range(3):
         for traced in (True, False):
             if (
-                f"{NODE}test_structured_output_validation_lifetime[{run}-{traced}]"
+                f"{NODE}test_{family}_validation_lifetime[{run}-{traced}]"
                 not in expected.nodes
             ):
                 continue
             mode = "traced" if traced else "untraced"
-            name = f"structured_output_{mode}_{run}"
+            name = f"{family}_{mode}_{run}"
             raw = report.environment.get(f"{name}_stdout")
             if not isinstance(raw, str) or len(raw.encode()) > 256 * 1024:
-                raise ValueError("incomplete IR StructuredOutput lifetime evidence")
+                raise ValueError(f"incomplete IR {label} lifetime evidence")
             try:
                 payload = Lifecycle.model_validate_json(raw, strict=True)
             except ValidationError:
-                raise ValueError(
-                    "incomplete IR StructuredOutput lifetime evidence"
-                ) from None
+                raise ValueError(f"incomplete IR {label} lifetime evidence") from None
             if (
                 report.environment.get(f"{name}_stderr") != ""
                 or type(report.environment.get(f"{name}_exit")) is not int
@@ -1023,9 +898,9 @@ def verify_structured_output_evidence(
                 or payload.traced is not traced
                 or payload.revision != report.revision
                 or payload.run != name
-                or payload.successes != 248
-                or payload.refusals != 252
-                or payload.fixtures != expected_structured_lifetime_manifest()
+                or payload.successes != artifact.successes
+                or payload.refusals != artifact.refusals
+                or payload.fixtures != artifact.lifetime_manifest
                 or len(payload.retaining_paths) != 2
                 or [point.cycle for point in payload.points] != list(range(0, 501, 25))
                 or any(
@@ -1033,117 +908,7 @@ def verify_structured_output_evidence(
                     for counter in ("threads", "os_threads", "descriptors")
                 )
             ):
-                raise ValueError("inconsistent IR StructuredOutput lifetime evidence")
-
-
-def verify_command_result_evidence(
-    report: MeasurementReport, expected: Evidence
-) -> None:
-    manifest = report.environment.get("command_result_fixture_manifest")
-    if f"{NODE}test_command_result_action_cost" in expected.nodes:
-        if not isinstance(manifest, str):
-            raise ValueError("incomplete IR CommandResult fixture manifest")
-        try:
-            recorded = VCS_REF_MANIFEST.validate_json(manifest, strict=True)
-        except ValidationError:
-            raise ValueError("incomplete IR CommandResult fixture manifest") from None
-        if recorded != VCS_REF_MANIFEST.validate_json(
-            expected_command_inventory()[1], strict=True
-        ):
-            raise ValueError("inconsistent IR CommandResult fixture manifest")
-    elif manifest is not None:
-        raise ValueError("unselected IR CommandResult fixture manifest")
-    for run in range(3):
-        for traced in (True, False):
-            if (
-                f"{NODE}test_command_result_validation_lifetime[{run}-{traced}]"
-                not in expected.nodes
-            ):
-                continue
-            mode = "traced" if traced else "untraced"
-            name = f"command_result_{mode}_{run}"
-            raw = report.environment.get(f"{name}_stdout")
-            if not isinstance(raw, str) or len(raw.encode()) > 256 * 1024:
-                raise ValueError("incomplete IR CommandResult lifetime evidence")
-            try:
-                payload = Lifecycle.model_validate_json(raw, strict=True)
-            except ValidationError:
-                raise ValueError(
-                    "incomplete IR CommandResult lifetime evidence"
-                ) from None
-            if (
-                report.environment.get(f"{name}_stderr") != ""
-                or type(report.environment.get(f"{name}_exit")) is not int
-                or report.environment[f"{name}_exit"] != 0
-                or payload.traced is not traced
-                or payload.revision != report.revision
-                or payload.run != name
-                or payload.successes != 248
-                or payload.refusals != 252
-                or payload.fixtures != expected_command_lifetime_manifest()
-                or len(payload.retaining_paths) != 2
-                or [point.cycle for point in payload.points] != list(range(0, 501, 25))
-                or any(
-                    len({getattr(point, counter) for point in payload.points}) != 1
-                    for counter in ("threads", "os_threads", "descriptors")
-                )
-            ):
-                raise ValueError("inconsistent IR CommandResult lifetime evidence")
-
-
-def verify_agent_session_evidence(
-    report: MeasurementReport, expected: Evidence
-) -> None:
-    manifest = report.environment.get("agent_session_fixture_manifest")
-    if f"{NODE}test_agent_session_action_cost" in expected.nodes:
-        if not isinstance(manifest, str):
-            raise ValueError("incomplete IR AgentSession fixture manifest")
-        try:
-            recorded = VCS_REF_MANIFEST.validate_json(manifest, strict=True)
-        except ValidationError:
-            raise ValueError("incomplete IR AgentSession fixture manifest") from None
-        if recorded != VCS_REF_MANIFEST.validate_json(
-            expected_session_inventory()[1], strict=True
-        ):
-            raise ValueError("inconsistent IR AgentSession fixture manifest")
-    elif manifest is not None:
-        raise ValueError("unselected IR AgentSession fixture manifest")
-    for run in range(3):
-        for traced in (True, False):
-            if (
-                f"{NODE}test_agent_session_validation_lifetime[{run}-{traced}]"
-                not in expected.nodes
-            ):
-                continue
-            mode = "traced" if traced else "untraced"
-            name = f"agent_session_{mode}_{run}"
-            raw = report.environment.get(f"{name}_stdout")
-            if not isinstance(raw, str) or len(raw.encode()) > 256 * 1024:
-                raise ValueError("incomplete IR AgentSession lifetime evidence")
-            try:
-                payload = Lifecycle.model_validate_json(raw, strict=True)
-            except ValidationError:
-                raise ValueError(
-                    "incomplete IR AgentSession lifetime evidence"
-                ) from None
-            if (
-                report.environment.get(f"{name}_stderr") != ""
-                or type(report.environment.get(f"{name}_exit")) is not int
-                or report.environment[f"{name}_exit"] != 0
-                or payload.traced is not traced
-                or payload.revision != report.revision
-                or payload.run != name
-                or payload.successes != 248
-                or payload.refusals != 252
-                or payload.fixtures != expected_session_lifetime_manifest()
-                or len(payload.retaining_paths) != 2
-                or [point.cycle for point in payload.points] != list(range(0, 501, 25))
-                or any(
-                    len({getattr(point, counter) for point in payload.points}) != 1
-                    for counter in ("threads", "os_threads", "descriptors")
-                )
-            ):
-                raise ValueError("inconsistent IR AgentSession lifetime evidence")
+                raise ValueError(f"inconsistent IR {label} lifetime evidence")
 
 
 def accounting_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -1549,10 +1314,9 @@ def verify_report(
         raise ValueError("incomplete IR shard evidence")
     verify_configuration_payloads(report, expected, memory_diagnostics)
     verify_schema_payloads(report, expected, schema_diagnostics)
-    verify_vcs_ref_evidence(report, expected)
-    verify_structured_output_evidence(report, expected)
-    verify_command_result_evidence(report, expected)
-    verify_agent_session_evidence(report, expected)
+    verify_vcs_imports(report, expected)
+    for artifact in ARTIFACT_WORKLOADS:
+        verify_artifact_evidence(report, expected, artifact)
     verify_memory_observations(report, expected, memory_diagnostics)
     verify_accounting_evidence(
         report, expected, [] if diagnostics is None else diagnostics, memory_diagnostics

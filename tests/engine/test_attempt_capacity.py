@@ -3,7 +3,7 @@ from dataclasses import replace
 from typing import Literal, cast
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 
 from kora.db.attempt_capacity import RunRecovery
 from kora.db.connection import Database, Dialect
@@ -28,6 +28,7 @@ from tests.engine.lock_support import (
     lock_inventory,
     wait_for_lock_waiter,
 )
+from tests.support.database_cases import WRITER_MODE_SQL, WRITER_MODES
 
 
 @pytest.mark.asyncio
@@ -324,7 +325,7 @@ async def test_capacity_requires_original_connection_and_runtime_scopes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["readonly", "repeatable"])
+@pytest.mark.parametrize(("database_kind", "mode"), WRITER_MODES)
 async def test_capacity_refuses_stale_or_readonly_postgres_mode(
     database: Database, mode: str
 ) -> None:
@@ -332,13 +333,7 @@ async def test_capacity_refuses_stale_or_readonly_postgres_mode(
 
     async with database.transaction() as writer:
         if database.dialect is Dialect.POSTGRESQL:
-            await writer.execute(
-                text(
-                    "SET TRANSACTION READ ONLY"
-                    if mode == "readonly"
-                    else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-                )
-            )
+            await writer.execute(WRITER_MODE_SQL[mode])
         context = await case.context(writer)
         if database.dialect is Dialect.POSTGRESQL:
             with pytest.raises(AttemptCapacityRefused):

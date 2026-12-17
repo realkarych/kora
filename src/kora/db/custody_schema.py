@@ -139,20 +139,6 @@ METADATA_SHAPE: Final[str] = (
 )
 
 
-def transaction_binding(*, null: bool = False) -> tuple[CustodyColumn, ...]:
-    return (
-        *(
-            integer(name, null=null)
-            for name in ("connection_sequence", "transaction_sequence")
-        ),
-        binary("settings_digest", 32, null=null),
-        binary("native_xid", 8, null=True),
-        integer("backend_pid", maximum=2**31 - 1, null=True),
-        integer("backend_start_us", minimum=-(2**63), null=True),
-        integer("server_start_us", minimum=-(2**63), null=True),
-    )
-
-
 def receiver() -> tuple[CustodyColumn, ...]:
     return (
         enumeration("gate", ("open", "closing", "closed")),
@@ -244,7 +230,13 @@ PENDING: Final[CustodyRelation] = CustodyRelation(
         binary("metadata_id", 16, nonzero=True),
         binary("system_identifier", 8, null=True),
         integer("database_oid", maximum=2**32 - 1, null=True),
-        *transaction_binding(),
+        integer("connection_sequence"),
+        integer("transaction_sequence"),
+        binary("settings_digest", 32),
+        binary("native_xid", 8, null=True),
+        integer("backend_pid", maximum=2**31 - 1, null=True),
+        integer("backend_start_us", minimum=-(2**63), null=True),
+        integer("server_start_us", minimum=-(2**63), null=True),
         enumeration("phase", ("prepared", "dispatching", "committed", "aborted")),
     ),
     (

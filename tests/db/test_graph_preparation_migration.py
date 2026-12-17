@@ -230,8 +230,8 @@ async def test_preparation_migrates_native_sqlite_utf16_and_refuses_bad_text(
         assert str(actual_encoding).lower() == encoding
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
-            "first_claim_catalog_0035",
-            28,
+            "team_authorization_0036",
+            29,
         )
         assert dict(result.mappings().one()) == values
         assert settlement == GraphPreparationSettlement(
@@ -358,8 +358,8 @@ async def test_preparation_migration_rolls_back_stamp_and_releases_writer(
         assert absent
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
-            "first_claim_catalog_0035",
-            28,
+            "team_authorization_0036",
+            29,
         )
         assert repeated.steps == 0
         assert before == after

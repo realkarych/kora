@@ -312,6 +312,13 @@ class World(BaseWorld[GitVcs]):
         )
         return git(self.home, "rev-parse", "HEAD", cwd=candidate)
 
+    def replace_remote_root(self) -> None:
+        replacement = self.root / "replacement.git"
+        replacement.mkdir()
+        for entry in self.remote.iterdir():
+            entry.rename(replacement / entry.name)
+        replacement.replace(self.remote)
+
     def remote_head(self, branch: str = PUBLISH_BRANCH) -> str | None:
         completed = subprocess.run(
             [

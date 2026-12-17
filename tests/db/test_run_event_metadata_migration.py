@@ -9,10 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.first_claim_basis import first_claim_basis_available
-from kora.db.first_claim_catalog_v1 import (
-    CATALOG_TABLE_NAMES,
-    FIRST_CLAIM_CATALOG_REVISION,
-)
+from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.run_event_page_v1 import (
@@ -20,9 +17,11 @@ from kora.db.run_event_page_v1 import (
     sqlite_run_event_page_available,
 )
 from kora.db.tables import attempt_dispatcher
+from kora.db.team_authorization_v1 import TABLES, TEAM_AUTHORIZATION_REVISION
 from tests.db.closing import close_idle_sqlite_connections
 from tests.db.test_db_upgrade_process import events, records, upgrade
 from tests.engine.test_grant_history import legacy, seed
+from tests.support.database_cases import database_cases
 from tests.support.observability import run_python
 
 
@@ -90,8 +89,8 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
             repeated = await upgrade_database(empty_database_settings)
             assert (migrated.from_revision, migrated.to_revision, migrated.steps) == (
                 "0033",
-                FIRST_CLAIM_CATALOG_REVISION,
-                2,
+                TEAM_AUTHORIZATION_REVISION,
+                3,
             )
             assert repeated.steps == 0
         await database.close()
@@ -104,7 +103,7 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
             new_catalog = await native_catalog(reader)
 
         assert predecessor is available is True
-        assert revision == FIRST_CLAIM_CATALOG_REVISION
+        assert revision == TEAM_AUTHORIZATION_REVISION
         assert current == original
         assert old_catalog[1] is False
         assert set(old_catalog[0]) <= set(new_catalog[0])
@@ -112,7 +111,7 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
         expected: set[str] = (
             set(CATALOG_TABLE_NAMES) if database.dialect is Dialect.SQLITE else set()
         )
-        assert added == expected
+        assert added == expected | {name for name, _ in TABLES}
         assert new_catalog[1] is (database.dialect is Dialect.SQLITE)
     finally:
         await database.close()
@@ -126,7 +125,7 @@ import sys
 import kora.__main__
 from kora.db.connection import Database, Dialect, read_database_settings
 from kora.db.migrations import database_is_at_head, upgrade_database
-from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
+from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
 
 async def exercise() -> None:
     settings = read_database_settings(os.environ)
@@ -136,7 +135,7 @@ async def exercise() -> None:
         assert not await database_is_at_head(database)
         report = await upgrade_database(settings)
         assert (report.from_revision, report.to_revision, report.steps) == (
-            "0033", FIRST_CLAIM_CATALOG_REVISION, 2,
+            "0033", TEAM_AUTHORIZATION_REVISION, 3,
         )
         assert (await upgrade_database(settings)).steps == 0
         assert await database_is_at_head(database)
@@ -214,40 +213,32 @@ async def test_run_event_upgrade_refuses_exact_private_0034_and_preserves_databa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("sqlite", "postgresql"),
-    [
-        (
+    ("database_kind", "statement"),
+    database_cases(
+        sqlite=("ALTER TABLE event DROP COLUMN actor", None),
+        postgresql=(
             "ALTER TABLE event DROP COLUMN actor",
-            "ALTER TABLE event DROP COLUMN actor",
-        ),
-        (
-            "DROP INDEX ix_event_run_page_bounded",
             "DROP INDEX ix_event_run_id_id",
-        ),
-        (
-            "DROP INDEX ix_event_run_page_bounded",
             "ALTER TABLE event DROP CONSTRAINT ck_event_namespace_scope",
         ),
-    ],
+    ),
+    ids=lambda value: "drop-page-index" if value is None else None,
 )
 async def test_run_event_successor_claim_refuses_wrong_native_shape(
     database: Database,
-    sqlite: str,
-    postgresql: str,
+    statement: str | None,
 ) -> None:
     async with database.read_snapshot() as reader:
-        assert await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
+        assert await reader.run_sync(current_revision) == TEAM_AUTHORIZATION_REVISION
         assert await first_claim_basis_available(reader)
     async with database.transaction() as writer:
         if database.dialect is Dialect.SQLITE:
             await writer.execute(text("DROP INDEX ix_event_run_page_bounded"))
-        if database.dialect is Dialect.POSTGRESQL or sqlite.startswith("ALTER"):
-            await writer.execute(
-                text(sqlite if database.dialect is Dialect.SQLITE else postgresql)
-            )
+        if statement is not None:
+            await writer.execute(text(statement))
 
     async with database.read_snapshot() as reader:
         with pytest.raises(ClaimSourcesRejected, match="claim sources are unavailable"):
             await first_claim_basis_available(reader)
 
-        assert await reader.run_sync(current_revision) == FIRST_CLAIM_CATALOG_REVISION
+        assert await reader.run_sync(current_revision) == TEAM_AUTHORIZATION_REVISION

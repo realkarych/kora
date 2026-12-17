@@ -124,7 +124,6 @@ async def progress_run(
     progress: Progress,
     seconds: float,
     stdin: int | None = None,
-    umask: int = -1,
 ) -> ProcessResult:
     with ExitStack() as readers:
         with ExitStack() as writers:
@@ -137,7 +136,6 @@ async def progress_run(
                 stdin=stdin,
                 stdout=output_write,
                 stderr=errors_write,
-                umask=umask,
             )
         return await progress_output(
             process, command, (output_read, errors_read), progress, seconds
