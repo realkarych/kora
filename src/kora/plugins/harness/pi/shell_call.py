@@ -4,11 +4,14 @@ from dataclasses import dataclass
 from kora.protocols.common import ProtocolContext
 from kora.protocols.harness import Enforcement
 from kora.protocols.lifetime import OperationId
-from kora.protocols.policy import Policy, PolicyLayers, ToolCallRequest
+from kora.protocols.policy import Policy, PolicyDecision, PolicyLayers, ToolCallRequest
 from kora.protocols.vcs import WorkspaceRef
 from kora.runner.agent import BoundPolicy
-from kora.runner.calls import ToolCallLedger, decide_call
+from kora.runner.calls import PolicyFailure, ToolCallLedger, decide_call
 
+DecisionObserver = Callable[
+    [ToolCallRequest, PolicyDecision | None, PolicyFailure | None], None
+]
 ShellDispatch = Callable[[str, OperationId, int, Callable[[], bool]], Awaitable[str]]
 
 
@@ -34,6 +37,7 @@ class PiShellCall:
         workspace: WorkspaceRef,
         node_path: str,
         dispatch: ShellDispatch,
+        report: DecisionObserver | None = None,
     ) -> None:
         self._policy = BoundPolicy(policy, context)
         self._layers = layers
@@ -43,11 +47,12 @@ class PiShellCall:
         self._dispatch = dispatch
         self._ledger = ToolCallLedger()
         self._claimed = False
+        self._report = report
 
     async def run(
         self, call: BashRequest, cutoff_ns: int, current: Callable[[], bool]
     ) -> str:
-        if self._claimed or not current():
+        if (self._claimed and self._report is None) or not current():
             raise ShellCallRefused()
         self._claimed = True
         request = ToolCallRequest(
@@ -68,6 +73,16 @@ class PiShellCall:
             self._paths,
             False,
         )
+        if self._report is not None:
+            self._report(request, verdict.decision, verdict.cause)
+            if (
+                not verdict.allow
+                and verdict.decision is not None
+                and verdict.decision.reason
+                not in ("argument_invalid", "request_invalid")
+                and current()
+            ):
+                return '{"text":"Shell tool denied by policy.","isError":true}'
         if not verdict.allow or not current():
             raise ShellCallRefused()
         return await self._dispatch(call.command, call.challenge, cutoff_ns, current)

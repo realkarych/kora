@@ -8,6 +8,7 @@ from kora.protocols.harness import Placement
 from kora.runner.agent import refused
 from kora.runner.filesystem import (
     DirectoryAnchor,
+    DirectoryIdentity,
     FilesystemError,
     ReleaseState,
     open_private_directory,
@@ -30,12 +31,14 @@ class HarnessPlacements:
         try:
             named = DirectoryAnchor.open_path(candidate.parent)
             try:
+                parent = named.ancestors
                 if named.identity != attempt.identity:
                     raise refused("launch_rejected")
             finally:
                 named.close()
         except (OSError, FilesystemError):
             raise refused("launch_rejected") from None
+        self.identities: dict[Placement, tuple[DirectoryIdentity, ...]] = {}
         self._attempt = attempt
         self._closed = False
         try:
@@ -48,6 +51,11 @@ class HarnessPlacements:
                 for name in PLACEMENTS:
                     os.mkdir(name, mode=0o700, dir_fd=directory.descriptor)
                     child = open_private_directory(directory, name)
+                    self.identities[name] = (
+                        *parent,
+                        directory.identity,
+                        child.identity,
+                    )
                     child.close()
             finally:
                 directory.close()

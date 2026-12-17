@@ -23,11 +23,18 @@ from kora.observability import (
     ProcessDiagnostics,
     SecretAdmissionError,
 )
+from kora.plugins.harness.pi.deployment import MODEL
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.capture import OpenedLog
 from kora.plugins.runtime.local.channel import LogName, delivery_error
 from kora.plugins.runtime.local.command import TRANSFER, attempt_token
+from kora.plugins.runtime.local.installed_pi import InstalledPi, PiBinding
 from kora.plugins.runtime.local.launch import COMPONENT as LAUNCH_COMPONENT
 from kora.plugins.runtime.local.launch import ExpectedBinary, LocalLaunches
+from kora.plugins.runtime.local.pi_qualification import (
+    PiQualification,
+    QualificationOwner,
+)
 from kora.plugins.runtime.local.placements import HarnessPlacements
 from kora.plugins.runtime.local.reaper import AdoptedReaper
 from kora.plugins.runtime.local.workload_session import (
@@ -171,6 +178,8 @@ class AgentSources:
     scripts: ScriptIntake | None = None
     binary: ExpectedBinary | None = None
     credentials: HarnessCredentials = field(default_factory=EmptyCredentials)
+    pi: PiBinding | None = None
+    qualification_owner: QualificationOwner | None = None
 
 
 @dataclass(frozen=True)
@@ -202,8 +211,32 @@ def agent_admission(
         config = AgentConfig.model_validate(dict(workload.resolved_config))
     except (ValidationError, FirstAgentMismatch):
         return UNAVAILABLE
+    pi = request.execution.harness == "pi"
+    if pi or config.harness == "pi" or workload.session_spec.harness == "pi":
+        spec = workload.session_spec
+        options = spec.options
+        if (
+            not pi
+            or config.harness != "pi"
+            or request.execution.policy_layers.node.allow
+            or request.execution.policy_layers.namespace.allow
+            or config.model not in (MISSING, MODEL)
+            or config.permission_mode not in (MISSING, "dont_ask")
+            or spec.harness != "pi"
+            or spec.adapter_version != PI_SUITE_VERSION
+            or spec.resume_handle is not None
+            or spec.files
+            or not spec.prompt
+            or set(options) != {"append", "max_events"}
+            or options["append"] != workload.resolved_config.get("system_prompt_append")
+            or options["max_events"] != request.limits.max_events
+            or type(options["max_events"]) is not type(request.limits.max_events)
+        ):
+            return UNAVAILABLE
     if config.extensions or any(
-        getattr(config, name) is not MISSING for name in UNHONOURED
+        getattr(config, name) is not MISSING
+        for name in UNHONOURED
+        if not (pi and name == "permission_mode")
     ):
         return UNAVAILABLE
     return AgentAdmission(admitted.source, admitted.plan, request)
@@ -236,6 +269,8 @@ class AgentSession:
         registration: tuple[AttemptKey, ProcessIdentity] | None = None,
     ) -> None:
         self._registration = registration
+        self._pi: InstalledPi | None = None
+        self.qualification: PiQualification | None = None
         self._prepare_result = prepare_result
         self._launch_cleanup: asyncio.Task[None] | None = None
         self._launches: LocalLaunches | None = None
@@ -413,13 +448,20 @@ class AgentSession:
             secrets=None,
             secret_admission=self._scope.admission(),
             request_digest=workload.execution_request_digest,
-            deadline=None,
+            deadline=workload.deadline if request.execution.harness == "pi" else None,
             clock=self._clock,
             activity=NoActivity(),
         )
+        pi = request.execution.harness == "pi"
+        if pi and self._sources.pi is None:
+            self._fail(UNAVAILABLE)
+            await self._close_launches()
+            raise delivery_error(UNAVAILABLE)
         try:
-            credentials = await self._sources.credentials.resolve(
-                request.execution, ctx
+            credentials: Mapping[str, SecretValue] = (
+                {}
+                if pi
+                else await self._sources.credentials.resolve(request.execution, ctx)
             )
         except KoraProtocolError:
             if self._fenced:
@@ -433,7 +475,20 @@ class AgentSession:
             raise delivery_error("journal_unavailable")
         try:
             control = self._control_anchor()
-            launches = self._prepare_launches(control, credentials)
+            launches = self._prepare_launches(control, credentials, pi=pi)
+            if pi and self._sources.pi is not None:
+                prepared = self._workspace.prepared
+                if prepared is None or self._placements is None:
+                    raise delivery_error("launch_rejected")
+                self._pi = InstalledPi(
+                    self._sources.pi,
+                    self._scope,
+                    ctx,
+                    policy,
+                    self.qualification,
+                    prepared.checkout,
+                    self._placements,
+                )
         except (OSError, FilesystemError, KoraProtocolError, SecretAdmissionError):
             self._fail("launch_rejected")
             try:
@@ -443,7 +498,7 @@ class AgentSession:
             raise delivery_error("launch_rejected") from None
         services = HostServices(
             launches=launches.bind,
-            resolver=self._sources.resolver,
+            resolver=self._pi or self._sources.resolver,
             policy=policy,
             ctx=self._context(workload.attempt_id),
             registry=self._diagnostics.registry,
@@ -498,17 +553,31 @@ class AgentSession:
         finally:
             await self._close_launches()
         with self._lock:
-            self._settled = True
+            self._settled = self._pi is None or self._pi.settled
+
+    def _cleanup(self) -> asyncio.Task[None]:
+        task = self._launch_cleanup
+        if task is None or (
+            task.done()
+            and self._pi is not None
+            and not self._pi.settled
+            and not task.cancelled()
+            and task.exception() is None
+        ):
+            task = self._loop.create_task(self._release_launches())
+            self._launch_cleanup = task
+        return task
 
     async def _close_launches(self) -> None:
-        if self._launch_cleanup is None:
-            self._launch_cleanup = self._loop.create_task(self._release_launches())
-        cancelled = await observed(self._launch_cleanup)
-        self._launch_cleanup.result()
+        task = self._cleanup()
+        cancelled = await observed(task)
+        task.result()
         if cancelled:
             raise asyncio.CancelledError
 
     async def _release_launches(self) -> None:
+        if self._pi is not None and not await self._pi.close():
+            return
         try:
             if self._launches is not None:
                 try:
@@ -545,7 +614,11 @@ class AgentSession:
         return self._launches
 
     def _prepare_launches(
-        self, control: DirectoryAnchor, credentials: Mapping[str, SecretValue]
+        self,
+        control: DirectoryAnchor,
+        credentials: Mapping[str, SecretValue],
+        *,
+        pi: bool,
     ) -> LocalLaunches:
         socket_path = self._launch_socket
         if socket_path is None:
@@ -559,7 +632,7 @@ class AgentSession:
             control,
             candidate.parent / "control",
             socket_path,
-            self._sources.binary,
+            None if pi else self._sources.binary,
             token,
             self._clock,
             self._identities,
@@ -867,6 +940,18 @@ class AgentSession:
         finished = self._finished
         if finished is None or not finished.done():
             return Completion.PENDING
+        if self._pi is not None and not self._settled:
+            if not self._pi.settled:
+                self._loop.call_soon_threadsafe(self._cleanup)
+            task = self._launch_cleanup
+            if (
+                task is None
+                or not task.done()
+                or not self._pi.settled
+                or task.cancelled()
+                or task.exception() is not None
+            ):
+                return Completion.UNRESOLVED
         return Completion.COMPLETE
 
     def first_closure_ready(self, *, retry: bool = False) -> None:
@@ -898,7 +983,9 @@ class AgentSession:
 
     def result_work_settled(self) -> bool:
         host = self._host
-        return host is None or host.result_work_settled()
+        return (self._pi is None or self._pi.settled) and (
+            host is None or host.result_work_settled()
+        )
 
     def fence(self) -> None:
         with self._lock:
@@ -935,6 +1022,8 @@ class AgentSession:
             finally:
                 try:
                     await self._close_launches()
+                    if self._pi is not None and not self._pi.settled:
+                        raise delivery_error("workload_unsettled")
                 finally:
                     await self._workspace.settle()
         finally:

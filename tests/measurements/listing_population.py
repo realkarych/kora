@@ -23,6 +23,7 @@ CORE_TARGETS: dict[str, str] = {
     ),
     "artifact_type.vcs_ref": "kora.plugins.artifact_type.vcs_ref:provider_metadata",
     "harness.claude": "kora.plugins.harness.claude.adapter:provider_metadata",
+    "harness.pi": "kora.plugins.harness.pi.staged:provider_metadata",
     "policy.allow_deny": "kora.plugins.policy.allow_deny:provider_metadata",
     "secrets.env": "kora.plugins.secrets.env:provider_metadata",
     "secrets.file": "kora.plugins.secrets.file:provider_metadata",

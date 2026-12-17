@@ -8,6 +8,7 @@ from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import lexical_depth_valid, valid_scalars
 from kora.observability import CATALOG, EventSpec, Level
 from kora.plugins.harness.pi.bridge_protocol import MAX_FRAME_BYTES, MAX_PROMPT_BYTES
+from kora.plugins.harness.pi.deployment import CONFIG_SCHEMA
 from kora.protocols.common import BoundaryModel, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import (
@@ -27,6 +28,7 @@ from kora.protocols.harness import (
 from kora.protocols.metadata import ProtocolName, ProviderMetadata
 from kora.protocols.policy import PolicyClient
 from kora.protocols.vcs import WorkspaceTarget
+from kora.runner.outcome import CAUSE_CLASSES
 
 PI_SUITE_VERSION: str = "1.10.0"
 COMPONENT = CATALOG.register_component("harness.pi")
@@ -39,11 +41,6 @@ STAGED_REFUSED = CATALOG.register(
         {},
     )
 )
-PI_SUITE_SCHEMA: JsonObject = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {"system_prompt_append": {"type": "string"}},
-}
 
 
 class PiSuiteInput(BoundaryModel):
@@ -85,8 +82,8 @@ def suite_refused(code: str) -> KoraProtocolError:
 
 class PiHarness:
     name: ClassVar[str] = "pi"
-    config_schema: ClassVar[JsonObject] = PI_SUITE_SCHEMA
-    egress_hosts: ClassVar[tuple[str, ...]] = ()
+    config_schema: ClassVar[JsonObject] = CONFIG_SCHEMA
+    egress_hosts: ClassVar[tuple[str, ...]] = ("api.anthropic.com",)
     tested_versions: ClassVar[str] = f"=={PI_SUITE_VERSION}"
     reserved_env: ClassVar[tuple[str, ...]] = (
         "HOME",
@@ -173,13 +170,14 @@ class PiHarness:
         if output is not None and not valid_scalars(output.value):
             output = None
         error = ErrorClass.HARNESS_ERROR if native.status == "failed" else None
-        if outcome.cause == "max_events":
-            error = ErrorClass.EVENTS_EXHAUSTED
+        if outcome.cause != "completed":
+            error = CAUSE_CLASSES[outcome.cause]
+            output = None
         return SessionResult(
             harness=self.name,
             session_id=None,
             installed_version=self.installed_version(),
-            billing_class=None,
+            billing_class=native.usage[0].billing_class if native.usage else None,
             stop_reason=outcome.cause,
             terminal_reason=native.status,
             api_error_status=None,
@@ -197,7 +195,7 @@ class PiHarness:
         )
 
 
-def staged_provider_metadata() -> ProviderMetadata:
+def provider_metadata() -> ProviderMetadata:
     return ProviderMetadata(
-        ProtocolName.HARNESS, "pi", PiHarness, PI_SUITE_SCHEMA, PI_SUITE_VERSION
+        ProtocolName.HARNESS, "pi", PiHarness, CONFIG_SCHEMA, PI_SUITE_VERSION
     )

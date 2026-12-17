@@ -336,6 +336,10 @@ class RunnerSink:
                 (category, count) for category, count in self._dropped.items() if count
             )
 
+    def progress(self) -> None:
+        with self._state:
+            self._last_event_ns = self._clock.monotonic_ns()
+
     def liveness(self) -> Liveness:
         with self._state:
             return Liveness(

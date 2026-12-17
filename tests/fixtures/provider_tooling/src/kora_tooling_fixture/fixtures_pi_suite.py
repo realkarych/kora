@@ -129,12 +129,13 @@ class DisconnectingFixture(LocalRuntime):
 
 class StagedDriver:
     def __init__(
-        self, runtime: LocalRuntime, context: ProtocolContext, slot: int
+        self, runtime: LocalRuntime, context: ProtocolContext, slot: int, append: str
     ) -> None:
         self.runtime = runtime
         self.context = context
         self.slot = slot
         self.configuration = slot == 2
+        self.append = append
         self.placements: Mapping[Placement, Path] = {}
 
     async def allocate(self, inputs: LaunchInputs) -> Launch:
@@ -143,6 +144,10 @@ class StagedDriver:
     async def run_pi(
         self, inputs: PiSuiteInput, policy: PolicyClient, sink: EventSink
     ) -> PiSuiteSummary:
+        if self.configuration:
+            inputs = PiSuiteInput(
+                prompt=inputs.prompt, append=self.append, max_events=inputs.max_events
+            )
         summary = await self.runtime.run_pi_suite(
             PI_SUITE_ATTEMPTS[self.slot], self.context, inputs, policy, sink
         )
@@ -188,6 +193,9 @@ class SuiteFixture(ContextOwner):
         feedback = fixture_data["feedback"]
         assert type(feedback) is str
         self.feedback = feedback
+        append = fixture_data["append"]
+        assert isinstance(append, str)
+        self.append = append
         self.overflow = fixture_data.get("overflow") is True
         self.disconnect = fixture_data.get("disconnect") is True
         self.lifetime = lifetime
@@ -307,7 +315,7 @@ class SuiteFixture(ContextOwner):
         try:
             yield HarnessCaseContext(
                 WorkspaceTarget(root=str(checkout), host_path=str(checkout)),
-                StagedDriver(runtime, local, slot),
+                StagedDriver(runtime, local, slot, self.append),
             )
         finally:
             await runtime.close()

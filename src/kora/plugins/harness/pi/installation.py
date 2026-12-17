@@ -210,6 +210,11 @@ class PiInstallation:
     manifest_digest: str | None
     placement: tuple[DirectoryIdentity, ...] | None = None
 
+    def require_file(self, path: str, digest: str) -> None:
+        member = self.entries.get(path)
+        if not isinstance(member, _File) or member.sha256 != digest:
+            raise InstallationRefused()
+
     @property
     def node(self) -> Path:
         return self.root / "installed/node"

@@ -13,6 +13,7 @@ from kora.plugins.harness.claude.configuration import ClaudeEnvironmentConfigura
 from kora.plugins.harness.claude.deployment import ClaudeDeployment
 from kora.plugins.harness.claude.record import recorded_binary
 from kora.plugins.harness.claude.session import COMPONENT
+from kora.plugins.harness.pi.deployment import PiDeployment
 from kora.plugins.runtime.local.agent import (
     UNAVAILABLE,
     AgentSources,
@@ -25,6 +26,7 @@ from kora.plugins.runtime.local.installation import (
     InstallationConfiguration,
     RunnerRefused,
 )
+from kora.plugins.runtime.local.installed_pi import GuardedProvider, PiBinding
 from kora.plugins.runtime.local.launch import ExpectedBinary
 from kora.plugins.runtime.local.workspace import CONTEXT_NAMESPACE
 from kora.protocols.activity import NoActivity
@@ -163,6 +165,24 @@ def production_harnesses(
     return {"claude": ClaudeResolver(installation.harness["claude"], diagnostics)}
 
 
+def pi_binding(
+    diagnostics: ProcessDiagnostics, installation: InstallationConfiguration
+) -> PiBinding | None:
+    if "pi" not in installation.harness:
+        return None
+    try:
+        deployment = PiDeployment.model_validate(installation.harness["pi"])
+    except ValidationError:
+        raise RunnerRefused("installation_invalid") from None
+    reference = deployment.credentials.ANTHROPIC_API_KEY
+    provider = InstallationCredentials(
+        reference, installation.secrets, diagnostics
+    ).provider
+    if not isinstance(provider, GuardedProvider):
+        raise RunnerRefused("installation_invalid")
+    return PiBinding(deployment, provider)
+
+
 def production_sources(
     diagnostics: ProcessDiagnostics,
     installation: InstallationConfiguration,
@@ -184,4 +204,5 @@ def production_sources(
         ConfiguredPolicies(installation.policy, diagnostics),
         binary=binary,
         credentials=credentials,
+        pi=pi_binding(diagnostics, installation),
     )

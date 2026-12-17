@@ -42,6 +42,7 @@ from kora.plugins.runtime.local.installation import (
     read_installation,
 )
 from kora.plugins.runtime.local.installation import RunnerRefused as RunnerRefused
+from kora.plugins.runtime.local.pi_qualification import PiQualification
 from kora.plugins.runtime.local.pi_read_session import (
     pi_read_session,
     pi_text_session,
@@ -478,11 +479,18 @@ async def supervise(
                     diagnostics,
                     clock,
                     reaper,
-                    sources,
+                    replace(sources, pi=None) if arguments.first_grant else sources,
                     reader,
                     registration=None if sources.scripts is None else (key, identity),
                 )
             )
+            if agent is not None and sources.qualification_owner is not None:
+                agent.qualification = PiQualification(
+                    sources.qualification_owner,
+                    prepared.entry,
+                    prepared.registry.directory.identity,
+                    identity,
+                )
             server = prepared.server(
                 clock, reader, identity, log, command, agent, control is not None
             )
