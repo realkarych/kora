@@ -121,7 +121,6 @@ def collect(report: Report) -> None:
     fixed_ids = {name: id(value) for name, value in vars(provider).items()}
     fixed_state: dict[str, JsonObject] = {
         "_schema": supplied.schema,
-        "_revision_descriptor": supplied.revision_descriptor,
         "config_schema": {"type": "object", "additionalProperties": False},
     }
     assert set(fixed_ids) == set(fixed_state)

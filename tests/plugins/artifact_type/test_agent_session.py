@@ -47,6 +47,11 @@ from tests.plugins.artifact_type.agent_session_support import (
     payload,
     transcript_descriptor,
 )
+from tests.plugins.artifact_type.binding import (
+    changed_descriptor,
+    descriptor_paths,
+    nested,
+)
 from tests.plugins.artifact_type.command_result_support import (
     binding as command_binding,
 )
@@ -56,34 +61,6 @@ from tests.support.observability import run_python
 
 def provider() -> AgentSessionArtifactType:
     return AgentSessionArtifactType({}, binding())
-
-
-def nested(document: JsonObject, name: str) -> JsonObject:
-    return cast("JsonObject", document[name])
-
-
-def changed_descriptor(
-    path: tuple[str, ...], value: JsonValue
-) -> BuiltinArtifactTypeBinding:
-    supplied = binding()
-    target = supplied.revision_descriptor
-    for name in path[:-1]:
-        target = nested(target, name)
-    target[path[-1]] = value
-    return supplied
-
-
-def descriptor_paths(
-    value: JsonObject, prefix: tuple[str, ...] = ()
-) -> list[tuple[str, ...]]:
-    result: list[tuple[str, ...]] = []
-    for name, item in value.items():
-        path = (*prefix, name)
-        if isinstance(item, dict):
-            result.extend(descriptor_paths(item, path))
-        else:
-            result.append(path)
-    return result
 
 
 def reverse_members(value: JsonValue) -> JsonValue:
@@ -114,7 +91,7 @@ class ExternalList(list[JsonValue]):
 def test_agent_session_provider_refuses_incompatible_binding(
     path: tuple[str, ...],
 ) -> None:
-    supplied = changed_descriptor(path, "private-binding-marker")
+    supplied = changed_descriptor(binding(), path, "private-binding-marker")
 
     with pytest.raises(KoraProtocolError) as raised:
         AgentSessionArtifactType({}, supplied)
@@ -248,7 +225,9 @@ def test_agent_session_provider_preserves_exact_binding_types(
 def test_agent_session_provider_preserves_descriptor_integer_types(
     replacement: JsonValue,
 ) -> None:
-    supplied = changed_descriptor(("validation", "max_json_depth"), replacement)
+    supplied = changed_descriptor(
+        binding(), ("validation", "max_json_depth"), replacement
+    )
 
     with pytest.raises(KoraProtocolError) as raised:
         AgentSessionArtifactType({}, supplied)
@@ -286,10 +265,9 @@ def test_agent_session_provider_owns_bound_contract(kora_capture: Capture) -> No
     configuration["unknown"] = "changed-input"
 
     assert subject.schema == expected
+    assert subject.summary(payload(), context_for(kora_capture)) == expected_summary()
     assert provider().schema == expected
     assert vars(subject)["_schema"] is not supplied.schema
-    assert vars(subject)["_revision_descriptor"] is not supplied.revision_descriptor
-    assert vars(subject)["_revision_descriptor"] == binding().revision_descriptor
     assert subject.config_schema == {"type": "object", "additionalProperties": False}
     assert subject.validate(payload(), context_for(kora_capture)) == []
 
@@ -774,7 +752,6 @@ def test_agent_session_artifact_type_provider_lifetime(kora_capture: Capture) ->
     initial = {name: id(value) for name, value in vars(subject).items()}
     expected_state = {
         "_schema": binding().schema,
-        "_revision_descriptor": binding().revision_descriptor,
         "config_schema": {"type": "object", "additionalProperties": False},
     }
     assert set(initial) == set(expected_state)
