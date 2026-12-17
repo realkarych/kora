@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from typing import Literal
@@ -18,7 +19,12 @@ from kora.api.run_event_route import READ_BUDGET, bounded_run_read, refusal
 from kora.api.run_trigger_limits import START_PREPARATION
 from kora.cel_eval.thread import Evaluator
 from kora.db.connection import DatabaseSnapshotFailure, DatabaseSnapshotRejected
-from kora.db.graph_catalog import GRAPH_NAME, InvalidGraphEntry, read_graph_entries
+from kora.db.graph_catalog import (
+    GRAPH_NAME,
+    GraphEntry,
+    InvalidGraphEntry,
+    read_graph_entries,
+)
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
@@ -122,6 +128,25 @@ def page_selector(raw: bytes, namespace: str) -> tuple[int, str | None]:
     return query.limit, position.after
 
 
+def page_entries(
+    entries: tuple[GraphEntry, ...], deadline: float, clock: Callable[[], float]
+) -> Iterator[GraphEntry]:
+    checked = 0
+    longest = 0.0
+    for entry in entries:
+        if checked == MAX_VERSION_CHECKS:
+            break
+        if entry.version is None:
+            yield entry
+            continue
+        started = clock()
+        if checked and started + longest >= deadline:
+            break
+        yield entry
+        checked += 1
+        longest = max(longest, clock() - started)
+
+
 async def describe(
     selection: DeploymentSelection,
     ns: str,
@@ -201,8 +226,9 @@ class LaunchableGraphsRoute:
         if principal is None:
             raise RuntimeError("a personal principal is required")
         try:
+            snapshot_deadline = deadline - RESPONSE_RESERVE_SECONDS
             async with self.services.database.read_snapshot(
-                deadline=deadline - RESPONSE_RESERVE_SECONDS
+                deadline=snapshot_deadline
             ) as connection:
                 namespace = await granted_namespace_id(
                     connection,
@@ -230,14 +256,12 @@ class LaunchableGraphsRoute:
                 )
                 items: list[LaunchableGraph] = []
                 examined = 0
-                checked = 0
-                for entry in entries[:limit]:
-                    if checked == MAX_VERSION_CHECKS:
-                        break
+                for entry in page_entries(
+                    entries[:limit], snapshot_deadline, asyncio.get_running_loop().time
+                ):
                     examined += 1
                     if entry.version is None:
                         continue
-                    checked += 1
                     row = LaunchableGraph(
                         graph=entry.name,
                         graph_version_id=GRAPH_VERSION_PREFIX
