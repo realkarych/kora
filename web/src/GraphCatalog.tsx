@@ -21,7 +21,7 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
     API002: starting ? 'Kora could not accept this run. Check capacity and try again later.' : 'The graph read exceeded its limit.',
     API003: starting ? 'Kora rejected the inputs. Check the published schema.' : 'Reload the graph list from the first page.',
     API004: 'This request key belongs to a different submission.',
-    API005: starting ? 'Kora refused this start. Check Operator access and the graph account.' : 'You no longer have access to these graphs.',
+    API005: starting ? 'Check Operator access, the graph account and worker availability.' : 'You no longer have access to these graphs.',
     API011: 'The service is unavailable.',
   }
   const message = failure.kind === 'client-error' ? localMessages[failure.code] : messages[code] ?? 'The request failed.'
@@ -117,7 +117,7 @@ export default function GraphCatalog({ namespace, marker, expire, close }: Props
     } else if (result.kind === 'api-error' && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
       setDraft(new Map())
       setView({ kind: 'refused', failure: result })
-      setOutcome(outcome?.kind === 'unknown' ? { kind: 'unconfirmed' } : null)
+      setOutcome(outcome?.kind === 'unknown' || result.status === 403 ? { kind: 'unconfirmed' } : null)
     } else if (result.kind === 'api-error' || result.kind === 'skipped') {
       setOutcome(result)
     }

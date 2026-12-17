@@ -205,7 +205,10 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal(await field.count(), 0)
     assert.equal(submissions.length, 5)
-    assert(await page.getByText(/refused this start/u).isVisible())
+    assert(await page.getByText(/original run may have started/u).isVisible())
+    assert(await page.getByText(/Check Operator access/u).isVisible())
+    assert.equal(await retry.count(), 0)
+    assert.equal(await send.count(), 0)
     for (const action of ['focus', 'retry']) {
       read = route => respond(route)
       await back.click()

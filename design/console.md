@@ -16,7 +16,7 @@ Sign in through OIDC or open the HTTPS console with `kora open` and choose a nam
 
 The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission.
 
-**Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page. Use **Reload latest** to follow progress and read the saved result when available. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. Leaving the form discards that key and the draft. Starting again can create a second run.
+**Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page. Use **Reload latest** to follow progress and read the saved result when available. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. A 403 can arrive after the server records a run. In this case the console clears the form and warns the operator to check for an existing run. Leaving the form discards the key and the draft. Starting again can create a second run.
 
 ### Reading a known run
 
