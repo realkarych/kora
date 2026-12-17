@@ -64,13 +64,13 @@ NO_REQUEST = ("foreign", "missing", "candidate", "harness_home")
 
 
 def configure(root: Path, kit: PiInstallation, case: str = "success") -> JsonObject:
-    platform = "darwin-arm64" if sys.platform == "darwin" else "linux-x64"
+    darwin = sys.platform == "darwin"
     if case == "platform":
-        platform = "linux-x64" if platform == "darwin-arm64" else "darwin-arm64"
+        darwin = not darwin
     section: JsonObject = {
         "installation": {
             "root": str(kit.root),
-            "platform": platform,
+            "platform": "darwin-arm64" if darwin else "linux-x64",
             "manifest_sha256": "0" * 64 if case == "pin" else kit.manifest_digest,
         },
         "credentials": {"ANTHROPIC_API_KEY": "secret://file/ANTHROPIC_PI"},
