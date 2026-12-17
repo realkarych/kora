@@ -32,6 +32,7 @@ PROC_PIDTBSDINFO: Final[int] = 3
 ARGUMENT_ALIGNMENT: Final[int] = 8
 PROC_PIDT_SHORTBSDINFO: Final[int] = 13
 PROC_PIDUNIQIDENTIFIERINFO: Final[int] = 17
+PROC_PIDT_BSDINFOWITHUNIQID: Final[int] = 18
 PROC_FLAG_LP64: Final[int] = 0x10
 DARWIN_ZOMBIE: Final[int] = 5
 CTL_KERN: Final[int] = 1
@@ -98,6 +99,7 @@ class CommandRead(StrEnum):
     VERIFIED = "verified"
     OPAQUE = "opaque"
     UNSTABLE = "unstable"
+    PRELAUNCH_ZOMBIE = "prelaunch_zombie"
 
     def matches_prelaunch(self, expected: int, current: int | None) -> bool:
         return self is CommandRead.OPAQUE and expected == current
@@ -252,6 +254,12 @@ class DarwinUniqueInfo(ctypes.Structure):
         ("reserved4", ctypes.c_uint64),
     ]
     unique_id: int
+
+
+class DarwinBsdUniqueInfo(ctypes.Structure):
+    _fields_ = [("bsd", BsdInfo), ("identity", DarwinUniqueInfo)]
+    bsd: BsdInfo
+    identity: DarwinUniqueInfo
 
 
 class ProcPidInfo(Protocol):
@@ -634,19 +642,45 @@ class NativeIdentityReader:
         for pid in listed or ():
             if self._clock.monotonic_ns() >= deadline:
                 break
-            unique = self._darwin_unique_id(pid)
+            unique = self._darwin_unique_id(pid, include_exited=True)
             if unique is not None and self._clock.monotonic_ns() < deadline:
                 baseline[pid] = unique
 
-    def _darwin_unique_id(self, pid: int) -> int | None:
+    def _darwin_unique_id(
+        self, pid: int, *, include_exited: bool = False
+    ) -> int | None:
         library = self._library
         if library is None:
             return None
         info = DarwinUniqueInfo()
         query = cast(ProcPidInfo, library.proc_pidinfo)
         size = ctypes.sizeof(info)
-        result = query(pid, PROC_PIDUNIQIDENTIFIERINFO, 0, ctypes.byref(info), size)
+        result = query(
+            pid,
+            PROC_PIDUNIQIDENTIFIERINFO,
+            int(include_exited),
+            ctypes.byref(info),
+            size,
+        )
         return info.unique_id if result == size and info.unique_id else None
+
+    def _darwin_zombie_id(self, pid: int, group: int) -> int | None:
+        library = self._library
+        if library is None:
+            return None
+        info = DarwinBsdUniqueInfo()
+        query = cast(ProcPidInfo, library.proc_pidinfo)
+        size = ctypes.sizeof(info)
+        result = query(pid, PROC_PIDT_BSDINFOWITHUNIQID, 1, ctypes.byref(info), size)
+        if (
+            result == size
+            and info.bsd.pid == pid
+            and info.bsd.status == DARWIN_ZOMBIE
+            and info.bsd.process_group_id not in (0, group)
+            and info.identity.unique_id
+        ):
+            return info.identity.unique_id
+        return None
 
     def command_census(
         self,
@@ -696,6 +730,7 @@ class NativeIdentityReader:
         first_ambiguity = CensusAmbiguity.OVERLAP if ambiguous_group else None
         pending_group = set(original)
         opaque: dict[int, int] = {}
+        zombies: dict[int, int] = {}
         for pid in (*original, *(census.listed - original)):
             if self._clock.monotonic_ns() >= scan_deadline:
                 observed.add(CensusCondition.CUTOFF)
@@ -712,8 +747,21 @@ class NativeIdentityReader:
             pending_group.discard(pid)
             if pid == self._owner:
                 continue
+            unique = (
+                prelaunch.get(pid)
+                if prelaunch is not None
+                and pid not in original
+                and pid not in known_pids
+                and pid != group
+                else None
+            )
             member, observation = self.command_member(
-                pid, group, marker, listed_in_group=pid in original, scope=scope
+                pid,
+                group,
+                marker,
+                listed_in_group=pid in original,
+                scope=scope,
+                prelaunch_id=unique,
             )
             if observation is CommandRead.OPAQUE:
                 observed.add(CensusCondition.OPAQUE)
@@ -733,16 +781,15 @@ class NativeIdentityReader:
                     elif self.read(pid).state is not IdentityState.ABSENT:
                         ambiguous_group = True
                         first_ambiguity = CensusAmbiguity.ABSENCE_UNCONFIRMED
+            elif observation is CommandRead.PRELAUNCH_ZOMBIE and unique is not None:
+                zombies[pid] = unique
+                verified = True
             elif (
                 observation is CommandRead.OPAQUE
-                and prelaunch is not None
-                and pid not in known_pids
+                and unique is not None
                 and self._clock.monotonic_ns() < scan_deadline
             ):
-                unique = prelaunch.get(pid)
-                if unique is not None and observation.matches_prelaunch(
-                    unique, self._darwin_unique_id(pid)
-                ):
+                if observation.matches_prelaunch(unique, self._darwin_unique_id(pid)):
                     opaque[pid] = unique
                     verified = True
             complete = complete and verified
@@ -753,10 +800,18 @@ class NativeIdentityReader:
                     self._command_pids(group, scan_deadline)
                 )
                 observed.update(confirmation.observed)
-                complete = confirmation.complete and all(
-                    self._clock.monotonic_ns() < scan_deadline
-                    and self._darwin_unique_id(pid) == unique
-                    for pid, unique in opaque.items()
+                complete = (
+                    confirmation.complete
+                    and all(
+                        self._clock.monotonic_ns() < scan_deadline
+                        and self._darwin_unique_id(pid) == unique
+                        for pid, unique in opaque.items()
+                    )
+                    and all(
+                        self._clock.monotonic_ns() < scan_deadline
+                        and self._darwin_zombie_id(pid, group) == unique
+                        for pid, unique in zombies.items()
+                    )
                 )
                 if not ambiguous_group and confirmation.ambiguous_group:
                     ambiguous_group = True
@@ -799,9 +854,15 @@ class NativeIdentityReader:
         *,
         listed_in_group: bool = False,
         scope: CommandScope | None = None,
+        prelaunch_id: int | None = None,
     ) -> tuple[CommandMember | None, CommandRead]:
         first = self.read(pid)
         if first.state is IdentityState.ABSENT:
+            if (
+                prelaunch_id is not None
+                and self._darwin_zombie_id(pid, group) == prelaunch_id
+            ):
+                return None, CommandRead.PRELAUNCH_ZOMBIE
             return None, CommandRead.UNSTABLE
         current = first.process
         if current is None or not complete_identity(current.identity):

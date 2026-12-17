@@ -1439,6 +1439,55 @@ class CommandInventoryProbe(NativeIdentityReader):
         )
 
 
+def test_command_census_requires_exact_prelaunch_proof_for_unreaped_child() -> None:
+    clock = SystemClock()
+    reader = NativeIdentityReader(clock=clock)
+    marker = b"KORA_ATTEMPT_TOKEN=synthetic"
+    baseline: dict[int, int] = {}
+    command = [sys.executable, "-I", "-c", "pass"]
+    with subprocess.Popen(command, start_new_session=True, env={}) as child:
+        assert exited_within(child.pid, 5)
+        reader.command_prelaunch(baseline, clock.monotonic_ns() + SCAN_NS)
+        with subprocess.Popen(command, start_new_session=True, env={}) as leader:
+            assert leader.wait(timeout=5) == 0
+        group = leader.pid
+        stop = CommandDomainStop(group, marker, clock, lambda: None, baseline)
+        unique = baseline.get(child.pid)
+
+        member, missing = reader.command_member(child.pid, group, marker)
+        _, different = reader.command_member(
+            child.pid, group, marker, prelaunch_id=(unique or 0) + 1
+        )
+        _, same_group = reader.command_member(
+            child.pid, child.pid, marker, prelaunch_id=unique
+        )
+        known = reader.command_census(
+            group,
+            marker,
+            clock.monotonic_ns() + SCAN_NS,
+            prelaunch=baseline,
+            known_pids={child.pid},
+        )
+        _, matched = reader.command_member(
+            child.pid, group, marker, prelaunch_id=unique
+        )
+        outcome = stop.confirm(clock.monotonic_ns() + SCAN_NS)
+    _, reaped = reader.command_member(child.pid, group, marker, prelaunch_id=unique)
+
+    assert child.returncode == 0
+    assert member is None
+    assert missing is different is same_group is reaped is CommandRead.UNSTABLE
+    assert not known.complete
+    if sys.platform == "darwin":
+        assert unique is not None
+        assert matched is CommandRead.PRELAUNCH_ZOMBIE
+        assert outcome is StopOutcome.CONFIRMED
+    else:
+        assert unique is None
+        assert matched is CommandRead.UNSTABLE
+        assert outcome is StopOutcome.UNRESOLVED
+
+
 def test_command_census_keeps_first_ambiguity_across_cutoffs() -> None:
     clock = TickingClock(step_ns=1)
     reader = CommandInventoryProbe(clock=clock)
