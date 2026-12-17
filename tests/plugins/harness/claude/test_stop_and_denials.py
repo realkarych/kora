@@ -414,7 +414,7 @@ def test_player_requires_matching_hook_response(
             "request_id": "initialize",
             "request": {"subtype": "initialize"},
         },
-        {"type": "user"},
+        {"type": "user", "message": {"content": "replay"}},
     ]
     if response is not None:
         messages.append(

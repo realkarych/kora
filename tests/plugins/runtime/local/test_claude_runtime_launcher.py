@@ -356,6 +356,8 @@ async def replay_session(
         await until(lambda: bool(finished_sessions(attempt)))
         finished = finished_sessions(attempt)
         journal = (attempt / "journal.jsonl").read_text()
+        assert not (attempt / "harness").exists()
+        assert not (attempt / "control" / "launch").exists()
         if terminal is not None:
             await runtime.release(handle, ctx)
             assert not attempt.exists()
@@ -375,8 +377,6 @@ async def replay_session(
     assert environment == expected
     assert len(finished) == 1
     assert finished[0]["attempt_id"] == "attempt-1"
-    assert not (attempt / "harness").exists()
-    assert not (attempt / "control" / "launch").exists()
 
     return root, key, observed, journal
 
