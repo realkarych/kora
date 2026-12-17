@@ -152,9 +152,13 @@ async def test_unsupported_new_permissions_never_fall_back_to_a_valid_revision(
             await accounts.insert_run(writer, next_run)
         with pytest.raises(GraphAccountRejected):
             await accounts.guard_claim(writer, namespace, graph, str(started["id"]))
+        with pytest.raises(GraphAccountRejected):
+            await accounts.require_for_skip(writer, namespace, graph, lock=True)
     async with database.read_transaction() as reader:
         with pytest.raises(GraphAccountRejected):
             await accounts.require_current(reader, namespace, graph, str(started["id"]))
+        with pytest.raises(GraphAccountRejected):
+            await accounts.require_for_skip(reader, namespace, graph, lock=False)
         ids = (await reader.execute(select(run.c.id))).scalars().all()
 
     assert set(ids) == {deployment.legacy_id, started["id"]}
@@ -181,6 +185,8 @@ async def test_graph_account_cannot_cross_a_namespace_graph_or_version(
             await accounts.set_enabled(writer, other, graph, True, START)
         await accounts.set_enabled(writer, namespace, graph, True, START)
         with pytest.raises(GraphAccountRejected):
+            await accounts.require_for_skip(writer, other, graph, lock=True)
+        with pytest.raises(GraphAccountRejected):
             await accounts.insert_run(writer, data | {"namespace_id": other})
         with pytest.raises(GraphAccountRejected):
             await accounts.insert_run(
@@ -194,6 +200,8 @@ async def test_graph_account_cannot_cross_a_namespace_graph_or_version(
     async with database.read_transaction() as reader:
         with pytest.raises(GraphAccountRejected):
             await accounts.require_current(reader, other, graph, str(data["id"]))
+        with pytest.raises(GraphAccountRejected):
+            await accounts.require_for_skip(reader, other, graph, lock=False)
 
     assert await bindings(database, accounts) == [(data["id"], graph, 1)]
 

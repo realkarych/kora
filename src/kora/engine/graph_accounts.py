@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import Table, Text, and_, case, cast, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -43,21 +44,24 @@ def _supported(text: object) -> bool:
     )
 
 
-async def _lock(
-    writer: AsyncConnection, namespace_id: str, graph_id: str, *, exclusive: bool
+async def _require_graph(
+    connection: AsyncConnection,
+    namespace_id: str,
+    graph_id: str,
+    *,
+    lock: Literal["shared", "exclusive"] | None,
 ) -> None:
-    lease = writer_transaction(writer)
-    statement = (
-        select(graph.c.id)
-        .where(
-            graph.c.id == _identifier(graph_id),
-            graph.c.namespace_id == _identifier(namespace_id),
-        )
-        .with_for_update(read=not exclusive)
+    lease = writer_transaction(connection) if lock is not None else None
+    statement = select(graph.c.id).where(
+        graph.c.id == _identifier(graph_id),
+        graph.c.namespace_id == _identifier(namespace_id),
     )
-    if await writer.scalar(statement) != graph_id:
+    if lock is not None:
+        statement = statement.with_for_update(read=lock == "shared")
+    if await connection.scalar(statement) != graph_id:
         raise GraphAccountRejected()
-    lease.require_active()
+    if lease is not None:
+        lease.require_active()
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +79,7 @@ class GraphAccounts:
     ) -> int:
         if type(enabled) is not bool:
             raise GraphAccountRejected()
-        await _lock(writer, namespace_id, graph_id, exclusive=True)
+        await _require_graph(writer, namespace_id, graph_id, lock="exclusive")
         fields = self.revisions.c
         latest: object = await writer.scalar(
             select(fields.revision)
@@ -137,6 +141,19 @@ class GraphAccounts:
             raise GraphAccountRejected()
         return row[0]
 
+    async def require_for_skip(
+        self,
+        connection: AsyncConnection,
+        namespace_id: str,
+        graph_id: str,
+        *,
+        lock: bool,
+    ) -> None:
+        await _require_graph(
+            connection, namespace_id, graph_id, lock="shared" if lock else None
+        )
+        await self._current(connection, graph_id)
+
     async def insert_run(
         self, writer: AsyncConnection, values: dict[str, object]
     ) -> None:
@@ -148,7 +165,7 @@ class GraphAccounts:
         created = values.get("created_at")
         if type(created) is not datetime:
             raise GraphAccountRejected()
-        await _lock(writer, namespace_id, graph_id, exclusive=False)
+        await _require_graph(writer, namespace_id, graph_id, lock="shared")
         version = await writer.scalar(
             select(graph_version.c.id).where(
                 graph_version.c.id == version_id,
@@ -198,7 +215,7 @@ class GraphAccounts:
     async def guard_claim(
         self, writer: AsyncConnection, namespace_id: str, graph_id: str, run_id: str
     ) -> None:
-        await _lock(writer, namespace_id, graph_id, exclusive=False)
+        await _require_graph(writer, namespace_id, graph_id, lock="shared")
         await self.require_current(writer, namespace_id, graph_id, run_id)
 
     async def permits_claim(

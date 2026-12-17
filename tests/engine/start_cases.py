@@ -42,6 +42,7 @@ from kora.engine.start_records import (
     PreparedManualStartRequest,
     prepare_manual_start_request,
 )
+from kora.engine.team_execution import TeamExecution
 from kora.ir.agent_secrets import NamespaceSecretPolicy
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.ir.diagnostic_collection import DiagnosticCollection
@@ -175,10 +176,18 @@ async def facts_for(
     request: PreparedManualStartRequest,
     key: str = KEY,
     selection: DeploymentSelection = SELECTION,
+    *,
+    team: TeamExecution | None = None,
 ) -> StartResult | ManualStartFacts:
     deadline = start_read_deadline()
     candidate = await select_manual_start(
-        database, case.user, request, key, deadline=deadline
+        database,
+        case.user,
+        request,
+        key,
+        deadline=deadline,
+        team=team,
+        clock=FakeClock(AT).now,
     )
     if isinstance(candidate, StartAcceptance):
         return candidate
@@ -188,7 +197,7 @@ async def facts_for(
     if isinstance(selected, StartAcceptance):
         return selected
     return read_manual_start_facts(
-        selected, request, selection, key=key, limits=START_PREPARATION
+        selected, request, selection, key=key, limits=START_PREPARATION, team=team
     )
 
 
@@ -214,6 +223,7 @@ async def commit(
         if identifiers is None
         else identifiers,
         at=clock.now(),
+        clock=clock.now,
     )
 
 

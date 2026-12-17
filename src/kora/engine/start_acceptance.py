@@ -125,7 +125,15 @@ CAPACITY_REFUSALS: dict[CapacityOutcome, AcceptanceOutcome] = {
 }
 
 
-def _completed(result: StartAcceptance) -> StartAcceptance:
+def _completed(
+    result: StartAcceptance, team: TeamExecution | None = None
+) -> StartAcceptance:
+    if (
+        result.response is not None
+        and team is not None
+        and team.confirmed() is not True
+    ):
+        result = StartAcceptance(AcceptanceOutcome.REFUSED)
     diagnostics = current_diagnostics()
     if diagnostics is not None:
         diagnostics.logger(COMPONENT).emit(COMPLETED, outcome=result.outcome.value)
@@ -233,13 +241,19 @@ async def _require_replay_account(
     connection: AsyncConnection,
     request: PreparedManualStartRequest,
     replay: StartReplay,
+    *,
+    lock: bool,
 ) -> None:
+    accounts = GraphAccounts()
+    identity = request.identity
     if isinstance(replay.response, AcceptedStart):
-        await GraphAccounts().require_current(
-            connection,
-            request.identity.namespace_id,
-            request.identity.graph_id,
-            replay.response.run_id,
+        check = accounts.guard_claim if lock else accounts.require_current
+        await check(
+            connection, identity.namespace_id, identity.graph_id, replay.response.run_id
+        )
+    elif isinstance(replay.response, SkippedStart):
+        await accounts.require_for_skip(
+            connection, identity.namespace_id, identity.graph_id, lock=lock
         )
 
 
@@ -274,7 +288,7 @@ async def select_manual_start(
                             lock=False,
                         )
                         await _require_replay_account(
-                            connection, request, candidate.replay
+                            connection, request, candidate.replay, lock=False
                         )
                 except GraphAccountRejected:
                     return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
@@ -285,7 +299,7 @@ async def select_manual_start(
             return _snapshot_refusal(error)
         replay = candidate.replay
         if replay.outcome is not ReplayOutcome.ABSENT:
-            return _completed(_replayed(replay))
+            return _completed(_replayed(replay), team)
         if candidate.version_id is None:
             return _completed(StartAcceptance(AcceptanceOutcome.MISSING))
         return StartCandidate(_START_CANDIDATE, request, candidate)
@@ -557,7 +571,7 @@ async def _accept(
     if recheck.replay.outcome is not ReplayOutcome.ABSENT:
         if facts.team is not None:
             await _require_replay_account(
-                connection, acceptance.request, recheck.replay
+                connection, acceptance.request, recheck.replay, lock=True
             )
         return _replayed(recheck.replay)
     if not recheck.version_matches:
@@ -609,6 +623,10 @@ async def _accept(
             receipt_values,
         )
     else:
+        if facts.team is not None:
+            await GraphAccounts().require_for_skip(
+                connection, facts.namespace_id, facts.pin.graph_id, lock=True
+            )
         await connection.execute(insert(inbound_event).values(**receipt_values))
     await connection.execute(
         insert(event).values(**_timeline(acceptance, response, trigger, event_id))
@@ -652,7 +670,10 @@ async def commit_manual_start(
                 clock,
                 lock=True,
             )
-        return await _accept(connection, locks, acceptance, identifiers)
+        result = await _accept(connection, locks, acceptance, identifiers)
+        if facts.team is not None and facts.team.confirmed() is not True:
+            raise GraphAccountRejected()
+        return result
 
     try:
         result = await database.run(unit)
@@ -673,7 +694,7 @@ async def commit_manual_start(
         del principal, request, key
     if result is None:
         raise_private_metadata_error(StartAcceptanceFailed())
-    return _completed(result)
+    return _completed(result, facts.team)
 
 
 StartPreparation = Callable[
