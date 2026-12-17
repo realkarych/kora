@@ -231,10 +231,8 @@ def test_remote_substitution_before_preparation_is_refused(
     workspace = checkout.workspace()
     exported = run(world.executor.export(plan, workspace, checkout.areas, context))
     sealed = run(world.executor.seal(exported, workspace, checkout.areas, context))
-    copied = tmp_path / "copied.git"
-    shutil.copytree(world.remote, copied, symlinks=True)
-    shutil.rmtree(world.remote)
-    copied.rename(world.remote)
+    world.replace_remote_root()
+
     with pytest.raises(ExecutorError) as raised:
         run(
             world.executor.prepare_and_inspect(

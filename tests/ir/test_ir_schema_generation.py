@@ -408,19 +408,19 @@ def test_ir_ignored_root_boundary_never_traverses_values() -> None:
 
 def test_ir_schema_measurement_inventory_preserves_all_actions() -> None:
     from tests.measurements.ir_measurement_evidence import (
-        agent_session_evidence,
-        command_result_evidence,
+        AGENT_SESSION,
+        COMMAND_RESULT,
+        STRUCTURED_OUTPUT,
         expected_evidence,
-        structured_output_evidence,
     )
     from tests.measurements.ir_schema_workload import schema_fixture_manifest
     from tests.measurements.test_ir_models_cost import WORKLOADS
 
     expected = expected_evidence()
     previous = (
-        expected.without(agent_session_evidence())
-        .without(command_result_evidence())
-        .without(structured_output_evidence())
+        expected.without(AGENT_SESSION.evidence())
+        .without(COMMAND_RESULT.evidence())
+        .without(STRUCTURED_OUTPUT.evidence())
     )
     manifest = cast(
         "dict[str, dict[str, object]]", json.loads(schema_fixture_manifest())
