@@ -16,6 +16,8 @@ from kora.db.retention import (
 from kora.db.tables import OUTSTANDING_RUN_STATUSES, graph, namespace, run
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.locks import COMPONENT, Scope, ScopeKind, TransitionLocks
+from kora.engine.team_execution import TeamExecution, supported_attempt_policy
+from kora.ir.json import JsonObject
 from kora.ir.runtime import Retention
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.authentication import Principal
@@ -120,6 +122,7 @@ async def check_manual_start_capacity(
     overlap: Overlap,
     *,
     graph_retention: Retention | MISSING | None = None,
+    team: TeamExecution | None = None,
 ) -> StartCapacity:
     locks.require_connection(connection)
     if not permits(principal, namespace_id, NamespaceOperation.START) or not all(
@@ -171,6 +174,8 @@ async def check_manual_start_capacity(
     try:
         policy: object = policy_result.scalar_one()
         limit = outstanding_limit(policy)
+        if team is not None and not supported_attempt_policy(cast(JsonObject, policy)):
+            return capacity_result(CapacityOutcome.REFUSED)
         namespace_retention: object = (
             MISSING
             if overrides is None

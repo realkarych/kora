@@ -58,6 +58,7 @@ from kora.engine.locks import COMPONENT
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
+from kora.engine.team_execution import TeamExecution
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
@@ -152,6 +153,7 @@ class PreparedClaimSnapshot:
     policy: PreparedClaimPart
     sources: DecodedClaimSources
     policy_revision: int | None
+    team: TeamExecution | None = None
 
 
 async def acquire_claim_snapshot_sources(
@@ -265,6 +267,7 @@ def _prepare_claim_snapshot(
     selection: RuntimeSelector,
     limits: ClaimSnapshotLimits,
     basis: FirstClaimBasis | None,
+    team: TeamExecution | None,
 ) -> PreparedClaimSnapshot:
     binding = acquired.sources.binding
     scope = binding.run
@@ -310,6 +313,7 @@ def _prepare_claim_snapshot(
         price,
         selection,
         basis,
+        team=team,
     )
     if acquired.policy is not None:
         policy_revision = acquired.policy.revision
@@ -343,7 +347,7 @@ def _prepare_claim_snapshot(
         ):
             raise ClaimSourcesRejected()
         policy_revision = None
-    return PreparedClaimSnapshot(material, policy, sources, policy_revision)
+    return PreparedClaimSnapshot(material, policy, sources, policy_revision, team)
 
 
 def prepare_claim_snapshot(
@@ -352,9 +356,11 @@ def prepare_claim_snapshot(
     selection: RuntimeSelector,
     limits: ClaimSnapshotLimits,
     basis: FirstClaimBasis | None = None,
+    *,
+    team: TeamExecution | None = None,
 ) -> PreparedClaimSnapshot:
     try:
-        return _prepare_claim_snapshot(acquired, pin, selection, limits, basis)
+        return _prepare_claim_snapshot(acquired, pin, selection, limits, basis, team)
     except (ValueError, KeyError, TypeError):
         del acquired, pin, selection, limits
         raise_safe(ClaimSourcesRejected())

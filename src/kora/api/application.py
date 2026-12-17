@@ -317,8 +317,10 @@ def create_application(
         ):
             raise ValueError("Team sign-in requires a separate application.")
         console = team.console
-    elif authenticator.name == "team" or (
-        console is not None and console.authenticate_browser is not None
+    elif (
+        authenticator.name == "team"
+        or (console is not None and console.authenticate_browser is not None)
+        or (deployment is not None and deployment.team_execution is not None)
     ):
         raise ValueError("Team authentication requires explicit team routes.")
     private = worker_registration.private if worker_registration is not None else None

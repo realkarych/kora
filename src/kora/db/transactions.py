@@ -1,11 +1,12 @@
 import asyncio
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Never
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 
 WRITER_LEASE: str = "kora_writer_transaction"
+CommitChecks = list[Callable[[], None]]
 
 
 class WriterTransactionError(RuntimeError):
@@ -21,7 +22,9 @@ def raise_private_metadata_error(error: RuntimeError) -> Never:
 
 
 class WriterTransaction:
-    def __init__(self, connection: AsyncConnection) -> None:
+    def __init__(
+        self, connection: AsyncConnection, checks: CommitChecks | None = None
+    ) -> None:
         transaction = connection.get_transaction()
         if transaction is None or connection.in_nested_transaction():
             raise WriterTransactionError("a root writer transaction is required")
@@ -30,6 +33,7 @@ class WriterTransaction:
         self._task: asyncio.Task[object] | None = asyncio.current_task()
         self._active: bool = True
         self._locks_claimed: bool = False
+        self._checks = checks
 
     def require_active(self) -> None:
         connection = self.connection
@@ -51,16 +55,25 @@ class WriterTransaction:
             raise WriterTransactionError("the transaction already has a lock context")
         self._locks_claimed = True
 
+    def before_commit(self, check: Callable[[], None]) -> None:
+        self.require_active()
+        if self._checks is None:
+            raise WriterTransactionError("commit checks require a database writer")
+        self._checks.append(check)
+
     def end(self) -> None:
         self._active = False
+        self._checks = None
 
 
 @contextmanager
-def managed_writer(connection: AsyncConnection) -> Generator[None, None, None]:
+def managed_writer(
+    connection: AsyncConnection, checks: CommitChecks | None = None
+) -> Generator[None, None, None]:
     storage = connection.info
     if WRITER_LEASE in storage:
         raise WriterTransactionError("the writer transaction is already managed")
-    lease = WriterTransaction(connection)
+    lease = WriterTransaction(connection, checks)
     storage[WRITER_LEASE] = lease
     try:
         yield
