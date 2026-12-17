@@ -22,6 +22,7 @@ from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.graph_deployment_writer import (
     GraphDeploymentTarget,
     NamespacePolicyChanged,
+    PublicationRefused,
     publish_graph_deployment,
 )
 from kora.api.graph_services import GraphServices
@@ -112,6 +113,7 @@ async def _deploy(
     request: Request,
     principal: Principal,
     names: tuple[str, str],
+    team: bool,
 ) -> ApiErrorEnvelope | Response:
     request_id = current_exchange().request_id
     namespace_name, graph = names
@@ -156,10 +158,12 @@ async def _deploy(
         published = await publish_graph_deployment(
             services.database,
             outcome,
-            GraphDeploymentTarget(namespace_id, principal),
+            GraphDeploymentTarget(namespace_id, principal, clock if team else None),
             identifiers=services.identifiers,
             at=clock.now(),
         )
+    except PublicationRefused:
+        return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
     except NamespacePolicyChanged:
         return dependency_unavailable(
             DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
@@ -179,12 +183,14 @@ async def _deploy(
     )
 
 
-def deployment_handler(services: GraphServices, clock: Clock) -> DeploymentHandler:
+def deployment_handler(
+    services: GraphServices, clock: Clock, *, team: bool = False
+) -> DeploymentHandler:
     async def deploy(request: Request, ns: str, graph: str) -> Response:
         principal = current_exchange().principal
         if principal is None:
             raise RuntimeError("A deployment requires an authenticated principal.")
-        result = await _deploy(services, clock, request, principal, (ns, graph))
+        result = await _deploy(services, clock, request, principal, (ns, graph), team)
         if isinstance(result, ApiErrorEnvelope):
             return error_response(result, method=request.method)
         return result
