@@ -16,7 +16,7 @@ const earlier = '01JCE8H63M86YBS2P0NN4R3JDM'
 const observation = {
   observation_id: 'usage-1', observation_sequence: 1, observed_at: observed, completeness: 'partial',
 }
-const saved = {
+export const saved = {
   run_id: first, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN',
   node_path: 'report', attempt_id: final, status: 'succeeded',
   output: { topics: [
@@ -36,7 +36,7 @@ const single = {
   output: { M1: 'delivery', M2: 'billing', M3: 'delivery', M4: 'delivery' },
 }
 
-function events(run: string, finished: boolean) {
+export function events(run: string, finished: boolean) {
   const rows = run === first
     ? finished ? [['run.succeeded'], ['node.succeeded', final], ['node.queued', final], ['node.succeeded', earlier]]
       : [['run.succeeded', earlier], ['node.waiting', final], ['run.started']]

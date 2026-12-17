@@ -8,13 +8,17 @@ from sqlalchemy.util import await_
 
 from kora.api.application import create_application
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.launchable_graphs import page_entries
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.db.graph_catalog import GraphEntry
+from kora.db.graph_deployment_reads import StoredGraphVersion
 from kora.db.tables import api_token, graph_version
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.launchable_graphs import LaunchableGraphs
 from kora.models.runs import AcceptedRun, TriggerRequest
 from tests.api.deployment_cases import HARNESS, preparer, skeleton_ir
 from tests.api.run_read_support import VIEWER_CREDENTIAL, authorization, token
@@ -440,6 +444,38 @@ async def test_catalog_omits_versions_incompatible_with_current_installation(
     assert database.units_in_flight() == 0
 
 
+def test_catalog_stops_before_the_next_expensive_check_or_eleventh_version() -> None:
+    entries = (GraphEntry("inactive", "missing", None),) + tuple(
+        GraphEntry(f"report_{i}", str(i), StoredGraphVersion(str(i), 1))
+        for i in range(11)
+    )
+    times = iter((0.0, 2.5, 2.5))
+
+    fast = tuple(page_entries(entries, 4.75, lambda: 0.0))
+    slow = tuple(page_entries(entries, 4.75, lambda: next(times)))
+    rest = tuple(page_entries(entries[len(slow) :], 4.75, lambda: 0.0))
+
+    assert fast == entries[:11]
+    assert slow == entries[:2]
+    assert slow + rest == entries
+
+
+async def walk_catalog(
+    client: httpx.AsyncClient, count: int, *, limit: int | None = None
+) -> list[LaunchableGraphs]:
+    pages: list[LaunchableGraphs] = []
+    query = {} if limit is None else {"limit": str(limit)}
+    for _ in range(count):
+        response = await client.get(PATH, params=query, headers=authorization())
+        assert response.status_code == 200
+        page = LaunchableGraphs.model_validate_json(response.content)
+        pages.append(page)
+        if page.next_cursor is None:
+            break
+        query["cursor"] = page.next_cursor
+    return pages
+
+
 @pytest.mark.asyncio
 async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
@@ -468,36 +504,24 @@ async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
             await publish(author, name=f"report_{index}")
 
     async with client_for(app) as client:
-        empty = (
-            await client.get(PATH, params={"limit": 2}, headers=authorization())
-        ).json()
-        following = (
-            await client.get(
-                PATH,
-                params={"limit": 2, "cursor": empty["next_cursor"]},
-                headers=authorization(),
-            )
-        ).json()
-        first = (await client.get(PATH, headers=authorization())).json()
-        second = (
-            await client.get(
-                PATH, params={"cursor": first["next_cursor"]}, headers=authorization()
-            )
-        ).json()
+        small = await walk_catalog(client, 11, limit=2)
+        pages = await walk_catalog(client, 11)
         hidden = [
             await client.get(f"{PATH}/{name}", headers=authorization())
             for name in ("a", "b")
         ]
         available = await client.get(f"{PATH}/c", headers=authorization())
 
-    assert empty["items"] == []
-    assert [item["graph"] for item in following["items"]] == ["c", "report_0"]
-    assert [item["graph"] for item in first["items"]] == [
-        "c",
-        *(f"report_{i}" for i in range(7)),
-    ]
-    assert [item["graph"] for item in second["items"]] == ["report_7"]
-    assert second["next_cursor"] is None
+    assert not small[0].items
+    assert all(len(page.items) <= 2 for page in small)
+    assert len(pages[0].items) <= 8
+    for walk in (small, pages):
+        assert walk[0].next_cursor is not None
+        assert walk[-1].next_cursor is None
+        assert [item.graph for page in walk for item in page.items] == [
+            "c",
+            *(f"report_{i}" for i in range(8)),
+        ]
     assert all(response.status_code == 404 for response in hidden)
     assert available.json()["params_schema"] == {"type": ["object", "array"]}
     assert not preparer.busy

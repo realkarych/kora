@@ -250,10 +250,11 @@ export function apiFailure(
 
 export async function readResponse(
   fetchPage: () => Promise<Response>, check: () => void, exchange: Exchange, token?: string,
+  allowCreated = false,
 ): Promise<Response> {
   const response = await fetchPage().catch(() => { throw new RunEventsFailure('connection') })
   exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token)
-  const detached = await detachRunEventsBody(response, check)
+  const detached = await detachRunEventsBody(response, check, allowCreated)
   exchange.errorText = detached.errorText
   return detached.response
 }

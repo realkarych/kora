@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from types import TracebackType
 from typing import Self, TypeVar, cast
@@ -28,7 +29,7 @@ from kora.client.asgi import (
     EmbeddedClaimApplication,
     InProcessTransport,
 )
-from kora.client.documents import NAMESPACE
+from kora.client.documents import MAX_DOCUMENT_BYTES, NAMESPACE
 from kora.client.errors import (
     ApiError,
     ApiErrorFields,
@@ -45,7 +46,7 @@ from kora.client.request_uploads import (
     RequestUploadStreamIncomplete,
 )
 from kora.ir.cost import UsageCoverage
-from kora.ir.graph_json import ObjectReader
+from kora.ir.graph_json import ObjectReader, TextBudget, render_object
 from kora.ir.json import (
     DEFAULT_MAX_DEPTH,
     JsonObject,
@@ -158,10 +159,6 @@ class DeployedGraphVersion:
     document: JsonObject
 
 
-def deployed_graph_version(value: JsonObject) -> DeployedGraphVersion:
-    return DeployedGraphVersion(DeployResponse.model_validate(value), value)
-
-
 @dataclass(frozen=True, slots=True)
 class TriggeredRun:
     response: AcceptedRun | SkippedRun
@@ -204,10 +201,6 @@ def validate_run_target(namespace: str, run_id: str) -> None:
 
 
 START_OUTCOME: TypeAdapter[AcceptedRun | SkippedRun] = TypeAdapter(StartOutcome)
-
-
-def triggered_run(value: JsonObject) -> TriggeredRun:
-    return TriggeredRun(START_OUTCOME.validate_python(value), value)
 
 
 def registered_worker(value: JsonObject) -> RegisteredWorker:
@@ -443,14 +436,23 @@ class KoraClient:
     async def deploy(
         self, namespace: str, request: DeployRequest
     ) -> DeployedGraphVersion:
+        body = request.model_dump(mode="json")
+
+        def decode(value: JsonObject) -> DeployedGraphVersion:
+            response = DeployResponse.model_validate(value)
+            ir = render_object(body["ir"], TextBudget(MAX_DOCUMENT_BYTES))
+            if response.ir_digest != sha256(ir.encode("ascii")).hexdigest():
+                raise ValueError("the response identifies a different graph document")
+            return DeployedGraphVersion(response, value)
+
         return await self._request_json(
             "POST",
             GRAPH_VERSIONS_PATH.format(
                 ns=quote(namespace, safe=""), graph=quote(request.graph, safe="")
             ),
-            deployed_graph_version,
+            decode,
             response_limit=DEPLOY_RESPONSE_BYTES,
-            body=request.model_dump(mode="json"),
+            body=body,
             success=CREATED_OR_OK,
         )
 
@@ -498,12 +500,23 @@ class KoraClient:
     ) -> TriggeredRun:
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> TriggeredRun:
+            response = START_OUTCOME.validate_python(value)
+            if (
+                isinstance(response, AcceptedRun)
+                and request.graph_version is not None
+                and response.graph_version_id != request.graph_version
+            ):
+                raise ValueError("the response identifies a different graph version")
+            return TriggeredRun(response, value)
+
         return await self._request_json(
             "POST",
             GRAPH_RUNS_PATH.format(
                 ns=quote(namespace, safe=""), graph=quote(graph, safe="")
             ),
-            triggered_run,
+            decode,
             response_limit=DEPLOY_RESPONSE_BYTES,
             body=request.model_dump(mode="json", exclude_none=True),
             success=CREATED_OR_OK,

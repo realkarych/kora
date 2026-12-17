@@ -9,10 +9,15 @@ from kora.cel_eval.thread import Evaluator
 from kora.conformance.authentication import authentication_context, kora_capture
 from kora.conformance.capture import Capture
 from kora.db.connection import POSTGRESQL_WAL_SETTINGS_QUERY, Database, Dialect
+from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import run_account
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
-from kora.engine.start_acceptance import AcceptanceOutcome, StartAcceptance
+from kora.engine.start_acceptance import (
+    AcceptanceOutcome,
+    BrowserStart,
+    StartAcceptance,
+)
 from kora.engine.start_facts import ManualStartFacts
 from kora.engine.team_execution import TeamExecution
 from kora.plugins.authentication.team_credentials import TeamCredentials
@@ -104,8 +109,9 @@ async def test_overlap_skip_requires_current_account_for_write_and_both_replays(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("direct", [False, True], ids=["worker", "browser"])
 async def test_profile_loss_before_native_commit_rolls_back_a_new_start(
-    database: Database, deployed: DeployedGraph
+    database: Database, deployed: DeployedGraph, direct: bool
 ) -> None:
     case = deployed
     request = request_for(case, version=case.version_id)
@@ -119,7 +125,12 @@ async def test_profile_loss_before_native_commit_rolls_back_a_new_start(
             asyncio.get_running_loop().call_soon(active.clear)
         return active.is_set()
 
-    profile = replace(PROFILE, confirmed=confirmed)
+    browser = None
+    if direct:
+        session_id = IdentifierGenerator(AuthorityClock(AT).now).new()
+        browser = BrowserStart(case.user.owner, session_id, confirmed)
+        case = replace(case, user=case.user.model_copy(update={"token_id": session_id}))
+    profile = PROFILE if direct else replace(PROFILE, confirmed=confirmed)
     facts = await facts_for(database, case, request, team=profile)
     assert isinstance(facts, ManualStartFacts)
     before = await start_rows(database)
@@ -135,7 +146,7 @@ async def test_profile_loss_before_native_commit_rolls_back_a_new_start(
 
     event.listen(guarded.writer_engine.sync_engine, "after_cursor_execute", revoke)
     try:
-        result = await commit(guarded, case, request, facts)
+        result = await commit(guarded, case, request, facts, browser=browser)
     finally:
         await guarded.close()
     after = await start_rows(database)

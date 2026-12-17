@@ -66,7 +66,7 @@ function admittedNumberEnd(text: string, start: number): number {
   return admitted ? end : -1
 }
 
-function boundedJsonStructure(text: string): boolean {
+export function boundedJsonStructure(text: string): boolean {
   if (text.charCodeAt(0) === 0xfeff) return false
 
   const containers: (Set<string> | null)[] = []
@@ -109,7 +109,7 @@ function admittedJsonText(body: Uint8Array<ArrayBuffer>): string | null {
 
 type DetachedBody = { response: Response; errorText: string | null }
 
-export async function detachRunEventsBody(response: Response, check: () => void): Promise<DetachedBody> {
+export async function detachRunEventsBody(response: Response, check: () => void, allowCreated = false): Promise<DetachedBody> {
   const reader = response.body?.getReader()
   if (reader === undefined) throw new RunEventsFailure('status_envelope')
 
@@ -117,8 +117,9 @@ export async function detachRunEventsBody(response: Response, check: () => void)
   try {
     check()
     const { status } = response
+    const success = status === 200 || (allowCreated && status === 201)
     const contentType = response.headers.get('content-type')
-    if ((status !== 200 && (status < 400 || status >= 600))
+    if ((!success && (status < 400 || status >= 600))
       || contentType === null || !/^application\/json(?:\s*;|$)/iu.test(contentType)) {
       throw new RunEventsFailure('status_envelope')
     }
@@ -141,13 +142,13 @@ export async function detachRunEventsBody(response: Response, check: () => void)
     const body = bytes.subarray(0, used)
     const text = admittedJsonText(body)
     if (text === null) {
-      throw new RunEventsFailure(status === 200 ? 'json' : 'status_envelope')
+      throw new RunEventsFailure(success ? 'json' : 'status_envelope')
     }
     check()
 
     return {
       response: new Response(body, { status, headers: { 'Content-Type': 'application/json' } }),
-      errorText: status === 200 ? null : text,
+      errorText: success ? null : text,
     }
   } finally {
     try {

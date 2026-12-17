@@ -10,6 +10,14 @@ ADR-0015 makes the graph the primary inspection view. Authors edit the graph in 
 
 The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx), a [known-run page](../web/src/RunPage.tsx), a [timeline](../web/src/RunTimeline.tsx) and an [event inspector](../web/src/EventInspector.tsx). These locate the implemented views. The wider navigation and decision flow below are design targets.
 
+### Starting a published graph
+
+Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's highest active version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a deployment changed the version before the form opened, reload the list and choose again.
+
+The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission.
+
+**Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page. Use **Reload latest** to follow progress and read the saved result when available. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. A 403 can arrive after the server records a run. In this case the console clears the form and warns the operator to check for an existing run. Leaving the form discards the key and the draft. Starting again can create a second run.
+
 ### Reading a known run
 
 Open `/console/runs/{namespace}/{run_id}` or choose **Open run by ID** in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.

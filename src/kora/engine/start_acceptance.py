@@ -217,6 +217,24 @@ def _require_profile(team: TeamExecution) -> None:
         raise GraphAccountRejected()
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class BrowserStart:
+    owner: str
+    session_id: str
+    active: Callable[[], bool]
+
+    def valid(self, principal: Principal) -> bool:
+        return (
+            principal.owner == self.owner
+            and principal.token_id == self.session_id
+            and self.active() is True
+        )
+
+    def require(self, principal: Principal) -> None:
+        if not self.valid(principal):
+            raise GraphAccountRejected()
+
+
 async def _require_operator(
     connection: AsyncConnection,
     principal: Principal,
@@ -225,11 +243,13 @@ async def _require_operator(
     clock: Callable[[], datetime] | None,
     *,
     lock: bool,
+    browser: BrowserStart | None,
 ) -> None:
-    if (
-        clock is None
-        or not principal.team_grants
-        or not await TeamDirectory().permits_mutation(
+    if clock is None or not principal.team_grants:
+        raise GraphAccountRejected()
+    directory = TeamDirectory()
+    if browser is None:
+        allowed = await directory.permits_mutation(
             connection,
             principal.owner,
             principal.token_id,
@@ -238,7 +258,11 @@ async def _require_operator(
             clock,
             lock=lock,
         )
-    ):
+    else:
+        allowed = browser.valid(principal) and await directory.permits_browser_start(
+            connection, principal.owner, namespace_id, lock=lock
+        )
+    if not allowed:
         raise GraphAccountRejected()
     _require_profile(team)
 
@@ -272,7 +296,10 @@ async def select_manual_start(
     deadline: float,
     team: TeamExecution | None = None,
     clock: Callable[[], datetime] | None = None,
+    browser: BrowserStart | None = None,
 ) -> StartAcceptance | StartCandidate:
+    if browser is not None and (team is None or not browser.valid(principal)):
+        return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
     candidate: ManualStartCandidate | None = None
     try:
         try:
@@ -292,10 +319,13 @@ async def select_manual_start(
                             team,
                             clock,
                             lock=False,
+                            browser=browser,
                         )
                         await _require_replay_account(
                             connection, request, candidate.replay, lock=False
                         )
+                        if browser is not None:
+                            browser.require(principal)
                 except GraphAccountRejected:
                     return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
                 except SNAPSHOT_READ_FAILURES as error:
@@ -333,6 +363,7 @@ class ManualStartSelection:
         key: str,
         *,
         deadline: float,
+        browser: BrowserStart | None = None,
     ) -> StartAcceptance | StartCandidate:
         if self._capacity == 0:
             return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
@@ -348,6 +379,7 @@ class ManualStartSelection:
                 deadline=deadline,
                 team=self.team,
                 clock=self.clock,
+                browser=browser,
             )
         finally:
             self._in_flight -= 1
@@ -656,7 +688,10 @@ async def commit_manual_start(
     identifiers: IdentifierGenerator,
     at: datetime,
     clock: Callable[[], datetime] | None = None,
+    browser: BrowserStart | None = None,
 ) -> StartAcceptance:
+    if browser is not None and facts.team is None:
+        return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
     acceptance = _Acceptance(
         principal, request, key, facts, run_id, normalise_timestamp(at)
     )
@@ -675,13 +710,16 @@ async def commit_manual_start(
                 facts.team,
                 clock,
                 lock=True,
+                browser=browser,
             )
         result = await _accept(connection, locks, acceptance, identifiers)
         if facts.team is not None and result.response is not None:
             _require_profile(facts.team)
-            writer_transaction(connection).before_commit(
-                partial(_require_profile, facts.team)
-            )
+            writer = writer_transaction(connection)
+            writer.before_commit(partial(_require_profile, facts.team))
+            if browser is not None:
+                browser.require(acceptance.principal)
+                writer.before_commit(partial(browser.require, acceptance.principal))
         return result
 
     try:
@@ -723,10 +761,13 @@ async def accept_manual_start(
     deadline: float,
     identifiers: IdentifierGenerator,
     clock: Callable[[], datetime],
+    browser: BrowserStart | None = None,
 ) -> StartResult:
     stale = StartAcceptance(AcceptanceOutcome.STALE)
     for _ in range(START_ATTEMPTS):
-        candidate = await selection.select(principal, request, key, deadline=deadline)
+        candidate = await selection.select(
+            principal, request, key, deadline=deadline, browser=browser
+        )
         if isinstance(candidate, StartAcceptance):
             return candidate
         prepared = await prepare(candidate, deadline)
@@ -744,6 +785,7 @@ async def accept_manual_start(
             identifiers=identifiers,
             at=clock(),
             clock=clock,
+            browser=browser,
         )
         if committed.outcome is not AcceptanceOutcome.STALE:
             return committed
