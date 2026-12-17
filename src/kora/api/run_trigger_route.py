@@ -32,6 +32,7 @@ from kora.db.types import NAME_LENGTH
 from kora.engine.authorization import NamespaceOperation
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
+    BrowserStart,
     ManualStartSelection,
     StartAcceptance,
     StartCandidate,
@@ -62,7 +63,9 @@ from kora.models.runs import RUN_PREFIX, AcceptedRun, SkippedRun, TriggerRequest
 from kora.protocols.authentication import Principal
 from kora.protocols.time import Clock
 
-TriggerHandler = Callable[[Request, str, str], Awaitable[Response]]
+TriggerHandler = Callable[
+    [Request, str, str, TriggerRequest | None, BrowserStart | None], Awaitable[Response]
+]
 DEFINITIVE: dict[AcceptanceOutcome, ApiErrorCode] = {
     AcceptanceOutcome.MISMATCHED: ApiErrorCode.IDEMPOTENCY_MISMATCH,
     AcceptanceOutcome.REFUSED: ApiErrorCode.FORBIDDEN,
@@ -198,6 +201,8 @@ async def _trigger(
     request: Request,
     principal: Principal,
     names: tuple[str, str],
+    body: TriggerRequest | None,
+    browser: BrowserStart | None,
 ) -> ApiErrorEnvelope | Response:
     request_id = current_exchange().request_id
     namespace_name, graph_name = names
@@ -209,10 +214,11 @@ async def _trigger(
     key = idempotency_key(request)
     if isinstance(key, RequestRejection):
         return request_rejection(key, request_id=request_id)
-    try:
-        body = await read_json_body(request, TriggerRequest, MAX_REQUEST_BYTES)
-    except BodyRejected as rejected:
-        return request_rejection(rejected.reason, request_id=request_id)
+    if body is None:
+        try:
+            body = await read_json_body(request, TriggerRequest, MAX_REQUEST_BYTES)
+        except BodyRejected as rejected:
+            return request_rejection(rejected.reason, request_id=request_id)
 
     async def graph_unit(connection: AsyncConnection) -> str | None:
         return await graph_id_by_name(connection, namespace_id, graph_name)
@@ -243,6 +249,7 @@ async def _trigger(
         deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
         identifiers=services.identifiers,
         clock=clock.now,
+        browser=browser,
     )
     return _response(result, namespace_name, request_id)
 
@@ -254,13 +261,23 @@ def trigger_handler(
         services.database, services.team_execution, clock.now
     )
 
-    async def trigger(request: Request, ns: str, graph: str) -> Response:
+    async def trigger(
+        request: Request,
+        ns: str,
+        graph: str,
+        body: TriggerRequest | None,
+        browser: BrowserStart | None,
+    ) -> Response:
         principal = current_exchange().principal
         if principal is None:
             raise RuntimeError("A start requires an authenticated principal.")
-        if team and (
-            services.team_execution is None
-            or services.team_execution.confirmed() is not True
+        if (
+            (browser is not None and not team)
+            or team
+            and (
+                services.team_execution is None
+                or services.team_execution.confirmed() is not True
+            )
         ):
             return error_response(
                 definitive_error(
@@ -269,7 +286,7 @@ def trigger_handler(
                 method=request.method,
             )
         result = await _trigger(
-            services, selection, clock, request, principal, (ns, graph)
+            services, selection, clock, request, principal, (ns, graph), body, browser
         )
         if isinstance(result, ApiErrorEnvelope):
             return error_response(result, method=request.method)

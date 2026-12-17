@@ -31,6 +31,48 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
 
+### Publish a graph from Git
+
+Use the [support topic graph](../examples/support-topic/graph.py) with a Codex-compatible installation. Set `KORA_URL` and your own `KORA_TOKEN`. The author needs Editor in `default`. Deployment takes its namespace and graph name from the compiled document. Check both in review.
+
+From a trusted checkout, set `REVIEWED_COMMIT` to the full lowercase ID from that review. The [example script](../examples/graph-from-git.sh) reads a regular Python file of at most 64 KiB from the local commit. It ignores edits, the staging area and Git replacement objects. Compilation stays local. Only the compiled JSON goes to Kora.
+
+```sh
+(
+  set -eu
+  commit=${REVIEWED_COMMIT:?Supply the reviewed commit ID}
+  release=$(mktemp -d)
+  printf 'Private release files in %s\n' "$release"
+  examples/graph-from-git.sh "$commit" examples/support-topic/graph.py > "$release/graph.py"
+  kora compile "$release/graph.py" --format json > "$release/graph.json"
+  kora deploy "$release/graph.json" --json > "$release/$commit.json"
+  cat "$release/$commit.json"
+)
+```
+
+Keep the source, JSON and successful receipt together in private storage. The filename links the receipt to the commit on the author's side. The compiler records the file's SHA-256 in `meta.source_digest`. Kora does not verify the Git review or store the commit ID. Identical files in different commits can produce the same release.
+
+Give your teammate the namespace, graph name, `number` and `graph_version_id` from this publication. With their own credentials, Viewer and Operator access, an enabled graph account and a confirmed team execution profile, they can inspect the release and start it.
+
+```sh
+kora launchable-graphs support_topic --namespace default --json
+```
+
+Check that both the number and ID match the receipt and that `params_schema` requires `message`. Stop on a mismatch. Replace `gv_ID` with that ID and use a fresh request key for each new run.
+
+```sh
+kora trigger support_topic --namespace default --graph-version gv_ID \
+  --param 'message="Late delivery"' --idempotency-key ticket-123 --json
+```
+
+For authoring MCP, call `kora_compile` with the extracted `path` and `format` set to `json`. Save its successful `structuredContent` as JSON without reordering keys and pass that file's `path` to `kora_deploy`. Use [operating MCP](#start-a-published-graph) for inspection and submission.
+
+The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
+
+The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2. Changing the default for rollback remains pending.
+
+The catalog filters for active versions first. An unpinned manual start checks the highest stored version and can fail if that version is inactive. It never falls back to an older version.
+
 ### Start a published graph
 
 With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [HTTPS console](#open-a-saved-run-on-a-personal-mac).
@@ -47,7 +89,15 @@ Use `--json` on either discovery command for the API response. The operating MCP
 
 Both reads require current namespace read access (Viewer in team mode). They check the highest active version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
 
-A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
+A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
+
+### Graph access from the console
+
+When both the console and graph services are enabled, the [HTTPS console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
+
+The details response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. An unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
+
+The console POST requires the configured origin, matching CSRF cookie and header, an idempotency key and a JSON body pinning `graph_version`. It rejects secret enforcement overrides and query parameters. The server rechecks the session after reading the body. Both entry points share the [trigger handler](../src/kora/api/run_trigger_route.py), including permission, replay, graph account, input and capacity checks. Viewing a release or receiving a run ID grants no result access.
 
 ### Run identity
 

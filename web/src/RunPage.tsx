@@ -3,9 +3,10 @@ import { csrfToken, endSession, sessionPage, type SessionResult } from './api/cu
 import type { RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
 import SessionPanel from './SessionPanel'
+import GraphCatalog from './GraphCatalog'
 
 type Scope = { namespace: string; run: string }
-type Phase = 'active' | 'signing-out' | 'signed-out' | 'failed'
+type Phase = 'active' | 'signing-out' | 'signed-out' | 'graph-session-ended' | 'failed'
 type Theme = 'system' | 'light' | 'dark'
 
 type Props = { generation: number; navigation: RunNavigation } & (
@@ -20,6 +21,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   const [access, setAccess] = useState<SessionResult | null>(null)
   const [transcriptsDenied, denyTranscripts] = useState(false)
   const [open, setOpen] = useState(false)
+  const [graphs, setGraphs] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>('system')
   const read = useRef<AbortController | null>(null)
   const logout = useRef<AbortController | null>(null)
@@ -28,6 +30,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
 
   if (currentVisit !== generation) {
     setCurrentVisit(generation)
+    setGraphs(null)
     setOpen(false)
     setAccess(null)
     denyTranscripts(false)
@@ -41,10 +44,12 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   const clear = useCallback((next: Phase) => {
     navigation.clear()
     discard()
+    setGraphs(null)
     setOpen(false)
     setPhase(next)
   }, [discard, navigation])
   const expire = useCallback(() => { clear('signed-out') }, [clear])
+  const endGraphSession = useCallback(() => { clear('graph-session-ended') }, [clear])
 
   const load = useCallback(async (position: string | null = null) => {
     if (logout.current) return
@@ -75,15 +80,16 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
       window.scrollTo(0, 0)
       heading.current?.focus({ preventScroll: true })
     }
-    document.title = scope ? `Run history · ${scope.namespace} · kora` : 'Session · kora'
+    document.title = scope ? `Run history · ${scope.namespace} · kora` : graphs ? 'Graphs · kora' : 'Session · kora'
     return () => { document.title = 'kora' }
-  }, [scope, generation])
+  }, [scope, generation, graphs])
 
   useLayoutEffect(() => {
     if (phase !== 'active') {
       heading.current?.focus()
       return
     }
+    if (graphs) return
     let current = true
     const focus = () => {
       if (marker !== csrfToken()) expire()
@@ -98,7 +104,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
       read.current?.abort()
       read.current = null
     }
-  }, [scope, phase, marker, discard, expire, refresh])
+  }, [scope, phase, marker, discard, expire, refresh, graphs])
 
   useLayoutEffect(() => () => { logout.current?.abort(); logout.current = null }, [])
 
@@ -135,6 +141,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
         </svg>
         <strong>kora</strong>
         {scope && <><span>Namespace</span><code>{scope.namespace}</code></>}
+        {graphs && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}
         {scope && enabled && <button className="account" type="button" ref={account}
           aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}` : 'Account and access'}
           aria-expanded={open}
@@ -142,19 +149,28 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
           <bdi data-personal="">{owner ?? 'Account'}</bdi> <i aria-hidden="true">⌄</i>
         </button>}
       </div>
-      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : 'Your session'}</h1>
+      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : graphs ? 'Graphs' : 'Your session'}</h1>
+      {graphs && <code className="run-id">{graphs}</code>}
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} marker={marker} suspended={open} expire={expire}
         navigation={navigation} visit={visit}
         refreshed={refresh} signOut={() => { void signOut() }} />}
-      {(!scope || open) && <SessionPanel access={access} dialog={open} close={close}
+      {graphs && <GraphCatalog namespace={graphs} marker={marker} expire={endGraphSession}
+        close={() => { setGraphs(null); heading.current?.focus() }} />}
+      {!graphs && (!scope || open) && <SessionPanel access={access} dialog={open} close={close}
+        browse={namespace => {
+          if (marker !== csrfToken()) { expire(); return }
+          discard()
+          setGraphs(namespace)
+        }}
         signOut={() => { void signOut() }} load={position => { void load(position) }}
         theme={theme} chooseTheme={setTheme} />}
     </> : <div role="status">
-      {phase === 'signed-out' && <>
+      {(phase === 'signed-out' || phase === 'graph-session-ended') && <>
         <p>{scope ? 'Sign in to view this run’s events.' : 'Sign in to view your account.'}</p>
+        {phase === 'graph-session-ended' && <p>If you submitted a run, check whether it started before trying again.</p>}
         <code>{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>
       </>}
       {phase === 'signing-out' && 'Signing out…'}

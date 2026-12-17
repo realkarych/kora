@@ -124,6 +124,35 @@ class TeamDirectory:
             and clock() < expires
         )
 
+    async def permits_browser_start(
+        self,
+        connection: AsyncConnection,
+        owner_id: str,
+        namespace_id: str,
+        *,
+        lock: bool,
+    ) -> bool:
+        await self.require_schema(connection)
+        person, grant = self.identity.c, self.membership.c
+        statement = (
+            select(person.id)
+            .select_from(
+                self.identity.join(self.membership, grant.owner_id == person.id)
+            )
+            .where(
+                person.id == owner_id,
+                person.enabled.is_(True),
+                grant.namespace_id == namespace_id,
+                grant.operator.is_(True),
+            )
+        )
+        if lock:
+            statement = statement.with_for_update(read=True)
+        return (
+            await self._bounded_owner(connection, await connection.scalar(statement))
+            == owner_id
+        )
+
     def _grant_columns(self) -> tuple[Column[object], ...]:
         grant = self.membership.c
         return (

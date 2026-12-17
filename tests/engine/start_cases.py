@@ -27,6 +27,7 @@ from kora.db.tables import (
     run_promotion_admission,
 )
 from kora.engine.start_acceptance import (
+    BrowserStart,
     StartAcceptance,
     acquire_manual_start,
     commit_manual_start,
@@ -210,6 +211,7 @@ async def commit(
     identifiers: IdentifierGenerator | None = None,
     seconds: int = 0,
     principal: Principal | None = None,
+    browser: BrowserStart | None = None,
 ) -> StartAcceptance:
     clock = FakeClock(AT + timedelta(seconds=seconds))
     return await commit_manual_start(
@@ -224,6 +226,7 @@ async def commit(
         else identifiers,
         at=clock.now(),
         clock=clock.now,
+        browser=browser,
     )
 
 

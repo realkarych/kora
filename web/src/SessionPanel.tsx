@@ -13,6 +13,7 @@ type Props = {
   load: (position: string | null) => void
   theme: Theme
   chooseTheme: (theme: Theme) => void
+  browse: (namespace: string) => void
 }
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -42,7 +43,7 @@ function LoadingAccess() {
   return <div className="pending-grants">{delayed && <p role="status">Loading…</p>}</div>
 }
 
-export default function SessionPanel({ access, dialog, close, signOut, load, theme, chooseTheme }: Props) {
+export default function SessionPanel({ access, dialog, close, signOut, load, theme, chooseTheme, browse }: Props) {
   const panel = useRef<HTMLDialogElement>(null)
   const summary = useRef<HTMLDivElement>(null)
   const grants = useRef<HTMLHeadingElement>(null)
@@ -110,12 +111,16 @@ export default function SessionPanel({ access, dialog, close, signOut, load, the
       <h3 ref={grants} tabIndex={-1}>Namespaces</h3>
       {!access ? <LoadingAccess /> : access.kind === 'ready' ? <>
         <p>Observed <HistoryTime timestamp={access.page.observed_at} /></p>
+        {!dialog && access.page.items.length > 0 && <p>Choose a namespace to browse published graphs.</p>}
         {access.page.items.length === 0
           ? <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
           : <table>
             <thead><tr><th scope="col">Name</th><th scope="col">Transcripts</th></tr></thead>
             <tbody>{access.page.items.map(item => <tr key={item.name}>
-              <th scope="row"><code data-personal="">{item.name}</code></th>
+              <th scope="row">{dialog ? <code data-personal="">{item.name}</code>
+                : <button type="button" className="browse-graphs" onClick={() => { browse(item.name) }}>
+                  <code data-personal="">{item.name}</code>
+                </button>}</th>
               <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span></td>
             </tr>)}</tbody>
           </table>}

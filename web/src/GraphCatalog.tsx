@@ -1,0 +1,185 @@
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { csrfToken } from './api/currentSession'
+import type { LaunchableGraph } from './api/generated/run-events'
+import { graphRequest, type Browse, type GraphView, type Submission } from './api/graphs'
+import { localMessages } from './historyFailure'
+import GraphParameters, { type Draft } from './GraphParameters'
+
+type Props = { namespace: string; marker: string; expire: () => void; close: () => void }
+type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' }>
+type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
+  | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
+
+function interrupted(result: GraphView) {
+  return result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)
+}
+
+function FailureMessage({ failure, starting }: { failure: Failure; starting: boolean }) {
+  const code = failure.kind === 'api-error' ? failure.error.error.code : failure.code
+  const messages: Record<string, string> = {
+    API001: starting ? 'This release is no longer available.' : 'This graph or catalog is unavailable.',
+    API002: starting ? 'Kora could not accept this run. Check capacity and try again later.' : 'The graph read exceeded its limit.',
+    API003: starting ? 'Kora rejected the inputs. Check the published schema.' : 'Reload the graph list from the first page.',
+    API004: 'This request key belongs to a different submission.',
+    API005: starting ? 'Check Operator access, the graph account and worker availability.' : 'You no longer have access to these graphs.',
+    API011: 'The service is unavailable.',
+  }
+  const message = failure.kind === 'client-error' ? localMessages[failure.code] : messages[code] ?? 'The request failed.'
+  return <div role="alert"><p><code>{code}</code> {message}</p>
+    {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
+    {failure.kind === 'api-error' && failure.errorRequestId && failure.errorRequestId !== failure.requestId
+      && <p>Error request <code>{failure.errorRequestId}</code></p>}
+  </div>
+}
+
+export default function GraphCatalog({ namespace, marker, expire, close }: Props) {
+  const [position, setPosition] = useState<string | null>(null)
+  const [selected, setSelected] = useState<LaunchableGraph | null>(null)
+  const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
+  const [draft, setDraft] = useState<Draft>(new Map())
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const title = useRef<HTMLHeadingElement>(null)
+  const pending = outcome?.kind === 'pending'
+  const locked = pending || outcome?.kind === 'unknown' || outcome?.kind === 'unconfirmed'
+
+  const current = useCallback(() => {
+    if (marker === csrfToken()) return true
+    expire()
+    return false
+  }, [expire, marker])
+
+  const read = useCallback(async (action: Browse) => {
+    if (!current()) return
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setView(null)
+    const result = await graphRequest(namespace, action, marker, controller.signal)
+    if (request.current !== controller || !current()) return
+    request.current = null
+    if (result.kind === 'api-error' && result.status === 401) { expire(); return }
+    if (!interrupted(result) && (result.kind !== 'release' || result.access !== 'request')) {
+      setDraft(new Map())
+      setOutcome(previous => previous?.kind === 'unknown' || previous?.kind === 'unconfirmed'
+        ? { kind: 'unconfirmed' } : null)
+    }
+    setView(result)
+  }, [current, expire, marker, namespace])
+
+  const refresh = useCallback(() => {
+    void read(selected ? { kind: 'details', selected } : { kind: 'list', position })
+  }, [position, read, selected])
+
+  useLayoutEffect(() => {
+    title.current?.focus()
+    let live = true
+    queueMicrotask(() => { if (live) refresh() })
+    return () => {
+      live = false
+      request.current?.abort()
+      request.current = null
+    }
+  }, [refresh])
+
+  useLayoutEffect(() => {
+    const focus = () => { if (current() && !pending) refresh() }
+    window.addEventListener('focus', focus)
+    return () => { window.removeEventListener('focus', focus) }
+  }, [current, pending, refresh])
+
+  function browse(next: string | null, graph: LaunchableGraph | null = null) {
+    if (!current() || outcome?.kind === 'pending') return
+    setDraft(new Map())
+    setOutcome(null)
+    setView(null)
+    if (position === next && selected === graph) refresh()
+    else {
+      setSelected(graph)
+      setPosition(next)
+    }
+  }
+
+  async function start(action: Submission) {
+    if (!current() || request.current || view?.kind !== 'release' || view.access !== 'request') return
+    const controller = new AbortController()
+    request.current = controller
+    setOutcome({ kind: 'pending' })
+    const result = await graphRequest(namespace, action, marker, controller.signal)
+    if (request.current !== controller || !current()) return
+    request.current = null
+    if (result.kind === 'accepted') {
+      window.location.assign(`/console/runs/${namespace}/${result.run}`)
+    } else if (result.kind === 'api-error' && result.status === 401) {
+      expire()
+    } else if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
+      setOutcome({ kind: 'unknown', retry: action, failure: result })
+    } else if (result.kind === 'api-error' && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
+      setDraft(new Map())
+      setView({ kind: 'refused', failure: result })
+      setOutcome(outcome?.kind === 'unknown' || result.status === 403 ? { kind: 'unconfirmed' } : null)
+    } else if (result.kind === 'api-error' || result.kind === 'skipped') {
+      setOutcome(result)
+    }
+  }
+
+  return <section className="graph-catalog" aria-labelledby="graph-title" data-personal="">
+    <div className="graph-toolbar">
+      <button type="button" disabled={outcome?.kind === 'pending'}
+        onClick={() => { if (selected) browse(position); else close() }}>{selected ? 'Back to graphs' : 'Your session'}</button>
+      <h2 id="graph-title" tabIndex={-1} ref={title}>{view?.kind === 'release' ? view.details.graph : 'Published graphs'}</h2>
+      {view?.kind === 'release' && <span>Version {view.details.number}</span>}
+    </div>
+    {outcome?.kind === 'unconfirmed' && <p role="alert">The original run may have started.
+      Check with an operator before starting again to avoid a duplicate.</p>}
+    {!view && <p role="status">Loading {selected ? 'parameters' : 'graphs'}…</p>}
+    {view?.kind === 'page' && <>
+      <p>Choose a graph to inspect its latest active version.</p>
+      {view.page.items.length === 0 && <p role="status">{view.page.next_cursor || position
+        ? 'No compatible graphs on this page.' : 'No compatible graphs are published here.'}</p>}
+      <ul>{view.page.items.map(item => <li key={item.graph}>
+        <button type="button" onClick={() => { browse(position, item) }}>
+          <code>{item.graph}</code><span>Version {item.number}</span>
+        </button>
+      </li>)}</ul>
+      <div className="graph-pages">
+        {view.page.next_cursor && <button type="button" onClick={() => { browse(view.page.next_cursor) }}>Next page</button>}
+        <button type="button" onClick={() => { browse(null) }}>{position ? 'First page' : 'Refresh graphs'}</button>
+      </div>
+    </>}
+    {view?.kind === 'changed' && <>
+      <p role="alert">The active version changed. Reload the list to choose the new release.</p>
+      <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
+    </>}
+    {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'refused') && <>
+      <FailureMessage failure={view.kind === 'refused' ? view.failure : view} starting={view.kind === 'refused'} />
+      {view.kind !== 'refused' && interrupted(view) && <>
+        {outcome?.kind === 'unknown' && <p role="status">The run may have started. Recheck access before retrying.</p>}
+        <button type="button" onClick={refresh}>Recheck access</button>
+      </>}
+      <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
+    </>}
+    {view?.kind === 'release' && <>
+      <code className="graph-version">{view.details.graph_version_id}</code>
+      {view.access === 'denied' && <p role="status">You need Operator access to start a run.</p>}
+      {view.access === 'unavailable' && <p role="status">Starts are unavailable on this installation.</p>}
+      <div className="graph-inputs">
+        <div>
+          <GraphParameters details={view.details} draft={draft} locked={locked} canStart={view.access === 'request'}
+            change={values => { setDraft(values); setOutcome(null) }}
+            submit={body => { void start({ kind: 'start', selected: view.details, body, key: crypto.randomUUID() }) }} />
+          {outcome?.kind === 'pending' && <p role="status">Starting run…</p>}
+          {outcome?.kind === 'skipped' && <p role="status">Skipped because another run overlaps. No run was created.</p>}
+          {outcome?.kind === 'api-error' && <FailureMessage failure={outcome} starting />}
+          {outcome?.kind === 'unknown' && <>
+            <FailureMessage failure={outcome.failure} starting />
+            <p role="status">The run may have started. Retry this request to check. Starting over could create a second run.</p>
+            <button type="button" onClick={() => { void start(outcome.retry) }}>Retry same request</button>
+          </>}
+        </div>
+        <details><summary>{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
+          <pre>{view.schema}</pre></details>
+      </div>
+    </>}
+  </section>
+}
