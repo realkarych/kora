@@ -460,6 +460,22 @@ def test_catalog_stops_before_the_next_expensive_check_or_eleventh_version() -> 
     assert slow + rest == entries
 
 
+async def walk_catalog(
+    client: httpx.AsyncClient, count: int, *, limit: int | None = None
+) -> list[LaunchableGraphs]:
+    pages: list[LaunchableGraphs] = []
+    query = {} if limit is None else {"limit": str(limit)}
+    for _ in range(count):
+        response = await client.get(PATH, params=query, headers=authorization())
+        assert response.status_code == 200
+        page = LaunchableGraphs.model_validate_json(response.content)
+        pages.append(page)
+        if page.next_cursor is None:
+            break
+        query["cursor"] = page.next_cursor
+    return pages
+
+
 @pytest.mark.asyncio
 async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
@@ -488,41 +504,24 @@ async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
             await publish(author, name=f"report_{index}")
 
     async with client_for(app) as client:
-        empty = (
-            await client.get(PATH, params={"limit": 2}, headers=authorization())
-        ).json()
-        following = (
-            await client.get(
-                PATH,
-                params={"limit": 2, "cursor": empty["next_cursor"]},
-                headers=authorization(),
-            )
-        ).json()
-        pages: list[LaunchableGraphs] = []
-        query: dict[str, str] = {}
-        for _ in range(11):
-            response = await client.get(PATH, params=query, headers=authorization())
-            assert response.status_code == 200
-            page = LaunchableGraphs.model_validate_json(response.content)
-            pages.append(page)
-            if page.next_cursor is None:
-                break
-            query = {"cursor": page.next_cursor}
+        small = await walk_catalog(client, 11, limit=2)
+        pages = await walk_catalog(client, 11)
         hidden = [
             await client.get(f"{PATH}/{name}", headers=authorization())
             for name in ("a", "b")
         ]
         available = await client.get(f"{PATH}/c", headers=authorization())
 
-    assert empty["items"] == []
-    assert [item["graph"] for item in following["items"]] == ["c", "report_0"]
-    assert pages[0].next_cursor is not None
+    assert not small[0].items
+    assert all(len(page.items) <= 2 for page in small)
     assert len(pages[0].items) <= 8
-    assert pages[-1].next_cursor is None
-    assert [item.graph for page in pages for item in page.items] == [
-        "c",
-        *(f"report_{i}" for i in range(8)),
-    ]
+    for walk in (small, pages):
+        assert walk[0].next_cursor is not None
+        assert walk[-1].next_cursor is None
+        assert [item.graph for page in walk for item in page.items] == [
+            "c",
+            *(f"report_{i}" for i in range(8)),
+        ]
     assert all(response.status_code == 404 for response in hidden)
     assert available.json()["params_schema"] == {"type": ["object", "array"]}
     assert not preparer.busy
