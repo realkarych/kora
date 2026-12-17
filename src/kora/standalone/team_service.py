@@ -5,7 +5,6 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
@@ -25,8 +24,10 @@ from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.db.connection import Database, Dialect
 from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.db.reads import token_by_digest
-from kora.db.tables import api_token, bootstrap_initialization
-from kora.db.tables import worker as worker_table
+from kora.db.standalone_worker import (
+    has_personal_authority,
+    lock_postgresql_worker_token,
+)
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.team_execution import TeamExecution
@@ -98,17 +99,9 @@ class TeamService:
 
     async def _check_database(self) -> None:
         async with self.database.read_snapshot() as reader:
-            if (
-                not await team_authorization_available(reader)
-                or await reader.scalar(
-                    select(bootstrap_initialization.c.singleton).limit(1)
-                )
-                is not None
-                or await reader.scalar(
-                    select(api_token.c.id).where(api_token.c.kind == "user").limit(1)
-                )
-                is not None
-            ):
+            if not await team_authorization_available(
+                reader
+            ) or await has_personal_authority(reader):
                 raise AgentExecutionRefused()
 
     async def application(
@@ -194,27 +187,14 @@ class TeamService:
             )
 
         async def current(connection: AsyncConnection, lock: bool) -> bool:
-            if lock and self.database.dialect is Dialect.POSTGRESQL:
-                previous = await connection.scalar(
-                    select(func.current_setting("lock_timeout"))
+            if (
+                lock
+                and self.database.dialect is Dialect.POSTGRESQL
+                and not await lock_postgresql_worker_token(
+                    connection, principal.owner, principal.token_id
                 )
-                await connection.scalar(
-                    select(func.set_config("lock_timeout", "1000ms", True))
-                )
-                identity = await connection.scalar(
-                    select(worker_table.c.id)
-                    .join(api_token, api_token.c.id == worker_table.c.token_id)
-                    .where(
-                        worker_table.c.id == principal.owner,
-                        api_token.c.id == principal.token_id,
-                    )
-                    .with_for_update(read=True)
-                )
-                await connection.scalar(
-                    select(func.set_config("lock_timeout", previous, True))
-                )
-                if identity is None:
-                    return False
+            ):
+                return False
             if not await authorized(connection):
                 return False
             try:

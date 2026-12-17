@@ -6,7 +6,7 @@ from hashlib import sha256
 from sqlalchemy import exists, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.bootstrap import DEFAULT_NAMESPACE
+from kora.db.bootstrap import DEFAULT_NAMESPACE, marker_loaded
 from kora.db.identifiers import RANDOM_BITS, decode, encode, is_identifier
 from kora.db.reads import TOKEN_COLUMNS, TokenRow, first_row
 from kora.db.tables import api_token, bootstrap_initialization, namespace, worker
@@ -28,6 +28,30 @@ class WorkerAuthority:
 class WorkerIssuance:
     authority: WorkerAuthority
     created: bool
+
+
+async def has_personal_authority(connection: AsyncConnection) -> bool:
+    if await marker_loaded(connection):
+        return True
+    user = await connection.scalar(
+        select(api_token.c.id).where(api_token.c.kind == "user").limit(1)
+    )
+    return user is not None
+
+
+async def lock_postgresql_worker_token(
+    connection: AsyncConnection, worker_id: str, token_id: str
+) -> bool:
+    previous = await connection.scalar(select(func.current_setting("lock_timeout")))
+    await connection.scalar(select(func.set_config("lock_timeout", "1000ms", True)))
+    identity = await connection.scalar(
+        select(worker.c.id)
+        .join(api_token, api_token.c.id == worker.c.token_id)
+        .where(worker.c.id == worker_id, api_token.c.id == token_id)
+        .with_for_update(read=True)
+    )
+    await connection.scalar(select(func.set_config("lock_timeout", previous, True)))
+    return identity is not None
 
 
 async def installation_authority(connection: AsyncConnection) -> WorkerAuthority:
