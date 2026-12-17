@@ -30,7 +30,7 @@ require_scaffold_lane() {
     macos-15:local-runtime|macos-15:local-runtime-2) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac
-  if test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" = macos-15:storage; then
+  if [[ $KORA_SCAFFOLD_OS == macos-15 && ( $KORA_SCAFFOLD_LANE == storage || $KORA_SCAFFOLD_LANE == storage-installed-2 ) ]]; then
     test "${FRONTEND_PREPARATION_OUTCOME:-}" = success
   else
     test "${FRONTEND_PREPARATION_OUTCOME-skipped}" = skipped
@@ -52,7 +52,10 @@ require_scaffold_lane() {
     static-checks) test "$DISTRIBUTIONS_OUTCOME" = success ;;
     *) test "$DISTRIBUTIONS_OUTCOME" = skipped ;;
   esac
-  if [[ $KORA_SCAFFOLD_LANE == general-24 || $KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then
+  if [[ $KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then
+    test "$KORA_SCAFFOLD_PYTHON" = 3.11.18
+  fi
+  if [[ $KORA_SCAFFOLD_LANE == general-24 ]]; then
     test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.18
   fi
   case "$KORA_SCAFFOLD_LANE" in

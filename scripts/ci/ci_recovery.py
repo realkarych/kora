@@ -90,7 +90,12 @@ class Join:
 
 JOINS = (
     Join(
-        frozenset({"Scaffold tests (macos-15, Python 3.11.18, storage)"}),
+        frozenset(
+            {
+                "Scaffold tests (macos-15, Python 3.11.18, storage)",
+                "Scaffold tests (macos-15, Python 3.11.18, storage-installed-2)",
+            }
+        ),
         ("scaffold-macos-storage-prepare",),
         frozenset({STORAGE_PREPARATION_CHECK, "Require complete lane execution"}),
         required_failure=STORAGE_PREPARATION_CHECK,
