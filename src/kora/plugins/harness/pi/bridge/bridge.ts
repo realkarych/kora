@@ -496,6 +496,7 @@ class ModelExchange {
   turnId: string | undefined;
   result: ToolResult | undefined;
   terminal = false;
+  errorStatus: number | undefined;
   terminalHasExplicitEmptyText = false;
   terminalText: string | undefined;
   prompt: string | undefined;
@@ -560,7 +561,13 @@ class ModelExchange {
       redirect: "error",
       signal,
     });
-    if (!response?.ok || !response.body) throw new Error();
+    if (!response?.ok || !response.body) {
+      if (response && installed(this.profile) && response.status >= 400) {
+        this.errorStatus = response.status;
+        void response.body?.cancel().catch(() => undefined);
+      }
+      throw new Error();
+    }
     const responseNumber = this.used;
     const usage = exactHistory(this.profile) && !installed(this.profile) ? undefined : new UsageWitness(this.preceding, (fields) => {
       this.requireCurrent(signal);
@@ -717,7 +724,10 @@ class Bridge {
       && kind === "model_result" && count === 4 && challenge === this.challenges.at(-1) && result !== undefined) {
       const reply = this.pendingModel;
       this.pendingModel = undefined;
-      reply(new Response(result, { headers: { "content-type": "text/event-stream" } }));
+      if (!/^(200|[45][0-9]{2})\n/.test(result)) throw new Error();
+      reply(new Response(result.slice(4), {
+        status: Number(result.slice(0, 3)), headers: { "content-type": "text/event-stream" },
+      }));
       return;
     }
     if (!this.staged && this.phase === "running" && count === 6
@@ -976,7 +986,8 @@ class Bridge {
       exit(1);
     }
     if (this.pendingWrite || !this.challenges.length) exit(1);
-    this.send({ kind: "failure", code }, 1);
+    const status = this.exchange?.errorStatus;
+    this.send({ kind: "failure", code, ...(code === "prompt" && status ? { status } : {}) }, 1);
   }
 
   private send(value: UsageFields, exitCode?: number): Promise<void> {

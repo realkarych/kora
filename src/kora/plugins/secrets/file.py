@@ -200,10 +200,7 @@ class FileSecretsProvider:
         if admission is None:
             refused(ctx, "secret_admission_missing", REFUSED, REFUSALS)
 
-        def read() -> str | ReadRefusal | None:
-            return read_file(self._directory, name) if current() else None
-
-        value = await asyncio.to_thread(read)
+        value = await asyncio.to_thread(self._read, name, current)
         if value is None or not current():
             refused(ctx, "secret_admission_refused", REFUSED, REFUSALS)
         if isinstance(value, ReadRefusal):
@@ -213,6 +210,9 @@ class FileSecretsProvider:
             refused(ctx, "secret_admission_refused", REFUSED, REFUSALS)
         ctx.logger.emit(RESOLVED)
         return secret
+
+    def _read(self, name: str, current: Callable[[], bool]) -> str | ReadRefusal | None:
+        return read_file(self._directory, name) if current() else None
 
     async def list_names(self, prefix: str) -> list[str]:
         if not any(prefix.startswith(listed) for listed in self._listed):

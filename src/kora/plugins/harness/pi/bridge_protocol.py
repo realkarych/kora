@@ -58,7 +58,9 @@ class BridgeRefused(ValueError):
 
 
 class BridgeReportedFailure(BridgeRefused):
-    pass
+    def __init__(self, code: str, status: int | None = None) -> None:
+        super().__init__(code)
+        self.status = status
 
 
 class FileHistory:
@@ -468,6 +470,14 @@ class BridgeChannel:
 
     async def _reply(self, frame: JsonObject, expected: Reply) -> str:
         match frame:
+            case {"kind": "failure", "code": "prompt", "status": int(status)} if (
+                self._installed is not None
+                and expected == "terminal"
+                and len(frame) == 3
+                and 400 <= status <= 599
+            ):
+                await self._verify_final_binding()
+                raise BridgeReportedFailure("prompt", status)
             case {"kind": "failure", "code": str(code)} if (
                 len(frame) == 2 and code in _FAILURES
             ):

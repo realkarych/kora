@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -19,14 +20,20 @@ from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.channel import workload_digest
 from kora.plugins.runtime.local.completed import recorded_exited
 from kora.plugins.runtime.local.installation import InstallationConfiguration
-from kora.plugins.runtime.local.installed_pi import GuardedProvider
+from kora.plugins.runtime.local.installed_pi import InstalledPi
 from kora.plugins.runtime.local.production import production_sources
+from kora.plugins.runtime.local.workload_session import Completion
+from kora.plugins.secrets.file import (
+    FileSecretsConfiguration,
+    FileSecretsProvider,
+    ReadRefusal,
+)
 from kora.protocols.common import ProtocolContext
 from kora.protocols.runtime import SessionResultObservation
 from kora.protocols.secret_value import SecretValue
 from kora.protocols.time import SystemClock
 from kora.runner.channels import BoundedChannel
-from kora.runner.filesystem import DirectoryAnchor
+from kora.runner.filesystem import DirectoryAnchor, FilesystemError
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.peers import kernel_source
 from kora.runner.registry import Running, Starting
@@ -40,6 +47,7 @@ from tests.plugins.runtime.local.test_agent_session import (
     agent_session,
     detached_workload,
     sealed,
+    start_detached_agent,
 )
 from tests.plugins.runtime.local.test_command import attempt_directory
 from tests.plugins.runtime.local.test_command_observation import SUBMITTER, unless_busy
@@ -112,6 +120,8 @@ def inputs(limit: int | None, *, deny_bash: bool = False) -> dict[str, object]:
 
 def replies(case: str) -> tuple[bytes, ...]:
     terminal = end_stream(MODEL).replace(b'"done"', b'"{\\"ok\\":true}"')
+    if case.startswith("http-"):
+        return (b"private provider error text",)
     if case == "shell-closed":
         command = 'echo "$$" > owned-pid && exec /bin/sleep 60'
         return (tool_stream(MODEL, "bash", {"command": command}),)
@@ -226,7 +236,10 @@ async def installed_session(
                     if case == "replay":
                         await channel.write_frame(receipt + reply, cutoff)
                         break
-                    await channel.write_frame(frame[:32] + reply, cutoff)
+                    status = case[5:] if case.startswith("http-") else "200"
+                    await channel.write_frame(
+                        frame[:32] + status.encode() + b"\n" + reply, cutoff
+                    )
                 if case == "shell-closed":
                     marker = candidate / "owned-pid"
                     await until(lambda: marker.exists() and marker.stat().st_size > 0)
@@ -287,6 +300,8 @@ async def installed_session(
                 assert result.output is None
                 expected = {
                     "limit": ErrorClass.EVENTS_EXHAUSTED,
+                    "http-429": ErrorClass.PROVIDER_LIMITED,
+                    "http-401": ErrorClass.CONFIG_ERROR,
                     "missing": ErrorClass.CONFIG_ERROR,
                     "candidate": ErrorClass.CONFIG_ERROR,
                     "harness_home": ErrorClass.CONFIG_ERROR,
@@ -296,6 +311,13 @@ async def installed_session(
                 assert result.error_class is expected.get(
                     case, ErrorClass.HARNESS_ERROR
                 )
+                if case.startswith("http-"):
+                    assert result.api_error_status == int(case[5:])
+                    journal = (attempt / "journal.jsonl").read_bytes()
+                    assert journal.count(b'"kind":"provider_limited"') == int(
+                        case == "http-429"
+                    )
+                    assert b"private provider error text" not in journal
                 if case in ("timeout", "error", "invalid"):
                     assert result.denials.total == 1
                     denial = result.denials.items[0]
@@ -375,28 +397,39 @@ async def production_refusal(kit: PiInstallation, tmp: Path, capture: Capture) -
         assert not (root / "credentials").exists()
 
 
-class HeldRead:
-    def __init__(self, provider: GuardedProvider, admitted: bool) -> None:
-        self.provider = provider
-        self.admitted = admitted
+class HeldRead(FileSecretsProvider):
+    def __init__(self, section: JsonObject, case: str) -> None:
+        super().__init__(FileSecretsConfiguration.model_validate(section))
+        self.case = case
+        self.loop = asyncio.get_running_loop()
         self.entered = asyncio.Event()
-        self.resume = asyncio.Event()
+        self.resume = threading.Event()
         self.finished = asyncio.Event()
         self.current: Callable[[], bool] | None = None
-        self.value: SecretValue | None = None
+        self.read_value = False
+
+    def hold(self) -> None:
+        self.loop.call_soon_threadsafe(self.entered.set)
+        assert self.resume.wait(30)
+
+    def _read(self, name: str, current: Callable[[], bool]) -> str | ReadRefusal | None:
+        if self.case in ("queued", "moved"):
+            self.hold()
+        value = super()._read(name, current)
+        self.read_value = isinstance(value, str)
+        if self.case == "entered":
+            self.hold()
+        return value
 
     async def resolve_guarded(
         self, reference: str, ctx: ProtocolContext, current: Callable[[], bool]
     ) -> SecretValue:
         self.current = current
-        if self.admitted:
-            self.value = await self.provider.resolve_guarded(reference, ctx, current)
-        self.entered.set()
         try:
-            await self.resume.wait()
-            if self.value is not None:
-                return self.value
-            return await self.provider.resolve_guarded(reference, ctx, current)
+            key = await super().resolve_guarded(reference, ctx, current)
+            if self.case == "admitted":
+                await asyncio.to_thread(self.hold)
+            return key
         finally:
             self.finished.set()
 
@@ -411,7 +444,7 @@ async def stop_during_read(
     )
     sources = production_sources(capture.diagnostics, config)
     assert sources.pi is not None
-    held = HeldRead(sources.pi.provider, case == "admitted")
+    held = HeldRead(file_sections(tmp)["file"], case)
     sources = replace(sources, pi=replace(sources.pi, provider=held))
     work = detached_workload(inputs(None))
     async with agent_session(tmp, capture, sources, SystemClock()) as (owner, attempt):
@@ -438,27 +471,93 @@ async def stop_during_read(
             await owner.stop()
             records = capture.finish()
 
+            assert not held.read_value
             assert not observed
             assert not any(r.get("event") == "secrets.file.resolved" for r in records)
             assert not (attempt / "harness").exists()
             return
-        owner.fence()
         stopping = asyncio.create_task(owner.stop())
         try:
             await until(lambda: not active(held))
             retained = not stopping.done() and not held.finished.is_set()
+            placed = (attempt / "harness" / "harness_home").is_dir()
         finally:
             held.resume.set()
             await asyncio.wait_for(stopping, 15)
 
         assert retained
+        assert placed
         assert held.finished.is_set()
         assert owner.result_reference() is None
         assert not (attempt / "harness").exists()
         assert not (attempt / "control" / "launch").exists()
-        assert KEY not in str(capture.finish())
+        records = capture.finish()
+        assert KEY not in str(records)
+        assert held.read_value == (case in ("entered", "admitted"))
+        assert any(r.get("event") == "secrets.file.resolved" for r in records) == (
+            case == "admitted"
+        )
 
 
 def active(held: HeldRead) -> bool:
     assert held.current is not None
     return held.current()
+
+
+async def retry_closure(
+    kit: PiInstallation, tmp: Path, capture: Capture, blocked: bool
+) -> None:
+    attempts: list[InstalledPi] = []
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    class RetainedPi(InstalledPi):
+        async def settle(self, natural: bool) -> bool:
+            attempts.append(self)
+            if len(attempts) <= 2:
+                return False
+            held.set()
+            await release.wait()
+            return await super().settle(natural)
+
+    config = InstallationConfiguration(
+        {"pi": configure(tmp, kit)}, {"allow_deny": {}}, file_sections(tmp)
+    )
+    sources = production_sources(capture.diagnostics, config)
+    assert sources.pi is not None
+    sources = replace(sources, pi=replace(sources.pi, adapter=RetainedPi))
+    work = detached_workload(inputs(None))
+    failure = (FilesystemError, "launch_cleanup_incomplete") if blocked else None
+    async with agent_session(
+        tmp, capture, sources, SystemClock(), stop_error=failure
+    ) as (owner, attempt):
+        await start_detached_agent(owner, work)
+        await until(lambda: owner.completion() is Completion.UNRESOLVED)
+        await asyncio.wait_for(held.wait(), 10)
+        saved = owner.session_observation(SUBMITTER)
+        barrier = attempt / "control" / "launch" / "blocked"
+        if blocked:
+            barrier.mkdir(mode=0o700)
+            barrier.chmod(0)
+        try:
+            pending = owner.status()
+            unresolved = owner.completion()
+            release.set()
+            await until(lambda: owner.completion() is Completion.COMPLETE)
+            after = owner.session_observation(SUBMITTER)
+
+            assert pending == ("running", "execution", None)
+            assert unresolved is Completion.UNRESOLVED
+            assert saved == after
+            assert len(attempts) == 3
+            assert all(runtime is attempts[0] for runtime in attempts)
+            assert owner.status()[0] == "exited"
+            assert not (attempt / "harness").exists()
+            assert barrier.exists() == blocked
+            assert (attempt / "journal.jsonl").read_bytes().count(
+                b'"runner.session_result"'
+            ) == 1
+        finally:
+            release.set()
+            if blocked:
+                barrier.chmod(0o700)

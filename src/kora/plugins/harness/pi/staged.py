@@ -64,6 +64,7 @@ class PiSuiteSummary(BoundaryModel):
     outcome: PiSuiteOutcome
     denials: tuple[PermissionDeniedData, ...]
     turns: int
+    status_code: int | None = None
 
 
 @runtime_checkable
@@ -180,7 +181,7 @@ class PiHarness:
             billing_class=native.usage[0].billing_class if native.usage else None,
             stop_reason=outcome.cause,
             terminal_reason=native.status,
-            api_error_status=None,
+            api_error_status=summary.status_code,
             error_class=error,
             error_summary=None,
             output=output,

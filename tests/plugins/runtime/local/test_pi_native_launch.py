@@ -106,6 +106,7 @@ from tests.plugins.runtime.local.pi_installed_support import (
     doctor,
     installed_session,
     production_refusal,
+    retry_closure,
     stop_during_read,
 )
 from tests.plugins.runtime.local.pi_mcp_witness import (
@@ -2577,6 +2578,9 @@ async def test_staged_pi_intent_needs_current_registration_and_live_admission(
         "closed",
         "replay",
         "bash-denied",
+        "http-401",
+        "http-429",
+        "http-500",
         "missing",
         "candidate",
         "harness_home",
@@ -2607,7 +2611,7 @@ async def test_ordinary_installed_production_pi_rejects_wrong_pin_before_key(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["queued", "admitted", "moved"])
+@pytest.mark.parametrize("case", ["queued", "entered", "admitted", "moved"])
 async def test_ordinary_installed_pi_stop_owns_original_key_read(
     materialized_stage: PiInstallation,
     tmp_path: Path,
@@ -2648,3 +2652,14 @@ def test_ordinary_installed_doctor_refuses_substituted_members(
         receipt.write_bytes(original)
 
     doctor(kit, tmp_path, sqlite_template, "substituted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_ordinary_installed_pi_retries_only_unresolved_closure(
+    materialized_stage: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    blocked: bool,
+) -> None:
+    await retry_closure(materialized_stage, tmp_path, kora_capture, blocked)

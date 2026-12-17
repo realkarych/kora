@@ -480,7 +480,7 @@ class AgentSession:
                 prepared = self._workspace.prepared
                 if prepared is None or self._placements is None:
                     raise delivery_error("launch_rejected")
-                self._pi = InstalledPi(
+                self._pi = self._sources.pi.adapter(
                     self._sources.pi,
                     self._scope,
                     ctx,
@@ -669,7 +669,7 @@ class AgentSession:
         host = self._host
         if finished is None or host is None:
             return "starting", "preparation", None
-        if not finished.done():
+        if not finished.done() or self._pi_pending():
             return "running", "execution", None
         if host.has_result_observation():
             return "exited", "complete", EXIT_RESULT
@@ -936,22 +936,19 @@ class AgentSession:
             ),
         )
 
+    def _pi_pending(self) -> bool:
+        task = self._launch_cleanup
+        return self._pi is not None and (
+            not self._pi.settled or task is None or not task.done()
+        )
+
     def completion(self) -> Completion:
         finished = self._finished
         if finished is None or not finished.done():
             return Completion.PENDING
-        if self._pi is not None and not self._settled:
-            if not self._pi.settled:
-                self._loop.call_soon_threadsafe(self._cleanup)
-            task = self._launch_cleanup
-            if (
-                task is None
-                or not task.done()
-                or not self._pi.settled
-                or task.cancelled()
-                or task.exception() is not None
-            ):
-                return Completion.UNRESOLVED
+        if self._pi_pending():
+            self._loop.call_soon_threadsafe(self._cleanup)
+            return Completion.UNRESOLVED
         return Completion.COMPLETE
 
     def first_closure_ready(self, *, retry: bool = False) -> None:

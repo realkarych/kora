@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import os
 import threading
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import ExitStack, contextmanager
@@ -10,10 +11,10 @@ from typing import Protocol, cast, runtime_checkable
 from pydantic import ValidationError
 
 from kora.ir.vcs_ref_json import canonical_bytes
-from kora.plugins.harness.pi.bridge_protocol import BridgeRefused
+from kora.plugins.harness.pi.bridge_protocol import BridgeRefused, BridgeReportedFailure
 from kora.plugins.harness.pi.deployment import MODEL, ORIGIN, PiDeployment
 from kora.plugins.harness.pi.file_call import PiFileCalls
-from kora.plugins.harness.pi.installation import InstallationRefused
+from kora.plugins.harness.pi.installation import InstallationRefused, PiInstallation
 from kora.plugins.harness.pi.shell_call import PiShellCall, ShellCallRefused
 from kora.plugins.harness.pi.staged import PiHarness, PiSuiteOutcome, PiSuiteSummary
 from kora.plugins.runtime.local.bound_checkout import BoundCheckout, BoundCheckoutError
@@ -50,9 +51,13 @@ from kora.runner.agent import HostedHarness, refused
 from kora.runner.calls import PolicyFailure, denial_fields
 from kora.runner.channels import ChannelError
 from kora.runner.installed_executable import (
+    EXECUTABLE_FLAGS,
+    HASH_CHUNK_BYTES,
     MAX_EXECUTABLE_BYTES,
     ExecutablePin,
     ExecutableVerificationError,
+    InstalledExecutable,
+    check_executable_entry,
     verify_installed_executable,
 )
 from kora.runner.native_io import observed
@@ -69,16 +74,10 @@ class GuardedProvider(Protocol):
     ) -> SecretValue: ...
 
 
-@dataclass(frozen=True)
-class PiBinding:
-    deployment: PiDeployment
-    provider: GuardedProvider
-
-
 class InstalledPi(PiHarness):
     def __init__(
         self,
-        binding: PiBinding,
+        binding: "PiBinding",
         scope: SecretScope,
         context: ProtocolContext,
         policy: Policy,
@@ -258,6 +257,33 @@ class InstalledPi(PiHarness):
         ).decode()
         return canonical_bytes({"text": text, "isError": False}).decode()
 
+    def verify(self) -> tuple[PiInstallation, InstalledExecutable, ExecutablePin]:
+        selection = self.binding.deployment.installation
+        kit = selection.verify(self.cutoff, self.clock)
+        digest = hashlib.sha256()
+        descriptor = os.open(BASH_PATH, EXECUTABLE_FLAGS)
+        try:
+            entry = os.fstat(descriptor)
+            check_executable_entry(entry)
+            remaining = entry.st_size
+            if not 0 < remaining <= MAX_EXECUTABLE_BYTES:
+                raise InstallationRefused()
+            while remaining:
+                if not self.current():
+                    raise BridgeRefused("stopped")
+                data = os.read(descriptor, min(remaining, HASH_CHUNK_BYTES))
+                if not data:
+                    raise InstallationRefused()
+                digest.update(data)
+                remaining -= len(data)
+        finally:
+            os.close(descriptor)
+        pin = ExecutablePin(entry.st_size, digest.hexdigest())
+        executable = verify_installed_executable(
+            BASH_PATH, pin, self.cutoff, self.clock
+        )
+        return kit, executable, pin
+
     async def exchange(self, spec: SessionSpec, launches: LocalLaunches) -> str:
         if (
             self.stopped
@@ -272,12 +298,10 @@ class InstalledPi(PiHarness):
             )
         if not self.current():
             raise BridgeRefused("stopped")
-        scan = asyncio.create_task(
-            asyncio.to_thread(deployment.installation.verify, self.cutoff, self.clock)
-        )
+        scan = asyncio.create_task(asyncio.to_thread(self.verify))
         if await observed(scan):
             raise asyncio.CancelledError
-        kit = scan.result()
+        kit, executable, pin = scan.result()
         if not self.current():
             raise BridgeRefused("stopped")
         checkout = BoundCheckout.capture(Path(self.workspace.root))
@@ -304,12 +328,6 @@ class InstalledPi(PiHarness):
             secrets=self.scope,
             clock=self.clock,
             reaper=reaper,
-        )
-        with BASH_PATH.open("rb") as source:
-            content = source.read(MAX_EXECUTABLE_BYTES + 1)
-        pin = ExecutablePin(len(content), hashlib.sha256(content).hexdigest())
-        executable = verify_installed_executable(
-            BASH_PATH, pin, self.cutoff, self.clock
         )
         self.shell = ScopedShell(
             checkout,
@@ -423,6 +441,7 @@ class InstalledPi(PiHarness):
         self.sink = sink
         self.started = True
         terminal = None
+        status = None
         self.pending = asyncio.create_task(self.exchange(spec, launches))
         stopping = asyncio.create_task(sink.termination())
         try:
@@ -433,6 +452,22 @@ class InstalledPi(PiHarness):
                 self.kill()
             elif not self.pending.cancelled():
                 terminal = self.pending.result()
+        except BridgeReportedFailure as error:
+            status = error.status
+            if status == 429:
+                sink.emit(
+                    "provider_limited",
+                    {
+                        "retry_after": None,
+                        "scope": "rate",
+                        "vendor_group": None,
+                        "model": MODEL,
+                        "binding": "pi",
+                    },
+                )
+                sink.terminate("provider_limit")
+            elif status in (401, 402, 403):
+                sink.terminate("config_check_failed")
         except InstallationRefused:
             sink.terminate(
                 "deadline"
@@ -496,8 +531,18 @@ class InstalledPi(PiHarness):
             coverage=coverage,
         )
         summary = PiSuiteSummary(
-            outcome=outcome, denials=tuple(self.denials), turns=self.turns
+            outcome=outcome,
+            denials=tuple(self.denials),
+            turns=self.turns,
+            status_code=status,
         )
         return self.finalise(
             summary, RunnerOutcome(sink.cause() or "completed", "none", None, None)
         )
+
+
+@dataclass(frozen=True)
+class PiBinding:
+    deployment: PiDeployment
+    provider: GuardedProvider
+    adapter: type[InstalledPi] = InstalledPi
