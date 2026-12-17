@@ -68,6 +68,7 @@ class DeploymentSelection:
     runtime: RuntimeEnforcement
     personal_codex: bool = False
     accepts_report_params: Callable[[bytes], bool] | None = None
+    team_codex: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +192,7 @@ class InstallationChecks:
             )
 
 
-def _personal_graph(document: GraphDocument) -> bool:
+def _literal_codex_graph(document: GraphDocument) -> bool:
     graph = document.graph
     if (
         len(graph.nodes) not in (1, 2)
@@ -252,7 +253,24 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
-    if selection.personal_codex and not _personal_graph(document):
+    if selection.team_codex and (
+        selection.personal_codex
+        or len(graph.nodes) != 1
+        or graph.subgraphs is not MISSING
+        or not _literal_codex_graph(document)
+    ):
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="The graph is incompatible with team Codex execution.",
+                path=("graph", "nodes"),
+                hint=(
+                    "Use one local Codex step with a literal prompt, "
+                    "one $params input and a summary schema."
+                ),
+            )
+        )
+    if selection.personal_codex and not _literal_codex_graph(document):
         checks.collector.add(
             Diagnostic(
                 code="IR028",

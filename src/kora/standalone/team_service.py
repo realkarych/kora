@@ -1,0 +1,322 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
+from kora.api.application import create_application
+from kora.api.exchange import ApiExchange
+from kora.api.graph_deployment_limits import READ
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_services import GraphServices, deployment_selection
+from kora.api.installed_scheduler import installed_root_admission
+from kora.api.installed_worker import installed_worker_profile
+from kora.api.run_event_route import RunEventRoute
+from kora.api.run_result_route import RunResultRoute
+from kora.api.team_routes import TeamRoutes
+from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
+from kora.api.worker_registration_route import WorkerRegistrationRoute
+from kora.api.worker_usage_route import WorkerUsageRoute
+from kora.db.connection import Database, Dialect
+from kora.db.identifiers import IdentifierGenerator, is_identifier
+from kora.db.reads import token_by_digest
+from kora.db.standalone_worker import (
+    has_personal_authority,
+    lock_postgresql_worker_token,
+)
+from kora.db.team_authorization_schema import team_authorization_available
+from kora.engine.admission_initialization import AdmissionInitialization
+from kora.engine.team_execution import TeamExecution
+from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.engine.worker_registration import (
+    Registration,
+    RegistrationConflict,
+    recover_registration,
+)
+from kora.models.first_agent import FirstAgentInstallation
+from kora.models.workers import WorkerRegistration
+from kora.observability import ProcessDiagnostics
+from kora.plugins.authentication.static_token import (
+    StaticTokenAuthenticator,
+    checked_authority,
+)
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
+from kora.protocols.authentication import NamespaceGrant
+from kora.protocols.time import Clock
+from kora.runner.identity import complete_identity
+from kora.scheduler.loop import first_claim_scheduler
+from kora.standalone._embedded_worker import EmbeddedWorkerBinding
+from kora.standalone._worker_credential import COMPONENT, WorkerCredential
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.agent_records import AgentRecords
+from kora.standalone.personal_exchange import (
+    PersonalChannel,
+    PersonalClaims,
+    PersonalClient,
+)
+from kora.standalone.team_worker import TeamSupervisor, TeamWorker
+
+
+class TeamService:
+    def __init__(
+        self,
+        database: Database,
+        namespace_id: str,
+        artifacts: Path,
+        clock: Clock,
+        diagnostics: ProcessDiagnostics,
+    ) -> None:
+        profile = installed_worker_profile("2000", heartbeat=True)
+        if profile is None or not is_identifier(namespace_id):
+            raise AgentExecutionRefused()
+        self.profile = profile
+        self.database = database
+        self.namespace_id = namespace_id
+        self.clock = clock
+        self.diagnostics = diagnostics
+        self.identifiers = IdentifierGenerator(clock.now)
+        self.records = AgentRecords(
+            database, AgentArtifacts(artifacts), clock, self.identifiers, namespace_id
+        )
+        self.capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
+        self.selection = replace(
+            deployment_selection("codex", self.capabilities), team_codex=True
+        )
+        self.admission = installed_root_admission(
+            database,
+            profile.limits,
+            clock.now,
+            self.identifiers,
+            self.selection,
+            self.capabilities,
+        )
+        self.execution: TeamExecution | None = None
+
+    async def _check_database(self) -> None:
+        async with self.database.read_snapshot() as reader:
+            if not await team_authorization_available(
+                reader
+            ) or await has_personal_authority(reader):
+                raise AgentExecutionRefused()
+
+    async def application(
+        self, preparer: DeploymentPreparer, team: TeamRoutes
+    ) -> ApiExchange:
+        await self._check_database()
+        return create_application(
+            team.authenticator,
+            self.diagnostics,
+            self.clock,
+            self.identifiers.new,
+            GraphServices(
+                self.database,
+                preparer,
+                self.selection,
+                self.identifiers,
+                self.execution,
+            ),
+            run_events=RunEventRoute(self.database, self.clock),
+            run_result=RunResultRoute(self.database, self.records.read),
+            team=team,
+        )
+
+    @asynccontextmanager
+    async def worker(
+        self,
+        credential: WorkerCredential,
+        installation: FirstAgentInstallation,
+        registration: WorkerRegistration,
+        supervisor: TeamSupervisor,
+    ) -> AsyncGenerator[TeamWorker]:
+        task = asyncio.current_task()
+        principal = credential.principal
+        grant = NamespaceGrant(namespace_id=self.namespace_id, transcripts=False)
+        await self._check_database()
+        if (
+            task is None
+            or self.execution is not None
+            or registration.runtime != "local"
+            or registration.capacity != 1
+            or not registration.process.leads_group
+            or not complete_identity(registration.process)
+            or registration.execution_domain_id != installation.execution_domain_id
+            or installation.harness.implementation_version != CODEX_VERSION
+            or principal.kind != "service"
+            or principal.owner != registration.name
+            or principal.namespaces != (grant,)
+            or principal.runtime != registration.runtime
+            or principal.approve
+            or principal.platform
+            or supervisor.confirmed(installation, registration) is not True
+        ):
+            raise AgentExecutionRefused()
+        stop = asyncio.Event()
+
+        def confirmed() -> bool:
+            return (
+                self.execution is execution
+                and not stop.is_set()
+                and not task.done()
+                and not task.cancelling()
+                and supervisor.confirmed(installation, registration) is True
+            )
+
+        digest = sha256(credential.token.encode()).hexdigest()
+        expected = Registration(
+            registration.name,
+            registration.incarnation_id,
+            registration.runtime,
+            registration.execution_domain_id,
+            registration.version,
+            registration.capacity,
+            registration.process,
+        )
+
+        async def authorized(connection: AsyncConnection) -> bool:
+            row = await token_by_digest(connection, digest)
+            stored = checked_authority(row) if row is not None else None
+            return (
+                stored is not None
+                and stored.principal == principal
+                and (stored.expires_at is None or self.clock.now() < stored.expires_at)
+            )
+
+        async def current(connection: AsyncConnection, lock: bool) -> bool:
+            if (
+                lock
+                and self.database.dialect is Dialect.POSTGRESQL
+                and not await lock_postgresql_worker_token(
+                    connection, principal.owner, principal.token_id
+                )
+            ):
+                return False
+            if not await authorized(connection):
+                return False
+            try:
+                await recover_registration(connection, expected, principal)
+            except RegistrationConflict:
+                return False
+            return True
+
+        execution = TeamExecution(
+            "codex",
+            registration.runtime,
+            registration.name,
+            registration.incarnation_id,
+            registration.execution_domain_id,
+            confirmed,
+            self.namespace_id,
+            current,
+        )
+        database, clock, ids = self.database, self.clock, self.identifiers
+        diagnostics = self.diagnostics
+        runtimes = {"local": self.capabilities}
+        limits = self.profile.limits
+        channel = PersonalChannel()
+        claims = PersonalClaims(
+            WorkerClaimPoll(
+                database,
+                runtimes,
+                clock,
+                limits,
+                self.profile.uncertainty,
+                team=execution,
+            ),
+            AgentExecution(database, clock, ids, limits, self.records, team=execution),
+            self.records,
+            installation,
+            channel,
+            principal,
+            clock,
+            diagnostics.logger(COMPONENT),
+        )
+        private = create_application(
+            StaticTokenAuthenticator({}, database),
+            diagnostics,
+            clock,
+            ids.new,
+            worker_registration=WorkerRegistrationRoute(
+                database, runtimes, clock, diagnostics
+            ),
+            worker_claims=claims,
+            single_claim=True,
+            agent_transition=claims.transition,
+            worker_usage=WorkerUsageRoute(
+                database, READ, clock, ids, lock_timeout_ms=1000
+            ),
+            worker_heartbeat=WorkerHeartbeatRoute(
+                database,
+                limits.history,
+                limits.expiry,
+                clock,
+                ids,
+                worker_bytes=limits.worker_bytes,
+                read_timeout=limits.read_seconds,
+                lock_timeout_ms=1000,
+            ),
+        )
+        scheduler = first_claim_scheduler(
+            self.admission, read_seconds=limits.read_seconds, team=execution
+        )
+        binding = EmbeddedWorkerBinding(
+            task,
+            principal,
+            registration.incarnation_id,
+            registration.execution_domain_id,
+        )
+        async with AsyncExitStack() as resources:
+            resources.callback(diagnostics.register_secret(credential.token).release)
+            resources.push_async_callback(binding.aclose)
+            client = await resources.enter_async_context(
+                PersonalClient(
+                    "http://127.0.0.1",
+                    credential.token,
+                    asgi_app=private,
+                    diagnostics=diagnostics,
+                )
+            )
+            async with database.read_snapshot() as reader:
+                if not await authorized(reader):
+                    raise AgentExecutionRefused()
+            await AdmissionInitialization(database, clock, ids.new).initialize(
+                diagnostics
+            )
+            await claims.recover_expiry(diagnostics)
+            await scheduler.recover()
+            registered = await client.register_worker(registration)
+            if (
+                self.execution is not None
+                or registered.worker_id != registration.name
+                or registered.incarnation_id != registration.incarnation_id
+                or supervisor.confirmed(installation, registration) is not True
+            ):
+                raise AgentExecutionRefused()
+            async with database.read_snapshot() as reader:
+                if not await current(reader, False):
+                    raise AgentExecutionRefused()
+            worker = TeamWorker(
+                installation,
+                registration,
+                execution,
+                supervisor,
+                channel,
+                client,
+                binding.client(private, credential.token, diagnostics=diagnostics),
+                clock,
+                ids,
+                stop,
+            )
+            async with asyncio.TaskGroup() as group:
+                group.create_task(scheduler.run())
+                self.execution = execution
+                try:
+                    yield worker
+                finally:
+                    self.execution = None
+                    stop.set()
+                    scheduler.stop()

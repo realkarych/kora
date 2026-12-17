@@ -69,12 +69,12 @@ def attempt_preparation_reservation(
 
 
 def installed_preparation_reservation(
-    limits: AttemptPreparationLimits, *, personal_codex: bool
+    limits: AttemptPreparationLimits, *, personal_codex: bool, team_codex: bool = False
 ) -> AttemptPreparationReservation:
     execution_contract_read_reservation(limits.graph)
     canonical = limits.graph.identity.max_encoded_bytes
     ir = min(canonical, limits.graph.resources.logical.ir_bytes)
-    count = 2 if personal_codex else 0
+    count = 2 if personal_codex else int(team_codex)
     return _reservation(ir, canonical, limits, count, 64 * count, True)
 
 

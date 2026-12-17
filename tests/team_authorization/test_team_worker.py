@@ -1,0 +1,823 @@
+import asyncio
+import json
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import create_autospec
+
+import httpx
+import pytest
+import pytest_asyncio
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from httpx import AsyncClient
+from sqlalchemy import func, insert, select, update
+
+from kora.api.agent_execution import AgentExecutionRefused
+from kora.api.console_assets import ConsoleAssets
+from kora.api.exchange import ApiExchange
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.client.errors import ApiError
+from kora.conformance.capture import Capture
+from kora.conformance.harness import ConformanceSink, Trace
+from kora.db.connection import Database, Dialect
+from kora.db.tables import (
+    api_token,
+    artifact_version,
+    attempt,
+    graph,
+    namespace,
+    usage_record,
+)
+from kora.db.tables import run as runs
+from kora.db.tables import worker as workers
+from kora.db.team_authentication import TeamDirectory
+from kora.engine.graph_accounts import GraphAccounts
+from kora.ir.graph_json import ObjectReader
+from kora.ir.json import JsonObject
+from kora.models.first_agent import (
+    FirstAgentInstallation,
+    FirstAgentProvider,
+    prepare_personal_request,
+)
+from kora.models.graphs import DeployResponse
+from kora.models.run_result import RunResult
+from kora.models.runs import AcceptedRun
+from kora.models.workers import WorkerRegistration
+from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
+from kora.plugins.harness.codex.app_server_usage import ConfirmedUsage, TokenCounts
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.terminal_result import project_terminal_result
+from kora.plugins.harness.codex.usage_events import CodexUsageEvents, UsageStamp
+from kora.protocols.evidence import (
+    ClosureEvidence,
+    DispatcherClosure,
+    DispatcherQuiescence,
+    EvidenceScope,
+    NormalCompletionQuiescence,
+)
+from kora.protocols.first_agent import FirstAgentMismatch
+from kora.protocols.harness import (
+    DenialSample,
+    SessionResult,
+    UnconfirmedSample,
+    UsageEvent,
+)
+from kora.protocols.history import GrantHistorySnapshot
+from kora.protocols.identity import GrantBinding
+from kora.runner.usage import UsageLedger
+from kora.standalone._worker_credential import WorkerCredential
+from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_service import TeamService
+from kora.standalone.team_worker import TeamTurn, TeamWorker
+from tests.api.claim_support import BEARER
+from tests.api.deployment_cases import preparer
+from tests.api.scheduler_claim_support import service_identity
+from tests.api.support import api_capture, lifespan, storage_dir
+from tests.api.test_console_sessions import ORIGIN
+from tests.api.worker_support import registration
+from tests.cli.test_compile_command import compile_json
+from tests.db.closing import ConnectionLedger
+from tests.db.seed import START, Seeder
+from tests.db.test_graph_physical_lifetime import wait_for_postgres_lock
+from tests.engine.graph_output_cases import child
+from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.authentication.team import membership
+from tests.plugins.authentication.test_oidc import SUBJECT, client, issued, signer
+from tests.plugins.harness.codex.test_app_server_output import (
+    item,
+    terminal_frame,
+    terminal_params,
+)
+from tests.plugins.harness.codex.test_app_server_turn import THREAD, started
+from tests.plugins.harness.codex.wire_fixture import wire
+from tests.team_authorization.test_team_browser import (
+    CALLBACK,
+    CODE,
+    LOGIN,
+    person,
+    sign_in_query,
+)
+from tests.team_authorization.test_team_clients import grant, pair
+
+__all__ = ["api_capture", "storage_dir", "preparer", "signer", "client"]
+BASE = "/api/v1/namespaces/default/graphs/feedback"
+PARAMS = {"M1": "late", "M2": "refund", "M3": "lost", "M4": "charge"}
+ANSWER = {"M1": "delivery", "M2": "billing", "M3": "delivery", "M4": "billing"}
+
+
+@dataclass
+class RecordedSupervisor:
+    worker: WorkerRegistration
+    installation: FirstAgentInstallation
+    answer: dict[str, str]
+    active: bool = True
+    turns: int = 0
+    after_turn: Callable[[], Awaitable[None]] | None = None
+    scope: EvidenceScope = EvidenceScope.LEADER_GROUP_ENV_SWEEP
+    personal: bool = False
+
+    def confirmed(
+        self, installation: FirstAgentInstallation, registration: WorkerRegistration
+    ) -> bool:
+        return (
+            self.active
+            and self.worker == registration
+            and self.installation == installation
+        )
+
+    async def run(
+        self,
+        payload: bytes,
+        grant: GrantBinding,
+        history: GrantHistorySnapshot,
+        *,
+        deadline: float,
+        stop: asyncio.Event,
+    ) -> TeamTurn:
+        self.turns += 1
+        request = ObjectReader(payload.decode(), allow_whitespace=True).object()
+        config = request["config"]
+        rendered = request["rendered"]
+        assert isinstance(config, dict)
+        assert isinstance(rendered, dict)
+        prompt = rendered["prompt"]
+        assert isinstance(prompt, str)
+        assert json.loads(prompt.split("Input data (JSON)\n")[1]) == PARAMS
+        assert config["tool_policy"] == {"deny": ["*"]}
+        assert request["secret_aliases"] == {}
+        assert request["resources"] == []
+        schema = config["output_schema"]
+        assert isinstance(schema, dict)
+        async with wire() as connection:
+            session = AppServerTurnSession(THREAD, max_messages=2, max_tools=16)
+            operation = connection.start(
+                session.run(
+                    connection.rpc,
+                    prompt=prompt,
+                    output_schema=dict(schema),
+                    deadline=deadline,
+                    stop=stop,
+                )
+            )
+            sent = await connection.peer_reader.readline()
+            assert b"turn/start" in sent
+            await connection.send(
+                started(),
+                terminal_frame(terminal_params([item(json.dumps(self.answer))])),
+            )
+            await operation
+            terminal = project_terminal_result(
+                session.snapshot(), thread_id=THREAD, output_required=True
+            )
+        assert terminal is not None
+        sink = ConformanceSink(None, Trace())
+        events = CodexUsageEvents(
+            sink,
+            message_id="turn",
+            next_stamp=lambda: UsageStamp("observed", 1),
+            model="fixture",
+        )
+        events.observe(ConfirmedUsage(TokenCounts(100, 20, 30, 10, 4), START, False))
+        event = sink.events[0]
+        assert isinstance(event, UsageEvent)
+        ledger = UsageLedger()
+        ledger.observe(event.data)
+        result = SessionResult(
+            harness="codex",
+            installed_version=CODEX_VERSION,
+            session_id=None,
+            billing_class="subscription" if self.personal else "api_key",
+            stop_reason="completed",
+            terminal_reason=terminal.data.terminal_reason,
+            api_error_status=terminal.http_status,
+            error_class=terminal.failure_class,
+            error_summary=None,
+            output=terminal.output,
+            output_diagnostic=terminal.output_diagnostic,
+            usage=ledger.rows(),
+            usage_coverage=ledger.coverage(result_seen=True),
+            turns=1,
+            denials=DenialSample(items=(), total=0),
+            denials_complete=True,
+            unconfirmed_calls=UnconfirmedSample(items=(), total=0),
+            policy_bypass=False,
+        )
+        closure = ClosureEvidence(
+            runtime=NormalCompletionQuiescence(
+                kind="normal_completion",
+                attempt_id=history.attempt_id,
+                execution_domain_id=grant.execution_domain_id,
+                record_ref="recorded",
+                observed_at=START,
+                scope=self.scope,
+            ),
+            dispatchers=(
+                DispatcherClosure(
+                    quiescence=DispatcherQuiescence(
+                        attempt_id=history.attempt_id,
+                        execution_domain_id=grant.execution_domain_id,
+                        dispatcher_id=grant.dispatcher_id,
+                        worker_incarnation_id=grant.incarnation_id,
+                        lease_generation=grant.lease_epoch,
+                        closed_at=START,
+                        evidence_ref="recorded",
+                    ),
+                    provenance="registry_acknowledgement",
+                    process=None,
+                ),
+            ),
+            publication=None,
+        )
+        if self.after_turn is not None:
+            await self.after_turn()
+        return TeamTurn(
+            "sha256:" + sha256(payload).hexdigest(), "fixture", result, closure
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TeamCase:
+    service: TeamService
+    credential: WorkerCredential
+    runner: RecordedSupervisor
+    routes: Callable[[TeamService], Awaitable[ApiExchange]]
+    login: Callable[[AsyncClient, str], Awaitable[dict[str, str]]]
+    colleague: str
+    ir: JsonObject
+
+    @asynccontextmanager
+    async def open(self) -> AsyncGenerator[tuple[TeamWorker, AsyncClient]]:
+        async with self.service.worker(
+            self.credential, self.runner.installation, self.runner.worker, self.runner
+        ) as worker:
+            app = await self.routes(self.service)
+            async with (
+                lifespan(app),
+                AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url=ORIGIN,
+                    trust_env=False,
+                ) as browser,
+            ):
+                yield worker, browser
+
+    async def publish(
+        self, browser: AsyncClient, headers: dict[str, str]
+    ) -> tuple[str, str]:
+        deployed = await browser.post(
+            BASE + "/versions",
+            json={"graph": "feedback", "ir": self.ir, "resources": []},
+            headers=headers,
+        )
+        assert deployed.status_code == 201, deployed.text
+        version = DeployResponse.model_validate_json(deployed.content).graph_version_id
+        namespace = self.service.namespace_id
+        async with self.service.database.transaction() as writer:
+            graph_id = await writer.scalar(
+                select(graph.c.id).where(graph.c.namespace_id == namespace)
+            )
+            assert isinstance(graph_id, str)
+        await self.enable(graph_id, True)
+        return graph_id, version
+
+    async def enable(self, graph_id: str, enabled: bool) -> None:
+        async with self.service.database.transaction() as writer:
+            await GraphAccounts().set_enabled(
+                writer,
+                self.service.namespace_id,
+                graph_id,
+                enabled,
+                self.service.clock.now(),
+            )
+
+    async def start(
+        self,
+        browser: AsyncClient,
+        headers: dict[str, str],
+        version: str,
+        *,
+        key: str = "fixture",
+    ) -> str:
+        response = await browser.post(
+            BASE + "/runs",
+            json={"params": PARAMS, "graph_version": version},
+            headers=headers | {"idempotency-key": key},
+        )
+        assert response.status_code == 201, response.text
+        return AcceptedRun.model_validate_json(response.content).run_id
+
+
+@pytest_asyncio.fixture
+async def case(
+    database: Database,
+    directory: TeamDirectory,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    signer: RSAPrivateKey,
+    client: OidcClient,
+) -> AsyncGenerator[TeamCase]:
+    ledger = ConnectionLedger(database)
+    clock = AuthorityClock()
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        foreign = await seed.namespace("another")
+    operator = await person(database, directory)
+    await grant(database, directory, operator, namespace)
+    await grant(database, directory, operator, foreign)
+    colleague = await person(database, directory, "colleague")
+    stranger = await person(database, directory, "stranger")
+    async with database.transaction() as writer:
+        for owner, team in ((colleague, namespace), (stranger, foreign)):
+            access = membership(team, viewer=True, transcripts=True)
+            await writer.execute(
+                insert(directory.membership).values(
+                    owner_id=owner, **access.model_dump(), **Seeder(writer).stamps()
+                )
+            )
+    identity = await service_identity(database, namespace)
+    credential = WorkerCredential(identity.principal, BEARER)
+    registered = registration(identity)
+    root = storage_dir / "store"
+    service = TeamService(database, namespace, root, clock, api_capture.diagnostics)
+    ids = service.identifiers
+
+    def provider(version: str) -> FirstAgentProvider:
+        return FirstAgentProvider(
+            selection_id=ids.new(), selection_revision=1, implementation_version=version
+        )
+
+    installation = FirstAgentInstallation(
+        execution_domain_id=registered.execution_domain_id,
+        runtime=provider("local"),
+        vcs=provider("git"),
+        harness=provider(CODEX_VERSION),
+    )
+    runner = RecordedSupervisor(registered, installation, ANSWER)
+    compiled = await compile_json(Path("examples/feedback/graph.py").resolve())
+    ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
+    transport = create_autospec(AsyncClient, instance=True)
+
+    async def login(browser: AsyncClient, subject: str) -> dict[str, str]:
+        query = sign_in_query(await browser.get(LOGIN))
+        transport.send.return_value = httpx.Response(
+            200, json=issued(signer, query["nonce"], {"sub": subject})
+        )
+        response = await browser.get(
+            CALLBACK, params={"state": query["state"], "code": CODE}
+        )
+        assert response.status_code == 303
+        token, _ = await pair(browser)
+        return {"authorization": "Bearer " + token.token}
+
+    oidc = replace(client, redirect_uri=ORIGIN + CALLBACK)
+    assets = ConsoleAssets(b"doc", {})
+
+    async def routes(instance: TeamService) -> ApiExchange:
+        team = team_routes(ORIGIN, assets, instance.database, clock, oidc, transport)
+        return await instance.application(preparer, team)
+
+    yield TeamCase(service, credential, runner, routes, login, colleague, dict(ir))
+
+    assert service.execution is None
+    assert ledger.outstanding == 0
+
+
+@pytest.mark.asyncio
+async def test_team_worker_runs_and_reopens_saved_result(
+    case: TeamCase,
+    directory: TeamDirectory,
+    storage_dir: Path,
+) -> None:
+    service = case.service
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        other = await case.login(browser, "stranger")
+        _, version = await case.publish(browser, operator)
+        run = await case.start(browser, operator, version)
+        path = f"/api/v1/namespaces/default/runs/{run}/result"
+
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        saved = await browser.get(path, headers=viewer)
+        denied = await browser.get(path, headers=other)
+        limited = await browser.get(path, headers=operator)
+
+        assert saved.status_code == 200, saved.text
+        result = RunResult.model_validate_json(saved.content)
+        assert result.run_id == run
+        assert result.graph_version_id == version
+        assert result.output == ANSWER
+        assert len(result.usage) == 1
+        assert result.usage[0].billing_class == "api_key"
+        assert result.usage[0].output_tokens == 10
+        assert denied.status_code == limited.status_code == 403
+    database = Database(service.database.settings)
+    try:
+        restarted = TeamService(
+            database,
+            service.namespace_id,
+            storage_dir / "store",
+            service.clock,
+            service.diagnostics,
+        )
+        app = await case.routes(restarted)
+        async with (
+            lifespan(app),
+            AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            ) as browser,
+        ):
+            reopened = await browser.get(path, headers=viewer)
+            unavailable = await browser.post(
+                BASE + "/runs",
+                json={"params": PARAMS, "graph_version": version},
+                headers=operator | {"idempotency-key": "restart"},
+            )
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(directory.membership)
+                    .where(directory.membership.c.owner_id == case.colleague)
+                    .values(transcripts=False)
+                )
+            revoked = await browser.get(path, headers=viewer)
+    finally:
+        await database.close()
+
+    assert reopened.content == saved.content
+    assert unavailable.status_code == revoked.status_code == 403
+    assert case.runner.turns == 1
+
+
+@pytest.mark.asyncio
+async def test_revoked_claim_cannot_be_sealed_or_sent_to_a_personal_worker(
+    case: TeamCase,
+) -> None:
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        graph_id, version = await case.publish(browser, operator)
+        await case.start(browser, operator, version)
+        async with asyncio.timeout(30):
+            claim = await worker.next_claim()
+
+        with pytest.raises(FirstAgentMismatch):
+            prepare_personal_request(claim, worker.installation, version=CODEX_VERSION)
+        await case.enable(graph_id, False)
+        await case.enable(graph_id, True)
+        with pytest.raises(ApiError) as rejected:
+            await worker.execute(claim)
+        async with case.service.database.read_transaction() as reader:
+            sealed = await reader.scalar(select(attempt.c.execution_request))
+
+        assert rejected.value.status == 409
+        assert sealed is None
+        assert case.runner.turns == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["revoked", "schema", "subscription", "closure"])
+async def test_untrusted_or_revoked_results_are_never_published(
+    case: TeamCase, fault: str
+) -> None:
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        graph_id, version = await case.publish(browser, operator)
+        run = await case.start(browser, operator, version)
+
+        async def revoke() -> None:
+            await case.enable(graph_id, False)
+
+        if fault == "revoked":
+            case.runner.after_turn = revoke
+        elif fault == "schema":
+            case.runner.answer = {**ANSWER, "M1": "unsupported"}
+        elif fault == "subscription":
+            case.runner.personal = True
+        elif fault == "closure":
+            case.runner.scope = EvidenceScope.LEADER_GROUP
+        uncertain = fault in ("closure", "subscription")
+
+        async with asyncio.timeout(30):
+            if uncertain:
+                with pytest.raises(AgentExecutionRefused):
+                    await worker.run_once()
+            else:
+                await worker.run_once()
+        result = await browser.get(
+            f"/api/v1/namespaces/default/runs/{run}/result", headers=viewer
+        )
+        async with case.service.database.read_transaction() as reader:
+            status = await reader.scalar(select(attempt.c.status))
+            count = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+
+        assert result.status_code == 404
+        assert count == 0
+        assert case.runner.turns == 1
+        assert status == ("claimed" if uncertain else "failed")
+        assert usage == (0 if uncertain else 1)
+
+
+@pytest.mark.asyncio
+async def test_stopped_and_superseded_workers_cannot_authorize_a_start(
+    case: TeamCase,
+) -> None:
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        _, version = await case.publish(browser, operator)
+        body = {"params": PARAMS, "graph_version": version}
+        headers = operator | {"idempotency-key": "unavailable"}
+        replacement = worker.registration.model_copy(
+            update={
+                "incarnation_id": "replacement",
+                "process": worker.registration.process.model_copy(update={"pid": 2345}),
+            }
+        )
+
+        case.runner.active = False
+        stopped = await browser.post(BASE + "/runs", json=body, headers=headers)
+        case.runner.active = True
+        await worker.client.register_worker(replacement)
+        superseded = await browser.post(BASE + "/runs", json=body, headers=headers)
+
+        assert stopped.status_code == superseded.status_code == 403
+        assert case.runner.turns == 0
+    with pytest.raises(AgentExecutionRefused):
+        async with case.open():
+            pytest.fail("A superseded registration was reactivated.")
+
+
+@pytest.mark.asyncio
+async def test_team_service_rejects_a_foreign_grant_and_a_personal_database(
+    case: TeamCase,
+) -> None:
+    service = case.service
+    principal = case.credential.principal
+    foreign = principal.namespaces[0].model_copy(
+        update={"namespace_id": service.identifiers.new()}
+    )
+    wrong = replace(
+        case,
+        credential=replace(
+            case.credential,
+            principal=principal.model_copy(update={"namespaces": (foreign,)}),
+        ),
+    )
+
+    with pytest.raises(AgentExecutionRefused):
+        async with wrong.open():
+            pytest.fail("A foreign worker was admitted.")
+    async with service.database.transaction() as writer:
+        await Seeder(writer).token("a" * 64)
+    with pytest.raises(AgentExecutionRefused):
+        await case.routes(service)
+    with pytest.raises(AgentExecutionRefused):
+        async with case.open():
+            pytest.fail("A personal installation was admitted.")
+
+    assert case.runner.turns == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_turn_drops_the_profile_and_keeps_unverified_work_charged(
+    case: TeamCase,
+) -> None:
+    observed = asyncio.Event()
+
+    async def block() -> None:
+        observed.set()
+        await asyncio.Future[None]()
+
+    async def execute() -> None:
+        async with case.open() as (worker, browser):
+            operator = await case.login(browser, SUBJECT)
+            _, version = await case.publish(browser, operator)
+            await case.start(browser, operator, version)
+            await worker.run_once()
+
+    case.runner.after_turn = block
+
+    async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+        task = tasks.create_task(execute())
+        await observed.wait()
+        task.cancel()
+    async with case.service.database.read_transaction() as reader:
+        state = (
+            await reader.execute(
+                select(attempt.c.status, attempt.c.current_dispatcher_open)
+            )
+        ).one()
+        count = await reader.scalar(select(func.count()).select_from(artifact_version))
+
+    assert state == ("claimed", True)
+    assert count == 0
+    assert task.cancelled()
+    assert case.service.execution is None
+
+
+@pytest.mark.asyncio
+async def test_only_the_registered_namespace_and_tool_free_graph_can_start(
+    case: TeamCase,
+) -> None:
+    service = case.service
+    async with case.open() as (_, browser):
+        operator = await case.login(browser, SUBJECT)
+        _, version = await case.publish(browser, operator)
+        foreign = deepcopy(case.ir)
+        child(foreign, "graph")["namespace"] = "another"
+        other = BASE.replace("/default/", "/another/")
+        deployed = await browser.post(
+            other + "/versions",
+            json={"graph": "feedback", "ir": foreign, "resources": []},
+            headers=operator,
+        )
+        foreign_version = DeployResponse.model_validate_json(
+            deployed.content
+        ).graph_version_id
+        async with service.database.transaction() as writer:
+            other_ns = await writer.scalar(
+                select(namespace.c.id).where(namespace.c.name == "another")
+            )
+            foreign_graph = await writer.scalar(
+                select(graph.c.id).where(graph.c.namespace_id == other_ns)
+            )
+            assert isinstance(other_ns, str)
+            assert isinstance(foreign_graph, str)
+            await GraphAccounts().set_enabled(
+                writer, other_ns, foreign_graph, True, service.clock.now()
+            )
+        extra = deepcopy(case.ir)
+        child(extra, "graph", "nodes", "triage", "config")["tool_policy"] = {
+            "allow": ["*"]
+        }
+        headers = operator | {"idempotency-key": "attempt"}
+
+        refused = await browser.post(
+            other + "/runs",
+            json={"params": PARAMS, "graph_version": foreign_version},
+            headers=headers,
+        )
+        tools = await browser.post(
+            BASE + "/versions",
+            json={"graph": "feedback", "ir": extra, "resources": []},
+            headers=operator,
+        )
+        async with service.database.transaction() as writer:
+            await writer.execute(
+                update(api_token)
+                .where(api_token.c.id == case.credential.principal.token_id)
+                .values(digest="c" * 64)
+            )
+        rotated = await browser.post(
+            BASE + "/runs",
+            json={"params": PARAMS, "graph_version": version},
+            headers=headers,
+        )
+        async with service.database.read_transaction() as reader:
+            count = await reader.scalar(select(func.count()).select_from(runs))
+
+        assert refused.status_code == rotated.status_code == 403
+        assert tools.status_code == 422
+        assert count == 0
+        assert case.runner.turns == 0
+
+
+@pytest.mark.asyncio
+async def test_committing_profile_pins_credential_and_registration(
+    case: TeamCase,
+) -> None:
+    service = case.service
+    database = service.database
+    principal = case.credential.principal
+
+    async def writable() -> tuple[object, object]:
+        async with database.transaction() as writer:
+            return (
+                await writer.scalar(
+                    select(workers.c.id)
+                    .where(workers.c.id == principal.owner)
+                    .with_for_update(skip_locked=True)
+                ),
+                await writer.scalar(
+                    select(api_token.c.id)
+                    .where(api_token.c.id == principal.token_id)
+                    .with_for_update(skip_locked=True)
+                ),
+            )
+
+    async with case.open() as (worker, _):
+        profile = worker.execution
+        async with database.transaction() as writer:
+            if database.dialect is Dialect.POSTGRESQL:
+                pid = await writer.scalar(select(func.pg_backend_pid()))
+                assert type(pid) is int
+                async with asyncio.TaskGroup() as group:
+                    async with database.transaction() as poll:
+                        await poll.scalar(
+                            select(workers.c.id)
+                            .where(workers.c.id == principal.owner)
+                            .with_for_update()
+                        )
+                        check = group.create_task(
+                            profile.available_for(
+                                writer, service.namespace_id, lock=True
+                            )
+                        )
+                        await wait_for_postgres_lock(database, pid)
+                current = check.result()
+                during = await writable()
+            else:
+                current = await profile.available_for(
+                    writer, service.namespace_id, lock=True
+                )
+                during = None
+        after = await writable()
+
+        assert current
+        if database.dialect is Dialect.POSTGRESQL:
+            assert during == (None, None)
+        assert after == (principal.owner, principal.token_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["policy", "account", "reenabled"])
+async def test_no_grant_if_authority_changes_while_queued(
+    case: TeamCase, change: str
+) -> None:
+    service = case.service
+    database = service.database
+
+    async def policy(value: JsonObject) -> None:
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(namespace)
+                .where(namespace.c.id == service.namespace_id)
+                .values(policy=value, policy_revision=namespace.c.policy_revision + 1)
+            )
+
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        graph_id, version = await case.publish(browser, operator)
+        original = await case.start(browser, operator, version)
+        async with asyncio.timeout(30):
+            while True:
+                async with database.read_transaction() as reader:
+                    if await reader.scalar(select(attempt.c.status)) == "created":
+                        break
+
+        if change == "policy":
+            await policy({"require_protected_execution": False})
+        elif change == "account":
+            await case.enable(graph_id, False)
+        else:
+            async with database.transaction() as writer:
+                for enabled in (False, True):
+                    await GraphAccounts().set_enabled(
+                        writer,
+                        service.namespace_id,
+                        graph_id,
+                        enabled,
+                        service.clock.now(),
+                    )
+        denied = await worker.claim()
+        if change != "policy":
+            async with asyncio.timeout(30):
+                while True:
+                    async with database.read_transaction() as reader:
+                        if (
+                            await reader.scalar(
+                                select(runs.c.status).where(~runs.c.needs_scheduling)
+                            )
+                            == "cancelled"
+                        ):
+                            break
+        async with database.read_transaction() as reader:
+            state = (
+                await reader.execute(
+                    select(attempt.c.status, attempt.c.lease_epoch, attempt.c.worker_id)
+                )
+            ).one()
+        if change == "policy":
+            await policy({})
+            expected = original
+        else:
+            if change == "account":
+                await case.enable(graph_id, True)
+            expected = await case.start(browser, operator, version, key="following")
+        async with asyncio.timeout(30):
+            claim = await worker.next_claim()
+            await worker.execute(claim)
+
+        assert denied is None
+        assert state == ("created" if change == "policy" else "cancelled", 0, None)
+        assert claim.run_id == expected.removeprefix("run_")
+        assert case.runner.turns == 1

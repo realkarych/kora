@@ -26,7 +26,7 @@ FIRST_CLAIM: str = "first-claim"
 
 
 def initial_admission_limits(
-    claim: ClaimPollLimits, *, personal_codex: bool = False
+    claim: ClaimPollLimits, *, personal_codex: bool = False, team_codex: bool = False
 ) -> AdmissionProcessingLimits:
     source = claim.snapshot
     snapshot = AdmissionSnapshotLimits(
@@ -46,6 +46,7 @@ def initial_admission_limits(
     max_claim = installed_preparation_reservation(
         AttemptPreparationLimits(source.graph, owned.retained_units, 1, 1),
         personal_codex=personal_codex,
+        team_codex=team_codex,
     )
     return AdmissionProcessingLimits(
         replace(
@@ -69,7 +70,11 @@ def installed_root_admission(
 ) -> AdmissionProcessor:
     return AdmissionProcessor(
         database,
-        initial_admission_limits(worker, personal_codex=selection.personal_codex),
+        initial_admission_limits(
+            worker,
+            personal_codex=selection.personal_codex,
+            team_codex=selection.team_codex,
+        ),
         ClaimRuntimeSelection("local", "git", capabilities.default_stall_after),
         selection,
         clock,

@@ -21,6 +21,7 @@ from kora.db.first_claim_basis import (
     read_first_claim_basis,
 )
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.transactions import writer_transaction
 from kora.engine.agent_completion import finish_agent
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.claim_context import ClaimTarget
@@ -30,6 +31,7 @@ from kora.engine.claim_sources import (
     update_claim_sources,
 )
 from kora.engine.expiry_context import ExpiryContext
+from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.heartbeat_context import (
@@ -41,6 +43,7 @@ from kora.engine.heartbeat_context import (
 )
 from kora.engine.heartbeat_preparation import heartbeat_parent
 from kora.engine.locks import LockError, TransitionLocks
+from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
 from kora.models.worker_claims import WorkerClaim
@@ -101,12 +104,52 @@ class AgentExecution:
         identifiers: IdentifierGenerator,
         limits: ClaimPollLimits,
         records: AgentPublisher,
+        *,
+        team: TeamExecution | None = None,
     ) -> None:
         self.db = db
         self.clock = clock
         self.identifiers = identifiers
         self.limits = limits
         self.records = records
+        self.team = team
+
+    def _confirm(self) -> None:
+        if self.team is None or self.team.confirmed() is not True:
+            raise AgentExecutionRefused()
+
+    async def _authorized(self, authority: ExpiryContext, claim: WorkerClaim) -> bool:
+        team = self.team
+        grant = claim.current_grant
+        if team is not None and (
+            claim.execution_context.kind != "agent"
+            or team.harness != claim.resolved_config.get("harness")
+            or team.runtime != claim.execution_context.runtime
+            or team.worker_id != grant.worker_id
+            or team.incarnation_id != grant.incarnation_id
+            or team.execution_domain_id != grant.execution_domain_id
+            or team.namespace_id != claim.namespace_id
+        ):
+            raise AgentExecutionRefused()
+        permitted = await GraphAccounts().permits_claim(
+            authority.connection,
+            claim.namespace_id,
+            authority.scope.graph_id,
+            claim.run_id,
+            team=team is not None,
+            lock=True,
+        )
+        if team is None:
+            if not permitted:
+                raise AgentExecutionRefused()
+            return True
+        return (
+            permitted
+            and await team.available_for(
+                authority.connection, claim.namespace_id, lock=True
+            )
+            and team.confirmed() is True
+        )
 
     @asynccontextmanager
     async def _transaction(
@@ -204,6 +247,8 @@ class AgentExecution:
             current,
             sources,
         ):
+            if not await self._authorized(authority, claim):
+                raise AgentExecutionRefused()
             now = self.clock.now()
             actions = heartbeat_actions(
                 current,
@@ -239,6 +284,8 @@ class AgentExecution:
                 sources.revision,
                 now,
             )
+            if self.team is not None:
+                writer_transaction(authority.connection).before_commit(self._confirm)
 
     async def complete(
         self,
@@ -259,6 +306,10 @@ class AgentExecution:
             )
             if saved != descriptor:
                 raise AgentExecutionRefused()
+            if not await self._authorized(authority, claim):
+                artifacts = None
+                source_binding_digest = None
+                error = ErrorClass.INFRASTRUCTURE
             if error is None:
                 if artifacts is None or source_binding_digest is None:
                     raise AgentExecutionRefused()
@@ -277,6 +328,7 @@ class AgentExecution:
                 source_binding_digest=source_binding_digest,
                 error=error,
                 kind=claim.execution_context.kind,
+                personal_codex=self.team is None,
                 graph=(
                     GraphVersionPin(
                         current.run.graph_id,
@@ -286,3 +338,5 @@ class AgentExecution:
                     self.limits.snapshot.graph.identity,
                 ),
             )
+            if self.team is not None and error is None:
+                writer_transaction(authority.connection).before_commit(self._confirm)

@@ -6,6 +6,7 @@ from kora.engine.admission_processing import AdmissionProcessor
 from kora.engine.graph_snapshot import GraphSnapshotLimits
 from kora.engine.pending_promotion import PendingPromotion
 from kora.engine.staging_maintenance import StagingMaintenance
+from kora.engine.team_execution import TeamExecution
 from kora.observability.errors import raise_safe
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 from kora.scheduler.discovery import Discovery
@@ -45,7 +46,11 @@ class Scheduler:
 
 
 def first_claim_scheduler(
-    admission: AdmissionProcessor, *, read_seconds: float = 10.0, page_size: int = 100
+    admission: AdmissionProcessor,
+    *,
+    read_seconds: float = 10.0,
+    page_size: int = 100,
+    team: TeamExecution | None = None,
 ) -> Scheduler:
     if not admission.installed or admission.global_limit != 1:
         raise ValueError("first-Claim scheduling requires single-slot admission")
@@ -71,6 +76,8 @@ def first_claim_scheduler(
                 identifiers,
                 admission.selection.runtime,
                 personal_codex=admission.installation.personal_codex,
+                team=team if admission.installation.team_codex else None,
+                sources=limits.sources,
             ),
         )
     )

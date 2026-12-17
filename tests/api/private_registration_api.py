@@ -682,7 +682,11 @@ async def run(
                             settle_serving(database, server, log, None)
                         )
                     try:
-                        assert await shutdown
+                        if not await shutdown:
+                            publish(kind="drain_unfinished")
+                            raise AssertionError(
+                                "Private registration shutdown did not finish"
+                            )
                     except FixtureDrainFailure:
                         assert variant == "drain_error"
             publish(

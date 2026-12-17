@@ -34,6 +34,7 @@ from kora.db.tables import (
     graph_version,
     node_instance,
     run,
+    run_account,
 )
 from kora.db.worker_usage import StoredUsage, read_attempt_usage
 from kora.engine.attempt_inputs import AttemptInputsRejected, read_attempt_inputs
@@ -46,7 +47,7 @@ from kora.engine.report_inputs import ReportSource, report_digest
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
-from kora.ir.cost import UsageCoverage, UsageRow
+from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.feedback import feedback_node
 from kora.ir.graph_json import GraphValueRejected
 from kora.ir.json import JsonObject
@@ -95,6 +96,11 @@ class AgentPublication:
 class AgentRecordRules:
     limits: GraphVersionIdentityLimits
     source_digest: Callable[[str, str, str, str, str, str], str]
+    team_namespace: str | None = None
+
+    @property
+    def billing(self) -> BillingClass:
+        return "api_key" if self.team_namespace is not None else "subscription"
 
 
 _DIGEST = re.compile("[0-9a-f]{64}")
@@ -127,6 +133,7 @@ async def _target(
     run_id: str,
     *,
     publishing: bool,
+    team_namespace: str | None = None,
     kind: str = "agent",
     running: bool = False,
 ) -> RowMapping | None:
@@ -191,6 +198,17 @@ async def _target(
         )
         .limit(2)
     )
+    if team_namespace is not None:
+        if namespace_id != team_namespace or kind != "agent" or running:
+            return None
+        statement = statement.where(
+            select(run_account.c.run_id)
+            .where(
+                run_account.c.run_id == run.c.id,
+                run_account.c.graph_id == run.c.graph_id,
+            )
+            .exists()
+        )
     matches = (await connection.execute(statement)).mappings().all()
     if len(matches) > 1:
         raise AgentRecordsRefused()
@@ -443,18 +461,19 @@ def _usage(
     model: str,
     rows: tuple[StoredUsage, ...],
     coverage: UsageCoverage,
+    billing: BillingClass,
 ) -> tuple[UsageRow, ...]:
     metadata = _object(session.get("metadata"))
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
         or metadata.get("price_table_id") != target["price_table_id"]
-        or metadata.get("billing_class") != "subscription"
+        or metadata.get("billing_class") != billing
         or metadata.get("harness") != "codex"
         or metadata.get("usage_coverage") != coverage.model_dump(mode="json")
         or any(
             row.dispatcher_id != target["dispatcher_id"]
             or row.row.model != model
-            or row.row.billing_class != "subscription"
+            or row.row.billing_class != billing
             for row in rows
         )
         or metadata.get("usage")
@@ -482,6 +501,7 @@ class SavedAgentRecords:
     rows: tuple[StoredUsage, ...]
     coverage: UsageCoverage
     report_path: str | None
+    billing: BillingClass
 
     def request(self) -> ClaimRequestDescriptor:
         return ClaimRequestDescriptor.model_validate(
@@ -495,6 +515,7 @@ class SavedAgentRecords:
             required_text(self.artifacts[0].validation_result["model"]),
             self.rows,
             self.coverage,
+            self.billing,
         )
 
 
@@ -507,7 +528,12 @@ async def read_agent_records(
     running: bool = False,
 ) -> SavedAgentRecords | None:
     target = await _target(
-        connection, namespace_id, run_id, publishing=False, running=running
+        connection,
+        namespace_id,
+        run_id,
+        publishing=False,
+        running=running,
+        team_namespace=rules.team_namespace,
     )
     if target is None:
         return None
@@ -523,6 +549,7 @@ async def read_agent_records(
             payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
         ),
         pair[1],
+        rules.billing,
     )
 
 
@@ -626,6 +653,7 @@ async def publish_agent_records(
             claim.namespace_id,
             claim.run_id,
             publishing=True,
+            team_namespace=rules.team_namespace,
             kind=publication.kind,
         )
         if (
@@ -697,6 +725,7 @@ async def publish_agent_records(
                 UsageCoverage.model_validate(
                     payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
                 ),
+                rules.billing,
             )
         now = clock.now()
         await connection.execute(

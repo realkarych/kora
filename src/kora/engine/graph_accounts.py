@@ -5,6 +5,7 @@ from typing import Literal
 from sqlalchemy import Table, Text, and_, case, cast, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.identifiers import is_identifier
 from kora.db.tables import (
     graph,
@@ -105,7 +106,14 @@ class GraphAccounts:
         )
         return revision
 
-    async def _current(self, connection: AsyncConnection, graph_id: str) -> int:
+    async def _revision(
+        self,
+        connection: AsyncConnection,
+        graph_id: str,
+        *,
+        number: int | None = None,
+        allow_disabled: bool = False,
+    ) -> int:
         fields = self.revisions.c
         value = fields.permissions
         if connection.dialect.name == POSTGRESQL:
@@ -130,12 +138,14 @@ class GraphAccounts:
             .order_by(fields.revision.desc())
             .limit(1)
         )
+        if number is not None:
+            statement = statement.where(fields.revision == number)
         row = (await connection.execute(statement)).one_or_none()
         if (
             row is None
             or type(row[0]) is not int
             or not 1 <= row[0] <= MAX_REVISION
-            or row[1] is not True
+            or not (row[1] is True or (allow_disabled and row[1] is False))
             or not _supported(row[2])
         ):
             raise GraphAccountRejected()
@@ -152,7 +162,7 @@ class GraphAccounts:
         await _require_graph(
             connection, namespace_id, graph_id, lock="shared" if lock else None
         )
-        await self._current(connection, graph_id)
+        await self._revision(connection, graph_id)
 
     async def insert_run(
         self, writer: AsyncConnection, values: dict[str, object]
@@ -174,7 +184,7 @@ class GraphAccounts:
         )
         if version != version_id:
             raise GraphAccountRejected()
-        revision = await self._current(writer, graph_id)
+        revision = await self._revision(writer, graph_id)
         await writer.execute(insert(run).values(**values))
         await writer.execute(
             insert(self.bindings).values(
@@ -186,9 +196,9 @@ class GraphAccounts:
             )
         )
 
-    async def require_current(
+    async def _pinned(
         self, connection: AsyncConnection, namespace_id: str, graph_id: str, run_id: str
-    ) -> None:
+    ) -> int:
         binding = self.bindings.c
         statement = (
             select(binding.revision)
@@ -207,10 +217,32 @@ class GraphAccounts:
             )
         )
         pinned: object = await connection.scalar(statement)
-        if type(pinned) is not int or pinned != await self._current(
-            connection, graph_id
-        ):
+        if type(pinned) is not int or not 1 <= pinned <= MAX_REVISION:
             raise GraphAccountRejected()
+        return pinned
+
+    async def require_current(
+        self, connection: AsyncConnection, namespace_id: str, graph_id: str, run_id: str
+    ) -> None:
+        pinned = await self._pinned(connection, namespace_id, graph_id, run_id)
+        if pinned != await self._revision(connection, graph_id):
+            raise GraphAccountRejected()
+
+    async def superseded(
+        self, writer: AsyncConnection, namespace_id: str, graph_id: str, run_id: str
+    ) -> bool:
+        try:
+            if not await team_authorization_available(writer):
+                return False
+            await _require_graph(writer, namespace_id, graph_id, lock="shared")
+            pinned = await self._pinned(writer, namespace_id, graph_id, run_id)
+            latest = await self._revision(writer, graph_id, allow_disabled=True)
+            return (
+                latest > pinned
+                and await self._revision(writer, graph_id, number=pinned) == pinned
+            )
+        except (ClaimSourcesRejected, GraphAccountRejected):
+            return False
 
     async def guard_claim(
         self, writer: AsyncConnection, namespace_id: str, graph_id: str, run_id: str

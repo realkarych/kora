@@ -45,8 +45,6 @@ from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.report_result import ReportRequest, command_receipt
 
-_RULES = AgentRecordRules(IDENTITY, source_digest)
-
 
 @dataclass(frozen=True, slots=True)
 class AgentRecords:
@@ -54,6 +52,11 @@ class AgentRecords:
     storage: AgentArtifacts
     clock: Clock
     identifiers: IdentifierGenerator
+    team_namespace: str | None = None
+
+    @property
+    def rules(self) -> AgentRecordRules:
+        return AgentRecordRules(IDENTITY, source_digest, self.team_namespace)
 
     async def publish(
         self,
@@ -74,7 +77,12 @@ class AgentRecords:
         )
         try:
             await publish_agent_records(
-                connection, publication, artifacts, _RULES, self.clock, self.identifiers
+                connection,
+                publication,
+                artifacts,
+                self.rules,
+                self.clock,
+                self.identifiers,
             )
         except (AgentRecordsRefused, PersonalResultError):
             raise_safe(RunResultUnavailable())
@@ -132,7 +140,11 @@ class AgentRecords:
         try:
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
-                    connection, claim.namespace_id, claim.run_id, _RULES, running=True
+                    connection,
+                    claim.namespace_id,
+                    claim.run_id,
+                    self.rules,
+                    running=True,
                 )
                 if saved is None:
                     raise RunResultUnavailable()
@@ -150,13 +162,15 @@ class AgentRecords:
         try:
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
-                    connection, namespace_id, run_id, _RULES
+                    connection, namespace_id, run_id, self.rules
                 )
                 if saved is None:
                     return None
+                if self.team_namespace is not None and saved.report_path is not None:
+                    raise RunResultUnavailable()
                 report = (
                     await read_report_records(
-                        connection, namespace_id, run_id, saved, _RULES
+                        connection, namespace_id, run_id, saved, self.rules
                     )
                     if saved.report_path is not None
                     else None

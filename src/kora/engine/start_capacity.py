@@ -174,7 +174,9 @@ async def check_manual_start_capacity(
     try:
         policy: object = policy_result.scalar_one()
         limit = outstanding_limit(policy)
-        if team is not None and not supported_attempt_policy(cast(JsonObject, policy)):
+        if team is not None and not supported_attempt_policy(
+            cast(JsonObject, policy), installed_team=team.namespace_id is not None
+        ):
             return capacity_result(CapacityOutcome.REFUSED)
         namespace_retention: object = (
             MISSING

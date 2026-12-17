@@ -58,7 +58,7 @@ from kora.engine.locks import COMPONENT
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
-from kora.engine.team_execution import TeamExecution
+from kora.engine.team_execution import TeamExecution, supported_attempt_policy
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
@@ -76,6 +76,10 @@ ACQUIRED: EventSpec = CATALOG.register(
         {"acquired": FieldKind.BOOLEAN},
     )
 )
+
+
+class UnsupportedTeamPolicy(ClaimSourcesRejected):
+    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +302,17 @@ def _prepare_claim_snapshot(
     )
     raw = ObjectReader(checked.canonical_ir).object()
     nodes = cast(JsonObject, cast(JsonObject, raw["graph"])["nodes"])
+    if (
+        team is not None
+        and team.namespace_id is not None
+        and (
+            team.namespace_id != scope.namespace_id
+            or len(nodes) != 1
+            or "subgraphs" in cast(JsonObject, raw["graph"])
+            or "secrets" in raw
+        )
+    ):
+        raise ClaimSourcesRejected()
     node = nodes.get(binding.node_path)
     if not isinstance(node, dict):
         raise ClaimSourcesRejected()
@@ -317,11 +332,14 @@ def _prepare_claim_snapshot(
     )
     if acquired.policy is not None:
         policy_revision = acquired.policy.revision
-        policy = prepare_claim_policy(
-            _native_object(acquired.policy.payload, encoding),
-            policy_revision,
-            material.node_policy,
-        )
+        latest = _native_object(acquired.policy.payload, encoding)
+        if (
+            team is not None
+            and team.namespace_id is not None
+            and not supported_attempt_policy(latest, installed_team=True)
+        ):
+            raise UnsupportedTeamPolicy()
+        policy = prepare_claim_policy(latest, policy_revision, material.node_policy)
     else:
         saved = sources.values["execution_policy"]
         if not isinstance(saved, dict) or set(saved) != {
@@ -361,6 +379,8 @@ def prepare_claim_snapshot(
 ) -> PreparedClaimSnapshot:
     try:
         return _prepare_claim_snapshot(acquired, pin, selection, limits, basis, team)
+    except UnsupportedTeamPolicy:
+        raise
     except (ValueError, KeyError, TypeError):
         del acquired, pin, selection, limits
         raise_safe(ClaimSourcesRejected())

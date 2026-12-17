@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import and_, case, func, literal_column, or_, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.claim_sources import ClaimSourceReadLimits, read_claim_source_admission
 from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
@@ -35,12 +37,15 @@ from kora.engine.completion_models import REPORT_OUTCOMES
 from kora.engine.expiry import observe_attempt_expiry, record_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
+from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.lease_recovery import close_undispatched_attempt, recover_expired_lease
 from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
 from kora.engine.pending_promotion import MAX_PROMOTION_NODES
 from kora.engine.run_promotion_read import PromotionReadLimits
-from kora.engine.run_settlement import RunSettlementState, settle_run
+from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
+from kora.engine.team_execution import TeamExecution
+from kora.protocols.policy import is_node_path
 
 
 async def admit_staging_inventory(
@@ -150,6 +155,72 @@ class StagingMaintenance:
     identifiers: IdentifierGenerator
     runtime: str
     personal_codex: bool = False
+    team: TeamExecution | None = None
+    sources: ClaimSourceReadLimits | None = None
+
+    async def _queued_team_attempt(
+        self, writer: AsyncConnection, parent: ClaimRun
+    ) -> QueuedTeamAttempt | None:
+        team = self.team
+        if (
+            team is None
+            or self.personal_codex
+            or self.sources is None
+            or team.namespace_id != parent.namespace_id
+            or team.runtime != self.runtime
+            or parent.status != "running"
+            or parent.deadline_expired_at is not None
+            or team.confirmed() is not True
+        ):
+            return None
+        node = node_instance.c
+        other_nodes = select(1).where(node.run_id == parent.id).limit(1).offset(1)
+        waiting = select(1).where(
+            wait.c.node_instance_id == node.id, wait.c.status == "open"
+        )
+        candidate = (
+            select(node.id, node.node_path, node.current_attempt_id)
+            .join(run, node.run_id == run.c.id)
+            .where(
+                run.c.id == parent.id,
+                run.c.finished_at.is_(None),
+                ~other_nodes.exists(),
+                ~waiting.exists(),
+                node.kind == "agent",
+                node.status == "queued",
+                node.attempt_count == 1,
+                node.started_at.is_(None),
+                node.deadline_expired_at.is_(None),
+                func.octet_length(node.current_attempt_id) <= 4 * IDENTIFIER_LENGTH,
+            )
+        )
+        with await writer.execute(candidate) as result:
+            row = result.one_or_none()
+        if (
+            row is None
+            or not all(
+                type(value) is str and is_identifier(value)
+                for value in (row.id, row.current_attempt_id)
+            )
+            or not is_node_path(row.node_path)
+        ):
+            return None
+        admission = await read_claim_source_admission(
+            writer, row.current_attempt_id, self.sources
+        )
+        if admission is None:
+            return None
+        revision, sizes = admission
+        if revision != 1 or any(pair != (0, 0) for pair in sizes[1:]):
+            return None
+        try:
+            if not await team.available_for(writer, parent.namespace_id, lock=True):
+                return None
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) == "55P03":
+                raise GraphAccountRejected() from None
+            raise
+        return QueuedTeamAttempt(team, row.id, row.node_path, row.current_attempt_id)
 
     async def _parent(self, reader: AsyncConnection, run_id: str) -> ClaimRun | None:
         try:
@@ -217,11 +288,14 @@ class StagingMaintenance:
                     and attempt_id is None
                     and observed_at is None
                 )
+                queued = None
                 if not lease:
                     if not cancelled_early and not await admit_staging_inventory(
                         writer, run_id, personal_codex=self.personal_codex
                     ):
                         return False
+                    if attempt_id is None and observed_at is None:
+                        queued = await self._queued_team_attempt(writer, parent)
                     scopes = (
                         Scope(ScopeKind.GLOBAL),
                         Scope(ScopeKind.NAMESPACE, (scope.namespace_id,)),
@@ -270,7 +344,9 @@ class StagingMaintenance:
                         return False
                     if parent.deadline_expired_at is None:
                         await record_run_expiry(context, observed_at)
-                return await self._settle(context, parent)
+                return await self._settle(context, parent, queued)
+        except GraphAccountRejected:
+            return False
         except (ScopeDeadlineExpired, DatabaseWriterRejected, TimeoutError) as error:
             if (
                 startup
@@ -325,8 +401,10 @@ class StagingMaintenance:
             return False
         return await self._apply(run_id, deadline, stopped, observed_at=now)
 
-    async def _settle(self, context: ExpiryContext, parent: ClaimRun) -> bool:
-        state = await settle_run(context)
+    async def _settle(
+        self, context: ExpiryContext, parent: ClaimRun, queued: QueuedTeamAttempt | None
+    ) -> bool:
+        state = await settle_run(context, queued=queued)
         if state is RunSettlementState.UNCHANGED and parent.status in (
             "succeeded",
             "failed",

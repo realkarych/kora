@@ -1,13 +1,15 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from pydantic import MISSING
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
 from kora.ir.topology import AgentNode
+from kora.protocols.worker_claim_policy import EXECUTION_REQUIREMENTS
 
 AGENT_FIELDS = frozenset(
     {"harness", "prompt", "workspace", "tool_policy", "output_schema"}
@@ -18,7 +20,13 @@ def supported_tools(policy: ToolPolicy | MISSING) -> bool:
     return policy is MISSING or (not policy.allow and not policy.deny)
 
 
-def supported_attempt_policy(policy: JsonObject) -> bool:
+def supported_attempt_policy(
+    policy: JsonObject, *, installed_team: bool = False
+) -> bool:
+    if installed_team and any(
+        field in policy for field in (*EXECUTION_REQUIREMENTS, "tool_policy")
+    ):
+        return False
     rules = ToolPolicy.model_validate(policy.get("tool_policy", {}))
     return (
         "daily_budget_usd" not in policy
@@ -36,6 +44,21 @@ class TeamExecution:
     incarnation_id: str
     execution_domain_id: str
     confirmed: Callable[[], bool]
+    namespace_id: str | None = None
+    current_registration: Callable[[AsyncConnection, bool], Awaitable[bool]] | None = (
+        None
+    )
+
+    async def available_for(
+        self, connection: AsyncConnection, namespace_id: str, *, lock: bool
+    ) -> bool:
+        if self.namespace_id is None:
+            return self.current_registration is None
+        return (
+            namespace_id == self.namespace_id
+            and self.current_registration is not None
+            and await self.current_registration(connection, lock)
+        )
 
     def matches(self, query: ClaimQuery) -> bool:
         return (

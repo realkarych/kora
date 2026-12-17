@@ -70,6 +70,7 @@ from kora.engine.claim_snapshot import (
     AcquiredClaimSnapshot,
     ClaimSnapshotLimits,
     PreparedClaimSnapshot,
+    UnsupportedTeamPolicy,
     acquire_claim_snapshot,
     acquire_claim_snapshot_sources,
     observe_claim_snapshot,
@@ -490,7 +491,10 @@ class WorkerClaimPoll:
             or saved.execution_domain_id not in (None, query.execution_domain_id)
         ):
             return ClaimDecision(ClaimOutcome.INELIGIBLE)
-        prepared = None if legacy else await self._prepare(target)
+        try:
+            prepared = None if legacy else await self._prepare(target)
+        except UnsupportedTeamPolicy:
+            return ClaimDecision(ClaimOutcome.INELIGIBLE)
         run_expiry = False
         try:
             async with self.database.transaction() as writer:

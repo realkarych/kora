@@ -175,7 +175,15 @@ async def claim_replay_authority(
         target.run.id,
         team=team is not None,
         lock=False,
-    ) or (team is not None and not team.matches(query)):
+    ) or (
+        team is not None
+        and (
+            not await team.available_for(
+                connection, target.run.namespace_id, lock=False
+            )
+            or not team.matches(query)
+        )
+    ):
         raise ClaimAccessRejected("stale")
     saved = target.attempt
     until = saved.lease_until
@@ -511,7 +519,13 @@ async def _claim(
             team=team is not None,
             lock=True,
         )
-        or (team is not None and not team.matches(query))
+        or (
+            team is not None
+            and (
+                not await team.available_for(connection, parent.namespace_id, lock=True)
+                or not team.matches(query)
+            )
+        )
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     now = normalise_timestamp(context.clock())
@@ -606,7 +620,7 @@ async def _claim(
                 if not await worker_slot_available(
                     connection, query.worker_id, registered.capacity, now
                 ) or not await close_undispatched_attempt(
-                    context, saved.id, deadline_refused_at=now
+                    context, saved.id, refused_at=now
                 ):
                     return ClaimDecision(ClaimOutcome.INELIGIBLE)
             return ClaimDecision(ClaimOutcome.DEADLINE_CROSSED)

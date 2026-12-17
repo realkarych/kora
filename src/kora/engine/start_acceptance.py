@@ -321,6 +321,10 @@ async def select_manual_start(
                             lock=False,
                             browser=browser,
                         )
+                        if not await team.available_for(
+                            connection, request.identity.namespace_id, lock=False
+                        ):
+                            raise GraphAccountRejected()
                         await _require_replay_account(
                             connection, request, candidate.replay, lock=False
                         )
@@ -699,6 +703,10 @@ async def commit_manual_start(
     async def unit(connection: AsyncConnection) -> StartAcceptance:
         locks = TransitionLocks(connection)
         await locks.acquire_run(acceptance.run_id)
+        if facts.team is not None and not await facts.team.available_for(
+            connection, facts.namespace_id, lock=True
+        ):
+            raise GraphAccountRejected()
         await locks.acquire_scopes(
             manual_start_scopes(facts.namespace_id, facts.pin.graph_id)
         )
