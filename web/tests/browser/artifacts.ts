@@ -3,7 +3,7 @@ import { statSync, watch, readdirSync, truncateSync, writeFileSync } from 'node:
 import type { FSWatcher } from 'node:fs'
 import { join } from 'node:path'
 
-export const directoryLimit = 512 * 1024 * 1024
+const directoryLimit = 512 * 1024 * 1024
 
 export class ArtifactLimit {
   readonly root: string

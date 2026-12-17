@@ -3,7 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import update
 
 from kora.db.connection import Database, Dialect
 from kora.db.tables import usage_record
@@ -17,6 +17,7 @@ from tests.engine.approval_cost_support import (
     coverage,
 )
 from tests.engine.lock_support import wait_for_lock_waiter
+from tests.support.database_cases import WRITER_MODE_SQL, WRITER_MODES
 
 
 @pytest.mark.asyncio
@@ -66,7 +67,7 @@ async def test_approval_cost_reads_after_the_competing_writer_commits(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["readonly", "repeatable"])
+@pytest.mark.parametrize(("database_kind", "mode"), WRITER_MODES)
 async def test_approval_cost_requires_fresh_writable_reads(
     database: Database, mode: str
 ) -> None:
@@ -74,13 +75,7 @@ async def test_approval_cost_requires_fresh_writable_reads(
 
     if database.dialect is Dialect.POSTGRESQL:
         async with database.transaction() as writer:
-            await writer.execute(
-                text(
-                    "SET TRANSACTION READ ONLY"
-                    if mode == "readonly"
-                    else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-                )
-            )
+            await writer.execute(WRITER_MODE_SQL[mode])
             locks = TransitionLocks(writer)
             await locks.acquire_run(case.run_id)
             with pytest.raises(ApprovalCostUnavailable):

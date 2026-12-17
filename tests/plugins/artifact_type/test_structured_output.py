@@ -437,8 +437,6 @@ def test_structured_output_provider_does_not_alias_binding_or_summary(
     assert summary["a"] == {"x": True}
     assert subject.schema == fixed.schema
     assert vars(subject)["_schema"] is not supplied.schema
-    assert vars(subject)["_revision_descriptor"] is not supplied.revision_descriptor
-    assert vars(subject)["_revision_descriptor"] == fixed.revision_descriptor
     assert subject.config_schema == {"type": "object", "additionalProperties": False}
     other = provider()
     subject.config_schema.clear()
@@ -723,7 +721,6 @@ def test_structured_output_provider_releases_per_call_state(
     initial = {name: id(item) for name, item in vars(subject).items()}
     expected_state = {
         "_schema": binding().schema,
-        "_revision_descriptor": binding().revision_descriptor,
         "config_schema": {"type": "object", "additionalProperties": False},
     }
     expected = detach_ir_data(value)

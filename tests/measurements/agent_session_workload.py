@@ -1,14 +1,5 @@
-import gc
-import os
-import sys
-import time
-import tracemalloc
-from array import array
 from collections.abc import Callable
 from functools import partial
-
-import pydantic
-import pydantic_core
 
 from kora.ir import (
     AgentSessionValidationError,
@@ -27,29 +18,18 @@ from tests.ir.agent_session_cases import (
     forged,
     with_transcript,
 )
-from tests.measurements.diagnostic_workload import (
-    SUMMARY_BYTES,
-    WIDTH,
-    Case,
-    Lifecycle,
-    point,
-    retain_paths,
-    sample,
-)
-
-BATCHES: int = 20
-INTERVAL: int = 25
-SUCCESSES: int = 248
-REFUSALS: int = 252
+from tests.measurements.artifact_validation_lifetime import run_lifecycle
+from tests.measurements.diagnostic_workload import Case
 
 
-def exercise(case: Case) -> None:
+def exercise(case: Case) -> bool:
     try:
         case.action()
     except AgentSessionValidationError:
         assert not case.accepted, case.name
-    else:
-        assert case.accepted, case.name
+        return False
+    assert case.accepted, case.name
+    return True
 
 
 def cases() -> tuple[list[Case], dict[str, dict[str, int]]]:
@@ -186,56 +166,5 @@ def lifetime_cases() -> tuple[list[Case], list[Case], dict[str, dict[str, int]]]
     return common, stress, manifest
 
 
-def run(traced: bool, revision: str, identity: str) -> Lifecycle:
-    common, stress, manifest = lifetime_cases()
-    for _ in range(3):
-        for case in (*common, *stress):
-            exercise(case)
-    storage = array("q", [0] * ((BATCHES + 1) * WIDTH))
-    summaries = [bytearray(SUMMARY_BYTES), bytearray(SUMMARY_BYTES)]
-    baseline: tracemalloc.Snapshot | None = None
-    gc.collect()
-    if traced:
-        tracemalloc.start()
-        baseline = tracemalloc.take_snapshot()
-    sample(storage, 0, traced)
-
-    started = time.perf_counter()
-    for batch in range(BATCHES):
-        for case in common:
-            exercise(case)
-        exercise(stress[batch % len(stress)])
-        sample(storage, batch + 1, traced)
-        if batch in (9, 19) and baseline is not None:
-            retain_paths(baseline, summaries[batch // 10])
-    elapsed = time.perf_counter() - started
-    if traced:
-        tracemalloc.stop()
-
-    return Lifecycle(
-        traced=traced,
-        seconds=elapsed,
-        successes=SUCCESSES,
-        refusals=REFUSALS,
-        points=[
-            point(storage, index).model_copy(update={"cycle": index * INTERVAL})
-            for index in range(BATCHES + 1)
-        ],
-        retaining_paths=[bytes(value).rstrip(b"\0").decode() for value in summaries],
-        fixtures=manifest,
-        python=sys.version,
-        pydantic=pydantic.__version__,
-        pydantic_core=pydantic_core.__version__,
-        platform=sys.platform,
-        page_size=os.sysconf("SC_PAGE_SIZE"),
-        pid=os.getpid(),
-        revision=revision,
-        run=identity,
-    )
-
-
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] not in {"traced", "untraced"}:
-        raise ValueError("expected tracing mode, revision and run identity")
-    result = run(sys.argv[1] == "traced", sys.argv[2], sys.argv[3])
-    sys.stdout.write(result.model_dump_json() + "\n")
+    run_lifecycle(lifetime_cases, exercise)

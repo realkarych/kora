@@ -1,5 +1,4 @@
 import pytest
-from sqlalchemy import text
 
 from kora.cel_eval.thread import Evaluator
 from kora.db.claim_source_values import ClaimSourcesRejected
@@ -16,11 +15,12 @@ from tests.engine.claim_support import (
     claim_case,
     state,
 )
+from tests.support.database_cases import WRITER_MODE_SQL, WRITER_MODES
 
 __all__ = ["evaluator"]
 
 
-@pytest.mark.parametrize("mode", ["repeatable_read", "readonly"])
+@pytest.mark.parametrize(("database_kind", "mode"), WRITER_MODES)
 @pytest.mark.asyncio
 async def test_claim_requires_fresh_writable_postgres_transaction(
     database: Database, evaluator: Evaluator, mode: str
@@ -31,13 +31,7 @@ async def test_claim_requires_fresh_writable_postgres_transaction(
 
     if database.dialect is Dialect.POSTGRESQL:
         async with database.transaction() as writer:
-            await writer.execute(
-                text(
-                    "SET TRANSACTION READ ONLY"
-                    if mode == "readonly"
-                    else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-                )
-            )
+            await writer.execute(WRITER_MODE_SQL[mode])
             context = await case.context(writer)
             with executed_queries(writer) as statements:
                 with pytest.raises(ClaimSourcesRejected):

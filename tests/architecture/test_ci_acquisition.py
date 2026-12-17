@@ -182,15 +182,14 @@ def authority(tmp_path: Path) -> Authority:
 
 def artifact_for(
     origin: HttpsServer,
-    content: bytes = CONTENT,
     redirect_host: str | None = None,
     attempt_seconds: float = 10.0,
 ) -> Artifact:
     return Artifact(
         origin.url("/release/archive.tar.gz"),
         "nested/archive.tar.gz",
-        len(content),
-        hashlib.sha256(content).hexdigest(),
+        len(CONTENT),
+        hashlib.sha256(CONTENT).hexdigest(),
         redirect_host,
         attempt_seconds,
     )

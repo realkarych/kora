@@ -132,8 +132,8 @@ def open_descriptors() -> int:
     return len(os.listdir("/dev/fd"))
 
 
-def settled_counts(deadline_seconds: float = 5.0) -> tuple[int, int]:
-    deadline = time.monotonic() + deadline_seconds
+def settled_counts() -> tuple[int, int]:
+    deadline = time.monotonic() + 5.0
     previous = (threading.active_count(), open_descriptors())
     while time.monotonic() < deadline:
         time.sleep(0.05)

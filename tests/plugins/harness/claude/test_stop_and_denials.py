@@ -342,7 +342,7 @@ def test_denial_sample_overflow_preserves_held_classification() -> None:
         )
 
     events.observe_result("success", False, None, None, permission_denials=entries)
-    events.finish()
+    events.finish_session()
     observation = events.observation()
 
     assert observation.denials.total == MAX_SAMPLE_ITEMS + 1

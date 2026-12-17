@@ -212,7 +212,7 @@ def test_result_errors_become_error_events() -> None:
             {},
             errors=[f"first {canary}", "x" * (MAX_TEXT_BYTES * 2)],
         )
-        events.finish()
+        events.finish_session()
     finally:
         registration.release()
 

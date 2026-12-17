@@ -90,12 +90,12 @@ class Report(Record):
     tool: Literal["cosmic-ray==8.9.0"] = TOOL
 
 
-def regular_bytes(path: Path, limit: int = MAX_FILE) -> bytes:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+def regular_bytes(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE:
         raise ValueError("invalid bounded audit file")
     with path.open("rb") as stream:
-        value = stream.read(limit + 1)
-    if len(value) > limit:
+        value = stream.read(MAX_FILE + 1)
+    if len(value) > MAX_FILE:
         raise ValueError("oversized audit file")
     return value
 

@@ -45,19 +45,6 @@ class ConfiguredSeed:
         )
 
 
-def create_seed_repository(
-    original_root: BoundCheckout,
-    original_remote: BoundCheckout,
-    clock: Clock,
-    *,
-    before_git: Callable[[str], int] | None = None,
-) -> tuple[GitVcs, SeedCheckout]:
-    seed = configured_seed_repository(
-        original_root, original_remote, clock, before_git=before_git
-    )
-    return seed.provider, seed.checkout
-
-
 def configured_seed_repository(
     original_root: BoundCheckout,
     original_remote: BoundCheckout,

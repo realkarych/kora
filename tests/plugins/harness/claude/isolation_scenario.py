@@ -125,12 +125,10 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
     assert isinstance(workspace, str)
     assert isinstance(markers, str)
     contained = config.get("contained", False)
-    denied_tool = config.get("denied_tool", "Forbidden")
     policy_name = config.get("policy", "conformance")
     cancel_marker = config.get("cancel_marker")
     publisher = config.get("publisher") is True
     assert isinstance(contained, bool)
-    assert isinstance(denied_tool, str)
     assert policy_name in ("conformance", "raising", "allow_deny")
     assert cancel_marker is None or isinstance(cancel_marker, str)
     before = network_counters() if contained else None
@@ -182,7 +180,7 @@ async def scenario(config: dict[str, object]) -> dict[str, object]:
                 if policy_name == "allow_deny"
                 else RaisingPolicy()
                 if policy_name == "raising"
-                else ConformancePolicy(denied_tool, sink.trace)
+                else ConformancePolicy("Forbidden", sink.trace)
             )
 
             async with asyncio.timeout(60):

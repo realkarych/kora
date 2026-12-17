@@ -17,12 +17,16 @@ from kora.ir.vcs_ref import (
     vcs_ref_digest,
 )
 from kora.plugins.artifact_type.vcs_ref import VcsRefArtifactType
-from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.loading import load_provider
 from kora.protocols.metadata import ProtocolName
 from tests.conformance.test_shared_secrets_checks import assert_capture_released
 from tests.ir.vcs_ref_cases import ARTIFACTS, exact_size, wire
+from tests.plugins.artifact_type.binding import (
+    changed_descriptor,
+    descriptor_paths,
+    nested,
+)
 from tests.plugins.artifact_type.support import binding, payload
 from tests.support.observability import run_python
 
@@ -31,37 +35,9 @@ def provider() -> VcsRefArtifactType:
     return VcsRefArtifactType({}, binding())
 
 
-def nested(document: JsonObject, name: str) -> JsonObject:
-    return cast("JsonObject", document[name])
-
-
-def changed_descriptor(
-    path: tuple[str, ...], value: JsonValue
-) -> BuiltinArtifactTypeBinding:
-    supplied = binding()
-    target = supplied.revision_descriptor
-    for name in path[:-1]:
-        target = nested(target, name)
-    target[path[-1]] = value
-    return supplied
-
-
-def descriptor_paths(
-    value: JsonObject, prefix: tuple[str, ...] = ()
-) -> list[tuple[str, ...]]:
-    result: list[tuple[str, ...]] = []
-    for name, item in value.items():
-        path = (*prefix, name)
-        if isinstance(item, dict):
-            result.extend(descriptor_paths(item, path))
-        else:
-            result.append(path)
-    return result
-
-
 @pytest.mark.parametrize("path", descriptor_paths(binding().revision_descriptor))
 def test_vcs_ref_provider_refuses_incompatible_binding(path: tuple[str, ...]) -> None:
-    supplied = changed_descriptor(path, "private-binding-marker")
+    supplied = changed_descriptor(binding(), path, "private-binding-marker")
 
     with pytest.raises(KoraProtocolError) as raised:
         VcsRefArtifactType({}, supplied)
@@ -170,6 +146,9 @@ def test_vcs_ref_provider_owns_bound_contract(kora_capture: Capture) -> None:
     nested(nested(other, "properties"), "repo")["minLength"] = 0
 
     assert subject.schema == expected
+    assert subject.summary(payload(), context_for(kora_capture)) == summarize_vcs_ref(
+        parse_vcs_ref(payload())
+    )
     assert provider().schema == expected
     assert subject.validate(payload(), context_for(kora_capture)) == []
 

@@ -35,6 +35,7 @@ from tests.engine.lock_support import (
     wait_for_lock_waiter,
 )
 from tests.engine.test_start_replay import observed_statements
+from tests.support.database_cases import WRITER_MODE_SQL, WRITER_MODES_WITH_AUTOCOMMIT
 
 INVALID_RUN = "private-invalid-run-key"
 
@@ -226,9 +227,10 @@ async def test_queue_refuses_bad_identity_or_missing_exact_locks_without_sql(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["readonly", "repeatable", "autocommit"])
+@pytest.mark.parametrize(("database_kind", "mode"), WRITER_MODES_WITH_AUTOCOMMIT)
 async def test_queue_refuses_unsupported_postgres_writer_mode(
-    database: Database, mode: Literal["readonly", "repeatable", "autocommit"]
+    database: Database,
+    mode: Literal["writable", "readonly", "repeatable", "autocommit"],
 ) -> None:
     case = await queue_case(database)
     ledger = ConnectionLedger(database)
@@ -252,13 +254,7 @@ async def test_queue_refuses_unsupported_postgres_writer_mode(
                         await refuse(writer)
         else:
             async with database.transaction() as writer:
-                await writer.execute(
-                    text(
-                        "SET TRANSACTION READ ONLY"
-                        if mode == "readonly"
-                        else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-                    )
-                )
+                await writer.execute(WRITER_MODE_SQL[mode])
                 await refuse(writer)
     async with database.transaction() as writer:
         result = await case.observe(writer, await acquire(writer, case))
