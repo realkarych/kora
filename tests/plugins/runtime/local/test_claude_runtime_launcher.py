@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, PositiveInt
 
 from kora.conformance.capture import Capture
 from kora.conformance.common import kora_capture
+from kora.ir import ErrorClass
 from kora.ir.config import NodeLimits
 from kora.ir.cost import UsageCoverage
 from kora.ir.json import JsonObject, JsonValue, parse_json_object
@@ -78,6 +80,7 @@ class ReplayObservation(BaseModel):
 class TerminalReplay:
     value: JsonValue
     matches: bool = False
+    failed: bool = False
 
     def excluded_content(self) -> tuple[str, ...]:
         forms = registered_forms(KEY)
@@ -97,9 +100,11 @@ class TerminalReplay:
                 stop_reason="completed",
                 terminal_reason=None,
                 api_error_status=None,
-                error_class=None,
+                error_class=ErrorClass.HARNESS_ERROR if self.failed else None,
                 error_summary=None,
-                output=OutputCandidate(source="result_text", value=self.value),
+                output=None
+                if self.failed
+                else OutputCandidate(source="result_text", value=self.value),
                 output_diagnostic=None,
                 usage=(),
                 usage_coverage=UsageCoverage(
@@ -243,6 +248,8 @@ async def replay_session(
     else:
         message = parse_json_object(json.loads(frames[-1]))
         message["result"] = json.dumps(terminal.value, ensure_ascii=False)
+        if terminal.failed:
+            message.update(subtype="error_during_execution", is_error=True)
         frames[-1] = json.dumps(message, ensure_ascii=False)
     frames.insert(
         1,
@@ -281,13 +288,14 @@ async def replay_session(
         str(Path(__file__).with_name("claude_runtime_composition.py")),
         str(target),
     )
+    prompt = 'Classify "café" and 漢字.\nReturn JSON. {{literal}}'
     fields = agent_fields()
     fields["session_spec"] = {
         "harness": "claude",
         "adapter_version": CLI_VERSION,
         "options": session_options({}, NodeLimits()).model_dump(mode="json"),
         "files": [],
-        "prompt": "replay",
+        "prompt": prompt,
         "resume_handle": None,
         "price_table_id": "test-prices",
         "price_table": {},
@@ -348,11 +356,18 @@ async def replay_session(
         await until(lambda: bool(finished_sessions(attempt)))
         finished = finished_sessions(attempt)
         journal = (attempt / "journal.jsonl").read_text()
+        if terminal is not None:
+            await runtime.release(handle, ctx)
+            assert not attempt.exists()
 
     if terminal is None:
         assert isinstance(result, SessionResultObservation)
         assert result.result.stop_reason == "completed"
         assert result.cause is None
+    assert (
+        recording.with_suffix(".prompt").read_text()
+        == hashlib.sha256(prompt.encode()).hexdigest()
+    )
     assert observed.pid != observed.launcher_pid
     assert process_absent(observed.pid)
     assert process_absent(observed.launcher_pid)
@@ -400,9 +415,10 @@ async def test_configured_credential_stays_in_cli_environment(
         TerminalReplay({"clean": ["é\\\n", True, -0.0]}),
         TerminalReplay([{"nested": [True, {"text": "漢🦉"}]} for _ in range(350)]),
         TerminalReplay(None),
+        TerminalReplay({"discarded": True}, failed=True),
         TerminalReplay({"answer": KEY}, matches=True),
     ],
-    ids=["already-masked", "clean", "dense-text", "null", "registered-match"],
+    ids=["already-masked", "clean", "dense-text", "null", "failed", "registered-match"],
 )
 @pytest.mark.asyncio
 async def test_configured_file_credential_protects_live_and_completed_result(

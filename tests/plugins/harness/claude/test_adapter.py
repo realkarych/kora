@@ -237,6 +237,9 @@ async def test_publisher_refuses_incompatible_spec_before_launch(
         *[f"build-{key}" for key in BUILD_REFUSALS],
         *[f"run-{key}" for key in RUN_REFUSALS],
         "run-files",
+        "run-harness",
+        "run-adapter_version",
+        "run-resume_handle",
         "preserve-1",
         "preserve-3",
         "preserve-100000",
@@ -251,7 +254,9 @@ async def test_session_spec_is_closed(claude_capture: Capture, case: str) -> Non
     launches = NoLaunches()
     valid = session_spec(adapter)
     if phase == "run":
-        if key == "files":
+        if key in {"harness", "adapter_version", "resume_handle"}:
+            altered = valid.model_copy(update={key: "other"})
+        elif key == "files":
             altered = valid.model_copy(
                 update={
                     "files": (
