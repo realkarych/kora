@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from typing import Literal
 
 from sqlalchemy import and_, insert, select, update
@@ -26,6 +27,7 @@ from kora.db.grant_history import (
     read_history_rows,
 )
 from kora.db.tables import attempt, attempt_dispatcher, event, namespace
+from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, normalise_timestamp
 from kora.db.worker_claims import claim_row, worker_slot_available
 from kora.engine.attempt_publication import inputs_current
@@ -708,6 +710,11 @@ async def claim_attempt(
             settle_deadline_refusal=settle_deadline_refusal,
             team=team,
         )
+        if result.outcome is ClaimOutcome.GRANTED and team is not None:
+            team.require_match(query)
+            writer_transaction(context.connection).before_commit(
+                partial(team.require_match, query)
+            )
     except asyncio.CancelledError as error:
         clear_exception_details(error)
         raise

@@ -636,6 +636,8 @@ class WorkerClaimPoll:
                 )
             ):
                 raise ClaimSourcesRejected()
+        if self.team is not None:
+            self.team.require_match(query)
         return deliver_claim_replay(query, final, prepared)
 
     async def _poll(
@@ -703,6 +705,8 @@ class WorkerClaimPoll:
             if result.outcome is ClaimOutcome.REDIRECT:
                 return await self.replay(query, principal)
             if result.outcome is not ClaimOutcome.INELIGIBLE:
+                if result.delivery is not None and self.team is not None:
+                    self.team.require_match(query)
                 return result.delivery
         result = await self._empty(query, principal, cursor, position)
         if result.outcome is ClaimOutcome.REDIRECT:

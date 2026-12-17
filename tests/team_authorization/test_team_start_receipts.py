@@ -8,7 +8,7 @@ from sqlalchemy import event, select
 from kora.cel_eval.thread import Evaluator
 from kora.conformance.authentication import authentication_context, kora_capture
 from kora.conformance.capture import Capture
-from kora.db.connection import Database
+from kora.db.connection import POSTGRESQL_WAL_SETTINGS_QUERY, Database, Dialect
 from kora.db.tables import run_account
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
@@ -101,6 +101,52 @@ async def test_overlap_skip_requires_current_account_for_write_and_both_replays(
     assert old_run == REFUSED
     assert after == before
     assert revisions == [1]
+
+
+@pytest.mark.asyncio
+async def test_profile_loss_before_native_commit_rolls_back_a_new_start(
+    database: Database, deployed: DeployedGraph
+) -> None:
+    case = deployed
+    request = request_for(case, version=case.version_id)
+    active = asyncio.Event()
+    active.set()
+    recorded = asyncio.Event()
+    postgres = database.dialect is Dialect.POSTGRESQL
+
+    def confirmed() -> bool:
+        if recorded.is_set() and not postgres:
+            asyncio.get_running_loop().call_soon(active.clear)
+        return active.is_set()
+
+    profile = replace(PROFILE, confirmed=confirmed)
+    facts = await facts_for(database, case, request, team=profile)
+    assert isinstance(facts, ManualStartFacts)
+    before = await start_rows(database)
+    guarded = Database(database.settings, require_postgresql_wal_settings=postgres)
+
+    def revoke(
+        connection: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        if statement.startswith("INSERT INTO event "):
+            recorded.set()
+        if recorded.is_set() and statement == POSTGRESQL_WAL_SETTINGS_QUERY.text:
+            active.clear()
+
+    event.listen(guarded.writer_engine.sync_engine, "after_cursor_execute", revoke)
+    try:
+        result = await commit(guarded, case, request, facts)
+    finally:
+        await guarded.close()
+    after = await start_rows(database)
+    async with database.read_transaction() as reader:
+        binding = await reader.scalar(select(run_account.c.run_id))
+
+    assert recorded.is_set()
+    assert not active.is_set()
+    assert result == REFUSED
+    assert after == before
+    assert binding is None
 
 
 @pytest.mark.asyncio

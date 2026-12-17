@@ -25,6 +25,7 @@ from kora.db.connection import (
     Lifecycle,
 )
 from kora.db.tables import namespace
+from kora.db.transactions import WriterTransactionError, writer_transaction
 from kora.observability import Level, LoggingSettings
 from tests.db.cancel_cause_support import migration_lock_count
 from tests.db.closing import (
@@ -226,6 +227,46 @@ async def test_transaction_releases_connection_and_writer_on_every_path(
         expected.extend(["pool-holder", "waiter"])
     assert await names(database) == expected
     assert counter.checkouts >= len(PATHS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timed", [False, True])
+async def test_commit_checks_are_ordered_and_scoped_to_one_writer(
+    database: Database, timed: bool
+) -> None:
+    ledger = ConnectionLedger(database)
+    deadline = asyncio.get_running_loop().time() + BARRIER_SECONDS if timed else None
+    calls: list[str] = []
+
+    def refuse() -> None:
+        calls.append("refused")
+        raise Fault()
+
+    async def rejected() -> None:
+        async with database.transaction(admission_deadline=deadline) as writer:
+            await Seeder(writer).namespace("rolled-back")
+            lease = writer_transaction(writer)
+            lease.before_commit(lambda: calls.append("first"))
+            lease.before_commit(refuse)
+            lease.before_commit(lambda: calls.append("unreachable"))
+
+    with pytest.raises(Fault):
+        await rejected()
+    async with database.transaction(admission_deadline=deadline) as writer:
+        lease = writer_transaction(writer)
+        lease.before_commit(refuse)
+        await writer.rollback()
+    with pytest.raises(WriterTransactionError):
+        lease.before_commit(refuse)
+    async with database.transaction(admission_deadline=deadline) as writer:
+        await Seeder(writer).namespace("committed")
+        writer_transaction(writer).before_commit(lambda: calls.append("approved"))
+    observed = await names(database)
+
+    assert observed == ["committed"]
+    assert calls == ["first", "refused", "approved"]
+    assert ledger.outstanding == 0
+    assert database.writer_is_free()
 
 
 @pytest.mark.asyncio

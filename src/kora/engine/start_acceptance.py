@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from functools import partial
 from typing import Never, Self
 
 from sqlalchemy import insert, select
@@ -19,7 +20,7 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
 from kora.db.tables import event, graph_version, inbound_event, run, run_inputs
 from kora.db.team_authentication import TeamDirectory
-from kora.db.transactions import raise_private_metadata_error
+from kora.db.transactions import raise_private_metadata_error, writer_transaction
 from kora.db.types import normalise_timestamp
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
@@ -211,6 +212,11 @@ def _snapshot_refusal(error: DatabaseSnapshotRejected) -> StartAcceptance:
     raise_private_metadata_error(StartReadFailed())
 
 
+def _require_profile(team: TeamExecution) -> None:
+    if team.confirmed() is not True:
+        raise GraphAccountRejected()
+
+
 async def _require_operator(
     connection: AsyncConnection,
     principal: Principal,
@@ -232,9 +238,9 @@ async def _require_operator(
             clock,
             lock=lock,
         )
-        or team.confirmed() is not True
     ):
         raise GraphAccountRejected()
+    _require_profile(team)
 
 
 async def _require_replay_account(
@@ -671,8 +677,11 @@ async def commit_manual_start(
                 lock=True,
             )
         result = await _accept(connection, locks, acceptance, identifiers)
-        if facts.team is not None and facts.team.confirmed() is not True:
-            raise GraphAccountRejected()
+        if facts.team is not None and result.response is not None:
+            _require_profile(facts.team)
+            writer_transaction(connection).before_commit(
+                partial(_require_profile, facts.team)
+            )
         return result
 
     try:

@@ -3,7 +3,7 @@ import json
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import event, insert
 
 from kora.cel_eval.thread import Evaluator
 from kora.db.connection import Database
@@ -174,6 +174,79 @@ async def test_bound_claim_requires_confirmed_worker_and_rechecks_revocation(
     assert rejection.value.reason == "stale"
     assert before == after
     assert ledger.outstanding == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["grant", "last_seen"])
+async def test_profile_loss_during_grant_rolls_back_the_whole_claim(
+    database: Database, accounts: GraphAccounts, evaluator: Evaluator, stage: str
+) -> None:
+    case = await bound_case(database, accounts, evaluator)
+    active = asyncio.Event()
+    active.set()
+    assigned = worker(database, case, replace(profile(case), confirmed=active.is_set))
+    before = await state(database)
+    ledger = ConnectionLedger(database)
+    engine = database.writer_engine.sync_engine
+
+    def revoke(
+        connection: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        if stage == "grant" and statement.startswith("INSERT INTO event "):
+            active.clear()
+        if (
+            stage == "last_seen"
+            and statement.startswith("UPDATE worker SET ")
+            and "last_seen_at" in statement
+        ):
+            active.clear()
+
+    event.listen(engine, "after_cursor_execute", revoke)
+    try:
+        with pytest.raises(ClaimAccessRejected) as rejected:
+            await assigned.poll(case.query, case.principal)
+    finally:
+        event.remove(engine, "after_cursor_execute", revoke)
+    after = await state(database)
+
+    assert not active.is_set()
+    assert rejected.value.reason == "stale"
+    assert after == before
+    assert ledger.outstanding == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay", [False, True])
+async def test_profile_loss_on_connection_release_withholds_delivery(
+    database: Database, accounts: GraphAccounts, evaluator: Evaluator, replay: bool
+) -> None:
+    case = await bound_case(database, accounts, evaluator)
+    active = asyncio.Event()
+    active.set()
+    assigned = worker(database, case, replace(profile(case), confirmed=active.is_set))
+    if replay:
+        assert await assigned.poll(case.query, case.principal) is not None
+    tracked = NativeClaimTransactions(database)
+    engine = database.reader_engine if replay else database.writer_engine
+    operation = assigned.replay if replay else assigned.poll
+
+    def revoke(*args: object) -> None:
+        if (replay and tracked.snapshots == 2) or tracked.writer_outcomes:
+            active.clear()
+
+    event.listen(engine.sync_engine, "checkin", revoke)
+    try:
+        with pytest.raises(ClaimAccessRejected) as rejected:
+            await operation(case.query, case.principal)
+    finally:
+        event.remove(engine.sync_engine, "checkin", revoke)
+    with pytest.raises(ClaimAccessRejected):
+        await assigned.replay(case.query, case.principal)
+
+    assert not active.is_set()
+    assert rejected.value.reason == "stale"
+    assert tracked.writer_outcomes == ([] if replay else ["commit"])
+    assert tracked.ledger.outstanding == 0
 
 
 @pytest.mark.asyncio

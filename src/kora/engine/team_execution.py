@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.engine.claim_context import ClaimQuery
+from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
@@ -45,6 +45,10 @@ class TeamExecution:
             and self.execution_domain_id == query.execution_domain_id
             and self.confirmed() is True
         )
+
+    def require_match(self, query: ClaimQuery) -> None:
+        if not self.matches(query):
+            raise ClaimAccessRejected("stale")
 
     def supports(self, document: GraphDocument) -> bool:
         graph = document.graph
