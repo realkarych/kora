@@ -2,7 +2,6 @@ import asyncio
 from dataclasses import dataclass
 
 from fastapi import FastAPI
-from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -29,18 +28,15 @@ from kora.api.routes import RouteName
 from kora.api.run_trigger_limits import START_READ_SECONDS
 from kora.db.connection import DatabaseSnapshotRejected
 from kora.db.graph_catalog import GRAPH_NAME, read_graph_entries
-from kora.db.graph_defaults import default_number, save_graph_default
 from kora.db.graph_value_json import GraphValueRejected
-from kora.db.tables import api_token, graph, graph_version, graph_version_read_admission
-from kora.db.team_authentication import TeamDirectory
-from kora.db.tokens import REVOKED
 from kora.engine.authorization import NamespaceOperation, permits
+from kora.engine.graph_default import DefaultChangeRefusal, GraphDefaultChange
 from kora.engine.graph_resource_references import GraphResourceScope
-from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
+from kora.engine.locks import ScopeDeadlineExpired
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.launchable_graphs import LaunchableGraph, SetDefaultRequest
-from kora.protocols.authentication import Authenticator, Principal
+from kora.protocols.authentication import Authenticator
 from kora.protocols.time import Clock
 
 
@@ -50,40 +46,6 @@ class GraphDefaultRoute:
     clock: Clock
     team: bool
     authenticator: Authenticator
-
-    async def authorized(
-        self, writer: AsyncConnection, principal: Principal, namespace_id: str
-    ) -> bool:
-        if self.team:
-            return await TeamDirectory().permits_mutation(
-                writer,
-                principal.owner,
-                principal.token_id,
-                namespace_id,
-                "editor",
-                self.clock.now,
-                lock=True,
-            )
-        token = api_token.c
-        with await writer.execute(
-            select(token.namespaces, token.expires_at)
-            .where(
-                token.id == principal.token_id,
-                token.owner == principal.owner,
-                token.kind == "user",
-            )
-            .with_for_update(read=True)
-        ) as result:
-            row = result.one_or_none()
-        if row is None:
-            return False
-        grants, expires = row
-        if expires is not None and (expires == REVOKED or self.clock.now() >= expires):
-            return False
-        current = Principal.model_validate(
-            principal.model_dump() | {"namespaces": grants}
-        )
-        return permits(current, namespace_id, NamespaceOperation.PUBLISH)
 
     async def change(
         self, request: Request, ns: str, name: str
@@ -133,9 +95,8 @@ class GraphDefaultRoute:
                 graph_version_id=body.graph_version,
                 number=entries[0].version.number,
             )
-            checked = await self.catalog.checked_details(
-                reader, ns, GraphResourceScope(namespace_id, graph_id, target), selected
-            )
+            scope = GraphResourceScope(namespace_id, graph_id, target)
+            checked = await self.catalog.checked_details(reader, ns, scope, selected)
             if isinstance(checked, ApiErrorCode):
                 if checked is ApiErrorCode.UNAVAILABLE:
                     return dependency_unavailable(
@@ -144,58 +105,21 @@ class GraphDefaultRoute:
                 if checked is ApiErrorCode.INTERNAL:
                     return internal_error(request_id=request_id)
                 return definitive_error(checked, request_id=request_id)
-            digests = checked.digests
+            change = GraphDefaultChange(
+                scope, name, selected.number, checked.digests, expected
+            )
             del checked
 
         async def unit(writer: AsyncConnection) -> LaunchableGraph | ApiErrorEnvelope:
-            await TransitionLocks(writer).acquire_scopes(
-                (
-                    Scope(ScopeKind.NAMESPACE, (namespace_id,)),
-                    Scope(ScopeKind.GRAPH, (graph_id,)),
-                ),
-                deadline=deadline,
+            refusal = await change.apply(
+                writer, authority, self.clock, team=self.team, deadline=deadline
             )
-            version = graph_version.c
-            eligible = await writer.scalar(
-                select(version.id)
-                .join(graph, graph.c.id == version.graph_id)
-                .join(
-                    graph_version_read_admission,
-                    graph_version_read_admission.c.graph_version_id == version.id,
-                )
-                .where(
-                    graph.c.namespace_id == namespace_id,
-                    graph.c.id == graph_id,
-                    graph.c.name == name,
-                    version.id == target,
-                    version.number == selected.number,
-                    version.status == "active",
-                    version.value_encoding_version == 1,
-                    graph_version_read_admission.c.format_version == 1,
-                    version.ir_digest == digests.ir_digest,
-                    version.execution_contract_digest
-                    == digests.execution_contract_digest,
-                    version.deployment_digest == digests.deployment_digest,
-                )
-                .with_for_update(read=True)
-            )
-            if not await self.authorized(writer, authority, namespace_id):
+            if refusal is DefaultChangeRefusal.FORBIDDEN:
                 return forbidden
-            if eligible is None:
+            if refusal is DefaultChangeRefusal.MISSING:
                 return missing
-            matches = await writer.scalar(
-                select(version.id).where(
-                    version.graph_id == graph_id,
-                    version.id == expected,
-                    version.number == default_number(literal(graph_id)),
-                )
-            )
-            if matches is None:
+            if refusal is DefaultChangeRefusal.CONFLICT:
                 return definitive_error(ApiErrorCode.CONFLICT, request_id=request_id)
-            if target != expected:
-                await save_graph_default(
-                    writer, graph_id, selected.number, self.clock.now()
-                )
             return selected
 
         return await database.run(unit)
