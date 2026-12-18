@@ -101,7 +101,9 @@ def _server_names(config: dict[str, object]) -> frozenset[str]:
     return frozenset(servers)
 
 
-def _thread(response: dict[str, object], cwd: str) -> tuple[str, str]:
+def tool_free_thread(
+    response: dict[str, object], cwd: str, provider: str
+) -> tuple[str, str]:
     thread = fields(response.get("thread"))
     thread_id = thread.get("id")
     model = response.get("model")
@@ -126,7 +128,7 @@ def _thread(response: dict[str, object], cwd: str) -> tuple[str, str]:
             for key in ("path", "parentThreadId", "forkedFromId")
         )
         or any(
-            entry.get("cwd") != cwd or entry.get("modelProvider") != "openai"
+            entry.get("cwd") != cwd or entry.get("modelProvider") != provider
             for entry in (response, thread)
         )
     ):
@@ -221,7 +223,7 @@ async def run_chatgpt_turn(
             "baseInstructions": "Use only supplied text. Return JSON. Use no tools.",
         },
     )
-    thread_id, model = _thread(started, cwd)
+    thread_id, model = tool_free_thread(started, cwd, "openai")
     _check_tools(
         await call(
             "mcpServerStatus/list",

@@ -1,3 +1,4 @@
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -38,7 +39,7 @@ def _record(directory: DirectoryAnchor, name: str, data: bytes) -> None:
 
 
 @dataclass(slots=True, repr=False, kw_only=True)
-class PersonalClosure:
+class CodexClosure(ABC):
     registry: Path
     grant: GrantBinding
     history: GrantHistorySnapshot
@@ -113,6 +114,9 @@ class PersonalClosure:
             key, now, retired.receipt, f"{key.name}.json", with_entry(key, retired)
         )
 
+    @abstractmethod
+    def completion_scope(self, registration: ProcessRegistration) -> EvidenceScope: ...
+
     def settled(
         self,
         gate: GatedProcess,
@@ -137,6 +141,7 @@ class PersonalClosure:
             observed_at=now,
             phase="failed" if code else "complete",
         )
+        scope = self.completion_scope(registration)
         runtime = (
             NormalCompletionQuiescence(
                 kind="normal_completion",
@@ -144,7 +149,7 @@ class PersonalClosure:
                 execution_domain_id=grant.execution_domain_id,
                 record_ref=f"registry:{name}",
                 observed_at=now,
-                scope=EvidenceScope.LEADER_GROUP,
+                scope=scope,
             )
             if retirement_id is None
             else TerminationReceipt(
@@ -154,7 +159,7 @@ class PersonalClosure:
                 retirement_id=retirement_id,
                 evidence_ref=f"registry:{name}",
                 stopped_at=now,
-                scope=EvidenceScope.LEADER_GROUP,
+                scope=scope,
             )
         )
         self._close(key, now, runtime, name, record_bytes(status))
@@ -202,3 +207,8 @@ class PersonalClosure:
         finally:
             directory.close()
         self.evidence = result
+
+
+class PersonalClosure(CodexClosure):
+    def completion_scope(self, registration: ProcessRegistration) -> EvidenceScope:
+        return EvidenceScope.LEADER_GROUP

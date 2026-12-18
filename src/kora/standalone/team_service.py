@@ -39,6 +39,7 @@ from kora.engine.worker_registration import (
     recover_registration,
 )
 from kora.models.first_agent import FirstAgentInstallation
+from kora.models.worker_claims import WorkerClaim
 from kora.models.workers import WorkerRegistration
 from kora.observability import ProcessDiagnostics
 from kora.plugins.authentication.static_token import (
@@ -47,6 +48,7 @@ from kora.plugins.authentication.static_token import (
 )
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
+from kora.plugins.runtime.local.team_codex import OfflineResponses
 from kora.protocols.authentication import NamespaceGrant
 from kora.protocols.time import Clock
 from kora.runner.identity import complete_identity
@@ -60,6 +62,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
+from kora.standalone.team_supervisor import qualify_offline_codex
 from kora.standalone.team_worker import TeamSupervisor, TeamWorker
 
 
@@ -132,6 +135,32 @@ class TeamService:
                 self.profile.limits,
             ),
         )
+
+    @asynccontextmanager
+    async def offline_worker(
+        self,
+        credential: WorkerCredential,
+        *,
+        executable: Path,
+        registry: Path,
+        responses: OfflineResponses,
+    ) -> AsyncGenerator[TeamWorker]:
+        await self._check_database()
+        async with (
+            qualify_offline_codex(
+                credential.principal.owner,
+                self.identifiers,
+                executable,
+                registry,
+                responses,
+                self.clock,
+                self.diagnostics,
+            ) as supervisor,
+            self.worker(
+                credential, supervisor.installation, supervisor.registration, supervisor
+            ) as worker,
+        ):
+            yield worker
 
     @asynccontextmanager
     async def worker(
@@ -307,6 +336,10 @@ class TeamService:
             async with database.read_snapshot() as reader:
                 if not await current(reader, False):
                     raise AgentExecutionRefused()
+
+            async def dispatch(claim: WorkerClaim, digest: str) -> None:
+                await claims.execution.require_team_dispatch(claim, principal, digest)
+
             worker = TeamWorker(
                 installation,
                 registration,
@@ -318,6 +351,7 @@ class TeamService:
                 clock,
                 ids,
                 stop,
+                dispatch,
             )
             async with asyncio.TaskGroup() as group:
                 group.create_task(scheduler.run())
