@@ -676,6 +676,30 @@ async def test_manual_start_refuses_an_inactive_version(
     assert all(not table for table in (await start_rows(database)).values())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", [{"status": "retired"}, {"execution_contract_digest": "1" * 64}]
+)
+async def test_start_rechecks_prepared_version_under_the_writer_lock(
+    database: Database, evaluator: Evaluator, change: dict[str, str]
+) -> None:
+    case = await deploy(database, evaluator)
+    request = request_for(case, version=case.version_id)
+    facts = await facts_for(database, case, request)
+    assert isinstance(facts, ManualStartFacts)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(graph_version)
+            .where(graph_version.c.id == case.version_id)
+            .values(**change)
+        )
+
+    result = await commit(database, case, request, facts)
+
+    assert result == StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
+    assert all(not table for table in (await start_rows(database)).values())
+
+
 async def wait_for_waiters(database: Database, count: int) -> None:
     if database.dialect is Dialect.SQLITE:
         await until(lambda: database.units_in_flight() == count + 1)
