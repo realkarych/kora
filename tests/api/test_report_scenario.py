@@ -34,6 +34,7 @@ from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatg
 from kora.plugins.storage.content_files import content_path
 from kora.protocols.harness import EventSink
 from kora.protocols.storage_models import ContentRef
+from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.personal_exchange import PersonalClient
@@ -147,7 +148,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         )
 
     params = batch("C2")
-    answers = [
+    groups = [
         [
             {"topic": "billing", "message_ids": ["M4", "M3"]},
             {"topic": "delivery", "message_ids": ["M2", "M1"]},
@@ -161,6 +162,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         [{"topic": "delivery", "message_ids": ["M1", "M2", "M3", "M4"]}],
         [{"topic": "unknown", "message_ids": ["M1", "M2", "M3", "M4"]}],
     ]
+    answers = [json.dumps({"groups": answer}) for answer in groups]
     expected = [
         {
             "topics": [
@@ -207,7 +209,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         database,
         clock,
         api_capture,
-        [json.dumps({"groups": answer}) for answer in answers],
+        answers,
         turns,
         delivered,
         corrupt,
