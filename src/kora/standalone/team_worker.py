@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Protocol
@@ -52,6 +53,7 @@ class TeamSupervisor(Protocol):
         *,
         deadline: float,
         stop: asyncio.Event,
+        authorize: Callable[[], Awaitable[None]],
     ) -> TeamTurn: ...
 
 
@@ -67,6 +69,7 @@ class TeamWorker:
     clock: Clock
     identifiers: IdentifierGenerator
     stop: asyncio.Event
+    dispatch: Callable[[WorkerClaim, str], Awaitable[None]]
 
     async def claim(self) -> WorkerClaim | None:
         identity = self.registration
@@ -157,6 +160,15 @@ class TeamWorker:
             raise AgentExecutionRefused()
         started = self.clock.monotonic_ns()
         deadline = asyncio.get_running_loop().time() + budget
+        authorized = False
+
+        async def authorize() -> None:
+            nonlocal authorized
+            if authorized:
+                raise AgentExecutionRefused()
+            await self.dispatch(claim, digest)
+            authorized = True
+
         async with asyncio.timeout_at(deadline):
             turn = await self.supervisor.run(
                 payload,
@@ -164,12 +176,14 @@ class TeamWorker:
                 claim.grant_history,
                 deadline=deadline,
                 stop=self.stop,
+                authorize=authorize,
             )
         duration = self.clock.monotonic_ns() - started
         result = turn.session
         runtime = turn.closure.runtime
         if (
-            turn.request_digest != digest
+            not authorized
+            or turn.request_digest != digest
             or result.harness != "codex"
             or result.installed_version != CODEX_VERSION
             or result.billing_class != "api_key"

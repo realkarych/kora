@@ -287,6 +287,38 @@ class AgentExecution:
             if self.team is not None:
                 writer_transaction(authority.connection).before_commit(self._confirm)
 
+    async def require_team_dispatch(
+        self, claim: WorkerClaim, principal: Principal, digest: str
+    ) -> None:
+        self._confirm()
+        async with self._transaction(claim, principal, sealed=True) as (
+            authority,
+            current,
+            sources,
+        ):
+            descriptor = ClaimRequestDescriptor.model_validate(
+                sources.values["execution_request"]
+            )
+            saved = current.attempt
+            if (
+                descriptor.digest != digest
+                or not await self._authorized(authority, claim)
+                or saved.current_dispatcher_open is not True
+                or current.grant.closed_at is not None
+                or current.grant.evidence is not None
+                or saved.execution_state == "stopped"
+                or saved.desired_state != "run"
+                or saved.cancel_cause is not None
+                or current.inherited_expiry
+                or saved.deadline_expired_at is not None
+                or (saved.deadline is not None and saved.deadline <= self.clock.now())
+                or current.node.current_attempt_id != saved.id
+                or current.node.status != "queued"
+                or current.run.status != "running"
+            ):
+                raise AgentExecutionRefused()
+            writer_transaction(authority.connection).before_commit(self._confirm)
+
     async def complete(
         self,
         claim: WorkerClaim,

@@ -11,6 +11,7 @@ from kora.plugins.harness.codex.app_server_messages import (
 )
 from kora.plugins.harness.codex.app_server_rpc import (
     AppServerRpc,
+    BeforeWrite,
     ControlRequest,
     Notification,
 )
@@ -140,7 +141,7 @@ async def observe_app_server_turn(
     on_started: Callable[[str], None] | None = None,
     stop: asyncio.Event | None = None,
     output_schema: dict[str, object] | None = None,
-    before_start_write: Callable[[], None] | None = None,
+    before_start_write: BeforeWrite | None = None,
     decline_turn: DeclineTurn | None = None,
 ) -> TurnCompletion:
     identifier(thread_id, TurnFailure.INVALID_START)
