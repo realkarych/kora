@@ -79,6 +79,26 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 
 On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
 
+### Isolated team storage on Linux
+
+Use a trusted checkout, Bash, OpenSSL and a local Linux Docker engine with Compose, BuildKit and ext4-backed Docker volumes. The Linux VM in Docker Desktop can supply the engine. The build needs network access to fetch pinned images, Python wheels, pnpm and frontend packages. Run from the repository root.
+
+```sh
+bash deploy/team/check.sh
+```
+
+The [launcher](../deploy/team/check.sh) generates a private project name and disposable credentials. The [Compose file](../deploy/team/compose.yaml) publishes no ports and uses an internal network. PostgreSQL and RustFS keep separate project volumes. The bucket setup enables object versions. The [test image](../deploy/team/Dockerfile) builds a wheel from the sdist offline after installing the locked dependencies. The check runs as an unprivileged user with a read-only container filesystem. Local artifact staging requires its own anonymous ext4 volume. A tmpfs or overlay staging root fails the local provider checks.
+
+Expect three passing [phases](../tests/team_authorization/compose.py).
+
+1. Apply the database migrations, deploy the feedback graph, start a run and check the saved answer. Repeat each conditional copy of the request, summary and session. Remove the application container and staging volume, then remove both services while keeping their data volumes.
+2. Restart PostgreSQL alone. A fresh application must return HTTP 503 for the authorized result read while the object service is unavailable.
+3. Restart RustFS. A fresh application verifies the result, graph version and usage for the authorized colleague. Another namespace, missing transcript access and a revoked grant must return HTTP 403 without reading objects.
+
+The exit handler removes only this project's containers, network, volumes and locally built image, then checks for remaining project resources. Pulled images and shared build caches stay in place. A forced kill or daemon loss can prevent cleanup. Use the printed project name to identify any leftovers before removing them.
+
+The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.

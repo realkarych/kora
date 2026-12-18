@@ -28,6 +28,10 @@ A **runtime** decides where an attempt executes. A **harness** runs an agent ses
 
 These are deployment targets. Check [installed provider declarations](../pyproject.toml) separately. A source module or test fixture alone does not make a backend selectable in an installation. [Standalone composition](../src/kora/standalone/) owns the local wiring.
 
+The [isolated Compose check](verification.md#isolated-team-storage-on-linux) runs a Linux wheel against separate PostgreSQL and RustFS containers on an internal network. The test supplies a storage composition to the team service. Publication still passes through local staging and its provider checks. The test copies the verified bytes to versioned S3 objects and persists their references in PostgreSQL. Later reads use those references without access to the original staging volume. The [object adapter](data.md#versioned-s3-object-checks) remains unavailable for ordinary installation selection.
+
+The Docker execution runtime still needs a host supervisor that can recover the same attempt after a worker restart. Keep candidate and publisher in separate containers. The candidate must have no control mounts, Docker socket, privileged mode or host PID namespace. Verify whole-container termination and private sealed transfer before giving the publisher only its reviewed input and trusted metadata. This requires separate runtime conformance, including descendant, volume and secret isolation checks.
+
 Concurrent [SQLite upgrades](../src/kora/db/migrations/__init__.py) of one absolute path on the same event loop take turns from the first catalog check through connection close. Waiting uses the SQLite busy timeout. Native database locks still govern other loops and processes.
 
 ## Stack
