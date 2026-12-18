@@ -257,9 +257,7 @@ async def _trigger(
 def trigger_handler(
     services: GraphServices, clock: Clock, *, team: bool = False
 ) -> TriggerHandler:
-    selection = ManualStartSelection(
-        services.database, services.team_execution, clock.now
-    )
+    selection = services.start_selection(clock)
 
     async def trigger(
         request: Request,

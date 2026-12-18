@@ -4,12 +4,15 @@ from dataclasses import dataclass
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncConnection
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
+from kora.api.authentication import authenticate_route
 from kora.api.errors import (
+    DependencyRetryContext,
     RequestRejection,
     definitive_error,
+    dependency_unavailable,
     internal_error,
     request_rejection,
 )
@@ -34,6 +37,7 @@ from kora.engine.start_records import prepare_manual_start_request
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.schedules import Action, ScheduleResponse, Weekly, WeeklyRequest
+from kora.protocols.authentication import Authenticator
 from kora.protocols.time import Clock
 
 
@@ -42,6 +46,7 @@ class ScheduleRoutes:
     services: GraphServices
     clock: Clock
     team: bool
+    authenticator: Authenticator
 
     async def run(
         self, request: Request, ns: str, graph: str, action: Action
@@ -55,6 +60,29 @@ class ScheduleRoutes:
         ):
             return forbidden
         database = self.services.database
+        deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
+        if action != "set":
+            try:
+                async with asyncio.timeout_at(deadline):
+                    async for chunk in request.stream():
+                        if chunk:
+                            raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
+                    authority = await authenticate_route(
+                        request,
+                        self.authenticator,
+                        self.clock,
+                        "user",
+                        current_authority=True,
+                    )
+                    if isinstance(authority, ApiErrorEnvelope):
+                        return authority
+                    principal = authority
+            except ClientDisconnect:
+                raise BodyRejected(RequestRejection.INCOMPLETE_BODY) from None
+            except TimeoutError:
+                return dependency_unavailable(
+                    DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
+                )
         operation = (
             NamespaceOperation.READ if action == "show" else NamespaceOperation.START
         )
@@ -63,11 +91,6 @@ class ScheduleRoutes:
             return forbidden
         if request.scope["query_string"]:
             raise BodyRejected(RequestRejection.SELECTORS)
-        if action != "set":
-            async for chunk in request.stream():
-                if chunk:
-                    raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
-        deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
         async with database.read_snapshot(deadline=deadline) as reader:
             graph_id = await graph_id_by_name(reader, namespace_id, graph)
             if graph_id is None:
@@ -115,7 +138,7 @@ class ScheduleRoutes:
                 principal,
                 start,
                 self.services.identifiers.new(),
-                deadline,
+                asyncio.get_running_loop().time() + START_READ_SECONDS,
             )
             if not isinstance(result, ManualStartFacts):
                 error = start_response(result, ns, request_id)

@@ -1,5 +1,6 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -349,18 +350,36 @@ async def select_manual_start(
         del candidate, principal, request, key
 
 
+class StartReads:
+    def __init__(self) -> None:
+        self._in_flight = 0
+
+    @contextmanager
+    def reserve(self, capacity: int) -> Iterator[bool]:
+        if self._in_flight >= capacity:
+            yield False
+            return
+        self._in_flight += 1
+        try:
+            yield True
+        finally:
+            self._in_flight -= 1
+
+
 class ManualStartSelection:
     def __init__(
         self,
         database: Database,
         team: TeamExecution | None = None,
         clock: Callable[[], datetime] | None = None,
+        *,
+        reads: StartReads | None = None,
     ) -> None:
         self.database: Database = database
         self.team = team
         self.clock = clock
         self._capacity: int = database.snapshot_capacity
-        self._in_flight: int = 0
+        self._reads = reads if reads is not None else StartReads()
 
     async def select(
         self,
@@ -373,10 +392,9 @@ class ManualStartSelection:
     ) -> StartAcceptance | StartCandidate:
         if self._capacity == 0:
             return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
-        if self._in_flight >= self._capacity:
-            return StartAcceptance(AcceptanceOutcome.SELECTION_BUSY)
-        self._in_flight += 1
-        try:
+        with self._reads.reserve(self._capacity) as admitted:
+            if not admitted:
+                return StartAcceptance(AcceptanceOutcome.SELECTION_BUSY)
             return await select_manual_start(
                 self.database,
                 principal,
@@ -387,8 +405,6 @@ class ManualStartSelection:
                 clock=self.clock,
                 browser=browser,
             )
-        finally:
-            self._in_flight -= 1
 
 
 async def _read_acquisition(

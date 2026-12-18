@@ -33,7 +33,6 @@ from kora.engine.locks import (
 )
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
-    ManualStartSelection,
     StartAcceptance,
     StartResult,
     active_start_version,
@@ -196,7 +195,7 @@ async def validate_start(
     deadline: float,
 ) -> ManualStartFacts | StartResult:
     return await prepare_start(
-        ManualStartSelection(services.database, services.team_execution, clock.now),
+        services.start_selection(clock),
         principal,
         request,
         key,

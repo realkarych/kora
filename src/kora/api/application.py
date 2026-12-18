@@ -455,7 +455,9 @@ def create_application(
         )
 
         launchable = LaunchableGraphsRoute(deployment)
-        ScheduleRoutes(deployment, clock, team is not None).register(framework)
+        ScheduleRoutes(deployment, clock, team is not None, authenticator).register(
+            framework
+        )
         if console is not None:
             console.register_graphs(framework, launchable, trigger)
         graph_errors: dict[int | str, dict[str, object]] = {

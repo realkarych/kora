@@ -930,6 +930,7 @@ def serve_sqlite_api(
     from kora.db.graph_value_json import GraphValueRejected
     from kora.db.identifiers import IdentifierGenerator
     from kora.engine.admission_initialization import AdmissionInitialization
+    from kora.engine.start_acceptance import StartReads
     from kora.engine.worker_claim_poll import WorkerClaimPoll
     from kora.plugins.authentication.static_token import StaticTokenAuthenticator
     from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
@@ -979,6 +980,8 @@ def serve_sqlite_api(
             return refuse(log, ServingRefusal.DOMAIN_CONFIGURATION, EXIT_CONFIGURATION)
         selection = deployment_selection(harness, capabilities)
 
+    reads = StartReads()
+
     def application(database: "Database") -> ApiExchange:
         provider = load_provider(
             ProtocolName.AUTHENTICATION, "static_token", diagnostics
@@ -991,7 +994,7 @@ def serve_sqlite_api(
         deployment = (
             None
             if preparer is None or selection is None
-            else GraphServices(database, preparer, selection, identifiers)
+            else GraphServices(database, preparer, selection, identifiers, reads=reads)
         )
         registration = claims = initialization = None
         if worker is not None:
@@ -1042,7 +1045,7 @@ def serve_sqlite_api(
         )
         if preparer is not None:
             deployment = GraphServices(
-                database, preparer, selection, admission.identifiers
+                database, preparer, selection, admission.identifiers, reads=reads
             )
             scheduler.triggers = WeeklyRunner(deployment, clock).tick
         return scheduler

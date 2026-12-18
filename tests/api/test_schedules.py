@@ -1,5 +1,7 @@
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -376,3 +378,87 @@ async def test_interrupted_sweep_releases_reader_and_preserves_the_occurrence(
     assert len((await start_rows(database))["run"]) == 1
     assert ledger.outstanding == database.units_in_flight() == 0
     assert not preparer.busy
+
+
+@pytest.mark.asyncio
+async def test_delayed_empty_read_rechecks_viewer_before_returning_data(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    identity = await seed_case(database, "default")
+    clock = AuthorityClock(DUE - timedelta(minutes=1))
+    services = deployment_services(database, preparer, HARNESS)
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        services,
+    )
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        version = await publish(client)
+    headers = authorization(CREDENTIAL)
+
+    async def delayed_body() -> AsyncIterator[bytes]:
+        async with database.transaction() as writer:
+            await revoke_token(writer, identity.principal.token_id)
+        clock.moment = DUE
+        assert await WeeklyRunner(services, clock).tick()
+        yield b""
+
+    async with client_for(app) as http:
+        configured = await http.put(SET, headers=headers, json=schedule(version))
+
+        delayed = await http.request(
+            "GET", PATH, headers=headers, content=delayed_body()
+        )
+
+    assert configured.status_code == 200
+    assert delayed.status_code == 401
+    assert "items" not in delayed.json()
+    assert version not in delayed.text
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_manual_and_scheduled_starts_share_receipt_read_capacity(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    await seed_case(database, "default")
+    clock = AuthorityClock(DUE - timedelta(minutes=1))
+    services = deployment_services(database, preparer, HARNESS)
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        services,
+    )
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        version = await publish(client)
+    headers = authorization(CREDENTIAL)
+    async with client_for(app) as http:
+        configured = await http.put(SET, headers=headers, json=schedule(version))
+        assert configured.status_code == 200
+        clock.moment = DUE
+
+        with ExitStack() as held:
+            for _ in range(database.snapshot_capacity):
+                assert held.enter_context(
+                    services.reads.reserve(database.snapshot_capacity)
+                )
+            setting = await http.put(SET, headers=headers, json=schedule(version))
+            manual = await http.post(
+                PATH.removesuffix("/triggers") + "/runs",
+                headers=headers,
+                json={"params": {"name": PRIVATE}},
+            )
+            deferred = await WeeklyRunner(services, clock).tick()
+            shown = await http.get(PATH, headers=headers)
+        retried = await WeeklyRunner(services, clock).tick()
+
+    assert setting.status_code == manual.status_code == 503
+    assert not deferred
+    assert configured.json() == shown.json()
+    assert retried
+    assert len((await start_rows(database))["run"]) == 1
+    assert database.units_in_flight() == 0
