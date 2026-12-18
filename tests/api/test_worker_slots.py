@@ -12,7 +12,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import attempt, attempt_dispatcher
 from kora.models.first_agent import prepare_personal_request
-from kora.models.graphs import OpaqueObject
+from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -27,6 +27,22 @@ from tests.db.closing import ConnectionLedger
 from tests.scheduler.test_first_claim_scheduler import held_sql
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+async def submit_three(operator: KoraClient, deploy: DeployRequest) -> dict[str, str]:
+    version = (await operator.deploy("default", deploy)).response.graph_version_id
+    targets: dict[str, str] = {}
+    for target in ("a", "b", "c"):
+        request = TriggerRequest(
+            params=OpaqueObject({"target": target}), graph_version=version
+        )
+        accepted = (
+            await operator.trigger("default", "targets", request, target)
+        ).response
+        assert isinstance(accepted, AcceptedRun)
+        targets[accepted.run_id.removeprefix("run_")] = target
+    assert len(targets) == 3
+    return targets
 
 
 @pytest.mark.asyncio
@@ -88,7 +104,6 @@ async def test_two_slots_isolate_failed_output_and_refuse_foreign_seal(
     ledger = ConnectionLedger(database)
     service = Service(database, storage_dir / "unused", clock, api_capture.diagnostics)
     app = service.application(preparer)
-    targets: dict[str, str] = {}
     try:
         async with (
             lifespan(app),
@@ -97,18 +112,7 @@ async def test_two_slots_isolate_failed_output_and_refuse_foreign_seal(
             ) as operator,
         ):
             await service.recover()
-            version = (
-                await operator.deploy("default", deploy)
-            ).response.graph_version_id
-            for target in ("a", "b", "c"):
-                request = TriggerRequest(
-                    params=OpaqueObject({"target": target}), graph_version=version
-                )
-                accepted = (
-                    await operator.trigger("default", "targets", request, target)
-                ).response
-                assert isinstance(accepted, AcceptedRun)
-                targets[accepted.run_id.removeprefix("run_")] = target
+            targets = await submit_three(operator, deploy)
 
             async with asyncio.timeout(60):
                 if refusal:
@@ -159,6 +163,82 @@ async def test_two_slots_isolate_failed_output_and_refuse_foreign_seal(
         failed = key == received[0].attempt_id
         assert status == (first_status if failed else "succeeded")
         assert (closed is None) == (failed and refusal)
+    assert ledger.outstanding == database.units_in_flight() == 0
+    assert ledger.opened == ledger.closed
+
+
+@pytest.mark.asyncio
+async def test_stop_interrupts_both_live_turns_and_closes_their_grants(
+    storage_dir: Path, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    deploy = await target_graph(storage_dir)
+    replies = TargetReplies(storage_dir, 2, interrupt=True)
+
+    class Pair(PersonalWorker):
+        capacity = 2
+        turn = staticmethod(replies.turn)
+
+    class Service(TargetService):
+        worker_type = Pair
+
+    database = Database(settings, observe_sqlite_serving=True)
+    ledger = ConnectionLedger(database)
+    service = Service(database, storage_dir / "unused", clock, api_capture.diagnostics)
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            await service.recover()
+            targets = await submit_three(operator, deploy)
+
+            async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
+                tasks.create_task(service.run())
+                try:
+                    while len(list(replies.barrier.iterdir())) < 2:
+                        await asyncio.sleep(0.01)
+                finally:
+                    service.stop()
+            async with database.read_transaction() as reader:
+                grants = (
+                    await reader.execute(
+                        select(
+                            attempt.c.id,
+                            attempt.c.status,
+                            attempt.c.execution_state,
+                            attempt.c.lease_owner,
+                            attempt.c.lease_until,
+                            attempt_dispatcher.c.closed_at,
+                            attempt_dispatcher.c.evidence,
+                        ).join(
+                            attempt_dispatcher,
+                            attempt_dispatcher.c.attempt_id == attempt.c.id,
+                        )
+                    )
+                ).all()
+            for run_id in targets:
+                with pytest.raises(ApiError) as missing:
+                    await operator.get_run_result("default", "run_" + run_id)
+                assert missing.value.status == 404
+    finally:
+        await database.close_sqlite_serving()
+
+    assert len(replies.started) == len(grants) == 2
+    assert replies.interrupted == replies.started
+    assert len({row.id for row in grants}) == 2
+    for row in grants:
+        assert row.status == "failed"
+        assert row.execution_state == "stopped"
+        assert row.lease_owner is row.lease_until is None
+        assert row.closed_at is not None
+        assert row.evidence is not None
     assert ledger.outstanding == database.units_in_flight() == 0
     assert ledger.opened == ledger.closed
 

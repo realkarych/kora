@@ -209,7 +209,7 @@ Before publishing local tooling or storage, the release owner must inspect compl
 
 ### Independent runs
 
-Run the [two-slot scenario](../tests/api/test_worker_slots.py) and the [scheduler limits](../tests/scheduler/test_bounded_slots.py) first. The first two local agent processes must receive their distinct requests before either can answer. Check that a bad answer leaves its peer intact and a subsequent run can use the released capacity. A separate case sends a valid request through the wrong slot. The service refuses it, retains the open grant and lets the other slot finish. On SQLite and PostgreSQL, check graph and runtime limits, a smaller registered worker, replay, pending cancellation and recovery of one expired lease while its peer remains current.
+Run the [two-slot scenario](../tests/api/test_worker_slots.py) and the [scheduler limits](../tests/scheduler/test_bounded_slots.py) first. The first two local agent processes must receive their distinct requests before either can answer. Check that a bad answer leaves its peer intact and a subsequent run can use the released capacity. Stop the service with two live turns and a third target waiting. Both processes must acknowledge interruption, close their grants with evidence and release their leases. The third target must receive no grant. A separate case sends a valid request through the wrong slot. The service refuses it, retains the open grant and lets the other slot finish. On SQLite and PostgreSQL, check graph and runtime limits, a smaller registered worker, replay, pending cancellation and recovery of one expired lease while its peer remains current.
 
 ```sh
 uv run --offline --no-sync pytest -q tests/api/test_worker_slots.py tests/scheduler/test_bounded_slots.py

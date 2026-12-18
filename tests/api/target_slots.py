@@ -57,15 +57,22 @@ class TargetService(PersonalService):
 
 class TargetReplies:
     def __init__(
-        self, storage_dir: Path, slots: int, bad_target: str | None = None
+        self,
+        storage_dir: Path,
+        slots: int,
+        bad_target: str | None = None,
+        *,
+        interrupt: bool = False,
     ) -> None:
         self.storage_dir = storage_dir
         self.slots = slots
         self.bad_target = bad_target
+        self.interrupt = interrupt
         self.seconds = 0.0
         self.barrier = storage_dir / "started"
         self.barrier.mkdir()
         self.started: set[str] = set()
+        self.interrupted: set[str] = set()
 
     async def turn(
         self,
@@ -96,7 +103,7 @@ class TargetReplies:
                 root,
                 home,
                 workspace,
-                "complete",
+                "interrupt" if self.interrupt else "complete",
                 prompt=prompt,
                 schema=output_schema,
                 answer=json.dumps(answer),
@@ -119,5 +126,8 @@ class TargetReplies:
         assert gate.returncode == 0
         assert closure.evidence is not None
         assert not root.exists()
+        if self.interrupt:
+            assert result.result.data.subtype == "codex_interrupted"
+            self.interrupted.add(target)
         self.seconds += perf_counter() - start
         return result
