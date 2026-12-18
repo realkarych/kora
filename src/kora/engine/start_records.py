@@ -141,7 +141,7 @@ StartOutcome: TypeAlias = AcceptedStart | SkippedStart
 
 class StartReceipt(ManualStartIdentity):
     version: Annotated[StrictInt, Field(ge=1, le=1)]
-    kind: Literal["manual"]
+    kind: Literal["manual", "cron"]
     response: Annotated[StartOutcome, Field(discriminator="outcome")]
 
 

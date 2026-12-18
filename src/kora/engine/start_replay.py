@@ -192,6 +192,7 @@ async def _read_receipt(
     identity: ManualStartIdentity,
     key: str,
 ) -> StartReplay:
+    expected_kind = "cron" if key.startswith("cron:") and " " in key else "manual"
     result = None
     row = None
     try:
@@ -216,6 +217,8 @@ async def _read_receipt(
     if row is None:
         return replay_result(ReplayOutcome.ABSENT)
     receipt = decode_start_receipt(row[0])
+    if receipt.kind != expected_kind:
+        raise StartRecordRejected()
     if (receipt.namespace_id, receipt.graph_id) != (
         identity.namespace_id,
         identity.graph_id,
