@@ -1,9 +1,11 @@
 import asyncio
 import secrets
+from itertools import count
 from pathlib import Path
 
 import pytest
 
+from kora.plugins.harness.codex.app_server_rpc import AppServerRpc
 from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES, ChatGPTRefused
 from kora.plugins.harness.codex.launch_configuration import (
     CODEX_VERSION,
@@ -213,3 +215,72 @@ async def test_only_a_verified_team_thread_receives_input(fault: str) -> None:
         assert result.usage[0].model == MODEL
         assert result.usage[0].output_tokens == 10
         assert checked_structured_output(result).value == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_revocation_while_completing_a_buffered_notice_blocks_dispatch() -> None:
+    pending = asyncio.Event()
+    revoked = asyncio.Event()
+    authorized = asyncio.Event()
+
+    class Reader:
+        def __init__(self, source: asyncio.StreamReader) -> None:
+            self.source = source
+            self.frames = 0
+
+        async def readline(self) -> bytes:
+            return await self.source.readline()
+
+        async def read(self, size: int, /) -> bytes:
+            self.frames += 1
+            if self.frames == 6:
+                pending.set()
+                await revoked.wait()
+                return b"{}}\n"
+            line = await self.readline()
+            if self.frames == 5:
+                line += b'{"method":"progress","params":'
+            assert len(line) < size
+            return line
+
+    async def authorize() -> None:
+        authorized.set()
+        if revoked.is_set():
+            raise TeamTurnRefused()
+
+    async with wire() as connection:
+        rpc = AppServerRpc(
+            Reader(connection.reader),
+            connection.writer,
+            clock=asyncio.get_running_loop().time,
+            next_request_id=count(1).__next__,
+            max_messages=20,
+            max_frame_bytes=8192,
+        )
+        task = connection.start(
+            team_turn(
+                rpc,
+                PROFILE,
+                home=HOME,
+                workspace=WORK,
+                prompt="Must not leave",
+                schema={"type": "object"},
+                deadline=future_deadline(),
+                stop=asyncio.Event(),
+                clock=SystemClock(),
+                confirm=lambda: True,
+                authorize=authorize,
+            )
+        )
+        await prepare(connection, "ok")
+        await pending.wait()
+        assert not authorized.is_set()
+
+        revoked.set()
+        with pytest.raises(TeamTurnRefused):
+            await task
+        connection.writer.write_eof()
+        remainder = await connection.peer_reader.read()
+
+        assert authorized.is_set()
+        assert remainder == b""

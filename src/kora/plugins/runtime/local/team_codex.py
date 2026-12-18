@@ -200,25 +200,26 @@ class IsolatedCodex:
                 await joined(
                     asyncio.to_thread(reader.command_prelaunch, sweep.baseline, cutoff)
                 )
-                descriptor = os.open(
-                    workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                )
-                try:
-                    if closure is not None:
-                        closure.request_launch()
-                    gate = start_gated(
-                        launch,
-                        new_operation_id(),
-                        descriptor,
-                        cutoff,
-                        clock,
-                        stdio_limit=FRAME_BYTES,
-                    )
-                    self.unresolved = True
-                finally:
-                    os.close(descriptor)
                 registered = None
+                gate = None
                 try:
+                    descriptor = os.open(
+                        workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                    )
+                    try:
+                        if closure is not None:
+                            closure.request_launch()
+                        gate = start_gated(
+                            launch,
+                            new_operation_id(),
+                            descriptor,
+                            cutoff,
+                            clock,
+                            stdio_limit=FRAME_BYTES,
+                        )
+                        self.unresolved = True
+                    finally:
+                        os.close(descriptor)
                     registration = await gate.prepare()
                     if closure is not None:
                         await joined(asyncio.to_thread(closure.register, registration))
@@ -247,7 +248,8 @@ class IsolatedCodex:
                         authorize=authorize,
                     )
                 finally:
-                    await joined(self._finish(gate, registered, sweep))
+                    if gate is not None:
+                        await joined(self._finish(gate, registered, sweep))
                 if not peer.authenticated.is_set():
                     raise TeamTurnRefused()
                 return result

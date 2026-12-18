@@ -172,7 +172,12 @@ async def team_turn(
         check_deadline=lambda: rpc.check_deadline(deadline),
     )
     session = AppServerTurnSession(thread, max_messages=8, max_tools=1)
-    await authorize()
+
+    async def dispatch() -> None:
+        running()
+        await authorize()
+        running()
+
     await session.run(
         rpc,
         prompt=prompt,
@@ -180,7 +185,7 @@ async def team_turn(
         output_schema=dict(schema),
         stop=stop,
         observe=_observe,
-        before_start_write=running,
+        before_start_write=dispatch,
         usage_observer=UsageObserver(clock.now, usage.observe),
     )
     snapshot = session.snapshot()

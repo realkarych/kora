@@ -16,7 +16,11 @@ from kora.plugins.harness.codex.app_server_messages import (
     TurnMessages,
     reject_premature_message,
 )
-from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, Notification
+from kora.plugins.harness.codex.app_server_rpc import (
+    AppServerRpc,
+    BeforeWrite,
+    Notification,
+)
 from kora.plugins.harness.codex.app_server_tools import (
     ToolCounts,
     ToolObservation,
@@ -123,7 +127,7 @@ class AppServerTurnSession:
         usage_observer: UsageObserver | None = None,
         on_message: Callable[[int, CompletedMessage], None] | None = None,
         on_tool_completed: Callable[[ToolObservation], None] | None = None,
-        before_start_write: Callable[[], None] | None = None,
+        before_start_write: BeforeWrite | None = None,
     ) -> TurnCompletion:
         if self._used:
             on_tool_completed = None
