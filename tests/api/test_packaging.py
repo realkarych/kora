@@ -35,6 +35,7 @@ from kora.engine.start_records import AcceptedStart, decode_start_receipt
 from kora.ir.json import JsonObject, JsonValue, parse_json_object
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.graphs import DeployResponse
+from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEvent, RunEventPage
 from kora.models.runs import AcceptedRun
 from kora.sqlite.driver import Connection as GuardedConnection
@@ -824,7 +825,11 @@ async def test_installed_sqlite_api_serves_health_and_authenticated_schema(
     definition = parse_json_object(schema.json())
     assert definition["openapi"] == "3.1.0"
     assert isinstance(definition["paths"], dict)
-    assert set(definition["paths"]) == {"/healthz", RouteName.RUN_EVENTS.value}
+    assert set(definition["paths"]) == {
+        RouteName.HEALTH.value,
+        RouteName.RUN_EVENTS.value,
+        RouteName.RUN_COST.value,
+    }
     assert "servers" not in definition
     for response in disabled:
         assert response.status_code == 404
@@ -1724,6 +1729,13 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         accepted = await installed_cli(
             serving_installation, tmp_path, client_environment, start
         )
+        outcome = AcceptedRun.model_validate_json(accepted.stdout)
+        cost = await installed_cli(
+            serving_installation,
+            tmp_path,
+            client_environment,
+            ["cost", outcome.run_id, "--namespace", NAMESPACE, "--json"],
+        )
         replay = await installed_cli(
             serving_installation, tmp_path, client_environment, start
         )
@@ -1751,6 +1763,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         RouteName.LAUNCHABLE_GRAPHS.value,
         RouteName.LAUNCHABLE_GRAPH.value,
         RouteName.RUN_EVENTS.value,
+        RouteName.RUN_COST.value,
     }
     assert wrong_namespace.status_code == 403
     assert (
@@ -1766,7 +1779,11 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         ApiErrorEnvelope.model_validate_json(refused_replay.stdout).error.code
         == "API005"
     )
-    outcome = AcceptedRun.model_validate_json(accepted.stdout)
+    assert cost.code == 0, cost.stderr
+    empty = RunCostTree.model_validate_json(cost.stdout)
+    assert empty.run_id == outcome.run_id
+    assert empty.cost.usd_estimate == "0"
+    assert empty.nodes == ()
     [saved] = rows["run"]
     [inputs] = rows["run_inputs"]
     [receipt] = rows["receipt"]
