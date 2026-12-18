@@ -89,6 +89,9 @@ async def submit(operator: KoraClient, version: str, size: int) -> dict[str, str
         assert accepted.graph_version_id == version
         assert accepted.run_id not in targets
         targets[accepted.run_id] = target
+        if i == size - 1:
+            replay = await operator.trigger("default", "targets", request, target)
+            assert replay.response == accepted
     if size == 1000:
         overflow = TriggerRequest(
             params=OpaqueObject({"target": "overflow"}), graph_version=version
@@ -106,8 +109,9 @@ async def submit(operator: KoraClient, version: str, size: int) -> dict[str, str
 @pytest.mark.measurement
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [10, 100, 1000])
+@pytest.mark.parametrize("slots", [1, 4])
 async def test_independent_runs(
-    size: int, storage_dir: Path, preparer: DeploymentPreparer
+    slots: int, size: int, storage_dir: Path, preparer: DeploymentPreparer
 ) -> None:
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
@@ -123,6 +127,10 @@ async def test_independent_runs(
     completed: asyncio.Queue[float] = asyncio.Queue()
     bad_target = f"target-{size // 2}"
     turn_seconds = 0.0
+    barrier = storage_dir / "started"
+    barrier.mkdir()
+    started: set[str] = set()
+    channels: set[int] = set()
 
     async def recorded_turn(
         *,
@@ -141,6 +149,9 @@ async def test_independent_runs(
             prompt.split("Input data (JSON)\n")[1], allow_whitespace=True
         ).object()
         target = params["target"]
+        assert isinstance(target, str)
+        assert target not in started
+        started.add(target)
         answer = {"checked": None if target == bad_target else target}
         with TemporaryDirectory(dir=storage_dir) as directory:
             root = Path(directory)
@@ -154,6 +165,7 @@ async def test_independent_runs(
                 prompt=prompt,
                 schema=output_schema,
                 answer=json.dumps(answer),
+                barrier=(str(barrier), slots) if len(started) <= slots else None,
             )
             result = await run_gated_chatgpt_turn(
                 gate,
@@ -174,6 +186,7 @@ async def test_independent_runs(
         return result
 
     class RecordedWorker(PersonalWorker):
+        capacity = slots
         turn = staticmethod(recorded_turn)
 
         async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
@@ -182,6 +195,7 @@ async def test_independent_runs(
             assert claim.params == {"target": targets[run_id]}
             assert "gv_" + claim.execution_context.graph_version_id == version
             attempts[run_id] = claim.attempt_id
+            channels.add(id(self.channel))
             start = perf_counter()
             await super().execute(client, claim)
             completed.put_nowait(perf_counter() - start)
@@ -242,6 +256,9 @@ async def test_independent_runs(
                     finally:
                         service.stop()
 
+                assert len(channels) == slots
+                assert len(list(barrier.iterdir())) == slots
+                assert started == set(targets.values())
                 assert attempts.keys() == targets.keys()
                 assert len(set(attempts.values())) == size
                 for sweep in (1, 2):
@@ -280,7 +297,7 @@ async def test_independent_runs(
                     assert result["output"] == {"checked": target}
                     successes.add(target)
                 assert len(successes) == size - 1
-                waits, peak = await check_history(database, attempts, failure)
+                waits, peak = await check_history(database, attempts, failure, slots)
                 report(
                     size,
                     "verified",
@@ -289,6 +306,7 @@ async def test_independent_runs(
                     failures=1,
                     capacity_waits=waits,
                     peak_slots=peak,
+                    concurrent_peers=len(list(barrier.iterdir())),
                 )
         finally:
             await database.close_sqlite_serving()

@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import ClassVar
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.client import KoraClient
@@ -36,6 +37,55 @@ from kora.standalone.report_process import ReportInvalid, ReportProcessError, ru
 from kora.standalone.report_result import ReportResult, UnavailableReport
 
 
+class WorkerDispatch:
+    def __init__(
+        self,
+        registration: WorkerRegistration,
+        identifiers: IdentifierGenerator,
+        stop: asyncio.Event,
+    ) -> None:
+        self.registration = registration
+        self.identifiers = identifiers
+        self.stop = stop
+        self.lock = asyncio.Lock()
+        self.registered = False
+
+    async def next_claim(
+        self, client: PersonalClient, claims: KoraClient
+    ) -> WorkerClaim | None:
+        identity = self.registration
+        async with self.lock:
+            if self.stop.is_set():
+                return None
+            if not self.registered:
+                worker = await client.register_worker(identity)
+                if (
+                    worker.worker_id != identity.name
+                    or worker.incarnation_id != identity.incarnation_id
+                ):
+                    raise AgentExecutionRefused()
+                self.registered = True
+            while not self.stop.is_set():
+                response = await claims.claim_worker(
+                    identity.name,
+                    WorkerClaimRequest(
+                        runtime=identity.runtime,
+                        incarnation_id=identity.incarnation_id,
+                        execution_domain_id=identity.execution_domain_id,
+                        max=1,
+                        claim_id=self.identifiers.new(),
+                    ),
+                )
+                if response.claim is not None:
+                    return response.claim
+                try:
+                    async with asyncio.timeout(0.5):
+                        await self.stop.wait()
+                except TimeoutError:
+                    continue
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class PersonalWorker:
     executable: Path
@@ -44,38 +94,16 @@ class PersonalWorker:
     registration: WorkerRegistration
     channel: PersonalChannel
     clock: Clock
-    identifiers: IdentifierGenerator
     stop: asyncio.Event
 
+    capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
 
-    async def run(self, client: PersonalClient, claims: KoraClient) -> None:
-        identity = self.registration
-        worker = await client.register_worker(identity)
-        if (
-            worker.worker_id != identity.name
-            or worker.incarnation_id != identity.incarnation_id
-        ):
-            raise AgentExecutionRefused()
-        while not self.stop.is_set():
-            response = await claims.claim_worker(
-                worker.worker_id,
-                WorkerClaimRequest(
-                    runtime=identity.runtime,
-                    incarnation_id=identity.incarnation_id,
-                    execution_domain_id=identity.execution_domain_id,
-                    max=1,
-                    claim_id=self.identifiers.new(),
-                ),
-            )
-            if response.claim is not None:
-                await self.execute(client, response.claim)
-            else:
-                try:
-                    async with asyncio.timeout(0.5):
-                        await self.stop.wait()
-                except TimeoutError:
-                    pass
+    async def run(
+        self, dispatch: WorkerDispatch, client: PersonalClient, claims: KoraClient
+    ) -> None:
+        while (claim := await dispatch.next_claim(client, claims)) is not None:
+            await self.execute(client, claim)
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant

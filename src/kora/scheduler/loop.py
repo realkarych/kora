@@ -54,6 +54,26 @@ def first_claim_scheduler(
 ) -> Scheduler:
     if not admission.installed or admission.global_limit != 1:
         raise ValueError("first-Claim scheduling requires single-slot admission")
+    return bounded_claim_scheduler(
+        admission, read_seconds=read_seconds, page_size=page_size, team=team
+    )
+
+
+def bounded_claim_scheduler(
+    admission: AdmissionProcessor,
+    *,
+    read_seconds: float = 10.0,
+    page_size: int = 100,
+    team: TeamExecution | None = None,
+) -> Scheduler:
+    capacity = admission.global_limit
+    if (
+        not admission.installed
+        or type(capacity) is not int
+        or capacity <= 0
+        or (capacity != 1 and (team is not None or admission.installation.team_codex))
+    ):
+        raise ValueError("a bounded admission profile is required")
     database, limits = admission.database, admission.limits
     clock, identifiers = admission.clock, admission.identifiers
     source = limits.preparation.snapshot
