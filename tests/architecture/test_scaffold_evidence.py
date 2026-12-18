@@ -181,14 +181,14 @@ FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
         LAUNCH_NODES[4],
-        INSTALLED_PI_READ,
-        LAUNCH_NODES[7],
+        LAUNCH_NODES[8],
         *NATIVE_NEIGHBOURS,
     ),
     SECOND_LAUNCH: (
         *LAUNCH_NODES[:4],
         LAUNCH_NODES[5],
-        LAUNCH_NODES[8],
+        INSTALLED_PI_READ,
+        LAUNCH_NODES[7],
         INSTALLED_PI_SUITE,
         *INSTALLATION_CASES,
         *ADMISSION_CASES,
@@ -1198,15 +1198,41 @@ def test_launcher_argument_file_only_encodes_canonical_ids_from_the_four_modules
         launch_selection_bytes(selected)
 
 
+def write_previous_linux_launch_reports(root: Path, python: str) -> None:
+    previous_first = (
+        LAUNCH_NODES[4],
+        INSTALLED_PI_READ,
+        LAUNCH_NODES[7],
+        *NATIVE_NEIGHBOURS,
+    )
+    previous = {
+        FIRST_LAUNCH: previous_first,
+        SECOND_LAUNCH: tuple(
+            node for node in LAUNCH_NODES if node not in previous_first
+        ),
+    }
+
+    for lane, nodes in previous.items():
+        directory = lane_directory(root, "ubuntu-24.04", python, lane)
+        (directory / "selection.txt").write_text(selection_text(nodes))
+        write_junit(directory / "junit.xml", identities(nodes))
+        rehash(directory, ["selection.txt", "junit.xml"])
+
+
 @pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
 def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     tmp_path: Path, python: str
 ) -> None:
-    complete_evidence(tmp_path)
-    launch = lane_directory(tmp_path, "ubuntu-24.04", python, SECOND_LAUNCH)
-    ordinary = lane_directory(tmp_path, "ubuntu-24.04", python, "local-runtime")
+    misplaced = tmp_path / "misplaced"
+    previous = tmp_path / "previous"
+    complete_evidence(misplaced)
+    shutil.copytree(misplaced, previous)
+    launch = lane_directory(misplaced, "ubuntu-24.04", python, SECOND_LAUNCH)
+    ordinary = lane_directory(misplaced, "ubuntu-24.04", python, "local-runtime")
     assigned = LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
     pi_node = INSTALLATION_CASES[0]
+
+    write_previous_linux_launch_reports(previous, python)
     write_junit(
         launch / "junit.xml",
         identities(tuple(node for node in assigned if node != pi_node)),
@@ -1218,10 +1244,12 @@ def test_linux_local_runtime_launch_requires_each_case_in_its_assigned_report(
     rehash(launch, ["junit.xml"])
     rehash(ordinary, ["junit.xml"])
 
+    with pytest.raises(EvidenceFailure, match="differs from its ordered assignment"):
+        verify(previous)
     with pytest.raises(
         EvidenceFailure, match="do not match their collection partition"
     ):
-        verify(tmp_path)
+        verify(misplaced)
 
 
 @pytest.mark.parametrize(

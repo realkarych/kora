@@ -516,10 +516,10 @@ def local_runtime_partition(
         BOUND_NATIVE_LAUNCH_MODULE: extra_lane,
         CLAUDE_LAUNCHER_MODULE: second,
         PI_NATIVE_LAUNCH_MODULE: first,
-        INSTALLED_PI_READ_MODULE: MACOS_EXTRA_LAUNCH_LANE if macos else first,
-        INSTALLED_PI_SEQUENCE_MODULE: MACOS_PI_SEQUENCE_LANE if macos else first,
+        INSTALLED_PI_READ_MODULE: MACOS_EXTRA_LAUNCH_LANE if macos else second,
+        INSTALLED_PI_SEQUENCE_MODULE: MACOS_PI_SEQUENCE_LANE if macos else second,
         PI_SUITE_MODULE: second,
-        PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else second,
+        PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else first,
     }
     pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, extra_lane)
     shared_tools: set[str] = set()
