@@ -1260,6 +1260,33 @@ def compose_application(
         deploy_command(environment, diagnostics, path, as_json)
 
     @app.command(
+        name="set-default", help="Select the default graph version for future starts."
+    )
+    def set_default(
+        graph: str,
+        graph_version: Annotated[
+            str, typer.Option("--graph-version", help="Active version to select.")
+        ],
+        expected_graph_version: Annotated[
+            str,
+            typer.Option("--expected-graph-version", help="Current default version."),
+        ],
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.graphs import set_default_command
+
+        set_default_command(
+            environment,
+            diagnostics,
+            namespace,
+            graph,
+            graph_version,
+            expected_graph_version,
+            as_json,
+        )
+
+    @app.command(
         name="launchable-graphs",
         help="List active graphs or inspect one graph's input schema.",
     )

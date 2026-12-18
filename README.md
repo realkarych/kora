@@ -30,7 +30,7 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
 
 Expect JSON with three nodes named `agent`, `gate` and `approve`. To compile the [single Codex step](examples/feedback/graph.py), use `examples/feedback/graph.py` in the same command. Its `triage` node takes customer messages at run time and declares the expected JSON response. Compilation does not run an agent.
 
-[Publish a reviewed Git commit](design/interfaces.md#publish-a-graph-from-git) to try the handoff from author to operator. The example checks which version a teammate can start and which input it requires. Switching the default back to an older version is still pending.
+[Publish a reviewed Git commit](design/interfaces.md#publish-a-graph-from-git) to try the handoff from author to operator. The example checks which version a teammate can start and which input it requires. [Switch the default](design/interfaces.md#switch-the-default-version) to roll back future starts while accepted runs keep their release.
 
 [Run the report on a Mac](design/verification.md#run-the-feedback-graph-on-a-mac) to see how two customers with one billing complaint each outrank 30 delivery complaints from one customer. The installed worker uses your Codex sign-in, then runs a checked Python module. Read the report, message IDs and token counts with `kora result run_ID --json` after restarting Kora.
 

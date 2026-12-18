@@ -41,6 +41,7 @@ from kora.db.grant_history_v1 import (
     dispatcher_history_indexes,
     lease_epoch_type,
 )
+from kora.db.graph_default_v1 import graph_default_elements
 from kora.db.graph_deployment_stage_v1 import (
     OCCURRENCE_TABLE,
     STAGE_TABLE,
@@ -265,6 +266,8 @@ graph_version: Table = Table(
     *audit_columns(),
     UniqueConstraint("graph_id", "number"),
 )
+
+graph_default: Table = Table("graph_default", metadata, *graph_default_elements())
 
 GRAPH_VERSION_SCOPE_INDEX: str = "ix_graph_version_graph_id_id"
 Index(GRAPH_VERSION_SCOPE_INDEX, graph_version.c.graph_id, graph_version.c.id).ddl_if(

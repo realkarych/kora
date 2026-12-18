@@ -1706,6 +1706,28 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         )
         assert deployed.code == 0, deployed.stderr
         published = DeployResponse.model_validate_json(deployed.stdout)
+        selected = await installed_cli(
+            serving_installation,
+            tmp_path,
+            client_environment,
+            [
+                "set-default",
+                GRAPH,
+                "--namespace",
+                NAMESPACE,
+                "--json",
+                "--graph-version",
+                published.graph_version_id,
+                "--expected-graph-version",
+                published.graph_version_id,
+            ],
+        )
+        assert selected.code == 0, selected.stderr
+        assert json.loads(selected.stdout) == {
+            "graph": GRAPH,
+            "number": 1,
+            "graph_version_id": published.graph_version_id,
+        }
         start = [
             "trigger",
             GRAPH,
@@ -1747,6 +1769,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
     assert set(paths) == {
         RouteName.HEALTH.value,
         RouteName.GRAPH_VERSIONS.value,
+        RouteName.GRAPH_DEFAULT.value,
         RouteName.GRAPH_RUNS.value,
         RouteName.TRIGGERS.value,
         RouteName.WEEKLY.value,

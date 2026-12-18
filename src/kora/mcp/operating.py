@@ -34,7 +34,7 @@ TRIGGER_SCHEMA: dict[str, object] = {
         "graph": {"type": "string", "description": "Name of the deployed graph."},
         "graph_version": {
             "type": "string",
-            "description": "A gv_ version identifier; the latest version if omitted.",
+            "description": "Omit the gv_ version ID to use the graph default.",
         },
         "idempotency_key": {
             "type": "string",

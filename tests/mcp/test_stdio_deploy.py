@@ -176,7 +176,11 @@ async def test_mcp_deploy_without_files(
     tools = cast("list[JsonObject]", cast("JsonObject", listed["result"])["tools"])
     published_content = cast("JsonObject", published["structuredContent"])
     rejected_content = cast("JsonObject", rejected["structuredContent"])
-    assert [tool["name"] for tool in tools] == ["kora_deploy", "kora_compile"]
+    assert [tool["name"] for tool in tools] == [
+        "kora_deploy",
+        "kora_compile",
+        "kora_set_default",
+    ]
     assert published.get("isError") is not True
     assert cast("str", published_content["graph_version_id"]).startswith("gv_")
     assert published_content["reused"] is False
