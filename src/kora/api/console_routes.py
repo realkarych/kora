@@ -137,7 +137,7 @@ class ConsoleRoutes:
         run_result: RunResultRoute | None,
         inbox: str | None = None,
     ) -> None:
-        async def current(request: Request) -> Response:
+        async def current_session(request: Request) -> Response:
             if not self.same_origin(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             return await read_session_page(
@@ -150,7 +150,7 @@ class ConsoleRoutes:
 
         framework.add_api_route(
             RouteName.CURRENT_SESSION.value,
-            current,
+            current_session,
             methods=list(CONSOLE_ROUTES[RouteName.CURRENT_SESSION]),
             operation_id="read_current_session",
             response_model=CurrentSessionPage,

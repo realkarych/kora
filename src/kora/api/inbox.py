@@ -347,6 +347,10 @@ class InboxRoutes:
             status = await resolve_review(
                 context, reply=None if answer is None else (principal, answer, active)
             )
+            if status is None:
+                return conflict(
+                    await request_status(writer, self.namespace_id, review.item.id)
+                )
             if status in ("approved", "rejected"):
 
                 def before_commit() -> None:

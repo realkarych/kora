@@ -6,19 +6,24 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert, select, update
 
+from kora.api.application import create_application
 from kora.api.console_routes import CSRF
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.inbox import InboxRoutes
 from kora.db.tables import approval_request, artifact_version, attempt, wait
 from kora.db.tables import run as runs
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.models.inbox import InboxPage, InboxReview
+from kora.models.run_result import RunResult
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.protocols.inbox import InboxItem
 from kora.standalone.team_authentication import team_routes
+from tests.api.support import lifespan
 from tests.cli.test_compile_command import compile_json
 from tests.cli.test_deploy_command import kora
 from tests.client.support import write_tls_material
@@ -349,3 +354,77 @@ async def test_wait_lifecycle(
             assert result.json()["output"] == ANSWER
         else:
             assert result.status_code != 200
+
+
+@pytest.mark.asyncio
+async def test_scheduler_expires_review_before_response_lock(
+    case: TeamCase, directory: TeamDirectory, client: OidcClient
+) -> None:
+    await configure(case, directory)
+    service = case.service
+    clock = service.clock
+    assert isinstance(clock, AuthorityClock)
+
+    async def delayed(namespace: str, item: InboxItem) -> RunResult | None:
+        result = await service.records.review(namespace, item)
+        clock.moment = item.deadline
+        while True:
+            async with service.database.read_transaction() as reader:
+                if await reader.scalar(select(approval_request.c.status)) == "expired":
+                    return result
+
+    async with (
+        case.open() as (worker, browser),
+        AsyncClient(trust_env=False) as transport,
+    ):
+        operator = await case.login(browser, SUBJECT)
+        reviewer = await case.login(browser, "colleague")
+        _, version = await case.publish(browser, operator)
+        await case.start(browser, operator, version)
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        page = await browser.get(INBOX, headers=reviewer)
+        (item,) = InboxPage.model_validate_json(page.content).items
+        team = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            service.database,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            transport,
+        )
+        app = create_application(
+            team.authenticator,
+            service.diagnostics,
+            clock,
+            service.identifiers.new,
+            team=team,
+            inbox=InboxRoutes(
+                team.console,
+                service.namespace_id,
+                delayed,
+                service.identifiers,
+                service.profile.limits,
+            ),
+        )
+        async with (
+            lifespan(app),
+            AsyncClient(
+                transport=ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            ) as second,
+        ):
+            response = await second.post(
+                f"{INBOX}/{item.id}/respond",
+                headers=reviewer,
+                json={"revision": item.revision(), "decision": "approve"},
+            )
+            async with service.database.read_transaction() as reader:
+                state = (
+                    await reader.execute(
+                        select(approval_request.c.status, approval_request.c.response)
+                    )
+                ).one()
+
+            assert response.status_code == 409, response.text
+            assert response.json()["error"]["message"] == "This question has expired."
+            assert state == ("expired", None)
