@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -355,7 +355,7 @@ class StartReads:
         self._in_flight = 0
 
     @contextmanager
-    def reserve(self, capacity: int) -> Iterator[bool]:
+    def reserve(self, capacity: int) -> Generator[bool, None, None]:
         if self._in_flight >= capacity:
             yield False
             return
