@@ -24,6 +24,7 @@ from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.target_slots import TargetReplies, TargetService, target_graph
 from tests.db.closing import ConnectionLedger
+from tests.scheduler.test_first_claim_scheduler import held_sql
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -182,4 +183,80 @@ async def test_installed_turn_cannot_request_extra_slots(
     finally:
         await database.close_sqlite_serving()
 
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_poll_observes_completion_after_candidate_discovery(
+    storage_dir: Path, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    deploy = await target_graph(storage_dir)
+    replies = TargetReplies(storage_dir, 1)
+    database = Database(settings, observe_sqlite_serving=True)
+    finished = asyncio.Event()
+    active = asyncio.Event()
+
+    class Pair(PersonalWorker):
+        capacity = 2
+        turn = staticmethod(replies.turn)
+
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            active.set()
+            await read.wait()
+            await super().execute(client, claim)
+            release.set()
+            finished.set()
+
+    class Service(TargetService):
+        worker_type = Pair
+
+    service = Service(database, storage_dir / "unused", clock, api_capture.diagnostics)
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            await service.recover()
+            version = (
+                await operator.deploy("default", deploy)
+            ).response.graph_version_id
+            request = TriggerRequest(
+                params=OpaqueObject({"target": "only"}), graph_version=version
+            )
+            accepted = (
+                await operator.trigger("default", "targets", request, "only")
+            ).response
+            assert isinstance(accepted, AcceptedRun)
+
+            async with (
+                asyncio.timeout(40),
+                held_sql(
+                    database.reader_engine,
+                    lambda sql, _: (
+                        active.is_set()
+                        and "INDEXED BY ix_attempt_claim_candidate" in sql
+                        and "id >" not in sql
+                    ),
+                ) as (read, release),
+                asyncio.TaskGroup() as tasks,
+            ):
+                tasks.create_task(service.run())
+                try:
+                    await finished.wait()
+                finally:
+                    service.stop()
+            result = (
+                await operator.get_run_result("default", accepted.run_id)
+            ).document
+    finally:
+        await database.close_sqlite_serving()
+
+    assert result["output"] == {"checked": "only"}
     assert database.units_in_flight() == 0
