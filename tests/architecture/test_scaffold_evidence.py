@@ -181,14 +181,14 @@ FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
         LAUNCH_NODES[4],
-        INSTALLED_PI_READ,
-        LAUNCH_NODES[7],
+        LAUNCH_NODES[8],
         *NATIVE_NEIGHBOURS,
     ),
     SECOND_LAUNCH: (
         *LAUNCH_NODES[:4],
         LAUNCH_NODES[5],
-        LAUNCH_NODES[8],
+        INSTALLED_PI_READ,
+        LAUNCH_NODES[7],
         INSTALLED_PI_SUITE,
         *INSTALLATION_CASES,
         *ADMISSION_CASES,
@@ -1196,6 +1196,34 @@ def test_launcher_argument_file_only_encodes_canonical_ids_from_the_four_modules
 
     with pytest.raises(EvidenceFailure, match="invalid node ID"):
         launch_selection_bytes(selected)
+
+
+@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
+def test_scaffold_refuses_previous_linux_launch_split_with_complete_reports(
+    tmp_path: Path, python: str
+) -> None:
+    complete_evidence(tmp_path)
+    previous_first = (
+        LAUNCH_NODES[4],
+        INSTALLED_PI_READ,
+        LAUNCH_NODES[7],
+        *NATIVE_NEIGHBOURS,
+    )
+    previous = {
+        FIRST_LAUNCH: previous_first,
+        SECOND_LAUNCH: tuple(
+            node for node in LAUNCH_NODES if node not in previous_first
+        ),
+    }
+
+    for lane, nodes in previous.items():
+        directory = lane_directory(tmp_path, "ubuntu-24.04", python, lane)
+        (directory / "selection.txt").write_text(selection_text(nodes))
+        write_junit(directory / "junit.xml", identities(nodes))
+        rehash(directory, ["selection.txt", "junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="differs from its ordered assignment"):
+        verify(tmp_path)
 
 
 @pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
