@@ -122,7 +122,7 @@ export default function SessionPanel({ access, dialog, close, signOut, load, the
                   <code data-personal="">{item.name}</code>
                 </button>}</th>
               <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span>
-                {!dialog && item.transcripts && <button type="button" className="browse-graphs inbox-link"
+                {!dialog && item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs inbox-link"
                   onClick={() => { browse(item.name, true) }}>Inbox</button>}
               </td>
             </tr>)}</tbody>

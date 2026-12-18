@@ -98,7 +98,7 @@ export async function graphLaunchChecks(output: string) {
       } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
         await route.fulfill({ path: join(assets, path) })
       } else if (path === '/api/v1/auth/current-session?limit=100') {
-        await route.fulfill({ json: { owner: 'operator', approve: false, platform: false,
+        await route.fulfill({ headers: { 'X-Kora-Inbox': 'default' }, json: { owner: 'operator', approve: false, platform: false,
           items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
       } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
         await route.fulfill({ status: 204 })
@@ -291,6 +291,10 @@ export async function graphLaunchChecks(output: string) {
       await page.screenshot({ path: join(output, `inbox-${String(width)}.png`), fullPage: true })
     }
     await page.getByRole('textbox', { name: /Feedback/u }).fill('Please revise')
+    const refreshed = page.waitForResponse(origin + root + 'inbox/' + item.id)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await refreshed
+    assert.equal(await page.getByRole('textbox', { name: /Feedback/u }).inputValue(), 'Please revise')
     await page.getByRole('button', { name: 'Reject' }).click()
     await page.getByText(/changed, expired/u).waitFor()
     assert.equal(await page.locator('pre').count(), 0)

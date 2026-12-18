@@ -227,12 +227,28 @@ class InboxRoutes:
             async for chunk in request.stream():
                 if chunk:
                     return refusal(Code.VALIDATION)
+        clock = self.console.sessions.clock
+        browser = session and isinstance(session[1].credential, BrowserIdentity)
+        token_id = None if browser else principal.token_id
         async with self.console.database.read_snapshot() as reader:
             if not await granted_namespace_id(reader, ns, (namespace,)):
                 return refusal(Code.FORBIDDEN)
+            expiry = await TeamDirectory().reviewer_expiry(
+                reader, principal.owner, namespace, token_id, lock=False
+            )
+            if expiry is None or expiry <= clock.now():
+                return refusal(Code.FORBIDDEN)
+            if session and self.console.sessions.current(session[0]) is not session[1]:
+                return refusal(Code.UNAUTHENTICATED)
             rows = await pending(reader, namespace, request_id=item, after=cursor)
-            clock = self.console.sessions.clock
             if item is None:
+                if expiry <= clock.now():
+                    return refusal(Code.FORBIDDEN)
+                if (
+                    session
+                    and self.console.sessions.current(session[0]) is not session[1]
+                ):
+                    return refusal(Code.UNAUTHENTICATED)
                 return content(
                     InboxPage(
                         items=tuple(
@@ -255,13 +271,12 @@ class InboxRoutes:
         if session and self.console.sessions.current(session[0]) is not session[1]:
             return refusal(Code.UNAUTHENTICATED)
         if answer is None:
-            browser = session and isinstance(session[1].credential, BrowserIdentity)
             async with self.console.database.read_snapshot() as reader:
                 expiry = await TeamDirectory().reviewer_expiry(
                     reader,
                     principal.owner,
                     namespace,
-                    None if browser else principal.token_id,
+                    token_id,
                     lock=False,
                 )
                 if expiry is None or expiry <= clock.now():

@@ -606,7 +606,9 @@ def create_application(
             include_in_schema=False,
         )
     if console is not None:
-        console.register(framework, run_events, run_result)
+        console.register(
+            framework, run_events, run_result, inbox.namespace_id if inbox else None
+        )
     if team is not None:
         team.register(framework)
     if inbox is not None:

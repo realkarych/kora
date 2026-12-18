@@ -11,9 +11,10 @@ function Deadline({ deadline, now }: { deadline: string; now: number }) {
     {' · '}{new Date(deadline).toLocaleString()}</time>
 }
 
-function Evidence({ review, now, send }: { review: Review; now: number; send: (action: Action) => void }) {
+function Evidence({ review, now, send, comments, write }: {
+  review: Review; now: number; send: (action: Action) => void; comments: string; write: (value: string) => void
+}) {
   const { item, result, cost, json, revision } = review
-  const [comments, write] = useState('')
   const answer = (decision: 'approve' | 'reject') => { send({ kind: 'submit', id: item.id, revision, decision, comments }) }
   return <article>
     <div className="review-heading">
@@ -58,19 +59,23 @@ function Evidence({ review, now, send }: { review: Review; now: number; send: (a
 
 export default function Inbox({ namespace, marker, initial, expire, close }: Props) {
   const [view, show] = useState<View | null>(null)
+  const [draft, save] = useState<{ revision: string; comments: string } | null>(null)
   const [now, tick] = useState(Date.now)
   const current = useRef<AbortController | null>(null)
+  const selected = useRef<Action | null>(null)
   const send = useCallback((action: Action) => {
     if (current.current) return
     if (marker !== csrfToken()) { expire(); return }
     const controller = new AbortController()
     current.current = controller
+    selected.current = action.kind === 'submit' ? null : action
     show(null)
     void request(namespace, action, marker, controller.signal).then(result => {
       if (controller !== current.current) return
       current.current = null
       if (result.kind === 'expired' || marker !== csrfToken()) { expire(); return }
       tick(Date.now())
+      save(previous => result.kind === 'review' && previous?.revision === result.revision ? previous : null)
       show(result)
     })
   }, [namespace, marker, expire])
@@ -82,11 +87,15 @@ export default function Inbox({ namespace, marker, initial, expire, close }: Pro
       else tick(Date.now())
     }
     const timer = window.setInterval(check, 1000)
-    window.addEventListener('focus', check)
+    const focus = () => {
+      check()
+      if (selected.current && marker === csrfToken()) send(selected.current)
+    }
+    window.addEventListener('focus', focus)
     return () => {
       active = false
       window.clearInterval(timer)
-      window.removeEventListener('focus', check)
+      window.removeEventListener('focus', focus)
       current.current?.abort()
       current.current = null
     }
@@ -116,6 +125,7 @@ export default function Inbox({ namespace, marker, initial, expire, close }: Pro
         Next page
       </button>}
     </>}
-    {view?.kind === 'review' && <Evidence review={view} now={now} send={send} />}
+    {view?.kind === 'review' && <Evidence review={view} now={now} send={send}
+      comments={draft?.comments ?? ''} write={comments => { save({ revision: view.revision, comments }) }} />}
   </section>
 }

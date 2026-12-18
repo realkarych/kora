@@ -12,6 +12,8 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 
 ### Reviewing a team result
 
+The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window rechecks access and reloads the question. Feedback stays in memory only while the same revision is available.
+
 On **Your session**, choose **Inbox** beside the namespace, or choose **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
 
 Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.

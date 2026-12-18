@@ -323,17 +323,33 @@ class StagingMaintenance:
                 queued = None
                 review = False
                 if not lease:
-                    if not cancelled_early and not await admit_staging_inventory(
-                        writer, run_id, personal_codex=self.personal_codex
+                    if (
+                        self.team is not None
+                        and self.team.namespace_id == scope.namespace_id
+                        and parent.status == "running"
+                        and attempt_id is None
+                        and observed_at is None
                     ):
-                        if (
-                            self.team is None
-                            or self.team.namespace_id != scope.namespace_id
-                            or attempt_id is not None
-                            or observed_at is not None
-                        ):
-                            return False
-                        review = True
+                        review = (
+                            await writer.scalar(
+                                select(1)
+                                .where(
+                                    node_instance.c.run_id == run_id,
+                                    node_instance.c.kind == "human_input",
+                                    node_instance.c.status == "waiting",
+                                )
+                                .limit(1)
+                            )
+                            is not None
+                        )
+                    if (
+                        not cancelled_early
+                        and not review
+                        and not await admit_staging_inventory(
+                            writer, run_id, personal_codex=self.personal_codex
+                        )
+                    ):
+                        return False
                     if not review and attempt_id is None and observed_at is None:
                         queued = await self._queued_team_attempt(writer, parent)
                     scopes = (

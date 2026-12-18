@@ -202,7 +202,65 @@ class Pending:
     def run_id(self) -> str:
         return self.item.run_id[4:]
 
+    async def require_inventory(self, connection: AsyncConnection) -> None:
+        node, physical, timer, req = (
+            node_instance.c,
+            attempt.c,
+            wait.c,
+            approval_request.c,
+        )
+        nodes = select(node.id).where(node.run_id == self.run_id).limit(3).cte()
+        ids = select(nodes.c.id)
+        stopped = (
+            select(1)
+            .select_from(
+                node_instance.join(attempt, physical.node_instance_id == node.id)
+            )
+            .where(
+                node.run_id == self.run_id,
+                node.kind == "agent",
+                node.node_path == self.item.agent,
+                node.status == "succeeded",
+                node.top_level.is_(True),
+                node.subgraph_attempt == 1,
+                node.attempt_count == 1,
+                node.deadline_expired_at.is_(None),
+                node.current_attempt_id == physical.id,
+                physical.id == self.item.attempt_id,
+                physical.number == 1,
+                physical.status == "succeeded",
+                physical.desired_state == "run",
+                physical.execution_state == "stopped",
+                physical.recovery_required.is_(False),
+                physical.current_dispatcher_open.is_(False),
+                physical.lease_owner.is_(None),
+                physical.lease_until.is_(None),
+            )
+        )
+        checked = select(1).where(
+            stopped.exists(),
+            ~ids.offset(2).exists(),
+            ~select(1)
+            .where(
+                physical.node_instance_id.in_(ids), physical.id != self.item.attempt_id
+            )
+            .exists(),
+            ~select(1)
+            .where(
+                timer.node_instance_id.in_(ids),
+                timer.status == "open",
+                timer.id != self.timer,
+            )
+            .exists(),
+            ~select(1)
+            .where(req.node_instance_id.in_(ids), req.id != self.item.id)
+            .exists(),
+        )
+        if await connection.scalar(checked) is None:
+            raise StaleReview()
+
     async def verify(self, connection: AsyncConnection) -> RunCost:
+        await self.require_inventory(connection)
         cost = (
             await read_approval_cost(connection, self.scope.namespace_id, self.item.id)
         ).snapshot
@@ -279,6 +337,9 @@ async def pending(
         .where(
             parent.namespace_id == namespace_id,
             parent.status == "running",
+            parent.target_key.is_(None),
+            parent.target_held_since.is_(None),
+            parent.finished_at.is_(None),
             parent.deadline_expired_at.is_(None),
             graph.c.namespace_id == namespace_id,
             graph_version.c.graph_id == parent.graph_id,
@@ -291,6 +352,8 @@ async def pending(
             req.bound_commit_sha.is_(None),
             node.top_level.is_(True),
             node.status == "waiting",
+            node.subgraph_attempt == 1,
+            node.deadline_expired_at.is_(None),
             node.kind == "human_input",
             node.current_attempt_id.is_(None),
             node.attempt_count == 0,
@@ -392,6 +455,8 @@ async def resolve_review(
         return None
     if reply is not None and not expired:
         await review.verify(connection)
+    else:
+        await review.require_inventory(connection)
     now = normalise_timestamp(context.clock())
     expired = expired or now >= item.deadline
     if not expired and (

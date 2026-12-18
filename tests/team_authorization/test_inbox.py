@@ -1,16 +1,17 @@
 import asyncio
 import json
 import socket
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 
 from kora.api.console_routes import CSRF
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.db.tables import approval_request, artifact_version, attempt
+from kora.db.tables import approval_request, artifact_version, attempt, wait
 from kora.db.tables import run as runs
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.graph_json import ObjectReader
@@ -61,7 +62,9 @@ INBOX = "/api/v1/namespaces/default/inbox"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["approve", "reject", "expired", "changed"])
+@pytest.mark.parametrize(
+    "action", ["approve", "reject", "expired", "changed", "recovery", "wait"]
+)
 async def test_review(case: TeamCase, directory: TeamDirectory, action: str) -> None:
     await configure(case, directory)
     async with case.open() as (worker, browser):
@@ -93,6 +96,9 @@ async def test_review(case: TeamCase, directory: TeamDirectory, action: str) -> 
             respond, json={**answer, "revision": "0" * 64}, headers=reviewer
         )
         headers = {"sec-fetch-site": "same-origin", "origin": ORIGIN}
+        session = await browser.get(
+            "/api/v1/auth/current-session?limit=100", headers=headers
+        )
         csrf = await browser.post("/console" + respond, json=answer, headers=headers)
         if action == "changed":
             async with case.service.database.transaction() as writer:
@@ -101,6 +107,22 @@ async def test_review(case: TeamCase, directory: TeamDirectory, action: str) -> 
                     .where(artifact_version.c.id == item.result_id)
                     .values(digest="a" * 64)
                 )
+        if action in ("wait", "recovery"):
+            async with case.service.database.transaction() as writer:
+                if action == "wait":
+                    now = case.service.clock.now()
+                    await writer.execute(
+                        insert(wait).values(
+                            id=case.service.identifiers.new(),
+                            node_instance_id=item.id,
+                            kind="admission",
+                            status="open",
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    await writer.execute(update(attempt).values(recovery_required=True))
         if action == "expired":
             clock = case.service.clock
             assert isinstance(clock, AuthorityClock)
@@ -116,18 +138,19 @@ async def test_review(case: TeamCase, directory: TeamDirectory, action: str) -> 
         async with case.service.database.read_transaction() as reader:
             row = (await reader.execute(select(approval_request))).one()
 
+        assert session.headers.get("x-kora-inbox") == "default"
         assert item.run_id == run
         assert item.graph_version_id == version
         assert review.result.output == ANSWER
         assert review.item == item
         assert denied.status_code == foreign.status_code == csrf.status_code == 403
         assert stale.status_code == repeated.status_code == 409, repeated.text
-        if action in ("changed", "expired"):
+        if action in ("changed", "expired", "wait", "recovery"):
             assert result.status_code == 409, result.text
             assert (
                 "expired" if action == "expired" else "no longer matches"
             ) in result.json()["error"]["message"]
-            assert row.status == ("pending" if action == "changed" else "expired")
+            assert row.status == ("expired" if action == "expired" else "pending")
             assert row.response is None
             assert row.approver is None
         else:
@@ -272,16 +295,31 @@ async def test_wait_lifecycle(
                 assert isinstance(clock, AuthorityClock)
                 clock.moment = item.deadline
             elif stop == "access":
-                async with database.transaction() as writer:
-                    await writer.execute(
-                        update(directory.membership)
-                        .where(directory.membership.c.owner_id == case.colleague)
-                        .values(approve=False)
-                    )
+
+                async def revoke() -> AsyncIterator[bytes]:
+                    async with database.transaction() as writer:
+                        await writer.execute(
+                            update(directory.membership)
+                            .where(directory.membership.c.owner_id == case.colleague)
+                            .values(approve=False)
+                        )
+                    yield b""
+
+                delayed = await browser.request(
+                    "GET",
+                    INBOX + "?cursor=" + case.service.identifiers.new(),
+                    headers=reviewer,
+                    content=revoke(),
+                )
                 response = await browser.post(url, json=body, headers=reviewer)
                 denied = await browser.get(INBOX, headers=reviewer)
 
-                assert denied.status_code == response.status_code == 403
+                assert (
+                    delayed.status_code
+                    == denied.status_code
+                    == response.status_code
+                    == 403
+                )
                 return
             else:
                 answers = await asyncio.gather(

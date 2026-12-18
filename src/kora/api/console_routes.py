@@ -135,10 +135,22 @@ class ConsoleRoutes:
         framework: FastAPI,
         run_events: RunEventRoute | None,
         run_result: RunResultRoute | None,
+        inbox: str | None = None,
     ) -> None:
+        async def current(request: Request) -> Response:
+            if not self.same_origin(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            return await read_session_page(
+                request,
+                self.authorize_session,
+                self.database,
+                self.sessions.clock,
+                inbox,
+            )
+
         framework.add_api_route(
             RouteName.CURRENT_SESSION.value,
-            self.current_session,
+            current,
             methods=list(CONSOLE_ROUTES[RouteName.CURRENT_SESSION]),
             operation_id="read_current_session",
             response_model=CurrentSessionPage,
@@ -459,13 +471,6 @@ class ConsoleRoutes:
         return request.headers.getlist("sec-fetch-site") == [
             "same-origin"
         ] and request.headers.getlist("origin") in ([], [self.origin])
-
-    async def current_session(self, request: Request) -> Response:
-        if not self.same_origin(request):
-            return console_error(request, ApiErrorCode.FORBIDDEN)
-        return await read_session_page(
-            request, self.authorize_session, self.database, self.sessions.clock
-        )
 
     def run_read(
         self, route: RunEventRoute | RunResultRoute
