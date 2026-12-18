@@ -22,6 +22,7 @@ DOCUMENTED_BUILTINS: frozenset[tuple[str, str]] = frozenset(
         ("artifact_type", "agent_session"),
         ("artifact_type", "structured_output"),
         ("harness", "claude"),
+        ("harness", "pi"),
         ("policy", "allow_deny"),
         ("secrets", "env"),
         ("vcs", "git"),

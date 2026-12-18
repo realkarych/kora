@@ -39,7 +39,7 @@ const fileNames = ["read", "edit", "write"] as const;
 type FileName = typeof fileNames[number];
 type WitnessName = "mcp__kora_pi_witness__probe";
 type ToolName = FileName | "bash" | WitnessName;
-type Profile = "text" | "bash" | "files" | "mcp-witness";
+type Profile = "installed" | "qualification" | "text" | "bash" | "files" | "mcp-witness";
 export type WitnessTool = {
   name: WitnessName;
   description: string;
@@ -73,8 +73,13 @@ const schemas = {
   write: parameters({ path: stringType, content: stringType }),
 };
 
+function installed(profile: Profile | "files-observed" | undefined): boolean {
+  return profile === "installed" || profile === "qualification";
+}
+
 function namesFor(profile: Profile, witness: WitnessTool | undefined): readonly ToolName[] {
   if (profile === "mcp-witness" && witness) return [witness.name];
+  if (installed(profile)) return [...fileNames, "bash"];
   return profile === "files" ? fileNames : profile === "bash" ? ["bash"] : [];
 }
 
@@ -87,7 +92,7 @@ function toolShape(name: ToolName, witness: WitnessTool | undefined) {
 }
 
 function exactHistory(profile: Profile): boolean {
-  return profile === "files" || profile === "mcp-witness";
+  return installed(profile) || profile === "files" || profile === "mcp-witness";
 }
 type PendingCall = {
   id: string;
@@ -257,6 +262,10 @@ class UsageWitness {
     this.emit = emit;
   }
 
+  async progress(): Promise<void> {
+    await this.emit({ stage: "progress" });
+  }
+
   async record(stage: UsageStage, native?: unknown): Promise<void> {
     const fields = usageObject(native);
     const details = fields?.output_tokens_details;
@@ -383,6 +392,7 @@ class MessageWitness {
     } else if (this.state === "blocks" && data.type === "content_block_delta") {
       if (!this.open || data.index !== this.nextIndex) throw new Error();
       this.delta(object(data.delta), this.open);
+      if (installed(this.profile)) await this.usage?.progress();
     } else if (this.state === "blocks" && data.type === "content_block_stop") {
       if (!this.open || data.index !== this.nextIndex) throw new Error();
       if (this.open.input) {
@@ -486,10 +496,12 @@ class ModelExchange {
   turnId: string | undefined;
   result: ToolResult | undefined;
   terminal = false;
+  errorStatus: number | undefined;
   terminalHasExplicitEmptyText = false;
   terminalText: string | undefined;
   prompt: string | undefined;
 
+  relay: ((body: string) => Promise<Response>) | undefined;
   private readonly destination: string;
   private readonly model: string;
   private readonly profile: Profile;
@@ -541,20 +553,27 @@ class ModelExchange {
     this.requireRequest(body, first);
     this.call = this.result = undefined;
     this.requireCurrent(signal);
-    const response = await fetch(request.url, {
+    if (installed(this.profile) && (request.headers.get("x-api-key") !== key || request.headers.has("authorization"))) throw new Error();
+    const response = this.profile === "qualification" ? await this.relay?.(source) : await fetch(request.url, {
       method: request.method,
       headers: request.headers,
       body: bytes,
       redirect: "error",
       signal,
     });
-    if (!response.ok || !response.body) throw new Error();
+    if (!response?.ok || !response.body) {
+      if (response && installed(this.profile) && response.status >= 400) {
+        this.errorStatus = response.status;
+        void response.body?.cancel().catch(() => undefined);
+      }
+      throw new Error();
+    }
     const responseNumber = this.used;
-    const usage = exactHistory(this.profile) ? undefined : new UsageWitness(this.preceding, (fields) => {
+    const usage = exactHistory(this.profile) && !installed(this.profile) ? undefined : new UsageWitness(this.preceding, (fields) => {
       this.requireCurrent(signal);
       return this.usage({ ...fields, model: this.model, response: responseNumber });
     });
-    const names = first || this.profile === "files" && responseNumber <= fileCalls
+    const names = first || installed(this.profile) && responseNumber <= 5 || this.profile === "files" && responseNumber <= fileCalls
       ? namesFor(this.profile, this.witness) : [];
     const witness = new MessageWitness(this.model, this.profile, names, usage);
     const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -566,7 +585,11 @@ class ModelExchange {
       },
       flush: async () => {
         const call = await witness.finish();
-        if (first && usage) this.preceding = usage.counts;
+        if (usage) {
+          for (const [, name] of tokenFields) {
+            this.preceding[name] = (this.preceding[name] ?? 0) + (usage.counts[name] ?? 0);
+          }
+        }
         if (call) {
           if (this.seen.has(call.id)) throw new Error();
           this.seen.add(call.id);
@@ -644,6 +667,8 @@ class Bridge {
   private key: string | undefined;
   private exchange: ModelExchange | undefined;
   private pendingCall: PendingCall | undefined;
+  private pendingModel: ((value: Response) => void) | undefined;
+  private rebuild: (() => void) | undefined;
   private observeTurns = false;
   private readonly witness: WitnessTool | undefined;
 
@@ -695,11 +720,21 @@ class Bridge {
     } = fields;
     const count = Object.keys(fields).length;
     if (!nonce || !exchangeId.test(nonce) || (this.nonce !== undefined && nonce !== this.nonce)) throw new Error();
+    if (this.pendingModel && this.profile === "qualification" && this.phase === "running"
+      && kind === "model_result" && count === 4 && challenge === this.challenges.at(-1) && result !== undefined) {
+      const reply = this.pendingModel;
+      this.pendingModel = undefined;
+      if (!/^(200|[45][0-9]{2})\n/.test(result)) throw new Error();
+      reply(new Response(result.slice(4), {
+        status: Number(result.slice(0, 3)), headers: { "content-type": "text/event-stream" },
+      }));
+      return;
+    }
     if (!this.staged && this.phase === "running" && count === 6
       && this.pendingCall && kind === this.pendingCall.kind
       && call === this.pendingCall.challenge && id === this.pendingCall.id
       && challenge === this.challenges.at(-1) && result !== undefined
-      && (kind === "file_result" || Buffer.byteLength(result) <= shellResultLimit)) {
+      && (kind === "file_result" || installed(this.profile) || Buffer.byteLength(result) <= shellResultLimit)) {
       const pending = this.pendingCall;
       this.stage("running", async () => pending.resolve(result), "prompt");
       return;
@@ -718,9 +753,11 @@ class Bridge {
     if (this.staged) throw new Error();
     if (this.phase === "init" && kind === "init"
       && (count === 4 && profile === undefined && cutoff === undefined
-        || count === 6 && (profile === "bash" || profile === "files" || profile === "files-observed" || profile === "mcp-witness")
+        || count === 6 && (profile === "bash" || profile === "files" || profile === "files-observed" || profile === "mcp-witness" || profile === "installed" || profile === "qualification")
           && cutoff !== undefined && cutoffText.test(cutoff))
-      && origin && model && /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)
+      && origin && model && (installed(profile)
+        ? origin === "https://api.anthropic.com" && model === "claude-sonnet-5-5"
+        : /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin))
       && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model)) {
       this.nonce = nonce;
       this.observeTurns = profile === "files-observed";
@@ -731,7 +768,7 @@ class Bridge {
       this.stage("installing", () => this.installCredential(key), "credential");
     } else if (this.phase === "prompt" && kind === "prompt" && text !== undefined
       && (count === 3 && systemPromptAppend === undefined
-        || count === 4 && systemPromptAppend !== undefined && this.profile === "text")) {
+        || count === 4 && systemPromptAppend !== undefined && (this.profile === "text" || installed(this.profile)))) {
       this.stage("running", () => this.prompt(text, systemPromptAppend), "prompt");
     } else {
       throw new Error();
@@ -755,7 +792,8 @@ class Bridge {
       signal: this.stop.signal,
     });
     const model = models.getPhysicalModel(provider, modelId);
-    if (model?.api !== "anthropic-messages" || model.provider !== provider || model.id !== modelId) throw new Error();
+    if (model?.api !== "anthropic-messages" || model.provider !== provider || model.id !== modelId
+      || (installed(profile) && model.baseUrl !== origin)) throw new Error();
 
     const workspace = cwd();
     const names = [...namesFor(profile, this.witness)];
@@ -774,7 +812,9 @@ class Bridge {
       cwd: workspace,
       agentDir: workspace,
       modelRuntime: models,
-      model: { ...model, baseUrl: origin },
+      model: { ...model, baseUrl: origin, compat: installed(profile) ? {
+        ...model.compat, supportsMidConvoToolChanges: false, supportsMidConvoEffort: false, supportsMessageThreads: false,
+      } : model.compat },
       thinkingLevel: "off",
       noTools: "all",
       tools: names,
@@ -789,27 +829,41 @@ class Bridge {
     });
     this.session = session;
     this.stop.signal.throwIfAborted();
-    const all = session.getAllTools();
-    const active = session.agent.state.tools;
-    if (!isDeepStrictEqual(session.getActiveToolNames(), names)
-      || !isDeepStrictEqual(session.getCallableToolNames(), names)
-      || !isDeepStrictEqual(all.map(({ name }) => name).sort(), [...names].sort())
-      || !isDeepStrictEqual(active.map(({ name }) => name), names)) throw new Error();
-    for (const [index, { tool, execute }] of definitions.entries()) {
-      const registered = all.find(({ name }) => name === tool.name);
-      const wrapper = active[index];
-      if (!registered || !wrapper || session.getToolDefinition(tool.name) !== tool || tool.execute !== execute
-        || registered.parameters !== tool.parameters || registered.sourceInfo?.source !== "sdk"
-        || registered.sourceInfo.path !== `<sdk:${tool.name}>` || registered.exposure !== "direct"
-        || wrapper.parameters !== tool.parameters || typeof wrapper.execute !== "function"
-        || wrapper.execute === execute) throw new Error();
-    }
-    const wrappers = active.map((tool) => tool.execute);
+    const verify = () => {
+      const all = session.getAllTools();
+      const active = session.agent.state.tools;
+      if (!isDeepStrictEqual(session.getActiveToolNames(), names)
+        || !isDeepStrictEqual(session.getCallableToolNames(), installed(profile) ? ["read", "bash", "edit", "write"] : names)
+        || !isDeepStrictEqual(all.map(({ name }) => name).sort(), [...names].sort())
+        || !isDeepStrictEqual(active.map(({ name }) => name), names)) throw new Error();
+      for (const [index, { tool, execute }] of definitions.entries()) {
+        const registered = all.find(({ name }) => name === tool.name);
+        const wrapper = active[index];
+        if (!registered || !wrapper || session.getToolDefinition(tool.name) !== tool || tool.execute !== execute
+          || registered.parameters !== tool.parameters || registered.sourceInfo?.source !== "sdk"
+          || registered.sourceInfo.path !== `<sdk:${tool.name}>` || registered.exposure !== "direct"
+          || wrapper.parameters !== tool.parameters || typeof wrapper.execute !== "function"
+          || wrapper.execute === execute) throw new Error();
+      }
+      return active;
+    };
+    const active = verify();
+    this.rebuild = () => {
+      session.setActiveToolsByName(names);
+      wrappers = verify().map((tool) => tool.execute);
+    };
+    let wrappers = active.map((tool) => tool.execute);
     const stream = session.agent.streamFunction;
     const exchange = new ModelExchange(
       origin + messagesPath, modelId, profile, this.stop.signal, cutoff, () => this.key,
       (fields) => this.send({ kind: "usage", ...fields }), this.witness,
     );
+    if (profile === "qualification") exchange.relay = async (body) => {
+      if (this.pendingModel) throw new Error();
+      const waiting = new Promise<Response>((resolve) => { this.pendingModel = resolve; });
+      await this.send({ kind: "model", body });
+      return waiting;
+    };
     this.exchange = exchange;
     session.agent.streamFunction = (selected, context, options) => {
       const current = session.agent.state.tools;
@@ -874,7 +928,8 @@ class Bridge {
       const value = await reply;
       signal?.throwIfAborted();
       this.stop.signal.throwIfAborted();
-      const result = bash ? { text: value, isError: false } : resultOf(value, mcp ? mcpDenied : fileDenied);
+      const result = bash && !installed(this.profile) ? { text: value, isError: false }
+        : resultOf(value, bash ? "Shell tool denied by policy." : mcp ? mcpDenied : fileDenied);
       if (result.text.includes(this.key)) throw new Error();
       exchange.result = result;
       return result;
@@ -892,10 +947,11 @@ class Bridge {
       || !this.key || text.includes(this.key) || systemPromptAppend?.includes(this.key)) throw new Error();
 
     if (systemPromptAppend !== undefined) {
-      requireEmptyToolInventory(session);
+      if (!this.rebuild) throw new Error();
+      if (!installed(this.profile)) requireEmptyToolInventory(session);
       this.systemPromptAppend = [systemPromptAppend];
-      session.setActiveToolsByName([]);
-      requireEmptyToolInventory(session);
+      this.rebuild();
+      if (!installed(this.profile)) requireEmptyToolInventory(session);
     }
     this.exchange.prompt = text;
     await session.prompt(text, { expandPromptTemplates: false });
@@ -930,7 +986,8 @@ class Bridge {
       exit(1);
     }
     if (this.pendingWrite || !this.challenges.length) exit(1);
-    this.send({ kind: "failure", code }, 1);
+    const status = this.exchange?.errorStatus;
+    this.send({ kind: "failure", code, ...(code === "prompt" && status ? { status } : {}) }, 1);
   }
 
   private send(value: UsageFields, exitCode?: number): Promise<void> {

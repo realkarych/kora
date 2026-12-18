@@ -11,9 +11,11 @@ from kora.plugins.harness.pi.bridge_protocol import (
     MAX_FRAME_BYTES,
     BridgeChannel,
     BridgeRefused,
+    InstalledControl,
 )
 from kora.plugins.harness.pi.file_call import PiFileCalls
 from kora.plugins.harness.pi.installation import InstallationRefused, PiInstallation
+from kora.plugins.harness.pi.shell_call import PiShellCall
 from kora.plugins.runtime.local.bound_checkout import (
     BoundCheckout,
     BoundCheckoutError,
@@ -131,6 +133,8 @@ class PiSession:
         log: ComponentLogger | None = None,
         staged_process: PiReadProcess | None = None,
         files: PiFileCalls | None = None,
+        shell: PiShellCall | None = None,
+        installed: InstalledControl | None = None,
     ) -> None:
         self._require_ordinary_installation(installation)
         if cleanup_ns <= 0 or not 0 < term_ns <= cleanup_ns:
@@ -149,6 +153,8 @@ class PiSession:
         self._log = log
         self._staged_process = staged_process
         self._files = files
+        self._shell = shell
+        self._installed = installed
         self._identities = NativeIdentityReader(clock=self._clock)
         self._child_probe, self._watch_child = native_direct_child_wait()
         self._nonce: OperationId = new_operation_id()
@@ -292,6 +298,8 @@ class PiSession:
             self.recheck_installation,
             self.require_final_binding,
             files=self._files,
+            shell=self._shell,
+            installed=self._installed,
             on_revoked=self._bridge_closed,
             usage_exit=self._usage_exit,
         )
@@ -301,8 +309,16 @@ class PiSession:
             self._fence()
             self._begin_release()
 
+    @property
+    def exit_status(self) -> int | None:
+        return self._usage_exit()
+
     def _usage_exit(self) -> int | None:
         return self._process().returncode if self._closed else None
+
+    def siblings(self) -> tuple[ProcessRegistration, ...]:
+        original = None if self._gate is None else self._gate.registration
+        return () if original is None else (original,)
 
     def _binding_registration(self) -> ProcessRegistration:
         self._require_placement()

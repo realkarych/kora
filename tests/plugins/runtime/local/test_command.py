@@ -31,6 +31,7 @@ from kora.plugins.runtime.local.channel import (
     read_delivery,
 )
 from kora.plugins.runtime.local.command_stop import (
+    CENSUS_RETRY_NS,
     STOP_DETAIL_FIELDS,
     CommandDomainStop,
     ScopedAmbiguitySource,
@@ -1267,7 +1268,7 @@ def opaque_environment_process() -> Generator[subprocess.Popen[bytes], None, Non
 async def test_command_stop_confirms_only_prelaunch_opaque_processes(
     tmp_path: Path, kora_capture: Capture, already_present: bool
 ) -> None:
-    reader = NativeIdentityReader()
+    reader = CommandInventoryProbe()
     with ExitStack() as processes:
         child = (
             processes.enter_context(opaque_environment_process())
@@ -1305,6 +1306,7 @@ async def test_command_stop_confirms_only_prelaunch_opaque_processes(
     if sys.platform == "darwin":
         assert member is None
         assert observation is CommandRead.OPAQUE
+        assert reader.marker_buffer_cleared()
         assert outcomes == (["confirmed"] if already_present else ["unresolved"])
         assert evidence["saw_opaque"] is True
         assert evidence["last_census_complete"] is already_present
@@ -1425,6 +1427,10 @@ def test_empty_command_confirmation_preserves_follow_up_group_evidence(
 
 
 class CommandInventoryProbe(NativeIdentityReader):
+    def marker_buffer_cleared(self) -> bool:
+        buffer = self._marker_buffer
+        return buffer is not None and not any(memoryview(buffer).cast("B"))
+
     def inspect(self, scope: CommandScope, deadline: int) -> CommandCensus:
         group = scope.leader.pid
         listed = frozenset({group})
@@ -1486,6 +1492,57 @@ def test_command_census_requires_exact_prelaunch_proof_for_unreaped_child() -> N
         assert unique is None
         assert matched is CommandRead.UNSTABLE
         assert outcome is StopOutcome.UNRESOLVED
+
+
+def test_scoped_confirmation_rechecks_unstable_inventory_before_retry_delay() -> None:
+    class RetryClock(TickingClock):
+        def monotonic_ns(self) -> int:
+            if stop.last_census_complete is False:
+                self.step_ns = 10_000_000
+            return super().monotonic_ns()
+
+    clock = RetryClock(step_ns=1)
+    scans = 0
+
+    def siblings() -> tuple[ProcessRegistration, ...]:
+        nonlocal scans
+        scans += 1
+        return ()
+
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", "import os; os.read(0, 1)"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+        env={},
+    ) as process:
+        leader = identity_of(process.pid)
+        process.communicate(timeout=5)
+        assert process.returncode == 0
+    stop = CommandDomainStop(
+        leader.pid,
+        b"KORA_SCOPED_SHELL=synthetic",
+        clock,
+        lambda: None,
+        leader=leader,
+        siblings=siblings,
+    )
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", "pass"], start_new_session=True, env={}
+    ) as child:
+        assert exited_within(child.pid, 5)
+
+        outcome = stop.confirm(clock.monotonic_ns() + CENSUS_RETRY_NS)
+
+    assert child.returncode == 0
+    assert outcome is StopOutcome.UNRESOLVED
+    assert CensusCondition.UNSTABLE in stop.observed
+    assert stop.stop_cutoff
+    assert not stop.members
+    assert not stop.ambiguous_group
+    if sys.platform == "darwin":
+        assert scans > 1
+    else:
+        assert scans == 1
 
 
 def test_command_census_keeps_first_ambiguity_across_cutoffs() -> None:
@@ -1698,7 +1755,7 @@ def test_census_retains_listed_group_member_after_detach() -> None:
         )
     )
     marker = b"KORA_ATTEMPT_TOKEN=" + ATTEMPT_TOKEN.encode()
-    reader = NativeIdentityReader()
+    reader = CommandInventoryProbe()
     with subprocess.Popen(
         [sys.executable, "-I", "-c", command],
         stdin=subprocess.PIPE,
@@ -1733,6 +1790,8 @@ def test_census_retains_listed_group_member_after_detach() -> None:
     assert member.process.identity == identity
     assert member.owned is False
     assert unrelated is None
+    if sys.platform == "darwin":
+        assert reader.marker_buffer_cleared()
 
 
 class CommandCloseProbe(ReapedSession):

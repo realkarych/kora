@@ -33,9 +33,11 @@ def _source_time(value: JsonValue) -> datetime | None:
 
 
 class PiUsage:
-    def __init__(self, nonce: str, model: str) -> None:
+    def __init__(self, nonce: str, model: str, *, installed: bool = False) -> None:
         self._nonce = nonce
         self._model = model
+        self._limit = 6 if installed else _MAX_RESPONSES
+        self._progress = 4096 if installed else 0
         self._ledger = UsageLedger()
         self._response = 1
         self._stage = 0
@@ -56,19 +58,33 @@ class PiUsage:
         self.finish_response()
         self._response += 1
         self._stage = 0
-        self._previous, self._counts = self._counts, {}
+        for field, value in self._counts.items():
+            self._previous[field] = self._previous.get(field, 0) + value
+        self._counts = {}
         self._ttl = None
         self._observed_at = None
         self._delta_output = False
 
-    def _message_id(self) -> str:
+    def message_id(self) -> str:
         return f"pi-{self._nonce}-{self._response}"
 
     def accept(self, frame: JsonObject) -> bool:
         supplied = frame.keys()
         response, gap = frame.get("response"), frame.get("gap")
+        if frame.get("stage") == "progress":
+            if (
+                self._progress == 0
+                or self._stage != 1
+                or supplied != {"kind", "response", "model", "stage"}
+                or frame["model"] != self._model
+                or type(response) is not int
+                or response != self._response
+            ):
+                return False
+            self._progress -= 1
+            return True
         if (
-            self._response > _MAX_RESPONSES
+            self._response > self._limit
             or self._stage >= len(_STAGES)
             or not _HEADER <= supplied <= _FIELDS
             or type(response) is not int
@@ -155,7 +171,7 @@ class PiUsage:
         observed_at: datetime,
         gap: bool,
     ) -> None:
-        message_id = self._message_id()
+        message_id = self.message_id()
         sequence = len(_STAGES) * (self._response - 1) + self._stage
         identity = f"{message_id}-{self._stage}"
         self._ledger.observe(
@@ -200,7 +216,7 @@ class PiUsage:
 
     def _settle_observations(self) -> None:
         for index, data in enumerate(tuple(self._ledger.open.values())):
-            sequence = _MAX_RESPONSES * len(_STAGES) + index
+            sequence = self._limit * len(_STAGES) + index
             identity = f"{data.message_id}-settled"
             self._ledger.observe(
                 UsageData.model_validate(

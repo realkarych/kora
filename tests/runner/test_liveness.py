@@ -6,6 +6,7 @@ import pytest
 
 from kora.conformance.capture import Capture
 from kora.observability.redaction import SecretRegistry
+from kora.protocols.deadlines import LocalThresholds
 from kora.runner.liveness import watch_liveness
 from kora.runner.sink import RunnerSink
 from tests.runner.agent_support import SECOND, SteppedClock, drained, make_world
@@ -64,3 +65,41 @@ async def test_liveness_sets_no_cause_after_run_returned(
         world.close()
 
     assert cause is None
+
+
+@pytest.mark.asyncio
+async def test_stream_progress_preserves_the_event_budget_and_absolute_deadline(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    clock = SteppedClock()
+    sink = RunnerSink(world.journal, SecretRegistry(), clock, 1, STALL)
+    deadline = LocalThresholds(130 * SECOND, 160 * SECOND)
+    timer = asyncio.create_task(
+        watch_liveness(sink, clock, STALL, deadline, lambda: False)
+    )
+
+    try:
+        await clock.requested(STALL)
+        await clock.advance_to(45 * SECOND)
+        sink.progress()
+        await clock.advance_to(STALL)
+        await clock.requested(105 * SECOND)
+        await clock.advance_to(90 * SECOND)
+        sink.progress()
+        await clock.advance_to(105 * SECOND)
+        await clock.requested(deadline.interrupt_at_ns)
+        before = sink.enforcement()
+        await clock.advance_to(deadline.interrupt_at_ns)
+        await timer
+        requested = list(clock.deadlines)
+        cause = sink.cause()
+    finally:
+        timer.cancel()
+        await asyncio.gather(timer, return_exceptions=True)
+        await drained(sink)
+        world.close()
+
+    assert before.cause is None
+    assert cause == "deadline"
+    assert requested == [STALL, 105 * SECOND, deadline.interrupt_at_ns]

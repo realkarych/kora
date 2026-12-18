@@ -68,6 +68,7 @@ class PreparedWorkspace:
     commit: str
     base_commit: str
     branch: str | None
+    checkout: PathIdentity
 
 
 class WorkspaceRefused(Exception):
@@ -253,7 +254,9 @@ class WorkspacePreparation:
         if pinned is not None and pinned.commit != result.commit:
             raise WorkspaceRefused("pinned_commit_mismatch")
         base = result.commit if pinned is None else pinned.base_commit
-        return PreparedWorkspace(source.repo, result.commit, base, result.branch)
+        return PreparedWorkspace(
+            source.repo, result.commit, base, result.branch, bound[0]
+        )
 
     def _bind(self, root: Path, control: Path) -> BoundAreas:
         anchored = (

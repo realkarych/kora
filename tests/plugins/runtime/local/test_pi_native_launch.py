@@ -102,6 +102,13 @@ from tests.plugins.runtime.local.frames_support import StepClock
 from tests.plugins.runtime.local.mcp_witness_peer import (
     RESULT,
 )
+from tests.plugins.runtime.local.pi_installed_support import (
+    doctor,
+    installed_session,
+    production_refusal,
+    retry_closure,
+    stop_during_read,
+)
 from tests.plugins.runtime.local.pi_mcp_witness import (
     parse_mcp_response,
 )
@@ -151,7 +158,7 @@ def copied_stage(stage_path: Path, tmp_path: Path) -> Generator[Path]:
         yield shutil.copytree(stage_path, Path(directory) / "stage")
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def materialized_stage(stage_path: Path) -> Generator[PiInstallation]:
     manifest_digest = (
         (stage_path.parent / "ordinary-manifest.sha256").read_text().strip()
@@ -2558,3 +2565,102 @@ async def test_staged_pi_intent_needs_current_registration_and_live_admission(
             await dispose_test_owner(owner, clock)
         finally:
             sockets.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "success",
+        "mismatch",
+        "limit",
+        "foreign",
+        "closed",
+        "replay",
+        "bash-denied",
+        "http-401",
+        "http-429",
+        "http-500",
+        "missing",
+        "candidate",
+        "harness_home",
+        "shell-closed",
+        "error",
+        "timeout",
+        "invalid",
+    ],
+)
+async def test_pi_ordinary_installed_supervisor_uses_qualified_kit(
+    materialized_stage: PiInstallation, tmp_path: Path, kora_capture: Capture, case: str
+) -> None:
+    await installed_session(materialized_stage, tmp_path, kora_capture, case)
+
+
+@pytest.mark.parametrize("case", ["success", "platform", "pin"])
+def test_ordinary_installed_doctor_verifies_pi_without_a_key(
+    materialized_stage: PiInstallation, tmp_path: Path, sqlite_template: Path, case: str
+) -> None:
+    doctor(materialized_stage, tmp_path, sqlite_template, case)
+
+
+@pytest.mark.asyncio
+async def test_ordinary_installed_production_pi_rejects_wrong_pin_before_key(
+    materialized_stage: PiInstallation, tmp_path: Path, kora_capture: Capture
+) -> None:
+    await production_refusal(materialized_stage, tmp_path, kora_capture)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["queued", "entered", "admitted", "moved"])
+async def test_ordinary_installed_pi_stop_owns_original_key_read(
+    materialized_stage: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    case: str,
+) -> None:
+    await stop_during_read(materialized_stage, tmp_path, kora_capture, case)
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "node",
+        "bridge/node_modules/@earendil-works/pi-ai/package.json",
+        "bridge/node_modules/@earendil-works/pi-coding-agent/package.json",
+        "bridge/dist/standard_entry.js",
+    ],
+)
+def test_ordinary_installed_doctor_refuses_substituted_members(
+    copied_stage: Path, tmp_path: Path, sqlite_template: Path, member: str
+) -> None:
+    path = copied_stage / "installed" / member
+    path.chmod(0o700)
+    path.write_bytes(b"substitution")
+    receipt = copied_stage / "manifest.json"
+    original = receipt.read_bytes()
+    receipt.unlink()
+    pin = write_manifest(copied_stage)
+    receipt.chmod(0o600)
+    clock = SystemClock()
+    kit = verify_pi_installation(
+        copied_stage,
+        clock.monotonic_ns() + 15 * SECOND,
+        clock,
+        expected_digest=pin,
+        stable_placement=True,
+    )
+    if member == "bridge/dist/standard_entry.js":
+        receipt.write_bytes(original)
+
+    doctor(kit, tmp_path, sqlite_template, "substituted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_ordinary_installed_pi_retries_only_unresolved_closure(
+    materialized_stage: PiInstallation,
+    tmp_path: Path,
+    kora_capture: Capture,
+    blocked: bool,
+) -> None:
+    await retry_closure(materialized_stage, tmp_path, kora_capture, blocked)

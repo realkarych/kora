@@ -2,7 +2,7 @@ import asyncio
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final
@@ -183,6 +183,11 @@ class FileSecretsProvider:
         return SecretsCapabilities()
 
     async def resolve(self, reference: str, ctx: ProtocolContext) -> SecretValue:
+        return await self.resolve_guarded(reference, ctx, lambda: True)
+
+    async def resolve_guarded(
+        self, reference: str, ctx: ProtocolContext, current: Callable[[], bool]
+    ) -> SecretValue:
         match = REFERENCE.fullmatch(reference)
         if match is None:
             refused(ctx, "secret_reference_invalid", REFUSED, REFUSALS)
@@ -194,7 +199,10 @@ class FileSecretsProvider:
         admission = ctx.secret_admission
         if admission is None:
             refused(ctx, "secret_admission_missing", REFUSED, REFUSALS)
-        value = await asyncio.to_thread(read_file, self._directory, name)
+
+        value = await asyncio.to_thread(self._read, name, current)
+        if value is None or not current():
+            refused(ctx, "secret_admission_refused", REFUSED, REFUSALS)
         if isinstance(value, ReadRefusal):
             refused(ctx, value.code, REFUSED, REFUSALS)
         secret = admitted(admission, value)
@@ -202,6 +210,9 @@ class FileSecretsProvider:
             refused(ctx, "secret_admission_refused", REFUSED, REFUSALS)
         ctx.logger.emit(RESOLVED)
         return secret
+
+    def _read(self, name: str, current: Callable[[], bool]) -> str | ReadRefusal | None:
+        return read_file(self._directory, name) if current() else None
 
     async def list_names(self, prefix: str) -> list[str]:
         if not any(prefix.startswith(listed) for listed in self._listed):

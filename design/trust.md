@@ -139,6 +139,8 @@ The [policy test](../tests/plugins/policy/test_tool_policy_layers.py) reads the 
 
 ### Local command shutdown
 
+On macOS, other commands starting or exiting during a [scoped Bash stop](../src/kora/plugins/runtime/local/command_stop.py) can change the user process list between reads. If a read is unstable or the two lists differ, and the runner holds no members and has seen no group ambiguity, it repeats the full check on the next poll. The initial sweep and the [final confirmation](../src/kora/plugins/runtime/local/scoped_shell.py) share the original deadline. Incomplete evidence at the deadline keeps the shell slot occupied.
+
 On macOS the user process list can still include an exited process awaiting collection by its parent. When a live lookup misses, the [local runner](../src/kora/runner/identity.py) can account for that entry only if the kernel reports a zombie outside the command group with the same unique identity recorded before launch. It checks that evidence again after the matching empty-group inventory. A PID alone cannot satisfy the check. Group members, tracked processes and uncertain identities still require resolution. This evidence never authorizes a signal.
 
 ### Installed execution

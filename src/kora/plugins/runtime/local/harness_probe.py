@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kora.observability import ProcessDiagnostics
+from kora.plugins.harness.pi.installation import InstallationRefused
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.installation import (
     FORMAT,
     INSTALLATION_NAME,
@@ -12,11 +14,13 @@ from kora.plugins.runtime.local.installation import (
 )
 from kora.plugins.runtime.local.production import (
     ClaudeResolver,
+    pi_binding,
     production_harnesses,
     production_sources,
 )
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness_versions import tested_version_refusal
+from kora.protocols.time import SystemClock
 from kora.runner.filesystem import DirectoryAnchor
 
 ABSENT: str = "absent"
@@ -86,9 +90,23 @@ def probe_harnesses(
     diagnostics: ProcessDiagnostics, installation: InstallationConfiguration
 ) -> tuple[HarnessPassed | HarnessFailed, ...]:
     hosted = production_harnesses(diagnostics, installation)
-    return tuple(
-        probe_harness(name, hosted[name])
-        if name in hosted
-        else HarnessFailed(name, "not_hosted")
-        for name in sorted(installation.harness)
-    )
+    checks: list[HarnessPassed | HarnessFailed] = []
+    for name in sorted(installation.harness):
+        if name == "pi":
+            binding = pi_binding(diagnostics, installation)
+            if binding is None:
+                raise RunnerRefused("installation_invalid")
+            clock = SystemClock()
+            try:
+                binding.deployment.installation.verify(
+                    clock.monotonic_ns() + 30_000_000_000, clock
+                )
+            except InstallationRefused:
+                checks.append(HarnessFailed(name, "integrity_error"))
+            else:
+                checks.append(HarnessPassed(name, PI_SUITE_VERSION))
+        elif name in hosted:
+            checks.append(probe_harness(name, hosted[name]))
+        else:
+            checks.append(HarnessFailed(name, "not_hosted"))
+    return tuple(checks)

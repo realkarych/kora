@@ -16,6 +16,7 @@ from kora.runner.identity import (
     SCAN_NS,
     CensusAmbiguity,
     CensusCondition,
+    CommandCensus,
     CommandRead,
     CommandScope,
     IdentityState,
@@ -196,12 +197,27 @@ class CommandDomainStop:
                     self.stop_cutoff = self.stop_cutoff or not in_time
                     return in_time
                 self._signal_members(requested, cutoff, signalled)
-                next_census = self.clock.monotonic_ns() + CENSUS_RETRY_NS
+                next_census = self._next_census(census)
             remaining = (cutoff - self.clock.monotonic_ns()) / 1_000_000_000
             if remaining > 0:
                 time.sleep(min(remaining, POLL_SECONDS))
         self.stop_cutoff = True
         return False
+
+    def _next_census(self, census: CommandCensus) -> int:
+        now = self.clock.monotonic_ns()
+        if (
+            sys.platform == "darwin"
+            and self._leader is not None
+            and not self.members
+            and not self.ambiguous_group
+            and (
+                CensusCondition.UNSTABLE in census.observed
+                or CensusCondition.CONFIRMATION_CHANGED in census.observed
+            )
+        ):
+            return now
+        return now + CENSUS_RETRY_NS
 
     def _forget_stopped(self, cutoff: int) -> None:
         needs_reap = False

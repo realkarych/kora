@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Final, Protocol
 
 from kora.ir.json import JsonObject
+from kora.plugins.harness.pi.shell_call import DecisionObserver
 from kora.protocols.common import FileStopBinding, PolicyFileEvidence, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.policy import (
@@ -56,6 +57,7 @@ class PiFileCalls:
         node_path: str,
         stage: FileStage,
         observer: PiFileObserver | None = None,
+        report: DecisionObserver | None = None,
     ) -> None:
         self._policy = BoundPolicy(policy, context)
         self._layers = layers
@@ -64,6 +66,7 @@ class PiFileCalls:
         self._node = node_path
         self._stage = stage
         self.observer = observer
+        self._report = report
 
     async def run(
         self,
@@ -100,8 +103,17 @@ class PiFileCalls:
             decision, evidence = await self._policy.decide_file(
                 request, self._layers, self._protected
             )
-        except (KoraProtocolError, PolicyCallFailed):
+        except (KoraProtocolError, PolicyCallFailed) as error:
+            if self._report is not None:
+                timeout = (
+                    isinstance(error, PolicyCallFailed) and error.kind == "timeout"
+                )
+                self._report(
+                    request, None, "policy_timeout" if timeout else "policy_error"
+                )
             raise PolicyFileRefused() from None
+        if self._report is not None:
+            self._report(request, decision, None)
         if not current() or decision.reason in ("argument_invalid", "request_invalid"):
             raise PolicyFileRefused()
         if evidence is None:

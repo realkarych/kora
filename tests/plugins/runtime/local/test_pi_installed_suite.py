@@ -133,10 +133,7 @@ def installed_pi_suite(core_wheel: Path) -> Generator[InstalledTooling]:
         wheelhouse.mkdir()
         prepare_wheelhouse(wheelhouse, conformance=True)
         copy_core_wheel(core_wheel, wheelhouse)
-        fixture = build_fixture_wheel(
-            root,
-            {"harness.pi": "kora.plugins.harness.pi.staged:staged_provider_metadata"},
-        )
+        fixture = build_fixture_wheel(root, {})
         yield install_tooling(root, wheelhouse, fixture, conformance=True)
 
 
@@ -294,11 +291,31 @@ async def run_installed_suite(
     home.mkdir(mode=0o700)
     feedback = root / "feedback"
     config = root / "config.json"
-    config.write_text(json.dumps({"system_prompt_append": APPEND}))
+    config.write_text(
+        json.dumps(
+            {
+                "installation": {
+                    "platform": "darwin-arm64"
+                    if sys.platform == "darwin"
+                    else "linux-x64",
+                    "root": str(stage),
+                    "manifest_sha256": (stage.parent / "ordinary-manifest.sha256")
+                    .read_text()
+                    .strip(),
+                },
+                "credentials": {"ANTHROPIC_API_KEY": "secret://file/ANTHROPIC_TEST"},
+            }
+        )
+    )
     data = root / "data.json"
     data.write_text(
         json.dumps(
-            {"feedback": str(feedback), "overflow": overflow, "disconnect": disconnect}
+            {
+                "feedback": str(feedback),
+                "overflow": overflow,
+                "disconnect": disconnect,
+                "append": APPEND,
+            }
         )
     )
     responses = (
