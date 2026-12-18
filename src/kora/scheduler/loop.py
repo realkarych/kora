@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -16,6 +17,7 @@ from kora.scheduler.tick import LIFECYCLE, Tick, emit
 class Scheduler:
     def __init__(self, tick: Tick) -> None:
         self._tick = tick
+        self.triggers: Callable[[], Awaitable[bool]] | None = None
         self._stopped = asyncio.Event()
 
     def stop(self) -> None:
@@ -33,7 +35,8 @@ class Scheduler:
         emit(LIFECYCLE, "started")
         try:
             while not self._stopped.is_set():
-                if not await self._tick(self._stopped.is_set):
+                fired = self.triggers is not None and await self.triggers()
+                if not await self._tick(self._stopped.is_set) and not fired:
                     try:
                         async with asyncio.timeout(1.0):
                             await self._stopped.wait()

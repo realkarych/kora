@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -17,13 +18,13 @@ from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
+from kora.models.schedules import ScheduleCommand
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
 from kora.plugins.storage.content_files import content_path
 from kora.protocols.harness import EventSink
 from kora.protocols.storage_models import ContentRef
-from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.personal_exchange import PersonalClient
@@ -32,6 +33,7 @@ from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.cli.test_compile_command import compile_json
+from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.codex.test_personal import server
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
@@ -43,7 +45,8 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
     api_capture: Capture,
     preparer: DeploymentPreparer,
 ) -> None:
-    clock = SystemClock()
+    friday = datetime(2026, 12, 18, 6, tzinfo=UTC)
+    clock = AuthorityClock(friday - timedelta(minutes=1))
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential is not None
@@ -242,6 +245,34 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                             assert command.node_path == "rank"
                             assert command.run_id == agent.run_id
                             ranks.append(command.attempt_id)
+                    weekly = ScheduleCommand(
+                        action="set",
+                        namespace="default",
+                        graph="weekly_report",
+                        graph_version=version,
+                        day="fri",
+                        time="09:00",
+                        timezone="Europe/Moscow",
+                        params=params,
+                    )
+                    scheduled = await operator.schedule(weekly)
+                    assert scheduled.response.items[0].next_fire_at == friday
+                    answers.append(answers[0])
+                    clock.moment = friday
+                    triage = await asyncio.wait_for(delivered.get(), 40)
+                    rank = await asyncio.wait_for(delivered.get(), 40)
+                    shown = await operator.schedule(
+                        ScheduleCommand(
+                            action="show", namespace="default", graph="weekly_report"
+                        )
+                    )
+                    last = shown.response.items[0].last
+                    assert last is not None
+                    assert last.run_id is not None
+                    assert triage.run_id == rank.run_id == last.run_id[4:]
+                    report = await operator.get_run_result("default", last.run_id)
+                    assert report.response.output == expected[0]
+                    assert report.response.graph_version_id == version
                 finally:
                     service.stop()
 
