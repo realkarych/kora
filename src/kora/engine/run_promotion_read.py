@@ -46,7 +46,7 @@ class PromotionReadLimits:
 
 
 class ManualPromotionHeader(BoundaryModel):
-    kind: Literal["manual"]
+    kind: Literal["manual", "cron"]
     overlap: Overlap
     occurrence_key: Identifier
 
@@ -323,7 +323,8 @@ async def read_saved_manual_promotion_header(
         return None
     response = receipt.response
     if (
-        receipt.namespace_id != scope.namespace_id
+        receipt.kind != header.kind
+        or receipt.namespace_id != scope.namespace_id
         or receipt.graph_id != scope.graph_id
         or not isinstance(response, AcceptedStart)
         or response.run_id != run_id

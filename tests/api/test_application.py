@@ -424,6 +424,10 @@ async def test_route_authorization_table_covers_every_operation(
         ("/api/v1/openapi.json", {"GET"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/versions", {"POST"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/runs", {"POST"}),
+        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers", {"GET"}),
+        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly", {"PUT"}),
+        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause", {"POST"}),
+        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume", {"POST"}),
         ("/api/v1/namespaces/{ns}/launchable-graphs", {"GET"}),
         ("/api/v1/namespaces/{ns}/launchable-graphs/{graph}", {"GET"}),
     ]
@@ -464,6 +468,10 @@ async def test_parity_client_side_operations(
         "/healthz",
         "/api/v1/namespaces/{ns}/graphs/{graph}/versions",
         "/api/v1/namespaces/{ns}/graphs/{graph}/runs",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume",
         "/api/v1/namespaces/{ns}/launchable-graphs",
         "/api/v1/namespaces/{ns}/launchable-graphs/{graph}",
     }
