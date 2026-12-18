@@ -42,6 +42,10 @@ The [weekly report](../examples/weekly-report/graph.py) binds the command's `dat
 
 For the SQL example preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
 
+Run `uv run --no-sync python -I examples/sql_orders/compare.py` from a trusted checkout to try the [nightly orders check](../examples/sql_orders/compare.py). Three fixed SQLite queries share an in-memory index. Each call to `read_units` counts the line items it reads from the same immutable snapshot, one byte per quantity. This measures payload bytes only. The original reads 100 bytes. The inner join reads 54 but drops 13 orders without customer IDs. Filtering by day first reads 72 and keeps all 67 rows, including duplicates.
+
+The example identifies the snapshot and each SQL text by SHA-256. Among exact matches saving at least 20%, the lowest byte count wins, then the lowest SQL digest. The script exits with status 1 if no query qualifies and 2 if the check fails. This local check runs without agents, Git publication or approval. The [SQL design fixture](../knowledge/specs/examples/sql-optimization.ir.yaml) uses a separate CPU benchmark.
+
 A reviewer who finds a lost order adds a regression input to the graph's tests and ships a new version. Earlier runs keep their original evidence. The stronger test applies when a run selects the new version.
 
 ## Validation
