@@ -381,8 +381,9 @@ async def test_interrupted_sweep_releases_reader_and_preserves_the_occurrence(
 
 
 @pytest.mark.asyncio
-async def test_delayed_empty_read_rechecks_viewer_before_returning_data(
-    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+async def test_delayed_request_rechecks_access_before_reading_private_state(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture, method: str
 ) -> None:
     identity = await seed_case(database, "default")
     clock = AuthorityClock(DUE - timedelta(minutes=1))
@@ -403,13 +404,19 @@ async def test_delayed_empty_read_rechecks_viewer_before_returning_data(
             await revoke_token(writer, identity.principal.token_id)
         clock.moment = DUE
         assert await WeeklyRunner(services, clock).tick()
-        yield b""
+        if method == "PUT":
+            yield json.dumps({**schedule(version), "params": {}}).encode()
+        else:
+            yield b""
 
     async with client_for(app) as http:
         configured = await http.put(SET, headers=headers, json=schedule(version))
 
         delayed = await http.request(
-            "GET", PATH, headers=headers, content=delayed_body()
+            method,
+            SET if method == "PUT" else PATH,
+            headers=headers,
+            content=delayed_body(),
         )
 
     assert configured.status_code == 200

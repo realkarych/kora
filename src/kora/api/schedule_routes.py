@@ -30,7 +30,7 @@ from kora.api.run_trigger_limits import START_READ_SECONDS
 from kora.api.run_trigger_route import start_response
 from kora.api.weekly import ScheduleChange, WeeklySpec, read_binding, validate_start
 from kora.db.graph_deployment_reads import graph_id_by_name
-from kora.engine.authorization import NamespaceOperation
+from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.start_facts import ManualStartFacts
 from kora.engine.start_records import prepare_manual_start_request
@@ -60,29 +60,6 @@ class ScheduleRoutes:
         ):
             return forbidden
         database = self.services.database
-        deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
-        if action != "set":
-            try:
-                async with asyncio.timeout_at(deadline):
-                    async for chunk in request.stream():
-                        if chunk:
-                            raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
-                    authority = await authenticate_route(
-                        request,
-                        self.authenticator,
-                        self.clock,
-                        "user",
-                        current_authority=True,
-                    )
-                    if isinstance(authority, ApiErrorEnvelope):
-                        return authority
-                    principal = authority
-            except ClientDisconnect:
-                raise BodyRejected(RequestRejection.INCOMPLETE_BODY) from None
-            except TimeoutError:
-                return dependency_unavailable(
-                    DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
-                )
         operation = (
             NamespaceOperation.READ if action == "show" else NamespaceOperation.START
         )
@@ -91,6 +68,41 @@ class ScheduleRoutes:
             return forbidden
         if request.scope["query_string"]:
             raise BodyRejected(RequestRejection.SELECTORS)
+        body = None
+        if action == "set":
+            if self.team and self.services.team_execution is None:
+                return forbidden
+            body = await read_json_body(request, WeeklyRequest, MAX_REQUEST_BYTES)
+        deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
+        try:
+            async with asyncio.timeout_at(deadline):
+                if body is None:
+                    async for chunk in request.stream():
+                        if chunk:
+                            raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
+                authority = await authenticate_route(
+                    request,
+                    self.authenticator,
+                    self.clock,
+                    "user",
+                    current_authority=True,
+                )
+        except ClientDisconnect:
+            raise BodyRejected(RequestRejection.INCOMPLETE_BODY) from None
+        except TimeoutError:
+            return dependency_unavailable(
+                DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
+            )
+        if isinstance(authority, ApiErrorEnvelope):
+            return authority
+        if (
+            authority.owner != principal.owner
+            or authority.token_id != principal.token_id
+            or not permits(authority, namespace_id, operation)
+            or (action != "show" and not self.team and not authority.platform)
+        ):
+            return forbidden
+        principal = authority
         async with database.read_snapshot(deadline=deadline) as reader:
             graph_id = await graph_id_by_name(reader, namespace_id, graph)
             if graph_id is None:
@@ -104,10 +116,7 @@ class ScheduleRoutes:
         )
         spec = None
         facts = None
-        if action == "set":
-            if self.team and self.services.team_execution is None:
-                return forbidden
-            body = await read_json_body(request, WeeklyRequest, MAX_REQUEST_BYTES)
+        if body is not None:
             try:
                 start = await asyncio.to_thread(
                     prepare_manual_start_request,
