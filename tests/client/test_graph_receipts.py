@@ -14,7 +14,7 @@ OTHER = "gv_" + "2" * 26
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["deploy", "trigger"])
+@pytest.mark.parametrize("operation", ["deploy", "set_default", "trigger"])
 async def test_cli_and_mcp_refuse_unrelated_receipts(
     tmp_path: Path, operation: str
 ) -> None:
@@ -35,6 +35,24 @@ async def test_cli_and_mcp_refuse_unrelated_receipts(
             "reused": True,
             "warnings": [],
         }
+    elif operation == "set_default":
+        command = [
+            "set-default",
+            "feedback",
+            "--graph-version",
+            SELECTED,
+            "--expected-graph-version",
+            OTHER,
+            "--json",
+        ]
+        server = "authoring"
+        arguments = {
+            "namespace": "default",
+            "graph": "feedback",
+            "graph_version": SELECTED,
+            "expected_graph_version": OTHER,
+        }
+        receipt = {"graph": "feedback", "number": 2, "graph_version_id": OTHER}
     else:
         command = ["trigger", "feedback", "--graph-version", SELECTED, "--json"]
         server = "operating"
