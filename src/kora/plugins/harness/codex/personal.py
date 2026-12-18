@@ -31,7 +31,7 @@ from kora.plugins.harness.codex.chatgpt import (
     ChatGPTTurn,
     run_chatgpt_turn,
 )
-from kora.plugins.harness.codex.personal_closure import PersonalClosure
+from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
 from kora.protocols.harness import EventSink
 from kora.protocols.lifetime import (
@@ -134,7 +134,7 @@ def personal_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
     )
 
 
-async def _joined(work: Awaitable[T]) -> T:
+async def joined(work: Awaitable[T]) -> T:
     task = asyncio.ensure_future(work)
     cancelled = None
     while not task.done():
@@ -148,8 +148,8 @@ async def _joined(work: Awaitable[T]) -> T:
     return result
 
 
-async def _finish(
-    gate: GatedProcess, clock: SystemClock, closure: PersonalClosure | None
+async def finish_gate(
+    gate: GatedProcess, clock: SystemClock, closure: CodexClosure | None
 ) -> None:
     retirement_id = None
     try:
@@ -201,7 +201,7 @@ async def run_gated_chatgpt_turn(
         registration = await gate.prepare()
         if closure is not None:
             try:
-                await _joined(asyncio.to_thread(closure.register, registration))
+                await joined(asyncio.to_thread(closure.register, registration))
             except (OSError, FilesystemError, ValidationError):
                 raise PersonalTurnError("registry_unavailable") from None
             registered = closure
@@ -236,7 +236,7 @@ async def run_gated_chatgpt_turn(
             stop=stop,
         )
     finally:
-        await _joined(_finish(gate, clock, registered))
+        await joined(finish_gate(gate, clock, registered))
 
 
 async def run_personal_turn(
@@ -253,7 +253,7 @@ async def run_personal_turn(
     try:
         if closure is not None:
             try:
-                await _joined(asyncio.to_thread(closure.reserve))
+                await joined(asyncio.to_thread(closure.reserve))
             except (OSError, FilesystemError, ValidationError):
                 closure = None
                 raise PersonalTurnError("registry_unavailable") from None
@@ -270,7 +270,7 @@ async def run_personal_turn(
         if not home.is_dir():
             raise PersonalTurnError("chatgpt_login_required")
         root = Path(tempfile.mkdtemp(prefix="kora-codex-")).resolve()
-        verified = await _joined(asyncio.to_thread(verified_copy, executable, root))
+        verified = await joined(asyncio.to_thread(verified_copy, executable, root))
         workspace = root / "workspace"
         workspace.mkdir(mode=0o700)
         if stop.is_set():
@@ -329,7 +329,7 @@ async def run_personal_turn(
     finally:
         try:
             if closure is not None and closure.awaiting_launch:
-                await _joined(
+                await joined(
                     asyncio.to_thread(closure.not_started, SystemClock().now())
                 )
         except (OSError, FilesystemError, ValidationError):
@@ -337,6 +337,6 @@ async def run_personal_turn(
         finally:
             if root is not None:
                 try:
-                    await _joined(asyncio.to_thread(shutil.rmtree, root))
+                    await joined(asyncio.to_thread(shutil.rmtree, root))
                 except OSError:
                     raise PersonalTurnError("cleanup_failed") from None

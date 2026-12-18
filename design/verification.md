@@ -87,6 +87,38 @@ The [scenario](../tests/team_authorization/test_team_worker.py) compiles the fee
 
 At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
 
+### Installed team Codex with local responses
+
+Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. The test is the sole reader of `KORA_TEST_TEAM_CODEX`. The service has no environment switch for this profile.
+
+```sh
+(
+  set -eu
+  umask 077
+  base=$(mktemp -d /private/tmp/kora-team.XXXXXXXX)
+  app="$base/app"
+  mkdir -m 700 "$app"
+  UV_PROJECT_ENVIRONMENT="$app" uv sync --locked --all-extras --group build \
+    --no-install-project --link-mode copy
+  pnpm --dir web install --frozen-lockfile
+  uv build --out-dir "$base/dist"
+  mkdir "$app/kora-release"
+  set -- "$base"/dist/kora-*.whl
+  uv pip install --python "$app/bin/python" --no-deps --link-mode copy "$1"
+  cp "$1" "$app/kora-release/kora.whl"
+  chmod 600 "$app/kora-release/kora.whl"
+  "$app/bin/python" -I -B scripts/install_personal.py
+  umask 022
+  PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
+    KORA_TEST_TEAM_CODEX=/absolute/path/to/codex-aarch64-apple-darwin \
+    "$app/bin/python" -I -m pytest tests/team_authorization/installed_codex.py
+)
+```
+
+The [installed scenario](../tests/team_authorization/installed_codex.py) runs a real Codex app-server with a one-use credential against a local Responses peer. The signed OIDC replies are synthetic. The console routes run in process. An editor publishes a Git revision. A colleague selects it and starts it after another publication. Expect one execution on replay, API-key usage, an identical result after reopening the database and a fresh login, and refusal without a worker. The editor lacks transcript access.
+
+Check refusal on a wrong challenge, missing credential acknowledgement and registry replacement. Check cancellation and graph account revocation before dispatch and during a turn. Inspect process exit, dispatcher evidence and retained capacity. A separate sandbox check denies access to a sibling file. These checks establish no live provider or hostile-workload qualification. Keep real starts [closed](trust.md#installed-team-execution).
+
 ## Source checks and distributions
 
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.

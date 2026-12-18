@@ -11,6 +11,7 @@ from kora.observability.redaction import SecretRegistry
 from kora.plugins.harness.codex.app_server_approval import ApprovalTurn
 from kora.plugins.harness.codex.app_server_rpc import (
     AppServerRpc,
+    BeforeWrite,
     DeclineControl,
     Notification,
     RpcError,
@@ -100,15 +101,18 @@ class BoundTurnRpc(AppServerRpc):
         self,
         message: dict[str, object],
         deadline: float,
-        before_write: Callable[[], None] | None = None,
+        before_write: BeforeWrite | None = None,
     ) -> None:
         if message.get("method") != "turn/start":
             await super()._send(message, deadline, before_write)
             return
 
-        def admit_root_turn() -> None:
+        async def admit_root_turn() -> None:
             if before_write is not None:
-                before_write()
+                pending = before_write()
+                if pending is not None:
+                    await pending
+                    self.check_deadline(deadline)
             self._admit_root_turn()
 
         await super()._send(message, deadline, admit_root_turn)

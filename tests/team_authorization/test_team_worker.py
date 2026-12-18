@@ -116,6 +116,7 @@ class RecordedSupervisor:
     answer: dict[str, str]
     active: bool = True
     turns: int = 0
+    before_turn: Callable[[], Awaitable[None]] | None = None
     after_turn: Callable[[], Awaitable[None]] | None = None
     scope: EvidenceScope = EvidenceScope.LEADER_GROUP_ENV_SWEEP
     personal: bool = False
@@ -137,7 +138,11 @@ class RecordedSupervisor:
         *,
         deadline: float,
         stop: asyncio.Event,
+        authorize: Callable[[], Awaitable[None]],
     ) -> TeamTurn:
+        if self.before_turn is not None:
+            await self.before_turn()
+        await authorize()
         self.turns += 1
         request = ObjectReader(payload.decode(), allow_whitespace=True).object()
         config = request["config"]
@@ -821,3 +826,53 @@ async def test_no_grant_if_authority_changes_while_queued(
         assert state == ("created" if change == "policy" else "cancelled", 0, None)
         assert claim.run_id == expected.removeprefix("run_")
         assert case.runner.turns == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["credential", "registration", "account"])
+async def test_dispatch_rechecks_authority_after_seal(
+    case: TeamCase, change: str
+) -> None:
+    database = case.service.database
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        graph_id, version = await case.publish(browser, operator)
+        await case.start(browser, operator, version)
+
+        async def revoke() -> None:
+            if change == "account":
+                await case.enable(graph_id, False)
+                await case.enable(graph_id, True)
+                return
+            async with database.transaction() as writer:
+                if change == "credential":
+                    await writer.execute(
+                        update(api_token)
+                        .where(api_token.c.id == case.credential.principal.token_id)
+                        .values(digest="b" * 64)
+                    )
+                else:
+                    await writer.execute(
+                        update(workers)
+                        .where(workers.c.id == worker.registration.name)
+                        .values(incarnation_id="new-incarnation")
+                    )
+
+        case.runner.before_turn = revoke
+
+        async with asyncio.timeout(30):
+            with pytest.raises(AgentExecutionRefused):
+                await worker.run_once()
+        async with database.read_transaction() as reader:
+            state = (
+                await reader.execute(
+                    select(
+                        attempt.c.execution_request, attempt.c.current_dispatcher_open
+                    )
+                )
+            ).one()
+
+        assert state.execution_request is not None
+        assert state.current_dispatcher_open is True
+        assert case.runner.turns == 0
+        assert not worker.execution.confirmed()
