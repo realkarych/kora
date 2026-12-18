@@ -7,10 +7,9 @@ from typing import ClassVar
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.client import KoraClient
 from kora.db.completion import complete
-from kora.db.identifiers import IdentifierGenerator
 from kora.ir import ErrorClass
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
-from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
+from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -35,55 +34,7 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
 from kora.standalone.report_result import ReportResult, UnavailableReport
-
-
-class WorkerDispatch:
-    def __init__(
-        self,
-        registration: WorkerRegistration,
-        identifiers: IdentifierGenerator,
-        stop: asyncio.Event,
-    ) -> None:
-        self.registration = registration
-        self.identifiers = identifiers
-        self.stop = stop
-        self.lock = asyncio.Lock()
-        self.registered = False
-
-    async def next_claim(
-        self, client: PersonalClient, claims: KoraClient
-    ) -> WorkerClaim | None:
-        identity = self.registration
-        async with self.lock:
-            if self.stop.is_set():
-                return None
-            if not self.registered:
-                worker = await client.register_worker(identity)
-                if (
-                    worker.worker_id != identity.name
-                    or worker.incarnation_id != identity.incarnation_id
-                ):
-                    raise AgentExecutionRefused()
-                self.registered = True
-            while not self.stop.is_set():
-                response = await claims.claim_worker(
-                    identity.name,
-                    WorkerClaimRequest(
-                        runtime=identity.runtime,
-                        incarnation_id=identity.incarnation_id,
-                        execution_domain_id=identity.execution_domain_id,
-                        max=1,
-                        claim_id=self.identifiers.new(),
-                    ),
-                )
-                if response.claim is not None:
-                    return response.claim
-                try:
-                    async with asyncio.timeout(0.5):
-                        await self.stop.wait()
-                except TimeoutError:
-                    continue
-        return None
+from kora.standalone.worker_dispatch import WorkerDispatch
 
 
 @dataclass(frozen=True, slots=True)

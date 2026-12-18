@@ -10,6 +10,12 @@ After a run finishes, the next scheduling pass clears its mark under the run loc
 
 ADR-0020 separates accepted backlog, logical run state and physical work. Count physical attempts until their execution actually ends. Waiting without an active workload consumes no worker slot. Track any outstanding acceptance and target hold separately. Count a run only once against its graph's running-run limit even when several branches execute concurrently. Apply the graph limit across versions. Refuse excess backlog. Keep capacity charged during uncertain cancellation and cleanup. Do not hold a database transaction while waiting on an agent or a code host.
 
+The [bounded scheduler](../src/kora/scheduler/loop.py) uses the same [admission checks](../src/kora/engine/attempt_capacity.py) for each run. Admission reserves room under the global, namespace, graph and runtime limits. A worker can have fewer slots than the number of reservations. Each grant checks its [registered capacity](../src/kora/db/worker_claims.py) under the worker lock. A replay returns the original grant while it is current. Recovery keeps unresolved attempts charged.
+
+The [embedded dispatcher](../src/kora/standalone/worker_dispatch.py) registers one worker incarnation and serializes polls against its shared cursor. Each slot owns a task, private API, claim, sealed request descriptor, report input and result channel. It finishes one attempt before polling again. A rejected answer closes only its own attempt. A refusal at the private API stops further polls and lets other issued claims settle before reporting the error. A missing closure never counts as release.
+
+The installed personal and team services still run one slot. The [offline exercise](verification.md#independent-runs) supplies a local response provider and uses up to four slots in one process. There is no public setting to increase installed capacity.
+
 ADR-0021 splits an external observation into three steps. Capture the subject, inputs, current owner and observation token in a short transaction. Call the provider outside it. Apply the result in another short transaction only if the original subject and token are still current. Discard late results that no longer match.
 
 ## Attempts

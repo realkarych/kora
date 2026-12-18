@@ -68,8 +68,9 @@ from kora.standalone.personal_exchange import (
     PersonalClient,
 )
 from kora.standalone.personal_installation import verify_personal_installation
-from kora.standalone.personal_worker import PersonalWorker, WorkerDispatch
+from kora.standalone.personal_worker import PersonalWorker
 from kora.standalone.report_result import accepts_report_params
+from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
 
 
 class PersonalService:
@@ -116,7 +117,7 @@ class PersonalService:
         capacity = self.worker_type.capacity
         if (
             type(capacity) is not int
-            or not 1 <= capacity <= 4
+            or not 1 <= capacity <= MAX_SLOTS
             or (capacity > 1 and self.worker_type.turn is PersonalWorker.turn)
         ):
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
@@ -212,11 +213,9 @@ class PersonalService:
             )
             await poll.recover_expiry(diagnostics)
             dispatch = WorkerDispatch(registration, ids, self.stop_requested)
-            async with asyncio.TaskGroup() as group:
-                for _ in range(registration.capacity):
-                    group.create_task(
-                        self._slot(installation, credential, poll, dispatch)
-                    )
+            await dispatch.run(
+                lambda: self._slot(installation, credential, poll, dispatch)
+            )
 
     async def _slot(
         self,
