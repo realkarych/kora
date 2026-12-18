@@ -20,6 +20,10 @@ class RouteName(StrEnum):
     LAUNCHABLE_GRAPH = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
+    TRIGGERS = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
+    WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
+    PAUSE_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
+    RESUME_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
@@ -80,6 +84,10 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.LAUNCHABLE_GRAPH: frozenset({"GET"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
+    RouteName.TRIGGERS: frozenset({"GET"}),
+    RouteName.WEEKLY: frozenset({"PUT"}),
+    RouteName.PAUSE_WEEKLY: frozenset({"POST"}),
+    RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.INBOX: frozenset({"GET"}),
     RouteName.REVIEW: frozenset({"GET"}),
@@ -101,6 +109,10 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_RUNS,
+        RouteName.TRIGGERS,
+        RouteName.WEEKLY,
+        RouteName.PAUSE_WEEKLY,
+        RouteName.RESUME_WEEKLY,
         RouteName.RUN_EVENTS,
         RouteName.INBOX,
         RouteName.REVIEW,

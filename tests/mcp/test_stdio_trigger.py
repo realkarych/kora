@@ -98,6 +98,7 @@ async def test_mcp_trigger(
         "kora_runs",
         "kora_result",
         "kora_launchable_graphs",
+        "kora_schedule",
         "kora_inbox",
         "kora_respond",
     ]

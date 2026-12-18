@@ -19,6 +19,7 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.team_routes import TeamRoutes
+from kora.api.weekly import WeeklyRunner
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
@@ -52,7 +53,7 @@ from kora.plugins.runtime.local.team_codex import OfflineResponses
 from kora.protocols.authentication import NamespaceGrant
 from kora.protocols.time import Clock
 from kora.runner.identity import complete_identity
-from kora.scheduler.loop import first_claim_scheduler
+from kora.scheduler.loop import Scheduler, first_claim_scheduler
 from kora.standalone._embedded_worker import EmbeddedWorkerBinding
 from kora.standalone._worker_credential import COMPONENT, WorkerCredential
 from kora.standalone.agent_artifacts import AgentArtifacts
@@ -100,6 +101,7 @@ class TeamService:
             self.capabilities,
         )
         self.execution: TeamExecution | None = None
+        self.scheduler: Scheduler | None = None
 
     async def _check_database(self) -> None:
         async with self.database.read_snapshot() as reader:
@@ -112,18 +114,17 @@ class TeamService:
         self, preparer: DeploymentPreparer, team: TeamRoutes
     ) -> ApiExchange:
         await self._check_database()
+        deployment = GraphServices(
+            self.database, preparer, self.selection, self.identifiers, self.execution
+        )
+        if self.scheduler is not None and self.execution is not None:
+            self.scheduler.triggers = WeeklyRunner(deployment, self.clock).tick
         return create_application(
             team.authenticator,
             self.diagnostics,
             self.clock,
             self.identifiers.new,
-            GraphServices(
-                self.database,
-                preparer,
-                self.selection,
-                self.identifiers,
-                self.execution,
-            ),
+            deployment,
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),
             team=team,
@@ -355,10 +356,12 @@ class TeamService:
             )
             async with asyncio.TaskGroup() as group:
                 group.create_task(scheduler.run())
+                self.scheduler = scheduler
                 self.execution = execution
                 try:
                     yield worker
                 finally:
+                    self.scheduler = None
                     self.execution = None
                     stop.set()
                     scheduler.stop()

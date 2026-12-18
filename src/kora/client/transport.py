@@ -71,6 +71,7 @@ from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
+from kora.models.schedules import ScheduleCommand, ScheduleResponse
 from kora.models.worker_claims import (
     WorkerClaimRequest,
     WorkerClaimResponse,
@@ -97,6 +98,12 @@ OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
+TRIGGERS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
+WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
+PAUSE_WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
+RESUME_WEEKLY_PATH: str = (
+    "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
+)
 LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
@@ -164,6 +171,12 @@ class DeployedGraphVersion:
 @dataclass(frozen=True, slots=True)
 class TriggeredRun:
     response: AcceptedRun | SkippedRun
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleResult:
+    response: ScheduleResponse
     document: JsonObject
 
 
@@ -550,6 +563,52 @@ class KoraClient:
             LAUNCHABLE_GRAPH_PATH.format(ns=namespace, graph=graph),
             decode,
             response_limit=GRAPH_RESPONSE_BYTES,
+        )
+
+    async def schedule(self, command: ScheduleCommand) -> ScheduleResult:
+        if not all(
+            NAMESPACE.fullmatch(name) for name in (command.namespace, command.graph)
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> ScheduleResult:
+            response = ScheduleResponse.model_validate(value)
+            if (
+                command.action == "set"
+                and response.items
+                and response.items[0].graph_version != command.graph_version
+            ):
+                raise ValueError("The schedule identifies a different graph version.")
+            return ScheduleResult(response, value)
+
+        ns, graph = command.namespace, command.graph
+        if command.action == "show":
+            return await self._request_json(
+                "GET",
+                TRIGGERS_PATH.format(ns=ns, graph=graph),
+                decode,
+                response_limit=16384,
+            )
+        if command.action == "set":
+            return await self._request_json(
+                "PUT",
+                WEEKLY_PATH.format(ns=ns, graph=graph),
+                decode,
+                response_limit=16384,
+                body=command.body().model_dump(mode="json"),
+            )
+        if command.action == "pause":
+            return await self._request_json(
+                "POST",
+                PAUSE_WEEKLY_PATH.format(ns=ns, graph=graph),
+                decode,
+                response_limit=16384,
+            )
+        return await self._request_json(
+            "POST",
+            RESUME_WEEKLY_PATH.format(ns=ns, graph=graph),
+            decode,
+            response_limit=16384,
         )
 
     async def trigger(

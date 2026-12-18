@@ -36,6 +36,7 @@ from kora.api.routes import (
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
+from kora.api.schedule_routes import ScheduleRoutes
 from kora.api.team_routes import TeamRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
@@ -152,6 +153,10 @@ class ApiDispatch:
             exchange.route = matched.name.value
             if matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
+                RouteName.TRIGGERS,
+                RouteName.WEEKLY,
+                RouteName.PAUSE_WEEKLY,
+                RouteName.RESUME_WEEKLY,
                 RouteName.LAUNCHABLE_GRAPH,
             ):
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
@@ -191,6 +196,10 @@ class ApiDispatch:
                     RouteName.GRAPH_VERSIONS,
                     RouteName.GRAPH_RUNS,
                     RouteName.LAUNCHABLE_GRAPHS,
+                    RouteName.TRIGGERS,
+                    RouteName.WEEKLY,
+                    RouteName.PAUSE_WEEKLY,
+                    RouteName.RESUME_WEEKLY,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
                     RouteName.INBOX,
@@ -453,6 +462,9 @@ def create_application(
         )
 
         launchable = LaunchableGraphsRoute(deployment)
+        ScheduleRoutes(deployment, clock, team is not None, authenticator).register(
+            framework
+        )
         if console is not None:
             console.register_graphs(framework, launchable, trigger)
         graph_errors: dict[int | str, dict[str, object]] = {

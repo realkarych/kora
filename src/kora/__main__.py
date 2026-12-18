@@ -924,11 +924,13 @@ def serve_sqlite_api(
         refuse,
         serve_sqlite,
     )
+    from kora.api.weekly import WeeklyRunner
     from kora.api.worker_claims_route import WorkerClaimsRoute
     from kora.api.worker_registration_route import WorkerRegistrationRoute
     from kora.db.graph_value_json import GraphValueRejected
     from kora.db.identifiers import IdentifierGenerator
     from kora.engine.admission_initialization import AdmissionInitialization
+    from kora.engine.start_acceptance import StartReads
     from kora.engine.worker_claim_poll import WorkerClaimPoll
     from kora.plugins.authentication.static_token import StaticTokenAuthenticator
     from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
@@ -978,6 +980,8 @@ def serve_sqlite_api(
             return refuse(log, ServingRefusal.DOMAIN_CONFIGURATION, EXIT_CONFIGURATION)
         selection = deployment_selection(harness, capabilities)
 
+    reads = StartReads()
+
     def application(database: "Database") -> ApiExchange:
         provider = load_provider(
             ProtocolName.AUTHENTICATION, "static_token", diagnostics
@@ -990,7 +994,7 @@ def serve_sqlite_api(
         deployment = (
             None
             if preparer is None or selection is None
-            else GraphServices(database, preparer, selection, identifiers)
+            else GraphServices(database, preparer, selection, identifiers, reads=reads)
         )
         registration = claims = initialization = None
         if worker is not None:
@@ -1036,7 +1040,15 @@ def serve_sqlite_api(
             selection,
             capabilities,
         )
-        return first_claim_scheduler(admission, read_seconds=worker.limits.read_seconds)
+        scheduler = first_claim_scheduler(
+            admission, read_seconds=worker.limits.read_seconds
+        )
+        if preparer is not None:
+            deployment = GraphServices(
+                database, preparer, selection, admission.identifiers, reads=reads
+            )
+            scheduler.triggers = WeeklyRunner(deployment, clock).tick
+        return scheduler
 
     return serve_sqlite(
         settings,
@@ -1333,6 +1345,36 @@ def compose_application(
                 allow_unenforced_secrets,
                 tuple(param or ()),
             ),
+            as_json,
+        )
+
+    @app.command(name="schedule", help="Set, show, pause or resume a weekly schedule.")
+    def schedule(
+        action: str,
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        graph_version: str | None = typer.Option(None, "--graph-version"),
+        day: str | None = typer.Option(None, "--day", help="mon through sun"),
+        time: str | None = typer.Option(None, "--time", help="Local HH:MM"),
+        timezone: str | None = typer.Option(None, "--timezone", help="IANA time zone"),
+        param: Annotated[list[str] | None, typer.Option("--param")] = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.schedule import schedule_command
+
+        schedule_command(
+            environment,
+            diagnostics,
+            namespace,
+            action,
+            graph,
+            {
+                "graph_version": graph_version,
+                "day": day,
+                "time": time,
+                "timezone": timezone,
+            },
+            tuple(param or ()),
             as_json,
         )
 
