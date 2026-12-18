@@ -42,7 +42,10 @@ class PersonalResultError(Exception):
     pass
 
 
-class PersonalUsageSink:
+class CodexUsageSink:
+    billing: str
+    message: str
+
     def __init__(self) -> None:
         self.ledger = UsageLedger()
 
@@ -53,10 +56,7 @@ class PersonalUsageSink:
             usage = UsageData.model_validate(data)
         except ValidationError:
             raise_safe(PersonalResultError())
-        if (
-            usage.billing_class != "subscription"
-            or usage.message_id != "codex-chatgpt-turn"
-        ):
+        if usage.billing_class != self.billing or usage.message_id != self.message:
             raise PersonalResultError()
         self.ledger.observe(usage)
 
@@ -68,6 +68,11 @@ class PersonalUsageSink:
 
     async def termination(self) -> RunnerCause:
         return await asyncio.Future[RunnerCause]()
+
+
+class PersonalUsageSink(CodexUsageSink):
+    billing = "subscription"
+    message = "codex-chatgpt-turn"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
