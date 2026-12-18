@@ -293,10 +293,10 @@ class PersonalService:
                 asgi_app=private,
                 diagnostics=diagnostics,
             ) as client:
-                await worker.run(
-                    dispatch,
+                await dispatch.serve(
                     client,
                     binding.client(private, credential.token, diagnostics=diagnostics),
+                    lambda claim: worker.execute(client, claim),
                 )
 
 

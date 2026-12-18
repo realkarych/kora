@@ -52,7 +52,19 @@ class WorkerDispatch:
         if failures:
             raise ExceptionGroup("Worker dispatch failed", failures)
 
-    async def next_claim(
+    async def serve(
+        self,
+        client: KoraClient,
+        claims: KoraClient,
+        execute: Callable[[WorkerClaim], Awaitable[None]],
+    ) -> None:
+        try:
+            while (claim := await self._next_claim(client, claims)) is not None:
+                await execute(claim)
+        finally:
+            self._draining = True
+
+    async def _next_claim(
         self, client: KoraClient, claims: KoraClient
     ) -> WorkerClaim | None:
         identity = self.registration

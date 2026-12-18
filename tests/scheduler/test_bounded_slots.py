@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 
 import pytest
@@ -15,7 +16,9 @@ from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.models.errors import ApiErrorCode
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
+from kora.models.worker_claims import WorkerClaim
 from kora.scheduler.loop import bounded_claim_scheduler, first_claim_scheduler
+from kora.standalone.worker_dispatch import WorkerDispatch
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import GRAPH, NAMESPACE, preparer
 from tests.api.scheduler_claim_support import (
@@ -176,4 +179,38 @@ async def test_installed_scheduler_keeps_single_slot(
     with pytest.raises(ValueError, match="single-slot"):
         first_claim_scheduler(admission)
 
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_refused_registration_stops_waiting_slot_before_client_cleanup(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    setup = await scheduler_claim_setup(database, preparer, api_capture)
+    registration = setup.registration.model_copy(update={"capacity": 2})
+    dispatch = WorkerDispatch(
+        registration, setup.processor.identifiers, asyncio.Event()
+    )
+    token = str(setup.user.request.authorization).removeprefix("Bearer ")
+    cleanup = asyncio.Barrier(2)
+    closed: list[bool] = []
+
+    async def unexpected(claim: WorkerClaim) -> None:
+        pytest.fail("an unauthorized registration returned a claim")
+
+    async def slot() -> None:
+        async with KoraClient("http://127.0.0.1", token, asgi_app=setup.app) as user:
+            try:
+                await dispatch.serve(user, user, unexpected)
+            finally:
+                await cleanup.wait()
+                closed.append(True)
+
+    async with asyncio.timeout(10):
+        with pytest.RaisesGroup(ApiError):
+            await dispatch.run(slot)
+    saved = await state(database)
+
+    assert len(closed) == 2
+    assert not saved["worker"]
     assert database.units_in_flight() == 0

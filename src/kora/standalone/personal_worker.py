@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import ClassVar
 
 from kora.api.agent_execution import AgentExecutionRefused
-from kora.client import KoraClient
 from kora.db.completion import complete
 from kora.ir import ErrorClass
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
@@ -34,7 +33,6 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
 from kora.standalone.report_result import ReportResult, UnavailableReport
-from kora.standalone.worker_dispatch import WorkerDispatch
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,12 +47,6 @@ class PersonalWorker:
 
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
-
-    async def run(
-        self, dispatch: WorkerDispatch, client: PersonalClient, claims: KoraClient
-    ) -> None:
-        while (claim := await dispatch.next_claim(client, claims)) is not None:
-            await self.execute(client, claim)
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant
