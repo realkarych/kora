@@ -1,0 +1,183 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncConnection
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from kora.api.errors import (
+    RequestRejection,
+    definitive_error,
+    internal_error,
+    request_rejection,
+)
+from kora.api.exchange import current_exchange
+from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
+from kora.api.graph_deployment_route import (
+    BodyRejected,
+    authorized_namespace,
+    read_json_body,
+)
+from kora.api.graph_services import GraphServices
+from kora.api.responses import error_response
+from kora.api.routes import RouteName
+from kora.api.run_trigger_limits import START_READ_SECONDS
+from kora.api.run_trigger_route import start_response
+from kora.api.weekly import ScheduleChange, WeeklySpec, read_binding, validate_start
+from kora.db.graph_deployment_reads import graph_id_by_name
+from kora.engine.authorization import NamespaceOperation
+from kora.engine.graph_accounts import GraphAccountRejected
+from kora.engine.start_facts import ManualStartFacts
+from kora.engine.start_records import prepare_manual_start_request
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
+from kora.models.graphs import GRAPH_VERSION_PREFIX
+from kora.models.schedules import Action, ScheduleResponse, Weekly, WeeklyRequest
+from kora.protocols.time import Clock
+
+
+@dataclass(frozen=True)
+class ScheduleRoutes:
+    services: GraphServices
+    clock: Clock
+    team: bool
+
+    async def run(
+        self, request: Request, ns: str, graph: str, action: Action
+    ) -> ApiErrorEnvelope | ScheduleResponse:
+        exchange = current_exchange()
+        principal, request_id = exchange.principal, exchange.request_id
+        forbidden = definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
+        missing = definitive_error(ApiErrorCode.NOT_FOUND, request_id=request_id)
+        if principal is None or (
+            action != "show" and not self.team and not principal.platform
+        ):
+            return forbidden
+        database = self.services.database
+        operation = (
+            NamespaceOperation.READ if action == "show" else NamespaceOperation.START
+        )
+        namespace_id = await authorized_namespace(database, principal, ns, operation)
+        if namespace_id is None:
+            return forbidden
+        if request.scope["query_string"]:
+            raise BodyRejected(RequestRejection.SELECTORS)
+        if action != "set":
+            async for chunk in request.stream():
+                if chunk:
+                    raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
+        deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
+        async with database.read_snapshot(deadline=deadline) as reader:
+            graph_id = await graph_id_by_name(reader, namespace_id, graph)
+            if graph_id is None:
+                return missing
+            if action == "show":
+                current = await read_binding(reader, namespace_id, graph_id, self.team)
+                return ScheduleResponse(items=()) if current is None else current.view()
+
+        change = ScheduleChange(
+            self.services, self.clock, principal, namespace_id, graph_id, self.team
+        )
+        spec = None
+        facts = None
+        if action == "set":
+            if self.team and self.services.team_execution is None:
+                return forbidden
+            body = await read_json_body(request, WeeklyRequest, MAX_REQUEST_BYTES)
+            try:
+                start = await asyncio.to_thread(
+                    prepare_manual_start_request,
+                    namespace_id,
+                    graph_id,
+                    dict(body.params),
+                    graph_version_id=body.graph_version.removeprefix(
+                        GRAPH_VERSION_PREFIX
+                    ),
+                )
+                spec = WeeklySpec(
+                    version=1,
+                    namespace_id=namespace_id,
+                    graph_id=graph_id,
+                    owner=principal.owner,
+                    token_id=principal.token_id,
+                    team=self.team,
+                    schedule=Weekly.model_validate(body.model_dump(exclude={"params"})),
+                    params_json=start.parameter_bytes().decode(),
+                    request_digest=start.identity.request_digest,
+                )
+                spec.next_after(self.clock.now())
+            except ValueError:
+                raise BodyRejected(RequestRejection.PARAMETERS) from None
+            result = await validate_start(
+                self.services,
+                self.clock,
+                principal,
+                start,
+                self.services.identifiers.new(),
+                deadline,
+            )
+            if not isinstance(result, ManualStartFacts):
+                error = start_response(result, ns, request_id)
+                return (
+                    error
+                    if isinstance(error, ApiErrorEnvelope)
+                    else internal_error(request_id=request_id)
+                )
+            facts = result
+
+        async def unit(writer: AsyncConnection) -> ScheduleResponse | None:
+            return await change.apply(writer, action, spec, facts)
+
+        try:
+            return await database.run(unit) or missing
+        except GraphAccountRejected:
+            return forbidden
+
+    def handler(
+        self, action: Action
+    ) -> Callable[[Request, str, str], Awaitable[Response]]:
+        async def endpoint(request: Request, ns: str, graph: str) -> Response:
+            try:
+                result = await self.run(request, ns, graph, action)
+            except BodyRejected as rejected:
+                result = request_rejection(
+                    rejected.reason, request_id=current_exchange().request_id
+                )
+            if isinstance(result, ApiErrorEnvelope):
+                return error_response(result, method=request.method)
+            return JSONResponse(result.model_dump(mode="json"))
+
+        return endpoint
+
+    def register(self, app: FastAPI) -> None:
+        operations: tuple[tuple[Action, RouteName, str], ...] = (
+            ("show", RouteName.TRIGGERS, "GET"),
+            ("set", RouteName.WEEKLY, "PUT"),
+            ("pause", RouteName.PAUSE_WEEKLY, "POST"),
+            ("resume", RouteName.RESUME_WEEKLY, "POST"),
+        )
+        for action, path, method in operations:
+            app.add_api_route(
+                path.value,
+                self.handler(action),
+                methods=[method],
+                operation_id=f"{action}_weekly_schedule",
+                response_model=ScheduleResponse,
+                responses={
+                    status: {"model": ApiErrorEnvelope}
+                    for status in (401, 403, 404, 422, 500, 503)
+                },
+                openapi_extra={
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": WeeklyRequest.model_json_schema()
+                            }
+                        },
+                    }
+                }
+                if action == "set"
+                else None,
+            )

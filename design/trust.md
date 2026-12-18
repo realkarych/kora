@@ -27,6 +27,12 @@ The installed [static token provider](../src/kora/plugins/authentication/) retai
 
 The [personal HTTPS console](interfaces.md#open-a-saved-run-on-a-personal-mac) uses the same login link and secure session cookies. The bearer token stays with the CLI. A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
 
+### Schedule permissions
+
+Viewing a [weekly schedule](interfaces.md#schedule-a-weekly-report) requires namespace read access. Personal mutations require both a namespace grant and `platform`. The default personal CLI credential has that flag. The default MCP credential can read schedules. Team mutations require Operator. Bearer authentication, namespace and graph checks apply on every request.
+
+A schedule stores the initiating owner and credential ID, never the bearer value. On each occurrence [recheck the current operator](../src/kora/engine/cron.py) under the writer locks. Personal starts require the same unexpired, unrevoked token and current grants. Team starts require the enabled owner and current Operator grant independently of the lifetime of the CLI or MCP token used at setup. Check the current worker, execution profile and enabled graph account before accepting a team start or overlap skip. Pausing remains available when the execution profile is down. A schedule has no secret override.
+
 ### Team sign-in
 
 The optional `team` extra supplies PyJWT and cryptography for the [OpenID Connect code exchange](../src/kora/plugins/authentication/oidc.py). The internal client uses configured HTTPS endpoints, a fixed redirect URI and an RSA public key for RS256. Each pending sign-in holds a single-use state, browser binding, nonce and PKCE verifier. A callback must match the browser that began the sign-in. The client uses S256 and checks the signed ID token against the issuer, client ID, nonce and validity interval. The [offline checks](../tests/plugins/authentication/test_oidc.py) use a local signing key and simulated provider responses.

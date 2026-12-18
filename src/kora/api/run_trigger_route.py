@@ -153,7 +153,7 @@ def manual_start_preparation(
     return prepare
 
 
-def _response(
+def start_response(
     result: StartResult, namespace: str, request_id: str
 ) -> ApiErrorEnvelope | Response:
     if result is None:
@@ -251,7 +251,7 @@ async def _trigger(
         clock=clock.now,
         browser=browser,
     )
-    return _response(result, namespace_name, request_id)
+    return start_response(result, namespace_name, request_id)
 
 
 def trigger_handler(
