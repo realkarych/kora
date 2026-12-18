@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventKind, HistoryTime } from './EventInspector'
+import RunCost from './RunCost'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
 import type { RunNavigation, Selection } from './runNavigation'
@@ -251,6 +252,9 @@ export default function RunTimeline({
     {!source && !origin && destination}
     {view.kind === 'ready' && <RunSummary namespace={namespace} run={run} events={view.displayed.page.items}
       access={access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
+    {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
+      namespace={namespace} run={run} marker={marker} expire={expire}
+      denied={() => { navigation.clear(); void load(null, 'focus') }} />}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>

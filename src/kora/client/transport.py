@@ -67,6 +67,7 @@ from kora.models.launchable_graphs import (
     LaunchableGraphs,
 )
 from kora.models.request_uploads import RequestUploadRequest
+from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
@@ -99,6 +100,7 @@ LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
+RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 GRANT_HISTORY_PATH: str = "/api/v1/attempts/{att}/grants"
 IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,255}")
@@ -185,6 +187,12 @@ class ListedRunEvents:
 
 def listed_run_events(value: JsonObject) -> ListedRunEvents:
     return ListedRunEvents(RunEventPage.model_validate(value), value)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRunCost:
+    response: RunCostTree
+    document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
@@ -559,6 +567,24 @@ class KoraClient:
             response_limit=1024,
             body=selection.model_dump(mode="json"),
             success=frozenset({201}),
+        )
+
+    async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> SavedRunCost:
+            response = RunCostTree.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return SavedRunCost(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_COST_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=COST_BYTES,
         )
 
     async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:

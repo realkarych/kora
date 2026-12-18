@@ -28,6 +28,10 @@ The browser uses the same HTTPS origin and session as the timeline at `GET /cons
 
 The feedback table pairs each topic's reported unique customer count with its source message IDs in the supplied order. It cannot verify customer identity from IDs alone. The table bounds rendering to 100 topics and 1,000 message IDs. Larger reports and other output shapes remain readable as JSON, including the single-step classifications. Run usage lists the reported model and billing class, coverage and known token counts separately from the final step. Unknown counts stay unknown.
 
+### Inspecting costs
+
+Choose **Show cost by attempt** on the run page, including for a failed run. The [cost section](../web/src/RunCost.tsx) reads the [whole run](interfaces.md#inspect-recorded-run-cost) independently of the displayed events and saved output. Compare the total with each step and its attempts. **Refresh cost** reads the latest retained reports. Rechecking history, changing runs or signing out clears the breakdown. No transcript grant is needed to inspect cost.
+
 ## Navigation and actions
 
 | View | Primary question | Content and next action |

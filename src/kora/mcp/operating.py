@@ -11,6 +11,7 @@ from kora.client.transport import (
     GraphDetails,
     GraphListing,
     ListedRunEvents,
+    SavedRunCost,
     SavedRunResult,
     TriggeredRun,
 )
@@ -22,6 +23,7 @@ from kora.observability import ProcessDiagnostics
 
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
+COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
 TRIGGER_SCHEMA: dict[str, object] = {
@@ -100,6 +102,11 @@ class OperatingTools:
                     input_schema=EventArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name=COST_TOOL,
+                    description="Read run cost by attempt and model.",
+                    input_schema=ResultArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=RESULT_TOOL,
                     description="Read a successful run's saved JSON output and usage.",
                     input_schema=ResultArguments.model_json_schema(),
@@ -146,11 +153,16 @@ class OperatingTools:
                     cursor=selected.cursor,
                 ),
             )
-        if params.name == RESULT_TOOL:
+        if params.name in (COST_TOOL, RESULT_TOOL):
             try:
                 target = ResultArguments.model_validate(arguments)
             except ValidationError:
-                return usage_error("Call kora_result with a namespace and run ID.")
+                return usage_error(f"Call {params.name} with a namespace and run ID.")
+            if params.name == COST_TOOL:
+                return await self.invoke(
+                    COST_TOOL,
+                    self.client.get_run_cost(target.namespace, target.run_id),
+                )
             return await self.invoke(
                 RESULT_TOOL,
                 self.client.get_run_result(target.namespace, target.run_id),
@@ -204,6 +216,7 @@ class OperatingTools:
         request: Awaitable[
             ListedRunEvents
             | TriggeredRun
+            | SavedRunCost
             | SavedRunResult
             | GraphListing
             | GraphDetails

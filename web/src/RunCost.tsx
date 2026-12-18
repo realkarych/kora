@@ -1,0 +1,106 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { csrfToken } from './api/currentSession'
+import { readRunCost, type Cost, type CostRead, type CostTree, type Counts, type Price } from './api/runCost'
+import { tokenLabels } from './api/runResult'
+import { localMessages } from './historyFailure'
+import './runCost.css'
+
+function labels(values: string[]) {
+  return values.map(value => value === 'api_key' ? 'API key' : value.replaceAll('_', ' ')).join(', ')
+}
+
+function amount(row: Price) {
+  if (row.pricing_status === 'not_billable') return 'Subscription · no USD estimate'
+  if (row.usd_estimate !== null) return 'Estimated USD ' + row.usd_estimate
+  if (row.known_usd_estimate !== null) return 'Total unknown · known subtotal USD ' + row.known_usd_estimate
+  return 'USD unknown'
+}
+
+function Tokens({ counts }: { counts: Counts }) {
+  return <dl>{(Object.keys(tokenLabels) as (keyof typeof tokenLabels)[]).map(key => {
+    const value = counts[key].toLocaleString('en-US')
+    const known = !counts.unknown_token_fields.includes(key)
+    return <div key={key}><dt>{tokenLabels[key]}</dt>
+      <dd>{known ? value : counts[key] ? 'At least ' + value : 'Unknown'}</dd></div>
+  })}</dl>
+}
+
+function Breakdown({ cost }: { cost: Cost }) {
+  return <>
+    {cost.observed_at && <p>Usage observed <time>{cost.observed_at}</time></p>}
+    {cost.missing_report_attempts > 0 && <p>Attempts missing reports · {cost.missing_report_attempts}</p>}
+    {cost.attribution_gap_attempts > 0 && <p>Attempts with unattributed usage · {cost.attribution_gap_attempts}</p>}
+    {cost.observation_gap_attempts > 0 && <p>Attempts with gaps in observations · {cost.observation_gap_attempts}</p>}
+    {cost.models.map(row => <div className="cost-model" key={row.model}>
+      <div><strong><bdi>{row.model}</bdi></strong>
+        <p>{labels(row.billing_classes)} · {labels(row.bases)}</p>
+        <p>{amount(row)} · {row.completeness} usage coverage</p>
+      </div>
+      <Tokens counts={row} />
+    </div>)}
+  </>
+}
+
+function Ledger({ tree }: { tree: CostTree }) {
+  return <>
+    <div className="cost-total">
+      <div><strong>Run total</strong><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p>
+        <p>Read <time>{tree.cost.as_of}</time></p></div>
+      <Tokens counts={tree.token_totals} />
+    </div>
+    <Breakdown cost={tree.cost} />
+    {!tree.nodes.length && <p>No attempts recorded.</p>}
+    {tree.nodes.map(node => <section key={node.node_path}>
+      <h3>Step {node.node_path} · {amount(node.cost)} · {node.cost.completeness} usage coverage</h3>
+      {node.attempts.map(item => <div key={item.attempt_id} className="cost-attempt">
+        <div className="cost-heading">
+          <strong>{item.node_path} #{item.number} · {item.status}
+            {item.cancel_cause && ' (' + item.cancel_cause + ')'}{item.unsettled && ' · unsettled'}</strong>
+          <span>{amount(item.cost)} · {item.cost.completeness} usage coverage</span>
+        </div>
+        <code>{item.attempt_id}</code>
+        <Breakdown cost={item.cost} />
+      </div>)}
+    </section>)}
+  </>
+}
+
+type Props = { namespace: string; run: string; marker: string; expire: () => void; denied: () => void }
+
+export default function RunCost({ namespace, run, marker, expire, denied }: Props) {
+  const [view, show] = useState<CostRead | 'loading' | null>(null)
+  const pending = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => { pending.current?.abort(); pending.current = null }, [])
+
+  async function load() {
+    if (marker !== csrfToken()) { expire(); return }
+    if (pending.current) return
+    const request = new AbortController()
+    pending.current = request
+    show('loading')
+    const read = await readRunCost(namespace, run, request.signal)
+    if (pending.current !== request) return
+    pending.current = null
+    if (marker !== csrfToken() || (read.kind === 'api-error' && read.status === 401)) { expire(); return }
+    if (read.kind === 'api-error' && read.status === 403) { denied(); return }
+    show(read)
+  }
+
+  return <section className="run-cost" aria-label="Run cost">
+    <div className="cost-heading">
+      <h2>Run cost</h2>
+      <button type="button" aria-disabled={view === 'loading'} onClick={() => { void load() }}>
+        {view ? 'Refresh cost' : 'Show cost by attempt'}</button>
+      {view && <button type="button" onClick={() => {
+        pending.current?.abort()
+        pending.current = null
+        show(null)
+      }}>Hide cost</button>}
+    </div>
+    {view === 'loading' ? <p role="status">Reading recorded usage…</p>
+      : view?.kind === 'ready' ? <Ledger tree={view.tree} />
+        : view?.kind === 'api-error' ? <p role="status">{view.error.error.code} · {
+          view.status === 409 ? 'The run cost exceeded the read limit.' : 'Could not read the run cost.'}</p>
+          : view?.kind === 'client-error' ? <p role="status">{view.code} · {localMessages[view.code]}</p> : null}
+  </section>
+}

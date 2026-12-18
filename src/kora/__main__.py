@@ -916,6 +916,7 @@ def serve_sqlite_api(
     from kora.api.graph_services import GraphServices, deployment_selection
     from kora.api.installed_scheduler import installed_root_admission
     from kora.api.installed_worker import installed_worker_profile
+    from kora.api.run_cost_route import RunCostRoute
     from kora.api.run_event_route import RunEventRoute
     from kora.api.serving import (
         ServingFailure,
@@ -1015,6 +1016,7 @@ def serve_sqlite_api(
             clock,
             new_instance_id,
             deployment,
+            run_cost=RunCostRoute(database, clock),
             run_events=RunEventRoute(database, clock),
             console=console.routes(database, clock, authentication)
             if console
@@ -1300,6 +1302,16 @@ def compose_application(
             ),
             as_json,
         )
+
+    @app.command(name="cost", help="Inspect saved costs by attempt and model.")
+    def cost(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.cost import cost_command
+
+        cost_command(environment, diagnostics, run, namespace, as_json)
 
     @app.command(name="result", help="Read a successful run's saved JSON output.")
     def result(
