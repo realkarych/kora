@@ -30,6 +30,7 @@ from kora.api.serving import (
     refuse,
     serve_sqlite,
 )
+from kora.api.weekly import WeeklyRunner
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
@@ -126,12 +127,14 @@ class PersonalService:
     ) -> ApiExchange:
         database = self.database
         authentication = StaticTokenAuthenticator({}, database)
+        deployment = GraphServices(database, preparer, self.selection, self.identifiers)
+        self.scheduler.triggers = WeeklyRunner(deployment, self.clock).tick
         return create_application(
             authentication,
             self.diagnostics,
             self.clock,
             self.identifiers.new,
-            GraphServices(database, preparer, self.selection, self.identifiers),
+            deployment,
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),
             console=console.routes(database, self.clock, authentication)
