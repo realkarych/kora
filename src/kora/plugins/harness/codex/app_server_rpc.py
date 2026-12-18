@@ -2,7 +2,7 @@ import asyncio
 import json
 import math
 import re
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from kora.protocols.harness import NativeLaunchReader, NativeLaunchWriter
 
+BeforeWrite = Callable[[], Awaitable[None] | None]
 READ_SIZE = 8192
 MAX_ENCODING_DEPTH = 64
 MAX_DECODING_DEPTH = 64
@@ -389,12 +390,15 @@ class AppServerRpc:
         self,
         message: dict[str, object],
         deadline: float,
-        before_write: Callable[[], None] | None = None,
+        before_write: BeforeWrite | None = None,
     ) -> None:
         frame = encode_frame(message, self._max_frame_bytes)
         self.check_deadline(deadline)
         if before_write is not None:
-            before_write()
+            pending = before_write()
+            if pending is not None:
+                await pending
+                self.check_deadline(deadline)
         try:
             self._writer.write(frame)
             await self._writer.drain()
@@ -406,7 +410,7 @@ class AppServerRpc:
         method: str,
         params: dict[str, object],
         deadline: float,
-        before_write: Callable[[], None] | None = None,
+        before_write: BeforeWrite | None = None,
     ) -> int:
         self._require_observation_capacity()
         request_id = self._next_request_id()
@@ -441,7 +445,7 @@ class AppServerRpc:
         deadline: float,
         observe: Callable[[Notification], bool | None],
         observe_before_send: Callable[[Notification], bool | None] | None = None,
-        before_write: Callable[[], None] | None = None,
+        before_write: BeforeWrite | None = None,
     ) -> object:
         async with self._operation(deadline):
             observe_buffered = (
