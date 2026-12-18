@@ -13,14 +13,17 @@ from kora.client.transport import (
     ListedRunEvents,
     SavedRunCost,
     SavedRunResult,
+    ScheduleResult,
     TriggeredRun,
 )
 from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.errors import WireRecord
 from kora.models.runs import TriggerRequest
+from kora.models.schedules import ScheduleCommand
 from kora.observability import ProcessDiagnostics
 
+SCHEDULE_TOOL = "kora_schedule"
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
 COST_TOOL = "kora_cost"
@@ -120,6 +123,15 @@ class OperatingTools:
                     ),
                     input_schema=GraphArguments.model_json_schema(),
                 ),
+                types.Tool(
+                    name=SCHEDULE_TOOL,
+                    description=(
+                        "Manage one weekly schedule. Set needs graph_version, day "
+                        "(mon to sun), time (HH:MM), timezone (IANA) and optional "
+                        "params. Show, pause and resume use namespace and graph."
+                    ),
+                    input_schema=ScheduleCommand.model_json_schema(),
+                ),
             ]
         )
 
@@ -129,6 +141,12 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name == SCHEDULE_TOOL:
+            try:
+                command = ScheduleCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid weekly schedule arguments.")
+            return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
         if params.name == LAUNCHABLE_TOOL:
             try:
                 selected = GraphArguments.model_validate(arguments)
@@ -220,6 +238,7 @@ class OperatingTools:
             | SavedRunResult
             | GraphListing
             | GraphDetails
+            | ScheduleResult
         ],
     ) -> types.CallToolResult:
         try:

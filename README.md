@@ -18,7 +18,7 @@ Look for toil where the procedure repeats, the solution varies and the result ca
 
 ## Try the compiler
 
-**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission and an early web timeline. On an Apple silicon Mac you can run the [weekly report](examples/weekly-report/graph.py) or the single-step feedback example with a ChatGPT subscription. The SQL workflow illustrates the intended MVP.
+**Pre-alpha.** The repository includes a Python graph compiler, graph version registration, manual run submission, [weekly schedules](design/interfaces.md#schedule-a-weekly-report) and an early web timeline. On an Apple silicon Mac you can run the [weekly report](examples/weekly-report/graph.py) or the single-step feedback example with a ChatGPT subscription. The SQL workflow illustrates the intended MVP.
 
 From the repository root on macOS or Linux with `uv` installed, compile the [example graph](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 

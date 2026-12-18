@@ -1,12 +1,14 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
+from kora.engine.start_acceptance import ManualStartSelection, StartReads
 from kora.engine.team_execution import TeamExecution
 from kora.ir.agent_secrets import RuntimeEnforcement
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.protocols.runtime import RuntimeCapabilities
+from kora.protocols.time import Clock
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +18,12 @@ class GraphServices:
     selection: DeploymentSelection
     identifiers: IdentifierGenerator
     team_execution: TeamExecution | None = None
+    reads: StartReads = field(default_factory=StartReads, compare=False)
+
+    def start_selection(self, clock: Clock) -> ManualStartSelection:
+        return ManualStartSelection(
+            self.database, self.team_execution, clock.now, reads=self.reads
+        )
 
 
 def deployment_selection(

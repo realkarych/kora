@@ -12,6 +12,14 @@ ADR-0020 separates accepted backlog, logical run state and physical work. Count 
 
 ADR-0021 splits an external observation into three steps. Capture the subject, inputs, current owner and observation token in a short transaction. Call the provider outside it. Apply the result in another short transaction only if the original subject and token are still current. Discard late results that no longer match.
 
+### Weekly occurrences
+
+Resolve the next matching [local weekday and time](../src/kora/engine/weekly.py) strictly after the reference instant. Skip nonexistent local times. Use the first instant of a repeated time once. Record the UTC instant and use the installed time zone rules when computing the following week. Resuming or changing a schedule cannot reopen its last consumed instant after a clock rollback.
+
+The scheduler inspects one due binding per pass. Prepare its pinned version and fixed inputs outside the writer, using the same limits as a manual start. Under the start locks, compare the binding revision and due instant again. A start must still be within the half-open five-minute window at the final commit check. Missing that window records a deadline rejection. A long outage yields one rejection and advances directly to the next future week. A busy preparer can try again while the window remains open.
+
+Commit the cursor, event and any [start receipt](data.md#schedule-records) in one transaction. A duplicate or stale reader cannot advance a paused, replaced or consumed binding. A full backlog records a rejection with quota usage. An overlap skip gets a durable receipt. Neither creates a run. There is no queue of missed starts. Run deadlines and worker capacity still apply independently after acceptance.
+
 ## Attempts
 
 One attempt represents one runtime submission and one unit of usage accounting (ADR-0007). Record its inputs, owner, deadline, result and usage. The engine accepts updates only under the current grant for the assigned execution domain (ADR-0017).

@@ -27,6 +27,12 @@ Each [run deadline check](../src/kora/engine/expiry_reads.py) reads the admissio
 
 ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
 
+### Schedule records
+
+The existing `trigger_binding` row for a [weekly schedule](interfaces.md#schedule-a-weekly-report) uses the graph ID as its binding ID and `cron` as its kind. Version 1 of `spec` binds the namespace, graph, initiating identity, personal or team mode, schedule settings, original canonical parameter JSON as text and request digest. The text preserves numeric kinds on both databases. It is private configuration retained while paused and replaced on a settings change. Each change increments `binding_revision`. A paused row has a null `next_fire_at`.
+
+[Advance the cursor](../src/kora/db/cron.py) with the UTC fire instant. Its key is `cron:<internal version ID>:<UTC instant>`. A space between the ISO date and time keeps this key outside the visible ASCII keys accepted by manual triggers. Version 1 of `observation` points to the exact event for the last outcome. Read that event within the namespace and binding. A run and its receipt must agree on `kind` (`manual` or `cron`) at promotion. A scheduled receipt uses internal authentication and the same versioned request digest and bounded outcome as a manual start. A rejected occurrence has only a `trigger.rejected` event and cursor. Keep parameters out of events and receipts.
+
 ### Artifact handling
 
 Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup deletes expired payloads while retaining their records.
