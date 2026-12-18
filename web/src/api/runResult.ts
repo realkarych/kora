@@ -83,7 +83,7 @@ function usage(row: unknown) {
       && tokens(ttl['5m']) && tokens(ttl['1h']) && ttl['5m'] + ttl['1h'] === row.cache_creation_tokens))
 }
 
-function validResult(value: unknown, run: string): value is RunResult {
+export function validResult(value: unknown, run: string): value is RunResult {
   if (!isRecord(value) || !hasExactKeys(value, fields)) return false
   const { graph_version_id, attempt_id, node_path } = value
   return value.run_id === run && value.status === 'succeeded'

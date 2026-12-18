@@ -17,6 +17,7 @@ from kora.api.errors import RequestRejection, definitive_error, request_rejectio
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_deployment_route import deployment_handler
 from kora.api.graph_services import GraphServices
+from kora.api.inbox import InboxRoutes
 from kora.api.launchable_graphs import LaunchableGraphsRoute
 from kora.api.private_registration import PRIVATE_EXCHANGE, PrivateRegistration
 from kora.api.responses import (
@@ -192,6 +193,9 @@ class ApiDispatch:
                     RouteName.LAUNCHABLE_GRAPHS,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
+                    RouteName.INBOX,
+                    RouteName.REVIEW,
+                    RouteName.ANSWER,
                     RouteName.RUN_RESULT,
                     RouteName.LOGIN_LINKS,
                 ),
@@ -291,7 +295,10 @@ def create_application(
     single_claim: bool = False,
     console: ConsoleRoutes | None = None,
     team: TeamRoutes | None = None,
+    inbox: InboxRoutes | None = None,
 ) -> ApiExchange:
+    if inbox is not None and (team is None or inbox.console is not team.console):
+        raise ValueError("Inbox requires the team console.")
     if team is not None:
         if (
             console is not None
@@ -602,6 +609,8 @@ def create_application(
         console.register(framework, run_events, run_result)
     if team is not None:
         team.register(framework)
+    if inbox is not None:
+        inbox.register(framework)
     framework.add_exception_handler(HTTPException, framework_error)
     framework.add_exception_handler(RequestValidationError, validation_error)
     framework.add_exception_handler(Exception, unexpected_error)

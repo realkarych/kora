@@ -54,6 +54,18 @@ function refusal(status: number, code: string) {
 }
 
 export async function graphLaunchChecks(output: string) {
+  const item = {
+    version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,
+    deadline: new Date(Date.now() + 42 * 60000).toISOString().replace('Z', '000Z'), id: '01JCE8H63M86YBS2P0NN4R3JDQ',
+    run_id: saved.run_id, graph_version_id: saved.graph_version_id, attempt_id: saved.attempt_id,
+    result_id: '01JCE8H63M86YBS2P0NN4R3JDP', session_id: '01JCE8H63M86YBS2P0NN4R3JDR',
+    result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), cost_digest: 'c'.repeat(64),
+    source_digest: 'd'.repeat(64), schema_digest: 'e'.repeat(64), graph_digest: 'f'.repeat(64),
+  }
+  const revision = '0'.repeat(64)
+  const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
+  const review = { item, revision, result: saved, cost }
+  const answers: unknown[] = []
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -90,6 +102,17 @@ export async function graphLaunchChecks(output: string) {
           items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
       } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
         await route.fulfill({ status: 204 })
+      } else if (path === root + 'inbox') {
+        await route.fulfill({ json: { items: [item], next_cursor: null } })
+      } else if (path === root + 'inbox/' + item.id) {
+        await route.fulfill({ json: review })
+      } else if (path === root + 'inbox/' + item.id + '/respond') {
+        assert.equal(request.method(), 'POST')
+        assert.equal(await request.headerValue('x-csrf-token'), csrf)
+        assert.equal(await request.headerValue('origin'), origin)
+        answers.push(request.postDataJSON())
+        await route.fulfill(answers.length === 1 ? refusal(409, 'API006')
+          : { json: { id: item.id, decision: 'approve', run_status: 'succeeded' } })
       } else if (path === start && request.method() === 'POST') {
         assert.equal(await request.headerValue('x-csrf-token'), csrf)
         assert.equal(await request.headerValue('content-type'), 'application/json')
@@ -257,6 +280,30 @@ export async function graphLaunchChecks(output: string) {
       await respond(route)
     }
     await page.goto(origin + session)
+    await page.getByRole('button', { name: 'Inbox' }).click()
+    await page.getByText(item.question).click()
+    await page.getByText('Versions and SHA-256 digests').click()
+    await page.getByText(item.result_digest).waitFor()
+    assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), saved.output)
+    for (const width of [1280, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({ path: join(output, `inbox-${String(width)}.png`), fullPage: true })
+    }
+    await page.getByRole('textbox', { name: /Feedback/u }).fill('Please revise')
+    await page.getByRole('button', { name: 'Reject' }).click()
+    await page.getByText(/changed, expired/u).waitFor()
+    assert.equal(await page.locator('pre').count(), 0)
+    await page.getByRole('button', { name: 'All questions' }).click()
+    await page.getByText(item.question).click()
+    await page.getByRole('button', { name: 'Approve and finish' }).click()
+    await page.getByText('Result approved. Run succeeded.').waitFor()
+
+    assert.deepEqual(answers, [
+      { decision: 'reject', revision, comments: 'Please revise' },
+      { decision: 'approve', revision, comments: '' },
+    ])
+    await page.getByRole('button', { name: 'Back to session' }).click()
     const pending = page.waitForRequest(origin + details)
 
     await inspect(page)
@@ -268,7 +315,7 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
     assert.equal(await page.locator('textarea').count(), 0)
-    const errors = ['422', '403', '503', '403', '503', '403', '401']
+    const errors = ['422', '403', '503', '403', '503', '403', '401', '409']
     assert.deepEqual(diagnostics.events.map(event => event.kind),
       [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)

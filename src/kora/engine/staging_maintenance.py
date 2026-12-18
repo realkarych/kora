@@ -39,6 +39,7 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.inbox import StaleReview, resolve_review
 from kora.engine.lease_recovery import close_undispatched_attempt, recover_expired_lease
 from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
 from kora.engine.pending_promotion import MAX_PROMOTION_NODES
@@ -174,7 +175,36 @@ class StagingMaintenance:
         ):
             return None
         node = node_instance.c
-        other_nodes = select(1).where(node.run_id == parent.id).limit(1).offset(1)
+        review = and_(
+            node.kind == "human_input",
+            node.status == "pending",
+            node.current_attempt_id.is_(None),
+            node.attempt_count == 0,
+            node.started_at.is_(None),
+            node.deadline_expired_at.is_(None),
+            ~select(1).where(wait.c.node_instance_id == node.id).exists(),
+        )
+        siblings = (
+            await writer.execute(
+                select(node.id, node.node_path, review.label("review"))
+                .where(node.run_id == parent.id, node.kind != "agent")
+                .limit(2)
+            )
+        ).all()
+        successor = None
+        if siblings:
+            sibling = siblings[0]
+            if (
+                len(siblings) != 1
+                or sibling.review is not True
+                or not is_identifier(sibling.id)
+                or not is_node_path(sibling.node_path)
+            ):
+                return None
+            successor = (sibling.id, sibling.node_path)
+        other_nodes = (
+            select(1).where(node.run_id == parent.id).limit(1).offset(1 + len(siblings))
+        )
         waiting = select(1).where(
             wait.c.node_instance_id == node.id, wait.c.status == "open"
         )
@@ -220,7 +250,9 @@ class StagingMaintenance:
             if getattr(error.orig, "sqlstate", None) == "55P03":
                 raise GraphAccountRejected() from None
             raise
-        return QueuedTeamAttempt(team, row.id, row.node_path, row.current_attempt_id)
+        return QueuedTeamAttempt(
+            team, row.id, row.node_path, row.current_attempt_id, successor
+        )
 
     async def _parent(self, reader: AsyncConnection, run_id: str) -> ClaimRun | None:
         try:
@@ -289,12 +321,20 @@ class StagingMaintenance:
                     and observed_at is None
                 )
                 queued = None
+                review = False
                 if not lease:
                     if not cancelled_early and not await admit_staging_inventory(
                         writer, run_id, personal_codex=self.personal_codex
                     ):
-                        return False
-                    if attempt_id is None and observed_at is None:
+                        if (
+                            self.team is None
+                            or self.team.namespace_id != scope.namespace_id
+                            or attempt_id is not None
+                            or observed_at is not None
+                        ):
+                            return False
+                        review = True
+                    if not review and attempt_id is None and observed_at is None:
                         queued = await self._queued_team_attempt(writer, parent)
                     scopes = (
                         Scope(ScopeKind.GLOBAL),
@@ -329,6 +369,8 @@ class StagingMaintenance:
                     self.limits,
                     self.attempt_bytes,
                 )
+                if review:
+                    return await resolve_review(context) == "expired"
                 if attempt_id is not None:
                     if lease:
                         recovered = await recover_expired_lease(context, attempt_id)
@@ -345,7 +387,7 @@ class StagingMaintenance:
                     if parent.deadline_expired_at is None:
                         await record_run_expiry(context, observed_at)
                 return await self._settle(context, parent, queued)
-        except GraphAccountRejected:
+        except (GraphAccountRejected, StaleReview):
             return False
         except (ScopeDeadlineExpired, DatabaseWriterRejected, TimeoutError) as error:
             if (

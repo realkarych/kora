@@ -98,6 +98,8 @@ async def test_mcp_trigger(
         "kora_runs",
         "kora_result",
         "kora_launchable_graphs",
+        "kora_inbox",
+        "kora_respond",
     ]
     assert accepted.get("isError") is not True
     assert saved.get("isError") is not True

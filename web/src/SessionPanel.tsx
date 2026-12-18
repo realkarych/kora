@@ -13,7 +13,7 @@ type Props = {
   load: (position: string | null) => void
   theme: Theme
   chooseTheme: (theme: Theme) => void
-  browse: (namespace: string) => void
+  browse: (namespace: string, inbox?: boolean) => void
 }
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -121,7 +121,10 @@ export default function SessionPanel({ access, dialog, close, signOut, load, the
                 : <button type="button" className="browse-graphs" onClick={() => { browse(item.name) }}>
                   <code data-personal="">{item.name}</code>
                 </button>}</th>
-              <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span></td>
+              <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span>
+                {!dialog && item.transcripts && <button type="button" className="browse-graphs inbox-link"
+                  onClick={() => { browse(item.name, true) }}>Inbox</button>}
+              </td>
             </tr>)}</tbody>
           </table>}
         {access.page.next_cursor && <button type="button"

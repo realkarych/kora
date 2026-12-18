@@ -50,6 +50,7 @@ from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.feedback import feedback_node
 from kora.ir.graph_json import GraphValueRejected
+from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
@@ -199,7 +200,7 @@ async def _target(
         .limit(2)
     )
     if team_namespace is not None:
-        if namespace_id != team_namespace or kind != "agent" or running:
+        if namespace_id != team_namespace or kind != "agent":
             return None
         statement = statement.where(
             select(run_account.c.run_id)
@@ -243,11 +244,12 @@ async def _contracts(
         name for name, node in nodes.items() if _object(node).get("kind") == "command"
     ]
     command = commands[0] if commands else None
+    review = int(inbox_step(nodes) is not None)
     if (
         not isinstance(outputs, list)
-        or len(nodes) != 1 + len(commands)
+        or len(nodes) != 1 + len(commands) + review
         or len(commands) > 1
-        or len(outputs) != len(nodes) * 2
+        or len(outputs) != len(nodes) * 2 - review
         or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
     ):
         raise AgentRecordsRefused()
