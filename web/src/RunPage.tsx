@@ -131,7 +131,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null
   const resultAccess = !access ? 'checking' : access.kind !== 'ready' ? 'unavailable'
-    : transcriptsDenied ? 'denied' : 'requestable'
+    : transcriptsDenied ? 'denied' : access.inbox === scope?.namespace ? 'reviewer' : 'requestable'
 
   return <main className="run-timeline" data-theme={theme}>
     <header className="run-header">

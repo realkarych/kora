@@ -347,7 +347,10 @@ function watchSafeDiagnostics(page: Page): void {
     const route = routeClass(response.url())
     const status = response.status()
     responseStatuses.set(response.request(), status)
-    if (route === 'access') accessReads.set(page, response.request())
+    if (route === 'access') {
+      accessReads.set(page, response.request())
+      if ('x-kora-inbox' in response.headers()) rejectDiagnostic('unexpected-team-inbox', route, status)
+    }
     if (route === undefined) {
       rejectDiagnostic('http-route', route, status)
       return
@@ -1780,19 +1783,26 @@ async function navigationRead(
   const path = `/console/api/v1/namespaces/${string(namespace)}/runs/${id}/events`
   const address = `${origin}/console/runs/${string(namespace)}/${id}`
   const count = evidence.routes.event?.length ?? 0
-  await checkPageRead(page, async (observed, began) => {
+  const emptyTarget = retryOnly && !items.length
+  if (emptyTarget) stage('empty-run-open')
+  await withPageReads(page, path, read => read(async (observed, began) => {
     await action()
+    if (emptyTarget) stage('empty-run-response')
     const { response, body } = await observed
+    if (emptyTarget) stage('empty-run-identity')
     assert.equal(page.url(), address)
     assert.equal(await page.locator('.run-id').textContent(), id)
     await assertPageResponse(response, cursor)
     if (items.length) await assertRenderedPage(page, body, items, began)
     else {
       assert.deepEqual(pageItems(body), [])
+      if (emptyTarget) stage('empty-run-render')
       await page.getByText('No events yet.').waitFor()
       assert.equal(await rows(page).count(), 0)
     }
+    if (emptyTarget) stage('empty-run-access')
     await checkBar(page)
+    if (emptyTarget) stage('empty-run-position')
     assert.equal(evidence.routes.event?.length, count + 1)
     assert(await page.evaluate(() => {
       const entry: unknown = history.state
@@ -1801,7 +1811,8 @@ async function navigationRead(
         && !document.querySelector('textarea')
     }))
     return response
-  }, path)
+  }, emptyTarget ? evidence.pagination.latestRead : undefined))
+  if (emptyTarget) stage('paged-navigation')
 }
 
 async function interruptDestination(page: Page): Promise<void> {

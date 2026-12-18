@@ -10,7 +10,7 @@ import { EventKind } from './EventInspector'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
 type Saved = Extract<ResultRead, { kind: 'ready' }>
-export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable'
+export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable' | 'reviewer'
 type Props = {
   namespace: string
   run: string
@@ -222,7 +222,7 @@ export default function RunSummary(props: Props) {
   if (access === 'denied') return <Summary events={events}>{denied}</Summary>
   return <>
     <Result {...props} />
-    {requested && !props.inspecting && (review
+    {access === 'reviewer' && requested && !props.inspecting && (review
       ? <Inbox key={id} namespace={props.namespace} marker={props.marker} expire={props.expire}
         initial={id.slice(5)} close={() => { open(false) }} />
       : <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>)}

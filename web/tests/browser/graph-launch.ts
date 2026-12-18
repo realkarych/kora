@@ -65,6 +65,16 @@ export async function graphLaunchChecks(output: string) {
   const revision = '0'.repeat(64)
   const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
   const review = { item, revision, result: saved, cost }
+  const empty = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
+  const historyPage = events(saved.run_id, false)
+  const [approval, step, started] = historyPage.items
+  assert(approval && step && started)
+  const node = { node_instance_id: 'node_' + item.id, attempt_id: null }
+  const waiting = { ...historyPage, items: [
+    { ...approval, ...node, kind: 'approval.requested' }, { ...step, ...node }, started,
+  ] }
+  let reviewing = false
+  let granted = true
   const answers: unknown[] = []
   const owner = new Ownership()
   owner.origin = origin
@@ -98,7 +108,7 @@ export async function graphLaunchChecks(output: string) {
       } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
         await route.fulfill({ path: join(assets, path) })
       } else if (path === '/api/v1/auth/current-session?limit=100') {
-        await route.fulfill({ headers: { 'X-Kora-Inbox': 'default' }, json: { owner: 'operator', approve: false, platform: false,
+        await route.fulfill({ headers: granted ? { 'X-Kora-Inbox': 'default' } : {}, json: { owner: 'operator', approve: false, platform: false,
           items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
       } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
         await route.fulfill({ status: 204 })
@@ -125,8 +135,11 @@ export async function graphLaunchChecks(output: string) {
         if (path === list + '?limit=100') await route.fulfill({ json: { items: [], next_cursor: 'more' } })
         else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
         else if (path === details) await read(route)
-        else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') await route.fulfill({ json: events(saved.run_id, true) })
-        else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
+        else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
+          await route.fulfill({ json: reviewing ? waiting : events(saved.run_id, true) })
+        } else if (path === root + 'runs/' + empty + '/events?limit=20') {
+          await route.fulfill({ json: { ...waiting, items: [] } })
+        } else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
         else { diagnostics.add('unexpected', 'request'); await route.abort() }
       }
     })
@@ -275,6 +288,29 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal(await page.locator('[data-personal]').count(), 0)
     assert(await page.getByText(/check whether it started/u).isVisible())
+    reviewing = true
+    const reviewButton = page.getByRole('button', { name: 'Review in Inbox' })
+    await page.goto(origin + run)
+    await reviewButton.click()
+    await page.getByText(item.question).waitFor()
+    await page.getByRole('textbox', { name: /Feedback/u }).fill('Private draft')
+    await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
+    await page.getByLabel('Run ID in default').fill(empty)
+    await page.keyboard.press('Enter')
+    await page.getByText('No events yet.').waitFor()
+    await page.getByRole('button', { name: /Account and access, operator/u }).waitFor()
+
+    assert.equal(await page.locator('.inbox').count(), 0)
+    granted = false
+    await page.evaluate(() => { history.back() })
+    await page.waitForURL(origin + run)
+    await page.locator('.history-list').getByText('approval.requested', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Check for result' }).waitFor()
+
+    assert.equal(await reviewButton.count(), 0)
+    assert.equal(await page.locator('textarea').count(), 0)
+    assert.deepEqual(answers, [])
+    granted = true
     read = async route => {
       await once(hold.signal, 'abort')
       await respond(route)
