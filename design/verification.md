@@ -107,6 +107,38 @@ The [scenario](../tests/team_authorization/test_team_worker.py) compiles the fee
 
 At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
 
+### Installed team Codex with local responses
+
+Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. The test is the sole reader of `KORA_TEST_TEAM_CODEX`. The service has no environment switch for this profile.
+
+```sh
+(
+  set -eu
+  umask 077
+  base=$(mktemp -d /private/tmp/kora-team.XXXXXXXX)
+  app="$base/app"
+  mkdir -m 700 "$app"
+  UV_PROJECT_ENVIRONMENT="$app" uv sync --locked --all-extras --group build \
+    --no-install-project --link-mode copy
+  pnpm --dir web install --frozen-lockfile
+  uv build --out-dir "$base/dist"
+  mkdir "$app/kora-release"
+  set -- "$base"/dist/kora-*.whl
+  uv pip install --python "$app/bin/python" --no-deps --link-mode copy "$1"
+  cp "$1" "$app/kora-release/kora.whl"
+  chmod 600 "$app/kora-release/kora.whl"
+  "$app/bin/python" -I -B scripts/install_personal.py
+  umask 022
+  PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
+    KORA_TEST_TEAM_CODEX=/absolute/path/to/codex-aarch64-apple-darwin \
+    "$app/bin/python" -I -m pytest tests/team_authorization/installed_codex.py
+)
+```
+
+The [installed scenario](../tests/team_authorization/installed_codex.py) runs a real Codex app-server with a one-use credential against a local Responses peer. The signed OIDC replies are synthetic. The console routes run in process. An editor publishes a Git revision. A colleague selects it and starts it after another publication. Expect one execution on replay, API-key usage, an identical result after reopening the database and a fresh login, and refusal without a worker. The editor lacks transcript access.
+
+Check refusal on a wrong challenge, missing credential acknowledgement and registry replacement. Check cancellation and graph account revocation before dispatch and during a turn. Inspect process exit, dispatcher evidence and retained capacity. A separate sandbox check denies access to a sibling file. These checks establish no live provider or hostile-workload qualification. Keep real starts [closed](trust.md#installed-team-execution).
+
 ## Source checks and distributions
 
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
@@ -148,6 +180,8 @@ Keep the JSON, YAML and CSV source files at their existing paths under [knowledg
 The three required Scaffold status names keep the Python patch numbers registered in branch protection. The [test matrix](../tests/scaffold_evidence.py) identifies the interpreters that actually run. The [lane planner](../scripts/ci/lane_plan.py) estimates test durations for each environment using [module timings](../scripts/ci/lane_durations.json) from one complete, successful master run.
 
 On Linux and macOS with Python 3.11, the two installed conformance jobs share a [partition](../tests/scaffold_evidence.py) of the collected tests. Both macOS jobs verify the frontend artifact from the same workflow attempt. The evidence check compares each selection and its results with the complete collection and rejects gaps, duplicates and tests run by the wrong job.
+
+The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of five macOS jobs or two Linux jobs. On macOS the installed Pi supervisor cases run with the sequence tests in job 5 and the doctor checks for substituted files run in job 2. Both groups stay in job 1 on Linux. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
 
 Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Preserve release qualification independently.
 
