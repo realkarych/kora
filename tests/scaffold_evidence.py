@@ -126,6 +126,8 @@ PI_LAUNCH_EXCEPTIONS = frozenset(
         "test_staged_pi_intent_needs_current_registration_and_live_admission",
     }
 )
+PI_SUPERVISOR_TEST = "test_pi_ordinary_installed_supervisor_uses_qualified_kit"
+PI_SUBSTITUTION_TEST = "test_ordinary_installed_doctor_refuses_substituted_members"
 SELECTION_FILE = "selection.txt"
 SELECTION_ARGUMENT = f"@{SELECTION_FILE}"
 INSTALLED_STORAGE_LANES = ("storage", STORAGE_EXTRA_INSTALLED_LANE)
@@ -519,8 +521,11 @@ def local_runtime_partition(
         PI_SUITE_MODULE: second,
         PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else second,
     }
+    pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, extra_lane)
     shared_tools: set[str] = set()
     if macos:
+        pi_launch_lanes[PI_SUPERVISOR_TEST] = MACOS_PI_SEQUENCE_LANE
+        pi_launch_lanes[PI_SUBSTITUTION_TEST] = second
         tools = sorted(
             node for node in launch_nodes if module_of(node) == PI_NATIVE_TOOLS_MODULE
         )
@@ -533,8 +538,8 @@ def local_runtime_partition(
         module = module_of(node)
         name = selection_test_name(node, LOCAL_RUNTIME_LAUNCH_MODULES)
         lane = module_lanes[module]
-        if module == PI_NATIVE_LAUNCH_MODULE and name in PI_LAUNCH_EXCEPTIONS:
-            lane = extra_lane
+        if module == PI_NATIVE_LAUNCH_MODULE and name in pi_launch_lanes:
+            lane = pi_launch_lanes[name]
             missing.discard(name)
         elif node in shared_tools:
             lane = first
