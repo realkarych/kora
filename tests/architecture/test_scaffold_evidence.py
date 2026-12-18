@@ -50,6 +50,7 @@ from tests.scaffold_evidence import (
     general_nodes,
     lane_arguments,
     launch_selection_bytes,
+    local_runtime_partition,
     matrix_rows,
     observed_timings,
     plan_outputs,
@@ -946,6 +947,50 @@ def test_scaffold_requires_exact_launcher_selection_and_full_inventories(
 
     with pytest.raises(EvidenceFailure, match=match):
         verify(tmp_path, event="pull_request")
+
+
+@pytest.mark.parametrize("platform", ["macos-15", "ubuntu-24.04"])
+def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> None:
+    supervisor = "test_pi_ordinary_installed_supervisor_uses_qualified_kit"
+    doctor = "test_ordinary_installed_doctor_refuses_substituted_members"
+    sessions = tuple(
+        f"{LAUNCH_MODULES[3]}::{supervisor}[{case}]" for case in ("timeout", "success")
+    )
+    substitutions = tuple(
+        f"{LAUNCH_MODULES[3]}::{doctor}[{member}]"
+        for member in ("node", "bridge/dist/standard_entry.js")
+    )
+    neighbours = (
+        f"{LAUNCH_MODULES[3]}::Case::{supervisor}[success]",
+        f"{LAUNCH_MODULES[3]}::{doctor}_extra[node]",
+    )
+    other_module = f"{LAUNCH_MODULES[2]}::{supervisor}[success]"
+    native = (*sessions, *substitutions, *neighbours)
+    nodes = (*launch_nodes(platform), *native, other_module)
+
+    partition = local_runtime_partition(nodes, platform)
+
+    if platform == "macos-15":
+        assert partition[FIRST_LAUNCH] == (
+            *MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
+            *neighbours,
+        )
+        assert partition[SECOND_LAUNCH] == (
+            *MACOS_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
+            *substitutions,
+            other_module,
+        )
+        assert partition[MACOS_PI_SEQUENCE_LANE] == (*MACOS_SEQUENCE_CASES, *sessions)
+    else:
+        assert partition[FIRST_LAUNCH] == (
+            *LINUX_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
+            *native,
+        )
+        assert partition[SECOND_LAUNCH] == (
+            *LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
+            other_module,
+        )
+    assert sorted(node for lane in partition.values() for node in lane) == sorted(nodes)
 
 
 @pytest.mark.parametrize(
