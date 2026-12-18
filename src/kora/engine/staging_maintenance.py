@@ -55,11 +55,20 @@ async def admit_staging_inventory(
     staged_node = and_(
         node.top_level.is_(True),
         node.subgraph_attempt == 1,
-        node.kind.in_(("agent", "command", "human_input")),
+        or_(
+            node.kind.in_(("agent", "command", "human_input")),
+            and_(
+                node.kind == "branch",
+                node.current_attempt_id.is_(None),
+                node.attempt_count == 0,
+            ),
+        ),
         func.octet_length(node.id) <= 4 * IDENTIFIER_LENGTH,
         func.octet_length(node.node_path) <= 4 * PATH_LENGTH,
     )
-    nodes = select(node.id, staged_node.label("staged")).where(node.run_id == run_id)
+    nodes = select(
+        node.id, staged_node.label("staged"), (node.kind == "branch").label("branch")
+    ).where(node.run_id == run_id)
     inventory = nodes.limit(MAX_PROMOTION_NODES + 1).cte()
     ids = select(inventory.c.id)
     attempts = select(1).where(attempt.c.node_instance_id.in_(ids))
@@ -110,6 +119,10 @@ async def admit_staging_inventory(
         parent.target_held_since.is_(None),
         ids.exists(),
         ~ids.offset(MAX_PROMOTION_NODES).exists(),
+        ~ids.where(inventory.c.branch.is_(False))
+        .offset(MAX_PROMOTION_NODES - 1)
+        .exists(),
+        ~ids.where(inventory.c.branch.is_(True)).offset(1).exists(),
         ~ids.where(inventory.c.staged.is_not(True)).exists(),
         permitted,
         ~select(1).select_from(waits).offset(1).exists(),

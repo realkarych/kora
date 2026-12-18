@@ -19,6 +19,7 @@ from kora.db.cost_reads import (
     required_text,
     scalar_projection,
 )
+from kora.db.dependency_reads import selected_target
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.db.run_input_reads import (
@@ -38,6 +39,7 @@ from kora.db.tables import (
 )
 from kora.db.worker_usage import StoredUsage, read_attempt_usage
 from kora.engine.attempt_inputs import AttemptInputsRejected, read_attempt_inputs
+from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     GraphVersionPin,
@@ -48,8 +50,8 @@ from kora.engine.run_input_values import RunInputValueRejected, decode_run_input
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
-from kora.ir.feedback import feedback_node
-from kora.ir.graph_json import GraphValueRejected
+from kora.ir.feedback import ReportMode, feedback_node, report_branch
+from kora.ir.graph_json import GraphValueRejected, TextBudget
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
@@ -78,6 +80,7 @@ class AgentArtifact:
     validation_result: JsonObject
     digest_selection: JsonObject
     session_payload: bytes | None = None
+    summary_payload: bytes | None = None
     version_id: str | None = None
 
 
@@ -142,6 +145,7 @@ async def _target(
     dispatcher = attempt_dispatcher.c
     statement = (
         select(
+            run.c.id.label("run_id"),
             run.c.graph_id,
             run.c.graph_version_id,
             bounded_text(connection, graph_version.c.execution_contract_digest, 64),
@@ -215,13 +219,20 @@ async def _target(
     return matches[0] if matches else None
 
 
+@dataclass(frozen=True, slots=True)
+class ReportTarget:
+    path: str
+    mode: ReportMode
+
+
 async def _contracts(
     connection: AsyncConnection,
     namespace_id: str,
     target: RowMapping,
     limits: GraphVersionIdentityLimits,
     output_contract: tuple[JsonObject, ...] | None = None,
-) -> tuple[dict[str, str], str | None]:
+    summary_version: str | None = None,
+) -> tuple[dict[str, str], ReportTarget | None]:
     pin = GraphVersionPin(
         required_text(target["graph_id"]),
         required_text(target["graph_version_id"]),
@@ -242,20 +253,45 @@ async def _contracts(
     commands = [
         name for name, node in nodes.items() if _object(node).get("kind") == "command"
     ]
-    command = commands[0] if commands else None
+    command = None
     if (
         not isinstance(outputs, list)
-        or len(nodes) != 1 + len(commands)
-        or len(commands) > 1
-        or len(outputs) != len(nodes) * 2
+        or len(outputs) != (1 + len(commands)) * 2
         or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
     ):
         raise AgentRecordsRefused()
-    if command is not None:
-        agent = next(name for name in nodes if name != command)
+    if len(nodes) == 4:
+        document = read_document(
+            checked.canonical_ir, TextBudget(limits.max_encoded_bytes)
+        )
+        branch = report_branch(document.graph)
+        if branch is None:
+            raise AgentRecordsRefused()
+        if summary_version is not None or target["kind"] == "command":
+            chosen = await selected_target(
+                connection,
+                required_text(target["run_id"]),
+                branch.owner,
+                (branch.positive, branch.negative),
+                consumed={branch.input_name: summary_version}
+                if summary_version is not None
+                else None,
+            )
+            if chosen is None or (
+                target["kind"] == "command" and chosen != target["node_path"]
+            ):
+                raise AgentRecordsRefused()
+            bindings = _object(_object(nodes[chosen]).get("inputs"))
+            command = ReportTarget(
+                chosen,
+                next(mode for mode in ReportMode if mode.value in bindings),
+            )
+    elif len(nodes) == 2 and len(commands) == 1:
+        path = commands[0]
+        agent = next(name for name in nodes if name != path)
         declared = {
             key: value
-            for key, value in _object(nodes[command]).items()
+            for key, value in _object(nodes[path]).items()
             if key not in ("source", "description")
         }
         if (
@@ -263,6 +299,9 @@ async def _contracts(
             or _object(nodes[agent]).get("kind") != "agent"
         ):
             raise AgentRecordsRefused()
+        command = ReportTarget(path, ReportMode.RANK)
+    elif len(nodes) != 1 or commands:
+        raise AgentRecordsRefused()
     selected: list[JsonObject] = []
     for item in outputs:
         path = _object(item).get("path")
@@ -405,7 +444,7 @@ async def _pair(
     run_id: str,
     target: RowMapping,
     rules: AgentRecordRules,
-) -> tuple[tuple[AgentArtifact, AgentArtifact], str | None] | None:
+) -> tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | None] | None:
     saved = artifact_version.c
     statement = (
         select(
@@ -446,7 +485,11 @@ async def _pair(
         raise AgentRecordsRefused()
     artifacts = (items[first], items[second])
     contracts, command = await _contracts(
-        connection, namespace_id, target, rules.limits
+        connection,
+        namespace_id,
+        target,
+        rules.limits,
+        summary_version=artifacts[0].version_id if target["kind"] == "agent" else None,
     )
     _check(target, run_id, artifacts, contracts)
     expected = _validation(target, artifacts, rules)
@@ -500,7 +543,7 @@ class SavedAgentRecords:
     artifacts: tuple[AgentArtifact, AgentArtifact]
     rows: tuple[StoredUsage, ...]
     coverage: UsageCoverage
-    report_path: str | None
+    report_target: ReportTarget | None
     billing: BillingClass
 
     def request(self) -> ClaimRequestDescriptor:
@@ -559,7 +602,7 @@ async def report_source(
     run_id: str,
     saved: SavedAgentRecords,
 ) -> ReportSource:
-    if saved.report_path is None:
+    if saved.report_target is None:
         raise AgentRecordsRefused()
     target = saved.target
     version = required_text(target["graph_version_id"])
@@ -580,11 +623,12 @@ async def report_source(
     return ReportSource(
         run_id,
         version,
-        saved.report_path,
+        saved.report_target.path,
         summary.attempt_id,
         required_text(summary.version_id),
         summary.digest,
         decode_run_input_value(params, max_bytes=65536),
+        saved.report_target.mode,
     )
 
 
@@ -595,15 +639,16 @@ def _verify_report_source(
         payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
     )
     request = source.request(required_text(target["attempt_id"]), revision)
+    name = source.mode.value
     inputs = read_attempt_inputs(
-        payload(target, "input_bindings", _CHECK_BYTES), {"groups": {"optional": False}}
+        payload(target, "input_bindings", _CHECK_BYTES), {name: {"optional": False}}
     )
     if (
         target["node_path"] != source.node_path
         or target["graph_version_id"] != source.graph_version_id
         or descriptor.digest != "sha256:" + sha256(request).hexdigest()
         or descriptor.storage_ref.total_size != len(request)
-        or inputs.claim_map() != {"groups": source.bindings()["groups"]}
+        or inputs.claim_map() != {name: source.bindings()[name]}
     ):
         raise AgentRecordsRefused()
 
@@ -629,7 +674,7 @@ async def read_report_records(
     if target is None:
         raise AgentRecordsRefused()
     result = await _pair(connection, namespace_id, run_id, target, rules)
-    if result is None or result[1] != source.node_path:
+    if result is None or result[1] != saved.report_target:
         raise AgentRecordsRefused()
     report, receipt = result[0]
     _verify_report_source(

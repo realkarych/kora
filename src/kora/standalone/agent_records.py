@@ -166,13 +166,13 @@ class AgentRecords:
                 )
                 if saved is None:
                     return None
-                if self.team_namespace is not None and saved.report_path is not None:
+                if self.team_namespace is not None and saved.report_target is not None:
                     raise RunResultUnavailable()
                 report = (
                     await read_report_records(
                         connection, namespace_id, run_id, saved, self.rules
                     )
-                    if saved.report_path is not None
+                    if saved.report_target is not None
                     else None
                 )
             summary, session = saved.artifacts

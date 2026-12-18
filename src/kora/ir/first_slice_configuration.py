@@ -7,7 +7,7 @@ from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
-from kora.ir.feedback import valid_feedback_node
+from kora.ir.feedback import report_branch, valid_feedback_node
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.topology import Graph, Node
@@ -54,6 +54,7 @@ class FirstSliceConfigurationResult:
 
 class ConfigurationChecks:
     def __init__(self) -> None:
+        self.branch: str | None = None
         self.collector = DiagnosticCollector()
         self.ordering_checked: int = 0
         self.ordering_unresolved: int = 0
@@ -111,7 +112,9 @@ class ConfigurationChecks:
             )
 
     def node(self, node: Node, name: str, path: Path) -> None:
-        if node.kind not in KINDS:
+        if node.kind not in KINDS and not (
+            node.kind == "branch" and name == self.branch and len(path) == 3
+        ):
             self.refuse(
                 "This node kind is unavailable in the first slice.",
                 path + ("kind",),
@@ -154,6 +157,11 @@ class ConfigurationChecks:
                 self.refuse(message, path + ("config", field), node.source, name)
 
     def topology(self, graph: Graph) -> None:
+        route = report_branch(graph)
+        if route is not None:
+            self.branch = route.owner
+            self.ordering_checked = len(graph.nodes)
+            return
         names = {node.kind: name for name, node in graph.nodes.items()}
         sequence = KINDS[: len(graph.nodes)]
         if (
@@ -169,7 +177,7 @@ class ConfigurationChecks:
         ):
             self.refuse(
                 "Declare one agent, an agent with the feedback report command, "
-                "or an agent, command and human-input chain.",
+                "a checked report branch or an agent, command and human-input chain.",
                 ("graph", "nodes"),
                 graph.source,
             )

@@ -20,7 +20,7 @@ from kora.ir.edge_types import validate_edge_types
 from kora.ir.export_types import validate_export_types
 from kora.ir.expression_syntax import validate_expression_syntax
 from kora.ir.fan_out_types import validate_fan_out_types
-from kora.ir.feedback import valid_feedback_node
+from kora.ir.feedback import report_branch, valid_feedback_node
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import COMPONENT, safe_source, validate_graph_links
 from kora.ir.inline_schemas import validate_inline_schemas
@@ -69,6 +69,7 @@ class DeploymentSelection:
     personal_codex: bool = False
     accepts_report_params: Callable[[bytes], bool] | None = None
     team_codex: bool = False
+    accepts_selection_params: Callable[[bytes], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +196,7 @@ class InstallationChecks:
 def _literal_codex_graph(document: GraphDocument) -> bool:
     graph = document.graph
     if (
-        len(graph.nodes) not in (1, 2)
+        (len(graph.nodes) not in (1, 2) and report_branch(graph) is None)
         or document.runtime.model_dump(mode="json", by_alias=True)
         != {"runtime": "local", "vcs": "git"}
         or document.secrets is not MISSING
@@ -253,6 +254,15 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
+    if not selection.personal_codex and report_branch(graph) is not None:
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Report branches require the personal Codex installation.",
+                path=("graph", "nodes"),
+                hint=INSTALLATION_HINT,
+            )
+        )
     if selection.team_codex and (
         selection.personal_codex
         or len(graph.nodes) != 1

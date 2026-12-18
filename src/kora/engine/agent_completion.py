@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import artifact_version, attempt, attempt_dispatcher, node_instance
 from kora.db.types import normalise_timestamp
+from kora.engine.branch_selection import BranchInputs, select_branch
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
     WORKER_ERROR_CLASSES,
@@ -28,8 +29,8 @@ from kora.engine.expiry_context import (
     ExpiryState,
     bounded_json,
 )
+from kora.engine.graph_execution_contract import ExecutionContractReadLimits
 from kora.engine.graph_version_identity import (
-    GraphVersionIdentityLimits,
     GraphVersionPin,
     read_graph_version_identity,
 )
@@ -225,8 +226,10 @@ async def _advance_report(
     authority: ExpiryContext,
     agent: str,
     pin: GraphVersionPin,
-    limits: GraphVersionIdentityLimits,
+    limits: ExecutionContractReadLimits,
     success: bool,
+    attempt_id: str,
+    inputs: BranchInputs | None,
 ) -> bool:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -234,51 +237,59 @@ async def _advance_report(
         scope.namespace_id,
         scope.graph_id,
         scope.version_id,
-        max_encoded_bytes=limits.max_encoded_bytes,
+        max_encoded_bytes=limits.identity.max_encoded_bytes,
     )
     if stored is None:
         raise AgentCompletionRefused()
-    checked = read_graph_version_identity(stored, pin, limits=limits)
+    checked = read_graph_version_identity(stored, pin, limits=limits.identity)
     readiness = version_readiness(
-        scope, pin, checked.canonical_ir, limits.max_encoded_bytes
+        scope, pin, checked.canonical_ir, limits.identity.max_encoded_bytes
     )
     if len(readiness.nodes) == 1:
         return False
-    if len(readiness.nodes) != 2:
-        raise AgentCompletionRefused()
-    first, command = readiness.nodes
+    first, *dependents = readiness.nodes
     if (
         first.path != agent
-        or command.kind != "command"
-        or command.required_predecessors != (agent,)
+        or first.kind != "agent"
+        or any(
+            node.kind not in ("branch", "command")
+            or node.required_predecessors != (agent,)
+            for node in dependents
+        )
     ):
         raise AgentCompletionRefused()
     node = node_instance.c
-    found = (
-        await authority.connection.scalars(
-            select(node.id)
-            .where(
+    selected = dependents[0].path if success else None
+    for target in dependents:
+        identity = await authority.connection.scalar(
+            select(node.id).where(
                 node.run_id == authority.run_id,
-                node.node_path == command.path,
-                node.kind == "command",
+                node.node_path == target.path,
+                node.kind == target.kind,
                 node.status == "pending",
                 node.top_level.is_(True),
             )
-            .limit(2)
         )
-    ).all()
-    if len(found) != 1:
-        raise AgentCompletionRefused()
-    state = await settle_dependencies(authority, pin, readiness, found[0], command.path)
-    if state != (
-        DependencySettlementState.UNCHANGED
-        if success
-        else DependencySettlementState.SETTLED
-    ):
-        raise AgentCompletionRefused()
-    if success:
+        if not isinstance(identity, str):
+            raise AgentCompletionRefused()
+        state = await settle_dependencies(
+            authority, pin, readiness, identity, target.path
+        )
+        if state != (
+            DependencySettlementState.UNCHANGED
+            if selected == target.path
+            else DependencySettlementState.SETTLED
+        ):
+            raise AgentCompletionRefused()
+        if target.kind == "branch" and success:
+            if inputs is None:
+                raise AgentCompletionRefused()
+            selected = await select_branch(
+                authority, checked, limits.projection, inputs, attempt_id, identity
+            )
+    if selected is not None:
         await authority.mark(authority.clock())
-    return success
+    return selected is not None
 
 
 async def _finish(
@@ -288,7 +299,8 @@ async def _finish(
     source_binding_digest: str | None,
     error: ErrorClass | None,
     kind: str,
-    graph: tuple[GraphVersionPin, GraphVersionIdentityLimits] | None,
+    graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None,
+    inputs: BranchInputs | None,
     personal_codex: bool,
 ) -> None:
     connection = authority.connection
@@ -423,7 +435,9 @@ async def _finish(
     if (
         kind == "agent"
         and graph is not None
-        and await _advance_report(authority, node.node_path, *graph, error is None)
+        and await _advance_report(
+            authority, node.node_path, *graph, error is None, saved.id, inputs
+        )
     ):
         return
     if await settle_run(authority) is not RunSettlementState.SETTLED:
@@ -438,7 +452,8 @@ async def finish_agent(
     source_binding_digest: str | None,
     error: ErrorClass | None,
     kind: str = "agent",
-    graph: tuple[GraphVersionPin, GraphVersionIdentityLimits] | None = None,
+    graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None = None,
+    inputs: BranchInputs | None = None,
     personal_codex: bool = True,
 ) -> None:
     try:
@@ -450,6 +465,7 @@ async def finish_agent(
             error,
             kind,
             graph,
+            inputs,
             personal_codex,
         )
     except (
