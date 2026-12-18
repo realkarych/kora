@@ -58,6 +58,8 @@ The author chooses the prompt, schema, node names and CEL predicate. The summary
 
 With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link`. Its `matches` input yields `{"selected":["A"]}`. With two suggestions the other command takes `suggestions` and returns all candidate IDs for review alongside the suggested subset. Both forms run the same installed report module with its fixed command line. They reject unknown and duplicate IDs and preserve candidate order. IDs follow the same syntax as weekly report message IDs. The result records a recommendation. It neither modifies tickets nor opens an Inbox request.
 
+The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `config_error` and neither command runs.
+
 This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile retains its single-step limit.
 
 ### Check candidate measurements
