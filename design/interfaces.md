@@ -108,6 +108,8 @@ A request key identifies a delivery. A target key identifies the thing being wor
 
 Before starting work or returning a receipt, check the caller or configured trigger against the namespace and graph permissions. Resolve the [execution account](trust.md#graph-service-accounts) from the graph. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
 
+A new start [rechecks the prepared version](../tests/engine/test_start_acceptance.py) under the writer locks. The version must still belong to the graph, be active and match the execution contract digest used for preparation. PostgreSQL holds a shared row lock through commit. SQLite serializes writers. A matching authorized receipt is replayed before these checks, even if the version has since been retired.
+
 Apply overlap and backlog limits to interactive submissions, schedules and webhooks. Each target has its own run.
 
 ### Errors and read projections
