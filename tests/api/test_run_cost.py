@@ -192,6 +192,7 @@ async def test_cost_of_retry_and_discarded_alternative_after_restart(
     assert b"USD 1.2000000001" in human.stdout
     assert b"#1 failed" in human.stdout
     assert b"#2 succeeded" in human.stdout
+    assert denied.headers["cache-control"] == "no-store"
     assert denied.status_code == 401
     assert refused.code == 1
     failure = cast("JsonObject", error["result"])
@@ -411,6 +412,7 @@ async def test_cost_refuses_unrepresentable_history_without_truncating(
         )
     else:
         assert result.status_code == 500
+    assert result.headers["cache-control"] == "no-store"
     assert set(result.json()) == {"error"}
     assert "private-" not in result.text + str(api_capture.finish())
     assert database.units_in_flight() == 0

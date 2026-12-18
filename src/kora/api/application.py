@@ -151,7 +151,9 @@ class ApiDispatch:
                 return
         if matched is not None:
             exchange.route = matched.name.value
-            if matched.name in (
+            if matched.name is RouteName.RUN_COST and not exchange.response_policy:
+                exchange.response_policy = ((b"cache-control", b"no-store"),)
+            elif matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
                 RouteName.LAUNCHABLE_GRAPH,
             ):

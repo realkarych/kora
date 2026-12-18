@@ -258,7 +258,7 @@ export async function runResultChecks(directory: string) {
     assert.equal(failed.length, expectedAborts.length)
     expectedAborts.forEach((request, index) => { assert.equal(failed[index], request) })
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
-      ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
+      'http', 'console', ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
     ])
     await context.close()
   } finally {

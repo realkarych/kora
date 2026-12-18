@@ -65,7 +65,13 @@ function Ledger({ tree }: { tree: CostTree }) {
   </>
 }
 
-type Props = { namespace: string; run: string; marker: string; expire: () => void; denied: () => void }
+type Props = {
+  namespace: string
+  run: string
+  marker: string
+  expire: () => void
+  denied: (failure: Extract<CostRead, { kind: 'api-error' }>) => void
+}
 
 export default function RunCost({ namespace, run, marker, expire, denied }: Props) {
   const [view, show] = useState<CostRead | 'loading' | null>(null)
@@ -82,7 +88,7 @@ export default function RunCost({ namespace, run, marker, expire, denied }: Prop
     if (pending.current !== request) return
     pending.current = null
     if (marker !== csrfToken() || (read.kind === 'api-error' && read.status === 401)) { expire(); return }
-    if (read.kind === 'api-error' && read.status === 403) { denied(); return }
+    if (read.kind === 'api-error' && read.status === 403) { denied(read); return }
     show(read)
   }
 

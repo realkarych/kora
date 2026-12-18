@@ -165,8 +165,4 @@ class RunCostRoute:
             return refusal(ApiErrorCode.UNAVAILABLE), 0
         except (ValueError, ArithmeticError):
             return refusal(ApiErrorCode.INTERNAL), 0
-        return Response(
-            content,
-            media_type="application/json",
-            headers={"Cache-Control": "no-store"},
-        ), len(attempts)
+        return Response(content, media_type="application/json"), len(attempts)

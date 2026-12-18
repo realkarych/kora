@@ -254,7 +254,13 @@ export default function RunTimeline({
       access={access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
     {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
       namespace={namespace} run={run} marker={marker} expire={expire}
-      denied={() => { navigation.clear(); void load(null, 'focus') }} />}
+      denied={failure => {
+        navigation.clear()
+        requested.current = null
+        restore.current = true
+        setView(historyFailure(failure))
+        refreshed()
+      }} />}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>

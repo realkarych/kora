@@ -33,6 +33,12 @@ export async function runCostChecks(page: Page, directory: string, url: string, 
     assert.equal(await request.headerValue('authorization'), null)
     assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
     reads++
+    if (reads === 3) {
+      await route.fulfill({ status: 403, json: { error: {
+        code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_denied', retryable: false,
+      } } })
+      return
+    }
     await route.fulfill({ json: reads === 1 ? tree : { ...tree, run_id: 'run_' + '0'.repeat(26) } })
   })
 
@@ -56,5 +62,12 @@ export async function runCostChecks(page: Page, directory: string, url: string, 
 
   assert.equal(await section.getByText(/example-model/u).count(), 0)
   assert.equal(reads, 2)
+  await section.getByRole('button', { name: 'Refresh cost' }).click()
+  await page.getByText('API005').waitFor()
+
+  assert.equal(await section.count(), 0)
+  assert.equal(await page.locator('.history-list, .run-summary').count(), 0)
   await page.unroute(url)
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await section.waitFor()
 }
