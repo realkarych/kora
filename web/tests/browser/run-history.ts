@@ -2002,8 +2002,11 @@ async function attemptPage(
 
 async function chooseAttempt(page: Page, event: Document, attempt: string): Promise<void> {
   await page.getByRole('button', { name: `Inspect node for ${string(event.id)}` }).press('Enter')
-  await page.locator('button.relation').filter({ hasText: attempt }).press('Enter')
-  assert.equal(await page.locator('.inspected-id').textContent(), attempt)
+  const node = page.getByRole('dialog', { name: 'Node instance', exact: true })
+  await node.locator('button.relation').filter({ hasText: attempt }).press('Enter')
+  const selected = page.getByRole('dialog', { name: 'Attempt', exact: true })
+  await selected.waitFor()
+  assert.equal(await selected.locator('.inspected-id').textContent(), attempt)
 }
 
 async function attemptAppearance(page: Page): Promise<void> {
@@ -2166,13 +2169,16 @@ async function traceAttempts(page: Page): Promise<void> {
     stage('attempt-displaced')
     const last = object(canonicalRows.at(-1))
     await chooseAttempt(page, last, first)
+    stage('attempt-displaced-follow')
     await followAttempt(page, first, canonicalRows, true, true)
+    stage('attempt-displaced-append')
     send({ type: 'append-event' })
     const changed = await receive()
     const current = object(changed.page)
     const previous = object(changed.previous)
     assert(pageItems(current).every(event => event.id !== last.id))
     assert(pageItems(current).some(event => event.attempt_id === first))
+    stage('attempt-displaced-return')
     await attemptPage(page, read, returnEvent(page), current, null)
     await page.locator('.history-notice').getByText('The selected event or its attempt is no longer on this page.').waitFor()
     assert(await page.locator('.timeline-observed h2').evaluate(el => el === document.activeElement))
