@@ -91,6 +91,32 @@ Both reads require current namespace read access (Viewer in team mode). They che
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
+### Schedule a weekly report
+
+Use the exact active version from `kora launchable-graphs weekly_report`. The following example submits the **same** message every Friday at 09:00 in Moscow. Supply the fixed inputs you want to repeat. A new deployment leaves this schedule unchanged. The service must be running with its scheduler and the matching execution profile.
+
+```sh
+kora schedule set weekly_report --graph-version gv_ID \
+  --day fri --time 09:00 --timezone Europe/Moscow \
+  --param 'messages=[{"id":"M1","customer_id":"C1","text":"Late delivery"}]'
+kora schedule show weekly_report --json
+kora schedule pause weekly_report
+kora schedule resume weekly_report
+```
+
+Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_schedule` takes `namespace`, `graph` and `action`. For `set`, pass `graph_version`, `day` (`mon` through `sun`), `time` (24-hour `HH:MM`), `timezone` (IANA name) and optional `params` (defaults to `{}`). All four operations require a user bearer credential. See [schedule permissions](trust.md#schedule-permissions).
+
+| Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | Effect |
+| --- | --- | --- |
+| `set` | `PUT /triggers/weekly` | Send the five settings including `params` as JSON. Validate the release and inputs before saving. Repeating the same settings with the same credential preserves the cursor and pause state. |
+| `show` | `GET /triggers` | Return an empty `items` array if no weekly schedule exists. |
+| `pause` | `POST /triggers/weekly/pause` | Stop future starts. Previously accepted runs continue. |
+| `resume` | `POST /triggers/weekly/resume` | Resume with the next future occurrence and the original initiating identity. |
+
+Successful responses contain `items` with at most one `weekly` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned. Use `kora result run_ID --json` to read a completed report with result access. The [offline example](../tests/api/test_report_scenario.py) uses controlled time and a recorded agent.
+
+Webhook delivery is a separate follow-up. It needs an approved contract for sender authentication, binding management, replay identity and retention before exposing an endpoint. Each delivery must pin the version and inputs, recheck access and capacity, and commit its deduplication record and outcome together.
+
 ### Graph access from the console
 
 When both the console and graph services are enabled, the [HTTPS console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.

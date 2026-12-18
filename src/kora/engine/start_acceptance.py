@@ -1,5 +1,6 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -15,6 +16,7 @@ from kora.db.connection import (
     DatabaseSnapshotFailure,
     DatabaseSnapshotRejected,
 )
+from kora.db.cron import DueCron
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
@@ -348,18 +350,36 @@ async def select_manual_start(
         del candidate, principal, request, key
 
 
+class StartReads:
+    def __init__(self) -> None:
+        self._in_flight = 0
+
+    @contextmanager
+    def reserve(self, capacity: int) -> Generator[bool, None, None]:
+        if self._in_flight >= capacity:
+            yield False
+            return
+        self._in_flight += 1
+        try:
+            yield True
+        finally:
+            self._in_flight -= 1
+
+
 class ManualStartSelection:
     def __init__(
         self,
         database: Database,
         team: TeamExecution | None = None,
         clock: Callable[[], datetime] | None = None,
+        *,
+        reads: StartReads | None = None,
     ) -> None:
         self.database: Database = database
         self.team = team
         self.clock = clock
         self._capacity: int = database.snapshot_capacity
-        self._in_flight: int = 0
+        self._reads = reads if reads is not None else StartReads()
 
     async def select(
         self,
@@ -372,10 +392,9 @@ class ManualStartSelection:
     ) -> StartAcceptance | StartCandidate:
         if self._capacity == 0:
             return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
-        if self._in_flight >= self._capacity:
-            return StartAcceptance(AcceptanceOutcome.SELECTION_BUSY)
-        self._in_flight += 1
-        try:
+        with self._reads.reserve(self._capacity) as admitted:
+            if not admitted:
+                return StartAcceptance(AcceptanceOutcome.SELECTION_BUSY)
             return await select_manual_start(
                 self.database,
                 principal,
@@ -386,8 +405,6 @@ class ManualStartSelection:
                 clock=self.clock,
                 browser=browser,
             )
-        finally:
-            self._in_flight -= 1
 
 
 async def _read_acquisition(
@@ -466,17 +483,18 @@ async def acquire_manual_start(
 
 
 @dataclass(frozen=True, slots=True)
-class _Acceptance:
+class StartWrite:
     principal: Principal
     request: PreparedManualStartRequest
     key: str
     facts: ManualStartFacts
     run_id: str
     at: datetime
+    cron: DueCron | None = None
 
 
 def _response(
-    acceptance: _Acceptance, capacity: StartCapacity
+    acceptance: StartWrite, capacity: StartCapacity
 ) -> AcceptedStart | SkippedStart:
     if capacity.outcome is CapacityOutcome.ROOM:
         return AcceptedStart(
@@ -491,12 +509,12 @@ def _response(
 
 
 def _receipt_values(
-    acceptance: _Acceptance, response: StartOutcome, receipt_id: str
+    acceptance: StartWrite, response: StartOutcome, receipt_id: str
 ) -> dict[str, object]:
     identity = acceptance.request.identity
     receipt = StartReceipt(
         version=1,
-        kind="manual",
+        kind="manual" if acceptance.cron is None else "cron",
         namespace_id=identity.namespace_id,
         graph_id=identity.graph_id,
         request_digest=identity.request_digest,
@@ -508,7 +526,7 @@ def _receipt_values(
         "name": f"kora.start:{identity.graph_id}",
         "idempotency_key": acceptance.key,
         "payload": {},
-        "auth_kind": "bearer",
+        "auth_kind": "bearer" if acceptance.cron is None else "internal",
         "nonce": None,
         "received_at": acceptance.at,
         "consumed_by": [],
@@ -519,7 +537,7 @@ def _receipt_values(
 
 
 def _run_values(
-    acceptance: _Acceptance, capacity: StartCapacity, trigger: JsonObject
+    acceptance: StartWrite, capacity: StartCapacity, trigger: JsonObject
 ) -> dict[str, object]:
     facts, retention = acceptance.facts, capacity.retention
     if retention is None:
@@ -552,7 +570,7 @@ def _run_values(
 
 
 def _timeline(
-    acceptance: _Acceptance,
+    acceptance: StartWrite,
     response: StartOutcome,
     trigger: JsonObject,
     event_id: str,
@@ -572,6 +590,10 @@ def _timeline(
             "reason": "overlap",
         }
     )
+    if acceptance.cron is not None:
+        payload["graph_version"] = acceptance.facts.pin.version_id
+        payload["binding_id"] = acceptance.cron.binding_id
+        payload["scheduled_at"] = acceptance.cron.fire_at.isoformat()
     return {
         "id": event_id,
         "namespace_id": identity.namespace_id,
@@ -610,13 +632,24 @@ async def active_start_version(
     return await connection.scalar(statement) == pin.version_id
 
 
-async def _accept(
+async def accept_locked_start(
     connection: AsyncConnection,
     locks: TransitionLocks,
-    acceptance: _Acceptance,
+    acceptance: StartWrite,
     identifiers: IdentifierGenerator,
+    *,
+    event_id: str | None = None,
 ) -> StartAcceptance:
     facts = acceptance.facts
+    due = acceptance.cron
+    if due is not None and (
+        due.namespace_id != facts.namespace_id
+        or due.graph_id != facts.pin.graph_id
+        or acceptance.request.graph_version_id != facts.pin.version_id
+        or acceptance.request.allow_unenforced_secrets
+        or due.key(facts.pin.version_id) != acceptance.key
+    ):
+        raise StartRecordRejected()
     if not facts.belongs_to(acceptance.request, acceptance.key):
         raise StartRecordRejected()
     recheck = await recheck_locked_manual_start_version(
@@ -653,9 +686,10 @@ async def _accept(
     if refusal is not None:
         return StartAcceptance(refusal, None, capacity.limit, capacity.used)
     response = _response(acceptance, capacity)
-    receipt_id, event_id = identifiers.new(), identifiers.new()
+    receipt_id = identifiers.new()
+    event_id = identifiers.new() if event_id is None else event_id
     trigger: JsonObject = {
-        "kind": "manual",
+        "kind": "manual" if due is None else "cron",
         "overlap": facts.overlap,
         "occurrence_key": receipt_id,
     }
@@ -716,7 +750,7 @@ async def commit_manual_start(
 ) -> StartAcceptance:
     if browser is not None and facts.team is None:
         return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
-    acceptance = _Acceptance(
+    acceptance = StartWrite(
         principal, request, key, facts, run_id, normalise_timestamp(at)
     )
 
@@ -740,7 +774,7 @@ async def commit_manual_start(
                 lock=True,
                 browser=browser,
             )
-        result = await _accept(connection, locks, acceptance, identifiers)
+        result = await accept_locked_start(connection, locks, acceptance, identifiers)
         if facts.team is not None and result.response is not None:
             _require_profile(facts.team)
             writer = writer_transaction(connection)
@@ -779,6 +813,27 @@ StartResult = StartAcceptance | StartRefusal | InstallationRefusal | None
 START_ATTEMPTS = 2
 
 
+async def prepare_start(
+    selection: ManualStartSelection,
+    principal: Principal,
+    request: PreparedManualStartRequest,
+    key: str,
+    prepare: StartPreparation,
+    *,
+    deadline: float,
+    browser: BrowserStart | None = None,
+) -> ManualStartFacts | StartResult:
+    candidate = await selection.select(
+        principal, request, key, deadline=deadline, browser=browser
+    )
+    if isinstance(candidate, StartAcceptance):
+        return candidate
+    prepared = await prepare(candidate, deadline)
+    if isinstance(prepared, ManualStartFacts) and prepared.team is not selection.team:
+        return StartAcceptance(AcceptanceOutcome.REFUSED)
+    return prepared
+
+
 async def accept_manual_start(
     selection: ManualStartSelection,
     principal: Principal,
@@ -793,16 +848,17 @@ async def accept_manual_start(
 ) -> StartResult:
     stale = StartAcceptance(AcceptanceOutcome.STALE)
     for _ in range(START_ATTEMPTS):
-        candidate = await selection.select(
-            principal, request, key, deadline=deadline, browser=browser
+        prepared = await prepare_start(
+            selection,
+            principal,
+            request,
+            key,
+            prepare,
+            deadline=deadline,
+            browser=browser,
         )
-        if isinstance(candidate, StartAcceptance):
-            return candidate
-        prepared = await prepare(candidate, deadline)
         if not isinstance(prepared, ManualStartFacts):
             return prepared
-        if prepared.team is not selection.team:
-            return StartAcceptance(AcceptanceOutcome.REFUSED)
         committed = await commit_manual_start(
             selection.database,
             principal,
