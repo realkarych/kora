@@ -25,6 +25,7 @@ from kora.db.types import normalise_timestamp
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
+from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT, TransitionLocks
 from kora.engine.promotion_admission import record_manual_promotion_admission
 from kora.engine.run_promotion_read import INPUT_SENTINEL
@@ -592,6 +593,23 @@ def _timeline(
     }
 
 
+async def active_start_version(
+    connection: AsyncConnection, pin: GraphVersionPin
+) -> bool:
+    version = graph_version.c
+    statement = (
+        select(version.id)
+        .where(
+            version.id == pin.version_id,
+            version.graph_id == pin.graph_id,
+            version.status == "active",
+            version.execution_contract_digest == pin.execution_contract_digest,
+        )
+        .with_for_update(read=True)
+    )
+    return await connection.scalar(statement) == pin.version_id
+
+
 async def _accept(
     connection: AsyncConnection,
     locks: TransitionLocks,
@@ -618,6 +636,8 @@ async def _accept(
         return _replayed(recheck.replay)
     if not recheck.version_matches:
         return StartAcceptance(AcceptanceOutcome.STALE)
+    if not await active_start_version(connection, facts.pin):
+        return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
     capacity = await check_manual_start_capacity(
         connection,
         locks,
