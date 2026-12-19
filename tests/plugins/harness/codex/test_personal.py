@@ -74,6 +74,15 @@ params = request("turn/start")
 assert params["input"] == [{"type":"text", "text":responses["prompt"]}]
 assert params["outputSchema"] == responses["schema"]
 send("turn")
+if responses["barrier"]:
+    import time
+    directory, parties = responses["barrier"]
+    with open(os.path.join(directory, str(os.getpid())), "x"):
+        pass
+    deadline = time.monotonic() + 40
+    while len(os.listdir(directory)) < parties:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
 if sys.argv[2] == "interrupt":
     request("turn/interrupt")
     send("interrupt")
@@ -107,6 +116,7 @@ def server(
     prompt: str = "first run",
     schema: JsonObject | None = None,
     answer: str = '{"id":1}',
+    barrier: tuple[str, int] | None = None,
 ) -> GatedProcess:
     workspace.mkdir()
     launch = personal_launch(Path(sys.executable), home, root)
@@ -117,6 +127,7 @@ def server(
         return frame({"id": index, "result": value}).decode()
 
     responses = {
+        "barrier": barrier,
         "prompt": prompt,
         "schema": schema if schema is not None else {"type": "object"},
         "interrupted": completed(thread=THREAD_ID, status="interrupted").decode(),
