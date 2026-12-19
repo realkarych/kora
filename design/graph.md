@@ -74,7 +74,7 @@ For candidates A, B and C, a left answer of B and A and a right answer of C and 
 
 ### Check candidate measurements
 
-For the SQL example preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
+Consider an illustrative SQL tuning workflow that benchmarks two candidate patches against a 100 GB baseline snapshot: one patch scans 54 GB but drops 13 orders, while the other scans 72 GB and preserves every row. Preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
 
 A reviewer who finds a lost order adds a regression input to the graph's tests and ships a new version. Earlier runs keep their original evidence. The stronger test applies when a run selects the new version.
 
