@@ -2,14 +2,13 @@ import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import ClassVar
 
 from kora.api.agent_execution import AgentExecutionRefused
-from kora.client import KoraClient
 from kora.db.completion import complete
-from kora.db.identifiers import IdentifierGenerator
 from kora.ir import ErrorClass
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
-from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
+from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -44,38 +43,10 @@ class PersonalWorker:
     registration: WorkerRegistration
     channel: PersonalChannel
     clock: Clock
-    identifiers: IdentifierGenerator
     stop: asyncio.Event
 
+    capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
-
-    async def run(self, client: PersonalClient, claims: KoraClient) -> None:
-        identity = self.registration
-        worker = await client.register_worker(identity)
-        if (
-            worker.worker_id != identity.name
-            or worker.incarnation_id != identity.incarnation_id
-        ):
-            raise AgentExecutionRefused()
-        while not self.stop.is_set():
-            response = await claims.claim_worker(
-                worker.worker_id,
-                WorkerClaimRequest(
-                    runtime=identity.runtime,
-                    incarnation_id=identity.incarnation_id,
-                    execution_domain_id=identity.execution_domain_id,
-                    max=1,
-                    claim_id=self.identifiers.new(),
-                ),
-            )
-            if response.claim is not None:
-                await self.execute(client, response.claim)
-            else:
-                try:
-                    async with asyncio.timeout(0.5):
-                        await self.stop.wait()
-                except TimeoutError:
-                    pass
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant
