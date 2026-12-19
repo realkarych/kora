@@ -54,6 +54,28 @@ function refusal(status: number, code: string) {
 }
 
 export async function graphLaunchChecks(output: string) {
+  const item = {
+    version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,
+    deadline: new Date(Date.now() + 42 * 60000).toISOString().replace('Z', '000Z'), id: '01JCE8H63M86YBS2P0NN4R3JDQ',
+    run_id: saved.run_id, graph_version_id: saved.graph_version_id, attempt_id: saved.attempt_id,
+    result_id: '01JCE8H63M86YBS2P0NN4R3JDP', session_id: '01JCE8H63M86YBS2P0NN4R3JDR',
+    result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), cost_digest: 'c'.repeat(64),
+    source_digest: 'd'.repeat(64), schema_digest: 'e'.repeat(64), graph_digest: 'f'.repeat(64),
+  }
+  const revision = '0'.repeat(64)
+  const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
+  const review = { item, revision, result: saved, cost }
+  const empty = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
+  const historyPage = events(saved.run_id, false)
+  const [approval, step, started] = historyPage.items
+  assert(approval && step && started)
+  const node = { node_instance_id: 'node_' + item.id, attempt_id: null }
+  const waiting = { ...historyPage, items: [
+    { ...approval, ...node, kind: 'approval.requested' }, { ...step, ...node }, started,
+  ] }
+  let reviewing = false
+  let granted = true
+  const answers: unknown[] = []
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -86,10 +108,21 @@ export async function graphLaunchChecks(output: string) {
       } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
         await route.fulfill({ path: join(assets, path) })
       } else if (path === '/api/v1/auth/current-session?limit=100') {
-        await route.fulfill({ json: { owner: 'operator', approve: false, platform: false,
+        await route.fulfill({ headers: granted ? { 'X-Kora-Inbox': 'default' } : {}, json: { owner: 'operator', approve: false, platform: false,
           items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
       } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
         await route.fulfill({ status: 204 })
+      } else if (path === root + 'inbox') {
+        await route.fulfill({ json: { items: [item], next_cursor: null } })
+      } else if (path === root + 'inbox/' + item.id) {
+        await route.fulfill({ json: review })
+      } else if (path === root + 'inbox/' + item.id + '/respond') {
+        assert.equal(request.method(), 'POST')
+        assert.equal(await request.headerValue('x-csrf-token'), csrf)
+        assert.equal(await request.headerValue('origin'), origin)
+        answers.push(request.postDataJSON())
+        await route.fulfill(answers.length === 1 ? refusal(409, 'API006')
+          : { json: { id: item.id, decision: 'approve', run_status: 'succeeded' } })
       } else if (path === start && request.method() === 'POST') {
         assert.equal(await request.headerValue('x-csrf-token'), csrf)
         assert.equal(await request.headerValue('content-type'), 'application/json')
@@ -102,8 +135,11 @@ export async function graphLaunchChecks(output: string) {
         if (path === list + '?limit=100') await route.fulfill({ json: { items: [], next_cursor: 'more' } })
         else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
         else if (path === details) await read(route)
-        else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') await route.fulfill({ json: events(saved.run_id, true) })
-        else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
+        else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
+          await route.fulfill({ json: reviewing ? waiting : events(saved.run_id, true) })
+        } else if (path === root + 'runs/' + empty + '/events?limit=20') {
+          await route.fulfill({ json: { ...waiting, items: [] } })
+        } else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
         else { diagnostics.add('unexpected', 'request'); await route.abort() }
       }
     })
@@ -252,11 +288,62 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal(await page.locator('[data-personal]').count(), 0)
     assert(await page.getByText(/check whether it started/u).isVisible())
+    reviewing = true
+    const reviewButton = page.getByRole('button', { name: 'Review in Inbox' })
+    await page.goto(origin + run)
+    await reviewButton.click()
+    await page.getByText(item.question).waitFor()
+    await page.getByRole('textbox', { name: /Feedback/u }).fill('Private draft')
+    await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
+    await page.getByLabel('Run ID in default').fill(empty)
+    await page.keyboard.press('Enter')
+    await page.getByText('No events yet.').waitFor()
+    await page.getByRole('button', { name: /Account and access, operator/u }).waitFor()
+
+    assert.equal(await page.locator('.inbox').count(), 0)
+    granted = false
+    await page.evaluate(() => { history.back() })
+    await page.waitForURL(origin + run)
+    await page.locator('.history-list').getByText('approval.requested', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Check for result' }).waitFor()
+
+    assert.equal(await reviewButton.count(), 0)
+    assert.equal(await page.locator('textarea').count(), 0)
+    assert.deepEqual(answers, [])
+    granted = true
     read = async route => {
       await once(hold.signal, 'abort')
       await respond(route)
     }
     await page.goto(origin + session)
+    await page.getByRole('button', { name: 'Inbox' }).click()
+    await page.getByText(item.question).click()
+    await page.getByText('Versions and SHA-256 digests').click()
+    await page.getByText(item.result_digest).waitFor()
+    assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), saved.output)
+    for (const width of [1280, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({ path: join(output, `inbox-${String(width)}.png`), fullPage: true })
+    }
+    await page.getByRole('textbox', { name: /Feedback/u }).fill('Please revise')
+    const refreshed = page.waitForResponse(origin + root + 'inbox/' + item.id)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await refreshed
+    assert.equal(await page.getByRole('textbox', { name: /Feedback/u }).inputValue(), 'Please revise')
+    await page.getByRole('button', { name: 'Reject' }).click()
+    await page.getByText(/changed, expired/u).waitFor()
+    assert.equal(await page.locator('pre').count(), 0)
+    await page.getByRole('button', { name: 'All questions' }).click()
+    await page.getByText(item.question).click()
+    await page.getByRole('button', { name: 'Approve and finish' }).click()
+    await page.getByText('Result approved. Run succeeded.').waitFor()
+
+    assert.deepEqual(answers, [
+      { decision: 'reject', revision, comments: 'Please revise' },
+      { decision: 'approve', revision, comments: '' },
+    ])
+    await page.getByRole('button', { name: 'Back to session' }).click()
     const pending = page.waitForRequest(origin + details)
 
     await inspect(page)
@@ -268,7 +355,7 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
     assert.equal(await page.locator('textarea').count(), 0)
-    const errors = ['422', '403', '503', '403', '503', '403', '401']
+    const errors = ['422', '403', '503', '403', '503', '403', '401', '409']
     assert.deepEqual(diagnostics.events.map(event => event.kind),
       [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)

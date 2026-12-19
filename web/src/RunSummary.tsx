@@ -1,14 +1,16 @@
+import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
+import Inbox from './Inbox'
 import { csrfToken } from './api/currentSession'
 import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
-import { readRunResult, tokenLabels, type ResultRead, type RunResult } from './api/runResult'
+import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
 import { EventKind } from './EventInspector'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
 type Saved = Extract<ResultRead, { kind: 'ready' }>
-export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable'
+export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable' | 'reviewer'
 type Props = {
   namespace: string
   run: string
@@ -61,23 +63,6 @@ function Report({ topics }: { topics: Topic[] }) {
       </div></td>
     </tr>)}</tbody>
   </table>
-}
-
-function Usage({ result }: { result: RunResult }) {
-  const { usage, usage_coverage: coverage } = result
-  return <details className="run-usage">
-    <summary>Run usage <span>{coverage.completeness} coverage</span></summary>
-    {coverage.observation_gap && <p>Some usage observations are missing.</p>}
-    {coverage.attribution_gap && <p>Some usage could not be attributed.</p>}
-    {!usage.length && <p>No token counts reported.</p>}
-    {usage.map((row, index) => <div key={index}>
-      <p><bdi>{row.model}</bdi> ({row.billing_class}, {row.completeness})</p>
-      <dl>{Object.entries(tokenLabels).map(([field, name]) => {
-        const key = row.known_token_fields.find(item => item === field)
-        return <div key={field}><dt>{name}</dt><dd>{key ? row[key].toLocaleString('en-US') : 'Unknown'}</dd></div>
-      })}</dl>
-    </div>)}
-  </details>
 }
 
 const states = new Map([
@@ -227,8 +212,19 @@ function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
 
 export default function RunSummary(props: Props) {
   const { access, events } = props
+  const [review, open] = useState(false)
+  const waiting = events.find(event => event.kind === 'node.waiting' && event.node_instance_id)
+  const id = waiting?.node_instance_id
+  const requested = id && events.some(event => event.kind === 'approval.requested' && event.node_instance_id === id)
+    && events.find(event => event.node_instance_id === id && event.kind.startsWith('node.')) === waiting
   if (access === 'checking') return <Summary events={events}>Checking access…</Summary>
   if (access === 'unavailable') return <Summary events={events}>Check your access in Account and access.</Summary>
   if (access === 'denied') return <Summary events={events}>{denied}</Summary>
-  return <Result {...props} />
+  return <>
+    <Result {...props} />
+    {access === 'reviewer' && requested && !props.inspecting && (review
+      ? <Inbox key={id} namespace={props.namespace} marker={props.marker} expire={props.expire}
+        initial={id.slice(5)} close={() => { open(false) }} />
+      : <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>)}
+  </>
 }
