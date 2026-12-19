@@ -3,17 +3,17 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
-from obstore.store import S3Store
-
 from kora.models.worker_claims import WorkerClaim
-from kora.observability import ProcessDiagnostics
-from kora.plugins.storage.s3_objects import S3Objects
+from kora.observability import ProcessDiagnostics, SecretAdmissionError
 from kora.protocols.common import ProtocolContext
 from kora.protocols.storage_models import ContentRef, StorageIdentity
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
+
+if TYPE_CHECKING:
+    from kora.plugins.storage.s3_objects import S3Objects
 
 STORAGE_DIR_ENV: Final = "KORA_TEAM_STORAGE_DIR"
 S3_BUCKET_ENV: Final = "KORA_TEAM_S3_BUCKET"
@@ -147,7 +147,7 @@ def read_team_storage_settings(environment: Mapping[str, str]) -> TeamStorageSet
 class S3AgentArtifacts(AgentArtifacts):
     """Stage artifacts locally and persist/read them via version-pinned S3 objects."""
 
-    def __init__(self, staging_dir: Path, objects: S3Objects) -> None:
+    def __init__(self, staging_dir: Path, objects: "S3Objects") -> None:
         super().__init__(staging_dir)
         self.objects = objects
 
@@ -183,8 +183,17 @@ def open_team_artifacts(
     if settings.s3 is None:
         return AgentArtifacts(settings.staging_dir)
     s3 = settings.s3
-    resources.callback(diagnostics.register_secret(s3.access_key_id).release)
-    resources.callback(diagnostics.register_secret(s3.secret_access_key).release)
+    try:
+        resources.callback(diagnostics.register_secret(s3.access_key_id).release)
+        resources.callback(diagnostics.register_secret(s3.secret_access_key).release)
+    except SecretAdmissionError:
+        raise TeamStorageConfigError("invalid_s3_credentials") from None
+    try:
+        from obstore.store import S3Store
+
+        from kora.plugins.storage.s3_objects import S3Objects
+    except ImportError:
+        raise TeamStorageConfigError("s3_extra_unavailable") from None
     store = S3Store(
         s3.bucket,
         endpoint=s3.endpoint,

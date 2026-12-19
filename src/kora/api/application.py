@@ -353,10 +353,9 @@ def create_application(
     ):
         raise ValueError("Team admin routes require the team console.")
     if worker_agent is not None:
-        if (
-            deployment is not None
-            and deployment.team_execution is not None
-            and worker_agent.team is not deployment.team_execution
+        if deployment is not None and (
+            deployment.team_execution is None
+            or worker_agent.team is not deployment.team_execution
         ):
             raise ValueError(
                 "Worker agent route must share the deployment team execution."

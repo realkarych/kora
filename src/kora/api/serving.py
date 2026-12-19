@@ -173,14 +173,18 @@ def loopback_tls(environment: Mapping[str, str], port: int) -> SSLContext:
 class ServingSignals:
     server: Server | None
     received: int | None
+    on_stop: Callable[[], None] | None
 
     def __init__(self) -> None:
         self.server = None
         self.received = None
+        self.on_stop = None
 
     def stop(self, signum: int, frame: FrameType | None) -> None:
         if self.received is None or signum == signal.SIGINT:
             self.received = signum
+        if self.on_stop is not None:
+            self.on_stop()
         if self.server is not None:
             self.server.should_exit = True
 

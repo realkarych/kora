@@ -3,9 +3,12 @@ import datetime
 import ipaddress
 import json
 import os
+import secrets
 import socket
 import sqlite3
 import ssl
+import subprocess
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -26,7 +29,8 @@ from kora.__main__ import compose_application
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.api.serving import ApiServer
+from kora.api.graph_services import GraphServices, deployment_selection
+from kora.api.serving import ApiServer, ServingSignals
 from kora.api.team_admin_routes import INSTANCE_ADMIN_ENV
 from kora.api.worker_agent_http import WorkerAgentHttpRoute
 from kora.client import KoraClient
@@ -72,6 +76,9 @@ from kora.standalone.team_http_worker_loop import (
     run_worker_command,
 )
 from kora.standalone.team_server import (
+    EXIT_SOFTWARE as SERVER_EXIT_SOFTWARE,
+)
+from kora.standalone.team_server import (
     TEAM_ORIGIN_ENV,
     TEAM_TLS_CERT_ENV,
     TEAM_TLS_KEY_ENV,
@@ -79,11 +86,13 @@ from kora.standalone.team_server import (
     TEAM_WORKER_ID_ENV,
     TEAM_WORKER_INCARNATION_ENV,
     TeamServerConfigError,
+    TeamServerController,
     TeamWorkerBindingSettings,
     build_team_server_apps,
     build_team_tls_context,
     open_team_server,
     read_team_server_settings,
+    serve_team_async,
     verify_team_database,
 )
 from kora.standalone.team_storage import (
@@ -95,6 +104,7 @@ from kora.standalone.team_storage import (
     S3_STORE_ID_ENV,
     STORAGE_DIR_ENV,
     TeamStorageConfigError,
+    open_team_artifacts,
     read_team_storage_settings,
 )
 from tests.api.claim_support import BEARER
@@ -398,6 +408,10 @@ def test_serve_team_refuses_invalid_tls_origin_admin_and_partial_worker(
         read_team_server_settings({**env, INSTANCE_ADMIN_ENV: "not-json"})
     with pytest.raises(TeamServerConfigError, match="incomplete_worker_binding"):
         read_team_server_settings({**env, TEAM_WORKER_ID_ENV: "worker-1"})
+    with pytest.raises(TeamServerConfigError, match="invalid_host"):
+        read_team_server_settings(env, host="::1")
+    with pytest.raises(TeamServerConfigError, match="invalid_host"):
+        read_team_server_settings(env, host="localhost")
 
 
 def _sqlite_settings(path: Path) -> DatabaseSettings:
@@ -526,16 +540,49 @@ async def test_mounted_worker_agent_routes_return_canonical_404_405_and_401(
                 ),
                 json={},
             )
+            caller_bearer = secrets.token_urlsafe(16)
+            async with case.service.database.transaction() as writer:
+                from sqlalchemy import insert
+
+                await writer.execute(
+                    insert(api_token).values(
+                        id=case.service.identifiers.new(),
+                        kind="user",
+                        digest=sha256(caller_bearer.encode()).hexdigest(),
+                        owner="user-1",
+                        namespaces=[
+                            {
+                                "namespace_id": case.service.namespace_id,
+                                "transcripts": True,
+                            }
+                        ],
+                        approve=False,
+                        platform=False,
+                        runtime=None,
+                        expires_at=None,
+                        created_at=case.service.clock.now(),
+                        updated_at=case.service.clock.now(),
+                    )
+                )
+            forbidden = await http_client.post(
+                WORKER_AGENT_SEAL_PATH.format(attempt_id="01J00000000000000000000001"),
+                headers={"Authorization": f"Bearer {caller_bearer}"},
+                json={},
+            )
 
         assert unknown.status_code == 404
         assert "detail" not in unknown.json()
         assert unknown.json()["error"]["code"] == "API001"
         assert wrong_method.status_code == 405
         assert wrong_method.headers["allow"] == "POST"
+        assert wrong_method.headers["cache-control"] == "no-store"
         assert "detail" not in wrong_method.json()
         assert wrong_method.json()["error"]["code"] == "API012"
         assert unauthenticated.status_code == 401
+        assert unauthenticated.headers["cache-control"] == "no-store"
         assert unauthenticated.json()["error"]["code"] == "API009"
+        assert forbidden.status_code == 403
+        assert forbidden.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.asyncio
@@ -814,8 +861,14 @@ def test_open_team_server_refuses_bad_tls_without_leaking_paths(
         ):
             pass
 
-    with pytest.raises(TeamServerConfigError, match="encrypted_tls_key"):
+    with pytest.raises(TeamServerConfigError, match="encrypted_tls_key") as raised:
         asyncio.run(attempt())
+    records = api_capture.finish()
+
+    assert str(tmp_path) not in str(raised.value)
+    assert str(tls.encrypted_key_file) not in str(raised.value)
+    assert str(tmp_path) not in json.dumps(records)
+    assert str(tls.encrypted_key_file) not in json.dumps(records)
 
 
 def test_cli_serve_team_and_worker_help_and_refusals(
@@ -867,3 +920,240 @@ def test_cli_serve_team_and_worker_help_and_refusals(
     assert BEARER not in "".join(errors)
     assert not (tmp_path / "unexpected").exists()
     assert os.environ.get("KORA_TEAM_S3_SECRET_ACCESS_KEY") is None
+
+
+def test_worker_runtime_unavailable_and_secret_admission_refusals(
+    tmp_path: Path,
+    api_capture: Capture,
+) -> None:
+    tls = _write_tls_material(tmp_path)
+    base_env = {
+        "KORA_URL": "https://127.0.0.1:8443",
+        WORKER_AUTH_VARIABLE: BEARER,
+        "KORA_WORKER_ID": "worker-1",
+        "KORA_WORKER_EXECUTION_DOMAIN_ID": "domain-alpha",
+        "KORA_CA_BUNDLE": str(tls.ca_bundle),
+    }
+    valid_errors: list[str] = []
+    short_errors: list[str] = []
+    invalid_errors: list[str] = []
+    s3_settings = read_team_storage_settings(
+        {
+            STORAGE_DIR_ENV: str(tmp_path / "staging"),
+            S3_BUCKET_ENV: "kora-artifacts",
+            S3_ENDPOINT_ENV: "https://objects.example.internal",
+            S3_ACCESS_KEY_ENV: "short",
+            S3_SIGNING_KEY_ENV: "also-short",
+            S3_STORE_ID_ENV: "b" * 64,
+        }
+    )
+
+    valid_exit = run_worker_command(
+        base_env, api_capture.diagnostics, valid_errors.append
+    )
+    short_exit = run_worker_command(
+        {**base_env, WORKER_AUTH_VARIABLE: "abc1234"},
+        api_capture.diagnostics,
+        short_errors.append,
+    )
+    invalid_exit = run_worker_command(
+        {**base_env, WORKER_AUTH_VARIABLE: "bad token with spaces"},
+        api_capture.diagnostics,
+        invalid_errors.append,
+    )
+
+    assert valid_exit == WORKER_EXIT_CONFIG
+    assert valid_errors == [
+        "kora: worker startup refused (worker_runtime_unavailable)\n"
+    ]
+    assert short_exit == WORKER_EXIT_CONFIG
+    assert short_errors == ["kora: worker startup refused (invalid_worker_token)\n"]
+    assert "abc1234" not in "".join(short_errors)
+    assert invalid_exit == WORKER_EXIT_CONFIG
+    assert invalid_errors == ["kora: worker startup refused (invalid_worker_token)\n"]
+    from contextlib import ExitStack
+
+    with ExitStack() as resources:
+        with pytest.raises(TeamStorageConfigError, match="invalid_s3_credentials"):
+            open_team_artifacts(
+                s3_settings,
+                "01J00000000000000000000001",
+                api_capture.diagnostics,
+                resources,
+            )
+
+
+def test_worker_agent_route_requires_matching_deployment_team_execution(
+    tmp_path: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    sqlite_path = tmp_path / "mismatch.sqlite"
+    settings = _sqlite_settings(sqlite_path)
+    asyncio.run(upgrade_database(settings))
+    database = Database(settings)
+    clock = AuthorityClock()
+    ids = IdentifierGenerator(clock.now)
+    from kora.api.installed_worker import installed_worker_profile
+    from kora.engine.team_execution import TeamExecution
+    from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
+    from kora.standalone.agent_artifacts import AgentArtifacts
+    from kora.standalone.agent_records import AgentRecords
+
+    profile = installed_worker_profile("2000", heartbeat=True)
+    assert profile is not None
+    capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
+    selection = replace(deployment_selection("codex", capabilities), team_codex=True)
+    deployment_without_team = GraphServices(
+        database, preparer, selection, ids, team_execution=None
+    )
+    records = AgentRecords(
+        database, AgentArtifacts(tmp_path / "artifacts"), clock, ids, "ns-1"
+    )
+    execution = TeamExecution(
+        "codex",
+        "local",
+        "worker-1",
+        "inc-1",
+        "domain-1",
+        lambda: True,
+        "ns-1",
+    )
+    agent_exec = AgentExecution(
+        database, clock, ids, profile.limits, records, team=execution
+    )
+    route = WorkerAgentHttpRoute(
+        database=database,
+        authenticator=StaticTokenAuthenticator({}, database),
+        execution=agent_exec,
+        store=records.storage,
+        prepare_request=lambda _claim: b"{}",
+        runtimes={"local": capabilities},
+        limits=profile.limits,
+        clock=clock,
+        diagnostics=api_capture.diagnostics,
+    )
+
+    with pytest.raises(ValueError, match="share the deployment team execution"):
+        create_application(
+            StaticTokenAuthenticator({}, database),
+            api_capture.diagnostics,
+            clock,
+            ids.new,
+            deployment_without_team,
+            worker_agent=route,
+        )
+    asyncio.run(database.close())
+
+
+@pytest.mark.asyncio
+async def test_serve_team_worker_port_bind_failure_returns_exit_70(
+    tmp_path: Path,
+    api_capture: Capture,
+    client: object,
+) -> None:
+    from kora.__main__ import serving_deployment_preparer
+    from kora.api.console_assets import ConsoleAssets
+    from kora.api.routes import RouteName
+    from kora.api.team_routes import TeamRoutes
+    from kora.plugins.authentication.oidc_identity import OidcClient
+    from kora.standalone.team_authentication import team_routes
+
+    assert isinstance(client, OidcClient)
+    oidc_client = client
+    tls = _write_tls_material(tmp_path)
+    primary_port = _free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        occupied_port = int(blocker.getsockname()[1])
+        env = _base_server_env(tmp_path, tls, primary_port)
+        settings = read_team_server_settings(
+            env, host="127.0.0.1", port=primary_port, worker_port=occupied_port
+        )
+        await upgrade_database(settings.database)
+        db = Database(settings.database)
+        clock = AuthorityClock()
+        try:
+            await bootstrap_team(db, "default", ISSUER, SUBJECT, clock.now)
+        finally:
+            await db.close()
+        signals = ServingSignals()
+
+        def make_team(database: Database, transport: httpx.AsyncClient) -> TeamRoutes:
+            return team_routes(
+                settings.origin,
+                ConsoleAssets(b"doc", {}),
+                database,
+                clock,
+                replace(
+                    oidc_client,
+                    redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value,
+                ),
+                transport,
+            )
+
+        async with asyncio.timeout(10):
+            result = await serve_team_async(
+                settings,
+                clock,
+                api_capture.diagnostics,
+                api_capture.diagnostics.logger("api"),
+                serving_deployment_preparer(clock),
+                signals,
+                team_factory=make_team,
+            )
+
+    assert result == SERVER_EXIT_SOFTWARE
+
+
+@pytest.mark.asyncio
+async def test_serving_signals_on_stop_drains_controller_immediately(
+    tmp_path: Path,
+) -> None:
+    db_settings = _sqlite_settings(tmp_path / "sig.sqlite")
+    database = Database(db_settings)
+    clock = AuthorityClock()
+    binding = TeamWorkerBindingSettings(
+        worker_id="worker-1",
+        incarnation_id="inc-1",
+        execution_domain_id="domain-1",
+    )
+    controller = TeamServerController(database, "ns-1", binding, clock)
+    controller.activate()
+    signals = ServingSignals()
+    loop = asyncio.get_running_loop()
+    signals.on_stop = lambda: controller.drain_from_signal(loop)
+
+    assert controller.confirmed() is True
+    signals.stop(15, None)
+    await asyncio.sleep(0)
+    await database.close()
+
+    assert controller.confirmed() is False
+    assert controller.stop_event.is_set() is True
+
+
+def test_team_server_and_worker_import_cleanly_without_obstore() -> None:
+    script = (
+        "import sys\n"
+        "class BlockObstore:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'obstore' or fullname.startswith('obstore.'):\n"
+        "            raise ModuleNotFoundError('obstore blocked')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, BlockObstore())\n"
+        "import kora.standalone.team_server\n"
+        "import kora.standalone.team_http_worker_loop\n"
+        "assert 'obstore' not in sys.modules\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr

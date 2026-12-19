@@ -10,14 +10,11 @@ from typing import Final, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
-from kora.api.agent_execution import AgentExecutionRefused
-from kora.api.worker_agent_http import TeamRequestPreparer
 from kora.client import KoraClient
 from kora.client.errors import ClientError
 from kora.client.settings import CA_BUNDLE_VARIABLE, URL_VARIABLE
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
-from kora.client.transport import direct_origin
-from kora.db.identifiers import IdentifierGenerator
+from kora.client.transport import TOKEN, direct_origin
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.models.team_http_worker import (
     WorkerAgentCompleteRequest,
@@ -29,16 +26,19 @@ from kora.models.team_http_worker import (
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerName, WorkerRegistration
-from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
+from kora.observability import (
+    CATALOG,
+    EventSpec,
+    FieldKind,
+    Level,
+    ProcessDiagnostics,
+    SecretAdmissionError,
+)
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.evidence import ClosureEvidence
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
-from kora.standalone.team_storage import (
-    S3_ACCESS_KEY_ENV,
-    S3_SIGNING_KEY_ENV,
-)
 
 WORKER_ID_ENV: Final = "KORA_WORKER_ID"
 WORKER_INCARNATION_ENV: Final = "KORA_WORKER_INCARNATION_ID"
@@ -52,10 +52,11 @@ EXIT_FAILURE: Final = 1
 FORBIDDEN_WORKER_ENV: Final[frozenset[str]] = frozenset(
     {
         "KORA_DATABASE_URL",
-        S3_ACCESS_KEY_ENV,
-        S3_SIGNING_KEY_ENV,
+        "KORA_TEAM_S3_ACCESS_KEY_ID",
+        "KORA_TEAM_S3_SECRET_ACCESS_KEY",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
     }
 )
 
@@ -82,6 +83,21 @@ WORKER_STOPPED: Final = CATALOG.register(
 )
 
 
+class _RequestPreparer(Protocol):
+    def __call__(self, claim: WorkerClaim, /) -> bytes: ...
+
+
+class _IdentifierSource(Protocol):
+    def new(self) -> str: ...
+
+
+class WorkerExecutionRefused(ValueError):
+    """Raised when a decoupled HTTP worker refuses or cannot complete an attempt."""
+
+    def __init__(self) -> None:
+        super().__init__("worker execution was refused")
+
+
 class HttpWorkerConfigError(ValueError):
     """Raised when the decoupled HTTP worker configuration is invalid."""
 
@@ -102,7 +118,7 @@ class HttpWorkerSettings:
     ca_bundle: Path | None = None
     poll_interval: float = 0.5
     request_timeout: float = 15.0
-    environment: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
+    token: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -162,6 +178,8 @@ def read_http_worker_settings(
     token = environment.get(WORKER_AUTH_VARIABLE, "")
     if not token:
         raise HttpWorkerConfigError("missing_worker_token")
+    if TOKEN.fullmatch(token) is None:
+        raise HttpWorkerConfigError("invalid_worker_token")
 
     raw_worker_id = (
         worker_id if worker_id is not None else environment.get(WORKER_ID_ENV, "")
@@ -231,7 +249,7 @@ def read_http_worker_settings(
         ca_bundle=checked_bundle,
         poll_interval=poll_interval,
         request_timeout=request_timeout,
-        environment=dict(environment),
+        token=token,
     )
 
 
@@ -239,8 +257,12 @@ def _compute_budget(
     claim: WorkerClaim, lease_until_seconds: float, stall_value: object
 ) -> float:
     budget = min(90.0, lease_until_seconds - 15.0)
-    if not isinstance(stall_value, str) or not stall_value.isdecimal():
-        raise AgentExecutionRefused()
+    if (
+        not isinstance(stall_value, str)
+        or not stall_value.isascii()
+        or not stall_value.isdecimal()
+    ):
+        raise WorkerExecutionRefused()
     return min(budget, int(stall_value) / 1_000_000)
 
 
@@ -259,9 +281,9 @@ class TeamHttpWorkerLoop:
         control: KoraClient,
         worker_http: TeamHttpWorkerClient,
         executor: HttpWorkerExecutor,
-        prepare_request: TeamRequestPreparer,
+        prepare_request: _RequestPreparer,
         clock: Clock,
-        identifiers: IdentifierGenerator,
+        identifiers: _IdentifierSource,
         stop: asyncio.Event | None = None,
         poll_interval: float = 0.5,
     ) -> None:
@@ -293,7 +315,7 @@ class TeamHttpWorkerLoop:
             response.worker_id != self.registration.name
             or response.incarnation_id != self.registration.incarnation_id
         ):
-            raise AgentExecutionRefused()
+            raise WorkerExecutionRefused()
         self._registered = True
 
     async def claim(self) -> WorkerClaim | None:
@@ -323,7 +345,7 @@ class TeamHttpWorkerLoop:
             or grant.dispatcher_id != claim.dispatcher_id
             or grant.lease_epoch != claim.lease_epoch
         ):
-            raise AgentExecutionRefused()
+            raise WorkerExecutionRefused()
         if self.stop.is_set():
             return None
 
@@ -343,7 +365,7 @@ class TeamHttpWorkerLoop:
             or lease.mode != "execute"
             or "seal_request" not in lease.permitted_actions
         ):
-            raise AgentExecutionRefused()
+            raise WorkerExecutionRefused()
         if self.stop.is_set():
             return None
 
@@ -362,7 +384,7 @@ class TeamHttpWorkerLoop:
             seal_response.attempt_id != attempt_id
             or seal_response.request_digest != digest_hex
         ):
-            raise AgentExecutionRefused()
+            raise WorkerExecutionRefused()
 
         now = self.clock.now()
         budget = _compute_budget(
@@ -393,7 +415,7 @@ class TeamHttpWorkerLoop:
         if outcome.closure is None:
             if self.stop.is_set():
                 return None
-            raise AgentExecutionRefused()
+            raise WorkerExecutionRefused()
 
         if outcome.usage_coverage is not None:
             await self.control.report_usage(
@@ -420,7 +442,7 @@ class TeamHttpWorkerLoop:
             or closed.grant_history_verified != claim.grant_history
             or "report_result" not in closed.permitted_actions
         ):
-            raise AgentExecutionRefused()
+            raise WorkerExecutionRefused()
 
         return await self.worker_http.complete(
             attempt_id,
@@ -465,12 +487,14 @@ async def run_http_worker(
     clock: Clock,
     *,
     executor: HttpWorkerExecutor,
-    prepare_request: TeamRequestPreparer,
+    prepare_request: _RequestPreparer,
     process: ProcessIdentity,
     version: str,
     once: bool = False,
 ) -> int:
     """Connect to serve-team over HTTPS and run the worker loop cleanly."""
+    from kora.db.identifiers import IdentifierGenerator
+
     identifiers = IdentifierGenerator(clock.now)
     incarnation = (
         settings.incarnation_id
@@ -494,12 +518,16 @@ async def run_http_worker(
     log = diagnostics.logger(_COMPONENT)
     registration = None
     try:
-        token = settings.environment[WORKER_AUTH_VARIABLE]
-        registration = diagnostics.register_secret(token)
+        token = settings.token
+        try:
+            registration = diagnostics.register_secret(token)
+        except SecretAdmissionError:
+            raise HttpWorkerConfigError("invalid_worker_token") from None
+        token_env = {WORKER_AUTH_VARIABLE: token}
         async with (
             TeamHttpWorkerClient.from_environment(
                 settings.origin,
-                settings.environment,
+                token_env,
                 request_timeout=settings.request_timeout,
                 ca_bundle=settings.ca_bundle,
             ) as worker_http,
@@ -562,9 +590,10 @@ def run_worker_command(
             runtime=runtime,
             ca_bundle=ca_bundle,
         )
-        registration = diagnostics.register_secret(
-            settings.environment[WORKER_AUTH_VARIABLE]
-        )
+        try:
+            registration = diagnostics.register_secret(settings.token)
+        except SecretAdmissionError:
+            raise HttpWorkerConfigError("invalid_worker_token") from None
         try:
             log.emit(WORKER_REFUSED, reason="worker_runtime_unavailable")
         finally:

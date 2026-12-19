@@ -1,6 +1,5 @@
 import asyncio
 import ipaddress
-import re
 import signal
 import ssl
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -117,9 +116,6 @@ DEFAULT_HARNESS: Final = "codex"
 EXIT_CONFIGURATION: Final = 78
 EXIT_SOFTWARE: Final = 70
 EXIT_INTERRUPT: Final = 130
-_HOSTNAME_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$"
-)
 _WORKER_NAME_ADAPTER: TypeAdapter[WorkerName] = TypeAdapter(WorkerName)
 _IDENTIFIER_ADAPTER: TypeAdapter[Identifier] = TypeAdapter(Identifier)
 
@@ -204,11 +200,12 @@ def _validate_host(host: str) -> str:
     if not host or not host.isascii() or not host.isprintable():
         raise TeamServerConfigError("invalid_host")
     try:
-        ipaddress.ip_address(host)
+        address = ipaddress.ip_address(host)
     except ValueError:
-        if _HOSTNAME_PATTERN.fullmatch(host) is None:
-            raise TeamServerConfigError("invalid_host") from None
-    return host
+        raise TeamServerConfigError("invalid_host") from None
+    if not isinstance(address, ipaddress.IPv4Address):
+        raise TeamServerConfigError("invalid_host")
+    return str(address)
 
 
 def _validate_https_origin(origin: str) -> str:
@@ -564,6 +561,11 @@ class TeamServerController:
         self.active = False
         self.stop_event.set()
 
+    def drain_from_signal(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Revoke confirmation immediately from a signal handler thread-safely."""
+        self.active = False
+        loop.call_soon_threadsafe(self.stop_event.set)
+
 
 @dataclass(frozen=True, slots=True)
 class TeamServerApps:
@@ -821,7 +823,20 @@ def _signal_exit_code(signals: ServingSignals) -> int:
     return EXIT_INTERRUPT if signals.received == signal.SIGINT else 0
 
 
-async def _serve_team_async(
+def _serving_failure_reasons(errors: ExceptionGroup[ServingFailure]) -> list[str]:
+    reasons: set[str] = set()
+    pending: list[ExceptionGroup[ServingFailure]] = [errors]
+    while pending:
+        current = pending.pop()
+        for item in current.exceptions:
+            if isinstance(item, ServingFailure):
+                reasons.add(item.reason.value)
+            else:
+                pending.append(item)
+    return sorted(reasons)
+
+
+async def serve_team_async(
     settings: TeamServerSettings,
     clock: Clock,
     diagnostics: ProcessDiagnostics,
@@ -832,6 +847,7 @@ async def _serve_team_async(
     team_factory: Callable[[Database, httpx.AsyncClient], TeamRoutes] | None = None,
     prepare_request: TeamRequestPreparer | None = None,
 ) -> int:
+    failure_reasons: list[str] = []
     try:
         async with open_team_server(
             settings,
@@ -864,6 +880,17 @@ async def _serve_team_async(
                 else None
             )
             signals.server = primary_server
+            loop = asyncio.get_running_loop()
+
+            def on_signal_stop() -> None:
+                if apps.controller is not None:
+                    apps.controller.drain_from_signal(loop)
+                if apps.scheduler is not None:
+                    loop.call_soon_threadsafe(apps.scheduler.stop)
+                if worker_server is not None:
+                    worker_server.should_exit = True
+
+            signals.on_stop = on_signal_stop
             if apps.controller is not None:
                 apps.controller.activate()
             log.emit(
@@ -880,12 +907,15 @@ async def _serve_team_async(
                         worker_task = group.create_task(worker_server.serve())
 
                         def stop_peer(_task: asyncio.Task[None]) -> None:
+                            if apps.controller is not None:
+                                apps.controller.drain()
                             primary_server.should_exit = True
                             worker_server.should_exit = True
 
                         primary_task.add_done_callback(stop_peer)
                         worker_task.add_done_callback(stop_peer)
             finally:
+                signals.on_stop = None
                 if apps.controller is not None:
                     apps.controller.drain()
                 if worker_server is not None:
@@ -895,8 +925,11 @@ async def _serve_team_async(
                 worker_server is not None and worker_server.listener_failed
             ):
                 return EXIT_SOFTWARE
-    except ServingFailure as error:
-        log.emit(TEAM_SERVER_REFUSED, reason=error.reason.value)
+    except* ServingFailure as errors:
+        failure_reasons.extend(_serving_failure_reasons(errors))
+    if failure_reasons:
+        for reason in failure_reasons:
+            log.emit(TEAM_SERVER_REFUSED, reason=reason)
         return EXIT_SOFTWARE
     log.emit(TEAM_SERVER_STOPPED)
     return _signal_exit_code(signals)
@@ -940,7 +973,7 @@ def serve_team(
             else nullcontext(),
         ):
             return runner.run(
-                _serve_team_async(
+                serve_team_async(
                     settings,
                     clock,
                     diagnostics,
