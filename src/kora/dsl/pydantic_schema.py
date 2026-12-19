@@ -18,10 +18,12 @@ from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_objec
 from kora.ir.text import PLACEHOLDERS, utf8_length
 
 MAX_SCHEMA_DEPTH = 16
+MAX_EXPANDED_NODES = 2048
 SUPPORTED_PYDANTIC_IMPORTS: frozenset[str] = frozenset(
     {"BaseModel", "ConfigDict", "Field"}
 )
 SUPPORTED_TYPING_IMPORTS: frozenset[str] = frozenset({"Literal", "Optional"})
+ALLOWED_MODEL_CONFIG_KEYS: frozenset[str] = frozenset({"extra"})
 PRIMITIVE_TYPES: dict[type, str] = {
     str: "string",
     int: "integer",
@@ -189,9 +191,31 @@ def _canonicalize_value(value: JsonValue, *, key: str | None = None) -> JsonValu
     return value
 
 
-def canonicalize_schema(schema: JsonObject) -> JsonObject:
-    """Return a copy of a JSON Schema object with deterministic key ordering."""
-    return parse_json_object(_canonicalize_value(schema))
+class _ExpansionBudget:
+    def __init__(self, limit: int = MAX_EXPANDED_NODES) -> None:
+        self.remaining = limit
+
+    def spend(self, line: int | None = None, count: int = 1) -> None:
+        if count > self.remaining:
+            raise PydanticSchemaError(
+                "Schema exceeds the maximum expanded node limit.", line
+            )
+        self.remaining -= count
+
+
+def _json_shape_error(error: JsonShapeError, line: int | None) -> PydanticSchemaError:
+    if error.rule == "json_depth":
+        return PydanticSchemaError("Schema exceeds the maximum nesting depth.", line)
+    if error.rule == "json_size":
+        return PydanticSchemaError("Schema exceeds the maximum size.", line)
+    return PydanticSchemaError("Schema contains an invalid JSON value.", line)
+
+
+def canonicalize_schema(schema: JsonObject, *, line: int | None = None) -> JsonObject:
+    try:
+        return parse_json_object(_canonicalize_value(schema))
+    except JsonShapeError as error:
+        raise _json_shape_error(error, line) from None
 
 
 def _deduplicate_literal(values: Sequence[JsonValue]) -> list[JsonValue]:
@@ -227,6 +251,9 @@ def _is_model_subclass(candidate: object) -> bool:
 
 
 def _check_runtime_extra(model: type[BaseModel]) -> None:
+    for key in model.model_config:
+        if key not in ALLOWED_MODEL_CONFIG_KEYS:
+            raise PydanticSchemaError(f"Unsupported Pydantic model_config key '{key}'.")
     extra = model.model_config.get("extra")
     if extra == "allow":
         raise PydanticSchemaError("Pydantic models must not allow extra properties.")
@@ -245,26 +272,27 @@ def _unwrap_annotated(annotation: object) -> object:
 
 
 def _validate_runtime_annotation(
-    annotation: object, active: frozenset[type[BaseModel]], depth: int
-) -> None:
+    annotation: object,
+    active: frozenset[type[BaseModel]],
+    depth: int,
+    memo: dict[type[BaseModel], int],
+) -> int:
     if depth > MAX_SCHEMA_DEPTH:
         raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
     current = _unwrap_annotated(annotation)
     if isinstance(current, type) and current in PRIMITIVE_TYPES:
-        return
+        return 0
     if _is_model_subclass(current):
         nested = cast("type[BaseModel]", current)
         if nested in active:
             raise PydanticSchemaError("Recursive Pydantic models are not supported.")
-        _validate_runtime_model(nested, active | {nested}, depth + 1)
-        return
+        return _validate_runtime_model(nested, active | {nested}, depth, memo)
     origin = get_origin(current)
     args = get_args(current)
     if origin is list:
         if len(args) != 1:
             raise PydanticSchemaError("Use list[T] with an explicit element type.")
-        _validate_runtime_annotation(args[0], active, depth + 1)
-        return
+        return 1 + _validate_runtime_annotation(args[0], active, depth + 1, memo)
     if origin is Literal:
         if not args:
             raise PydanticSchemaError("Literal must declare at least one value.")
@@ -273,24 +301,37 @@ def _validate_runtime_annotation(
                 raise PydanticSchemaError("Literal values must be finite JSON scalars.")
             if type(item) is str:
                 _validate_ir_string(item, None)
-        return
+        unique_count = len(_deduplicate_literal(list(args)))
+        if unique_count > 1:
+            if depth + 1 > MAX_SCHEMA_DEPTH:
+                raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+            return 1
+        return 0
     if origin is Union or origin is UnionType:
         non_none = [item for item in args if item is not type(None)]
         if len(non_none) != 1 or len(args) == len(non_none):
             raise PydanticSchemaError(
                 "Only Optional[T] / T | None unions are supported."
             )
-        _validate_runtime_annotation(non_none[0], active, depth + 1)
-        return
+        return 2 + _validate_runtime_annotation(non_none[0], active, depth + 2, memo)
     raise PydanticSchemaError("Unsupported field type in Pydantic model.")
 
 
 def _validate_runtime_model(
-    model: type[BaseModel], active: frozenset[type[BaseModel]], depth: int
-) -> None:
+    model: type[BaseModel],
+    active: frozenset[type[BaseModel]],
+    depth: int,
+    memo: dict[type[BaseModel], int],
+) -> int:
+    cached = memo.get(model)
+    if cached is not None:
+        if depth + cached > MAX_SCHEMA_DEPTH:
+            raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+        return cached
     if depth > MAX_SCHEMA_DEPTH:
         raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
     _check_runtime_extra(model)
+    max_subtree = 2 if model.model_fields else 1
     for field_name, field_info in model.model_fields.items():
         if (
             field_info.alias is not None
@@ -321,7 +362,14 @@ def _validate_runtime_model(
             _validate_ir_string(field_info.description, None)
         if field_info.title is not None:
             _validate_ir_string(field_info.title, None)
-        _validate_runtime_annotation(field_info.annotation, active, depth + 1)
+        field_depth = _validate_runtime_annotation(
+            field_info.annotation, active, depth + 2, memo
+        )
+        max_subtree = max(max_subtree, 2 + field_depth)
+    if depth + max_subtree > MAX_SCHEMA_DEPTH:
+        raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+    memo[model] = max_subtree
+    return max_subtree
 
 
 def _explicit_titles(model: type[BaseModel]) -> dict[str, str]:
@@ -332,15 +380,20 @@ def _explicit_titles(model: type[BaseModel]) -> dict[str, str]:
     return titles
 
 
-def _collect_explicit_titles(
-    root: type[BaseModel],
-) -> dict[type[BaseModel], dict[str, str]]:
+def _collect_explicit_titles(root: type[BaseModel]) -> dict[str, dict[str, str]]:
     collected: dict[type[BaseModel], dict[str, str]] = {}
+    seen_names: dict[str, type[BaseModel]] = {}
     pending: list[type[BaseModel]] = [root]
     while pending:
         model = pending.pop()
         if model in collected:
             continue
+        existing = seen_names.get(model.__name__)
+        if existing is not None and existing is not model:
+            raise PydanticSchemaError(
+                "Nested Pydantic models must have distinct class names."
+            )
+        seen_names[model.__name__] = model
         collected[model] = _explicit_titles(model)
         for info in model.model_fields.values():
             stack: list[object] = [info.annotation]
@@ -350,7 +403,7 @@ def _collect_explicit_titles(
                     pending.append(cast("type[BaseModel]", item))
                 elif get_origin(item) in (list, Union, UnionType):
                     stack.extend(get_args(item))
-    return collected
+    return {model.__name__: titles for model, titles in collected.items()}
 
 
 def _inline_runtime_node(
@@ -358,6 +411,7 @@ def _inline_runtime_node(
     defs: Mapping[str, JsonObject],
     active: frozenset[str],
     depth: int,
+    budget: _ExpansionBudget,
     *,
     is_root: bool,
     keep_title: bool,
@@ -366,6 +420,7 @@ def _inline_runtime_node(
 ) -> JsonValue:
     if depth > MAX_SCHEMA_DEPTH:
         raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+    budget.spend(None)
     if not isinstance(node, dict):
         if type(node) is float and not math.isfinite(node):
             raise PydanticSchemaError("Schema numbers must be finite.")
@@ -385,7 +440,8 @@ def _inline_runtime_node(
             target,
             defs,
             active | {target_name},
-            depth + 1,
+            depth,
+            budget,
             is_root=False,
             keep_title=False,
             model_titles=model_titles,
@@ -404,6 +460,7 @@ def _inline_runtime_node(
                 defs,
                 active,
                 depth + 1,
+                budget,
                 is_root=False,
                 keep_title=True,
                 model_titles=model_titles,
@@ -422,6 +479,9 @@ def _inline_runtime_node(
         if key == "properties":
             if not isinstance(value, dict):
                 raise PydanticSchemaError("Model properties must be an object.")
+            if depth + 1 > MAX_SCHEMA_DEPTH:
+                raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+            budget.spend(None)
             empty_titles: Mapping[str, str] = {}
             titles = (
                 model_titles.get(def_name, empty_titles) if def_name else empty_titles
@@ -432,7 +492,8 @@ def _inline_runtime_node(
                     prop_schema,
                     defs,
                     active,
-                    depth + 1,
+                    depth + 2,
+                    budget,
                     is_root=False,
                     keep_title=prop_name in titles,
                     model_titles=model_titles,
@@ -444,6 +505,7 @@ def _inline_runtime_node(
                 defs,
                 active,
                 depth + 1,
+                budget,
                 is_root=False,
                 keep_title=False,
                 model_titles=model_titles,
@@ -451,12 +513,16 @@ def _inline_runtime_node(
         elif key == "anyOf":
             if not isinstance(value, list):
                 raise PydanticSchemaError("anyOf must be a list of schemas.")
+            if depth + 1 > MAX_SCHEMA_DEPTH:
+                raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+            budget.spend(None)
             result["anyOf"] = [
                 _inline_runtime_node(
                     branch,
                     defs,
                     active,
-                    depth + 1,
+                    depth + 2,
+                    budget,
                     is_root=False,
                     keep_title=False,
                     model_titles=model_titles,
@@ -472,12 +538,16 @@ def _inline_runtime_node(
         elif key in ("enum", "required"):
             if not isinstance(value, list):
                 raise PydanticSchemaError(f"Schema keyword '{key}' must be a list.")
+            if depth + 1 > MAX_SCHEMA_DEPTH:
+                raise PydanticSchemaError("Schema exceeds the maximum nesting depth.")
+            budget.spend(None)
             result[key] = [
                 _inline_runtime_node(
                     item,
                     defs,
                     active,
-                    depth + 1,
+                    depth + 2,
+                    budget,
                     is_root=False,
                     keep_title=False,
                     model_titles=model_titles,
@@ -489,6 +559,7 @@ def _inline_runtime_node(
                 raise PydanticSchemaError("Schema numbers must be finite.")
             if type(value) is str:
                 _validate_ir_string(value, None)
+            budget.spend(None)
             result[key] = value
     if is_object:
         if "properties" not in result:
@@ -508,7 +579,8 @@ def lower_pydantic_schema(
     if not _is_model_subclass(model):
         raise PydanticSchemaError("Expected a Pydantic BaseModel subclass.")
     cls = cast("type[BaseModel]", model)
-    _validate_runtime_model(cls, frozenset({cls}), 0)
+    _validate_runtime_model(cls, frozenset({cls}), 1, {})
+    model_titles = _collect_explicit_titles(cls)
     try:
         raw_schema = parse_json_object(cls.model_json_schema())
     except (
@@ -531,18 +603,12 @@ def lower_pydantic_schema(
             if not isinstance(def_value, dict):
                 raise PydanticSchemaError("Schema definition must be an object.")
             defs[def_name] = def_value
-    collected = _collect_explicit_titles(cls)
-    model_titles: dict[str, dict[str, str]] = {
-        cls.__name__: collected[cls],
-    }
-    for nested_cls, titles in collected.items():
-        if nested_cls.__name__ not in model_titles:
-            model_titles[nested_cls.__name__] = titles
     lowered = _inline_runtime_node(
         raw_schema,
         defs,
         frozenset({cls.__name__}),
-        0,
+        1,
+        _ExpansionBudget(),
         is_root=True,
         keep_title=False,
         model_titles=model_titles,
@@ -807,7 +873,6 @@ def parse_model_classes(
     pydantic_names: frozenset[str],
     typing_names: frozenset[str],
 ) -> dict[str, ModelSpec]:
-    """Parse static Pydantic BaseModel class declarations from AST statements."""
     if not statements:
         return {}
     if "BaseModel" not in pydantic_names:
@@ -868,7 +933,7 @@ def parse_model_classes(
                 if (
                     name == "model_config"
                     or name in seen_fields
-                    or (name.startswith("__") and name.endswith("__"))
+                    or name.startswith("_")
                 ):
                     raise PydanticSchemaError(
                         "Declare each model field with a unique public name.",
@@ -909,23 +974,36 @@ def _lower_ast_type(
     models: Mapping[str, ModelSpec],
     active: frozenset[str],
     depth: int,
+    budget: _ExpansionBudget,
     line: int,
 ) -> JsonObject:
     if depth > MAX_SCHEMA_DEPTH:
         raise PydanticSchemaError("Schema exceeds the maximum nesting depth.", line)
+    budget.spend(line)
     if isinstance(field_type, PrimitiveType):
         return {"type": field_type.json_type}
     if isinstance(field_type, ListType):
         return {
             "type": "array",
-            "items": _lower_ast_type(field_type.item, models, active, depth + 1, line),
+            "items": _lower_ast_type(
+                field_type.item, models, active, depth + 1, budget, line
+            ),
         }
     if isinstance(field_type, LiteralType):
+        unique_count = len(_deduplicate_literal(field_type.values))
+        if unique_count > 1 and depth + 1 > MAX_SCHEMA_DEPTH:
+            raise PydanticSchemaError("Schema exceeds the maximum nesting depth.", line)
+        budget.spend(line, unique_count)
         return _literal_schema(field_type.values)
     if isinstance(field_type, OptionalType):
+        if depth + 1 > MAX_SCHEMA_DEPTH:
+            raise PydanticSchemaError("Schema exceeds the maximum nesting depth.", line)
+        budget.spend(line)
         return {
             "anyOf": [
-                _lower_ast_type(field_type.inner, models, active, depth + 1, line),
+                _lower_ast_type(
+                    field_type.inner, models, active, depth + 2, budget, line
+                ),
                 {"type": "null"},
             ]
         }
@@ -934,7 +1012,9 @@ def _lower_ast_type(
         raise PydanticSchemaError("Unknown model reference.", line)
     if field_type.name in active:
         raise PydanticSchemaError("Recursive Pydantic models are not supported.", line)
-    return _lower_ast_model_spec(target, models, active | {field_type.name}, depth + 1)
+    return _lower_ast_model_spec(
+        target, models, active | {field_type.name}, depth, budget
+    )
 
 
 def _lower_ast_model_spec(
@@ -942,16 +1022,23 @@ def _lower_ast_model_spec(
     models: Mapping[str, ModelSpec],
     active: frozenset[str],
     depth: int,
+    budget: _ExpansionBudget,
 ) -> JsonObject:
     if depth > MAX_SCHEMA_DEPTH:
         raise PydanticSchemaError(
             "Schema exceeds the maximum nesting depth.", model.line
         )
+    budget.spend(model.line)
+    if model.fields and depth + 1 > MAX_SCHEMA_DEPTH:
+        raise PydanticSchemaError(
+            "Schema exceeds the maximum nesting depth.", model.line
+        )
+    budget.spend(model.line)
     properties: JsonObject = {}
     required: list[str] = []
     for field in model.fields:
         schema = _lower_ast_type(
-            field.annotation, models, active, depth + 1, field.line
+            field.annotation, models, active, depth + 2, budget, field.line
         )
         if field.constraints:
             if isinstance(field.annotation, OptionalType):
@@ -985,11 +1072,12 @@ def lower_ast_model(
     line: int,
     include_dialect: bool = False,
 ) -> JsonObject:
-    """Lower a parsed BaseModel declaration to Kora's canonical JSON Schema subset."""
     spec = models.get(name)
     if spec is None:
         raise PydanticSchemaError("Unknown BaseModel reference.", line)
-    lowered = _lower_ast_model_spec(spec, models, frozenset({name}), 0)
+    lowered = _lower_ast_model_spec(
+        spec, models, frozenset({name}), 1, _ExpansionBudget()
+    )
     if include_dialect:
         lowered["$schema"] = SCHEMA_DIALECT
-    return canonicalize_schema(lowered)
+    return canonicalize_schema(lowered, line=line)

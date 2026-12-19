@@ -677,3 +677,451 @@ def ok() -> None:
         "required": ["items"],
         "type": "object",
     }
+
+
+def test_lower_pydantic_schema_refuses_depth_exceedance_for_nested_lists() -> None:
+    deep_type: Any = str | None
+    for _ in range(14):
+        deep_type = list[deep_type]
+    model = type("TooDeep", (BaseModel,), {"__annotations__": {"value": deep_type}})
+
+    with pytest.raises(PydanticSchemaError, match="nesting depth"):
+        lower_pydantic_schema(model)
+
+
+def test_compile_refuses_depth_exceedance_in_ast_mode(tmp_path: Path) -> None:
+    nested = "str | None"
+    for _ in range(14):
+        nested = f"list[{nested}]"
+    path = tmp_path / "graph.py"
+    path.write_text(
+        f"""from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class TooDeep(BaseModel):
+    value: {nested}
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={{"data": "$params"}},
+        output={{"summary": StructuredOutput}},
+        output_schema=TooDeep,
+    )
+"""
+    )
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert [error.code for error in result.diagnostics.errors] == ["DSL016"]
+    assert "nesting depth" in result.diagnostics.errors[0].message
+
+
+def test_lower_pydantic_schema_refuses_diamond_dag_expansion() -> None:
+    class Leaf(BaseModel):
+        value: str
+
+    current: type[BaseModel] = Leaf
+    for level in range(4):
+        fields = {f"f{idx}": current for idx in range(8)}
+        current = type(f"Level{level}", (BaseModel,), {"__annotations__": fields})
+
+    with pytest.raises(PydanticSchemaError, match="expanded node limit"):
+        lower_pydantic_schema(current)
+
+
+def test_compile_refuses_diamond_dag_expansion_in_ast_mode(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(
+        """from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class L0(BaseModel):
+    v: str
+
+class L1(BaseModel):
+    a: L0
+    b: L0
+    c: L0
+    d: L0
+    e: L0
+    f: L0
+    g: L0
+    h: L0
+
+class L2(BaseModel):
+    a: L1
+    b: L1
+    c: L1
+    d: L1
+    e: L1
+    f: L1
+    g: L1
+    h: L1
+
+class L3(BaseModel):
+    a: L2
+    b: L2
+    c: L2
+    d: L2
+    e: L2
+    f: L2
+    g: L2
+    h: L2
+
+class Root(BaseModel):
+    a: L3
+    b: L3
+    c: L3
+    d: L3
+    e: L3
+    f: L3
+    g: L3
+    h: L3
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Root,
+    )
+"""
+    )
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert [error.code for error in result.diagnostics.errors] == ["DSL016"]
+    assert "expanded node limit" in result.diagnostics.errors[0].message
+
+
+def test_lower_pydantic_schema_refuses_unsupported_model_config_and_field_options() -> (
+    None
+):
+    class ExtraConfigModel(BaseModel):
+        model_config = ConfigDict(json_schema_extra={"x-custom": True})
+        value: str
+
+    class TitledConfigModel(BaseModel):
+        model_config = ConfigDict(title="CustomRoot")
+        value: str
+
+    class AliasGeneratorModel(BaseModel):
+        model_config = ConfigDict(alias_generator=str.upper)
+        value: str
+
+    class ExtraFieldModel(BaseModel):
+        value: str = Field(json_schema_extra={"x-custom": True})
+
+    class ExamplesFieldModel(BaseModel):
+        value: str = Field(examples=["a"])
+
+    class ExcludeFieldModel(BaseModel):
+        value: str = Field(exclude=True)
+
+    class NestedOpen(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        x: str
+
+    class OuterWithNestedOpen(BaseModel):
+        inner: NestedOpen
+
+    for model in (
+        ExtraConfigModel,
+        TitledConfigModel,
+        AliasGeneratorModel,
+        ExtraFieldModel,
+        ExamplesFieldModel,
+        ExcludeFieldModel,
+        OuterWithNestedOpen,
+    ):
+        with pytest.raises(PydanticSchemaError):
+            lower_pydantic_schema(model)
+
+
+def test_lower_pydantic_schema_refuses_duplicate_nested_model_names() -> None:
+    first_item = type("Item", (BaseModel,), {"__annotations__": {"a": str}})
+    second_item = type("Item", (BaseModel,), {"__annotations__": {"b": int}})
+
+    class Container(BaseModel):
+        first: first_item
+        second: second_item
+
+    with pytest.raises(PydanticSchemaError, match="distinct class names"):
+        lower_pydantic_schema(Container)
+
+
+@pytest.mark.parametrize("bad_default", [float("nan"), float("inf"), float("-inf")])
+def test_lower_pydantic_schema_refuses_non_finite_float_defaults(
+    bad_default: float,
+) -> None:
+    class NonFinite(BaseModel):
+        score: float = bad_default
+
+    with pytest.raises(PydanticSchemaError, match="finite JSON scalar"):
+        lower_pydantic_schema(NonFinite)
+
+
+def test_lower_pydantic_schema_refuses_nul_strings() -> None:
+    class BadDescription(BaseModel):
+        value: str = Field(description="bad\x00text")
+
+    class BadLiteral(BaseModel):
+        tag: Literal["ok", "bad\x00text"]
+
+    for model in (BadDescription, BadLiteral):
+        with pytest.raises(PydanticSchemaError, match="invalid IR text"):
+            lower_pydantic_schema(model)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        """from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    _secret: str
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+        """from pydantic import BaseModel, Field
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    value: str = Field(json_schema_extra={"x-custom": True})
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+        """from pydantic import BaseModel, Field
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    value: str = Field(examples=["a"])
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+        """from pydantic import BaseModel, Field
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    value: str = Field(exclude=True)
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+        """from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    score: float = 1e309
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+        """from typing import Any
+from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class BadParams(BaseModel):
+    value: Any
+
+class GoodOut(BaseModel):
+    value: str
+
+@graph(namespace="default", runtime="local", params=BadParams)
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=GoodOut,
+    )
+""",
+        """from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class GoodParams(BaseModel):
+    value: str
+
+class GoodOut(BaseModel):
+    value: str
+
+@graph(namespace="default", runtime="local", params=GoodParams(value="x"))
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=GoodOut,
+    )
+""",
+        """from pydantic import BaseModel, ConfigDict
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Inner(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    value: str
+
+class Outer(BaseModel):
+    inner: Inner
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Outer,
+    )
+""",
+        """from pydantic import BaseModel, Field
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    value: str = Field(description="{{ data }}")
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+        """from typing import Literal
+from pydantic import BaseModel
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+class Bad(BaseModel):
+    tag: Literal["{{ data }}"]
+
+@graph(namespace="default", runtime="local")
+def bad() -> None:
+    _a = node.agent(
+        "a",
+        harness="codex",
+        prompt="p",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Bad,
+    )
+""",
+    ],
+    ids=[
+        "private-field",
+        "field-json-schema-extra",
+        "field-examples",
+        "field-exclude",
+        "non-finite-float",
+        "params-invalid-model",
+        "params-model-instance",
+        "nested-extra-allow",
+        "description-placeholder",
+        "literal-placeholder",
+    ],
+)
+def test_compile_refuses_additional_invalid_pydantic_graphs(
+    tmp_path: Path, snippet: str
+) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(snippet)
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert result.diagnostics.errors
+    assert all(error.code == "DSL016" for error in result.diagnostics.errors)
+
+
+def test_compile_refuses_nul_string_in_ast_pydantic_field(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    path.write_bytes(
+        b"from pydantic import BaseModel, Field\n"
+        b"from kora import graph, node\n"
+        b"from kora.artifacts import StructuredOutput\n"
+        b"class Bad(BaseModel):\n"
+        b'    value: str = Field(description="a\x00b")\n'
+        b'@graph(namespace="default", runtime="local")\n'
+        b"def bad() -> None:\n"
+        b'    _a = node.agent("a", harness="codex", prompt="p",'
+        b' inputs={"data": "$params"},'
+        b' output={"summary": StructuredOutput}, output_schema=Bad)\n'
+    )
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert [error.code for error in result.diagnostics.errors] == ["DSL016"]
