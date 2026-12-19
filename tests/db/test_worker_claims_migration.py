@@ -77,7 +77,7 @@ async def test_worker_claim_migration_preserves_legacy_grants_and_recovers(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0030",
-            "webhook_binding_0038",
+            "artifact_reads_0039",
             8,
         )
         assert repeated.steps == 0

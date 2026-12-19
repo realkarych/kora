@@ -53,6 +53,14 @@ from kora.ir.json import (
     JsonShapeError,
     parse_json_object,
 )
+from kora.models.artifacts import (
+    ARTIFACT_DETAIL_BYTES,
+    ARTIFACT_PAGE_BYTES,
+    ArtifactDetail,
+    ArtifactPage,
+    LineageDirection,
+    LineagePage,
+)
 from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
@@ -116,6 +124,9 @@ GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
+RUN_ARTIFACTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
+ARTIFACT_DETAIL_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}"
+ARTIFACT_LINEAGE_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
 GRANT_HISTORY_PATH: str = "/api/v1/attempts/{att}/grants"
 IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,255}")
 USAGE_PATH: str = "/api/v1/attempts/{att}/usage"
@@ -239,9 +250,38 @@ class SavedRunResult:
     document: JsonObject
 
 
+@dataclass(frozen=True, slots=True)
+class ListedArtifacts:
+    response: ArtifactPage
+    document: JsonObject
+
+
+def listed_artifacts(value: JsonObject) -> ListedArtifacts:
+    return ListedArtifacts(ArtifactPage.model_validate(value), value)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedArtifactDetail:
+    response: ArtifactDetail
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ListedArtifactLineage:
+    response: LineagePage
+    document: JsonObject
+
+
 def validate_run_target(namespace: str, run_id: str) -> None:
     if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
         r"[a-zA-Z0-9_-]{1,255}", run_id
+    ):
+        raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+
+def validate_artifact_target(namespace: str, artifact_id: str) -> None:
+    if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
+        r"[a-zA-Z0-9_-]{1,255}", artifact_id
     ):
         raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -792,6 +832,77 @@ class KoraClient:
             ),
             decode,
             response_limit=RESULT_BYTES,
+        )
+
+    async def list_run_artifacts(
+        self,
+        namespace: str,
+        run_id: str,
+        *,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> ListedArtifacts:
+        """Read one keyset-paginated page of published artifact metadata for a run."""
+        validate_run_target(namespace, run_id)
+        values = (("limit", limit), ("cursor", cursor))
+        return await self._request_json(
+            "GET",
+            RUN_ARTIFACTS_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            listed_artifacts,
+            response_limit=ARTIFACT_PAGE_BYTES,
+            query=tuple((name, value) for name, value in values if value is not None),
+        )
+
+    async def get_artifact(
+        self, namespace: str, artifact_id: str
+    ) -> SavedArtifactDetail:
+        """Read metadata and an optional bounded preview for one published artifact."""
+        validate_artifact_target(namespace, artifact_id)
+
+        def decode(value: JsonObject) -> SavedArtifactDetail:
+            response = ArtifactDetail.model_validate(value)
+            if response.id != artifact_id:
+                raise ValueError("the response identifies a different artifact")
+            return SavedArtifactDetail(response, value)
+
+        return await self._request_json(
+            "GET",
+            ARTIFACT_DETAIL_PATH.format(
+                ns=quote(namespace, safe=""), art=quote(artifact_id, safe="")
+            ),
+            decode,
+            response_limit=ARTIFACT_DETAIL_BYTES,
+        )
+
+    async def get_artifact_lineage(
+        self,
+        namespace: str,
+        artifact_id: str,
+        *,
+        direction: LineageDirection,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> ListedArtifactLineage:
+        """Read one keyset-paginated page of upstream or downstream lineage edges."""
+        validate_artifact_target(namespace, artifact_id)
+        values = (("direction", direction), ("limit", limit), ("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedArtifactLineage:
+            response = LineagePage.model_validate(value)
+            if response.artifact_id != artifact_id or response.direction != direction:
+                raise ValueError("the response does not match the lineage request")
+            return ListedArtifactLineage(response, value)
+
+        return await self._request_json(
+            "GET",
+            ARTIFACT_LINEAGE_PATH.format(
+                ns=quote(namespace, safe=""), art=quote(artifact_id, safe="")
+            ),
+            decode,
+            response_limit=ARTIFACT_PAGE_BYTES,
+            query=tuple((name, value) for name, value in values if value is not None),
         )
 
     async def list_run_events(

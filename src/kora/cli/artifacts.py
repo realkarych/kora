@@ -1,13 +1,24 @@
 import json
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from typing import cast
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import report
+from kora.client.settings import (
+    CLI_CREDENTIAL_VARIABLE,
+    read_client_settings,
+    read_namespace,
+)
+from kora.client.transport import (
+    ListedArtifactLineage,
+    ListedArtifacts,
+    SavedArtifactDetail,
+)
 from kora.ir.json import JsonObject
 from kora.models.artifacts import (
     ArtifactDetail,
     ArtifactPage,
+    LineageDirection,
     LineagePage,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
@@ -153,4 +164,95 @@ def lineage_command(
         as_json,
         format_lineage_page,
         _as_document,
+    )
+
+
+def run_artifacts_cli(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    run_id: str,
+    namespace: str | None,
+    limit: str | None,
+    cursor: str | None,
+    as_json: bool,
+) -> None:
+    """Run `kora artifacts` against the configured HTTP API."""
+
+    async def call() -> ListedArtifacts:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        resolved_namespace = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            return await client.list_run_artifacts(
+                resolved_namespace,
+                run_id,
+                limit=limit,
+                cursor=cursor,
+            )
+
+    report(
+        diagnostics,
+        ARTIFACTS_FINISHED,
+        call,
+        as_json,
+        lambda result: format_artifact_page(result.response),
+        lambda result: result.document,
+    )
+
+
+def artifact_detail_cli(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    artifact_id: str,
+    namespace: str | None,
+    as_json: bool,
+) -> None:
+    """Run `kora artifact` against the configured HTTP API."""
+
+    async def call() -> SavedArtifactDetail:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        resolved_namespace = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            return await client.get_artifact(resolved_namespace, artifact_id)
+
+    report(
+        diagnostics,
+        ARTIFACT_FINISHED,
+        call,
+        as_json,
+        lambda result: format_artifact_detail(result.response),
+        lambda result: result.document,
+    )
+
+
+def artifact_lineage_cli(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    artifact_id: str,
+    direction: LineageDirection,
+    namespace: str | None,
+    limit: str | None,
+    cursor: str | None,
+    as_json: bool,
+) -> None:
+    """Run `kora lineage` against the configured HTTP API."""
+
+    async def call() -> ListedArtifactLineage:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        resolved_namespace = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            return await client.get_artifact_lineage(
+                resolved_namespace,
+                artifact_id,
+                direction=direction,
+                limit=limit,
+                cursor=cursor,
+            )
+
+    report(
+        diagnostics,
+        LINEAGE_FINISHED,
+        call,
+        as_json,
+        lambda result: format_lineage_page(result.response),
+        lambda result: result.document,
     )

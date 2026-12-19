@@ -177,14 +177,14 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         predecessor,
-        "webhook_binding_0038",
+        "artifact_reads_0039",
         steps,
     )
     assert after == before
     assert offset is None
     assert admitted == []
     assert differences == []
-    assert version == "webhook_binding_0038"
+    assert version == "artifact_reads_0039"
     if predecessor == "0026":
         assert_attempt_schema_extension(
             schema_before, schema_after, database.dialect, worker_slots=True

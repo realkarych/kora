@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import event, insert
+from sqlalchemy.engine import Connection
 
 from kora.db.artifact_reads import (
     METADATA_JSON_MAX_BYTES,
@@ -14,7 +15,7 @@ from kora.db.artifact_reads import (
     read_artifact_page,
     run_artifact_scope,
 )
-from kora.db.connection import Database
+from kora.db.connection import Database, Dialect
 from kora.db.tables import artifact_lineage, artifact_version
 from kora.db.types import JsonValue
 from tests.db.seed import DIGEST, Seeder
@@ -451,3 +452,63 @@ async def test_read_artifact_lineage_rejects_invalid_cursor_pair(
             )
         with pytest.raises(ValueError, match="invalid artifact identifier"):
             await artifact_run_scope(connection, primary.namespace_id, "bad\x00id")
+
+
+@pytest.mark.asyncio
+async def test_preview_sizes_cte_executes_on_live_dialect(
+    database: Database,
+) -> None:
+    primary = await _seed_run(database, "cte-ns")
+    inline_id = await _insert_artifact(
+        database,
+        primary,
+        inline={"message": "hello-cte"},
+        derived_payload={"ignored": True},
+    )
+    derived_id = await _insert_artifact(
+        database,
+        primary,
+        inline=None,
+        derived_payload={"fallback": "ok"},
+    )
+    captured: list[str] = []
+
+    def record_sql(
+        conn: Connection,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: object,
+        executemany: bool,
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        captured.append(statement)
+
+    engine = database.reader_engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record_sql)
+    try:
+        async with database.read_transaction() as connection:
+            inline_detail = await read_artifact_detail(
+                connection, primary.namespace_id, inline_id, include_preview=True
+            )
+            derived_detail = await read_artifact_detail(
+                connection, primary.namespace_id, derived_id, include_preview=True
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", record_sql)
+
+    assert inline_detail is not None
+    assert inline_detail.preview_source == "inline"
+    assert inline_detail.preview == {"message": "hello-cte"}
+    assert inline_detail.preview_truncated is False
+    assert derived_detail is not None
+    assert derived_detail.preview_source == "derived_payload"
+    assert derived_detail.preview == {"fallback": "ok"}
+    assert derived_detail.preview_truncated is False
+    preview_queries = [
+        sql for sql in captured if "WITH artifact_preview_sizes AS MATERIALIZED" in sql
+    ]
+    assert len(preview_queries) == 2
+    if database.dialect is Dialect.POSTGRESQL:
+        assert all("octet_length(" in sql for sql in preview_queries)
+        assert all("::text" in sql for sql in preview_queries)

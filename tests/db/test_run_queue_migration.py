@@ -25,7 +25,7 @@ from tests.engine.test_run_queue import acquire, queue_case
 from tests.support.databases import encoded_sqlite_settings
 
 PREDECESSOR = "0018"
-HEAD_REVISION = "webhook_binding_0038"
+HEAD_REVISION = "artifact_reads_0039"
 WIDE = 4 * 1024 * 1024
 
 

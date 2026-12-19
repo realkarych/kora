@@ -32,6 +32,9 @@ class RouteName(StrEnum):
     DELIVER_WEBHOOK = "/api/v1/hooks/{ns}/{graph}/{trigger_name}"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    RUN_ARTIFACTS = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
+    ARTIFACT_DETAIL = "/api/v1/namespaces/{ns}/artifacts/{art}"
+    ARTIFACT_LINEAGE = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
     ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
@@ -106,6 +109,9 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.RUN_ARTIFACTS: frozenset({"GET"}),
+    RouteName.ARTIFACT_DETAIL: frozenset({"GET"}),
+    RouteName.ARTIFACT_LINEAGE: frozenset({"GET"}),
     RouteName.INBOX: frozenset({"GET"}),
     RouteName.REVIEW: frozenset({"GET"}),
     RouteName.ANSWER: frozenset({"POST"}),
@@ -136,6 +142,9 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         *WEBHOOK_MANAGEMENT,
         RouteName.RUN_EVENTS,
         RouteName.RUN_COST,
+        RouteName.RUN_ARTIFACTS,
+        RouteName.ARTIFACT_DETAIL,
+        RouteName.ARTIFACT_LINEAGE,
         RouteName.INBOX,
         RouteName.REVIEW,
         RouteName.ANSWER,

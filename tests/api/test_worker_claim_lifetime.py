@@ -17,13 +17,13 @@ from kora.cel_eval.thread import Evaluator
 from kora.client import ClientError, KoraClient
 from kora.client.errors import ApiError, Failure, Outcome
 from kora.conformance.capture import captured
+from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.first_claim_catalog import postgres_catalog_absent
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations.environment import alembic_config, current_revision
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
 from kora.db.tables import attempt_dispatcher, first_claim_catalog_tables
-from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 from kora.engine.locks import TransitionLocks
 from kora.engine.namespace_policy import (
     NamespacePolicyConfiguration,
@@ -441,7 +441,7 @@ async def test_lost_http_claim_survives_direct_catalog_upgrade(
                 assert await client.claim_worker(worker, original_request) == original
         assert await state(reopened) == committed
         async with reopened.read_snapshot() as reader:
-            assert await reader.run_sync(current_revision) == WEBHOOK_BINDING_REVISION
+            assert await reader.run_sync(current_revision) == ARTIFACT_READS_REVISION
             if reopened.dialect is Dialect.SQLITE:
                 for table in first_claim_catalog_tables:
                     assert (

@@ -305,7 +305,7 @@ async def artifact_run_scope(
         )
         .limit(1)
     )
-    return None if found is None else str(found)
+    return None if found is None else _required_text(found)
 
 
 async def run_artifact_scope(

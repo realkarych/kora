@@ -383,7 +383,7 @@ async def test_sqlite_ordinal_migration_rolls_back_first_index_on_second_conflic
         assert retained_indexes & INDEXES == {ORDINAL_INVALID_INDEX}
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
-            "webhook_binding_0038",
+            "artifact_reads_0039",
             22,
         )
         assert before == after

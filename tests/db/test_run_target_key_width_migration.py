@@ -22,7 +22,7 @@ from tests.db.seed import START, Seeder
 
 PREDECESSOR = "0017"
 REVISION = "0018"
-HEAD_REVISION = "webhook_binding_0038"
+HEAD_REVISION = "artifact_reads_0039"
 ORIGINAL = "R" * 255
 UPPER = "A" * 256
 LOWER = "a" * 256

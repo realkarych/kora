@@ -659,7 +659,7 @@ async def test_graph_admission_migration_recovers_without_rewriting_history(
         )
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0008",
-            "webhook_binding_0038",
+            "artifact_reads_0039",
             30,
         )
         assert before == after

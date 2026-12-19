@@ -603,6 +603,7 @@ async def test_team_grants_matrix_and_deferred_scope_event(
         full_detail = await transcript_client.get(
             f"/api/v1/namespaces/default/artifacts/art_{art_id}"
         )
+
     detail_scoped = asyncio.Event()
     lineage_scoped = asyncio.Event()
     loop = asyncio.get_running_loop()

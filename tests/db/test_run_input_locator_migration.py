@@ -26,7 +26,7 @@ from tests.db.test_run_input_storage_migration import SENTINEL, UpgradeObservati
 from tests.support.databases import encoded_sqlite_settings, sqlite_settings
 
 PREDECESSOR = "0020"
-HEAD_REVISION = "webhook_binding_0038"
+HEAD_REVISION = "artifact_reads_0039"
 WIDE = 4 * 1024 * 1024
 INDEXES = {SQLITE_RUN_LOCATOR_INDEX, SQLITE_RUN_INPUT_LOCATOR_INDEX}
 PARENT_LOOKUP = "".join(
