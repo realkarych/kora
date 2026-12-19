@@ -187,7 +187,8 @@ function Result({ namespace, run, marker, expire, revokeReview, events, inspecti
         expire()
         return
       }
-      if (response.kind === 'api-error' && response.status === 403) revokeReview()
+      if ((response.kind === 'api-error' && response.status === 403)
+        || (response.kind === 'client-error' && response.reason === 'status_envelope')) revokeReview()
       if (response.kind === 'ready' && button.current === document.activeElement) {
         button.current?.closest('section')?.focus({ preventScroll: true })
       }

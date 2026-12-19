@@ -199,33 +199,34 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await hidden()
   await page.goto(origin + '/console/runs/default/' + item.run_id)
   await open.click()
-  await feedback.fill(draft)
   const result = root + 'runs/' + item.run_id + '/result'
-  await page.route(result, route => route.fulfill(forbidden))
+  for (const [reply, code] of [[forbidden, 'API005'], [{ status: 403, json: {} }, 'CLT003']] as const) {
+    await feedback.fill(draft)
+    await page.route(result, route => route.fulfill(reply))
 
-  await page.getByRole('button', { name: 'Check for result' }).click()
-  await page.getByText('API005').waitFor()
+    await page.getByRole('button', { name: 'Check for result' }).click()
+    await page.getByText(code).waitFor()
 
-  await hidden()
-  assert.equal(await open.count(), 0)
-  assert.equal(await page.locator('.history-list').count(), 1)
-  assert(await page.getByRole('button', { name: 'Retry result' }).isVisible())
-  await page.unroute(result)
-  const reloaded = page.waitForResponse(history)
+    await hidden()
+    assert.equal(await open.count(), 0)
+    assert.equal(await page.locator('.history-list').count(), 1)
+    assert(await page.getByRole('button', { name: 'Retry result' }).isVisible())
+    await page.unroute(result)
+    const reloaded = page.waitForResponse(history)
 
-  await page.getByRole('button', { name: 'Reload latest' }).click()
-  await reloaded
-  await page.getByRole('button', { name: 'Check for result' }).waitFor()
+    await page.getByRole('button', { name: 'Reload latest' }).click()
+    await reloaded
+    await page.getByRole('button', { name: 'Check for result' }).waitFor()
 
-  assert.equal(await open.count(), 0)
-  await focus()
-  await open.click()
+    assert.equal(await open.count(), 0)
+    await focus()
+    await open.click()
 
-  assert.equal(await feedback.inputValue(), '')
+    assert.equal(await feedback.inputValue(), '')
+  }
   const observed = diagnostics.events.slice(before)
-  assert.deepEqual(observed.map(event => event.kind).sort(), [
-    'console', 'console', 'console', 'console', 'http', 'http', 'http', 'http',
-    'requestfailed', 'requestfailed', 'requestfailed',
-  ])
-  assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), ['403', '403', '401', '403'])
+  const errors = ['403', '403', '401', '403', '403']
+  assert.deepEqual(observed.map(event => event.kind).sort(),
+    [...errors.flatMap(() => ['http', 'console']), 'requestfailed', 'requestfailed', 'requestfailed'].sort())
+  assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), errors)
 }
