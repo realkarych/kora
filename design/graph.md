@@ -46,6 +46,8 @@ Run `uv run --no-sync python -I examples/sql_orders/compare.py` from a trusted c
 
 The example identifies the snapshot and each SQL text by SHA-256. Among exact matches saving at least 20%, the lowest byte count wins, then the lowest SQL digest. The script exits with status 1 if no query qualifies and 2 if the check fails. This local check runs without agents, Git publication or approval. The [SQL design fixture](../knowledge/specs/examples/sql-optimization.ir.yaml) uses a separate CPU benchmark.
 
+The [local Git test](../tests/plugins/vcs/test_sql_orders_revision.py) uses Git 2.43 or later. It checks out the same commit twice and matches each prepared SQL file byte for byte against the fixed queries before measuring them. The executor refuses to publish another commit with the winner's authorization, even if the SQL is identical.
+
 A reviewer who finds a lost order adds a regression input to the graph's tests and ships a new version. Earlier runs keep their original evidence. The stronger test applies when a run selects the new version.
 
 ## Validation
