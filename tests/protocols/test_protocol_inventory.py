@@ -40,6 +40,8 @@ INVENTORY: dict[object, tuple[str, ...]] = {
     ),
     kora.protocols.evidence: (
         "EvidenceScope",
+        "ContainerLabels",
+        "ContainerTerminationEvidence",
         "DispatcherQuiescence",
         "TerminationReceipt",
         "NormalCompletionQuiescence",

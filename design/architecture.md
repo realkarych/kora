@@ -32,7 +32,7 @@ The [isolated Compose check](verification.md#isolated-team-storage-on-linux) run
 
 The [Docker lifecycle probe](verification.md#docker-supervisor-restart-on-linux) recovers one running fixture after its host supervisor dies. A trusted test process retains the original container ID and attempt identity. A fresh supervisor checks both before cancellation. The probe has no worker grant, durable registry or selectable runtime.
 
-Connecting a Docker supervisor to the [runtime protocol](../src/kora/protocols/runtime.py) needs an owner decision on the durable binding between a grant, its execution domain, the request digest and the Engine resources, and on which whole-container evidence can release capacity. The existing [evidence scopes](../src/kora/protocols/evidence.py) do not cover Docker. Recovery after a worker restart must use the original authority.
+Docker termination uses the dedicated [`container+cgroup_v2`](../src/kora/protocols/evidence.py) evidence scope with control-plane `attempt_dispatcher` rows remaining the sole authority. Connecting a Docker supervisor to the [runtime protocol](../src/kora/protocols/runtime.py) still requires follow-up implementations of the host-side fsync binding registry and the Docker runtime adapter. Recovery after a worker restart must use the original authority.
 
 Keep candidate and publisher in separate containers. The candidate must have no control mounts, Docker socket, privileged mode or host PID namespace. Verify whole-container termination and private sealed transfer before giving the publisher only its reviewed input and trusted metadata. This requires separate runtime conformance, including descendant, volume and secret isolation checks.
 

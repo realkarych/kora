@@ -181,6 +181,14 @@ class TeamWorker:
         duration = self.clock.monotonic_ns() - started
         result = turn.session
         runtime = turn.closure.runtime
+        expected_scopes = (
+            (EvidenceScope.CONTAINER_CGROUP_V2,)
+            if self.registration.runtime == "docker"
+            else (
+                EvidenceScope.LEADER_GROUP_ENV_SWEEP,
+                EvidenceScope.SUBREAPER_LEADER_GROUP_ENV_SWEEP,
+            )
+        )
         if (
             not authorized
             or turn.request_digest != digest
@@ -197,10 +205,13 @@ class TeamWorker:
             or len(turn.closure.dispatchers) != 1
             or turn.closure.dispatchers[0].dispatcher_key()
             != (grant.dispatcher_id, grant.lease_epoch)
-            or runtime.scope
-            not in (
-                EvidenceScope.LEADER_GROUP_ENV_SWEEP,
-                EvidenceScope.SUBREAPER_LEADER_GROUP_ENV_SWEEP,
+            or runtime.scope not in expected_scopes
+            or (
+                self.registration.runtime == "docker"
+                and (
+                    runtime.container is None
+                    or runtime.container.labels.request_digest != digest
+                )
             )
         ):
             raise AgentExecutionRefused()

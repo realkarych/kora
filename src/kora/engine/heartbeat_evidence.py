@@ -77,6 +77,7 @@ def accept_heartbeat_evidence(
     count: int,
     *,
     personal_codex: bool = False,
+    runtime: str | None = None,
 ) -> tuple[WorkerRecovery, tuple[DispatcherClosure, ...], int]:
     if evidence is None:
         return before, (), 0
@@ -84,9 +85,18 @@ def accept_heartbeat_evidence(
     runtime_changed = 0
     if evidence.runtime is not None:
         item = evidence.runtime
+        docker_runtime = runtime == "docker"
         if (
             (item.attempt_id, item.execution_domain_id)
             != (current.attempt_id, current.execution_domain_id)
+            or (
+                item.scope == EvidenceScope.CONTAINER_CGROUP_V2
+                and (not docker_runtime or personal_codex or item.container is None)
+            )
+            or (
+                docker_runtime
+                and (personal_codex or item.scope != EvidenceScope.CONTAINER_CGROUP_V2)
+            )
             or (
                 item.scope == EvidenceScope.NO_RUNNER_STARTED
                 and not isinstance(item, TerminationReceipt)

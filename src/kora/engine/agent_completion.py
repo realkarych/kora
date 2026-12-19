@@ -86,7 +86,7 @@ def _checked_grant(current: HeartbeatContext, now: datetime) -> GrantBinding:
     if (
         saved.status != "claimed"
         or saved.number != 1
-        or saved.runtime != "local"
+        or saved.runtime not in ("local", "docker")
         or saved.desired_state != "run"
         or saved.cancel_cause is not None
         or saved.recovery_required
@@ -126,6 +126,7 @@ def _report(
     error: ErrorClass | None,
     kind: str,
     *,
+    request_digest: str,
     personal_codex: bool,
 ) -> TerminalReport:
     saved, grant = current.attempt, current.grant
@@ -136,6 +137,7 @@ def _report(
         or saved.current_dispatcher_open is not False
         or grant.closed_at is None
         or grant.evidence is None
+        or (saved.runtime == "docker" and personal_codex)
         or (recovery.termination is not None and recovery.normal_completion is not None)
         or (
             error is not None
@@ -146,7 +148,15 @@ def _report(
     runtime = recovery.normal_completion or recovery.termination
     if runtime is None:
         raise AgentCompletionRefused()
-    if runtime.scope == EvidenceScope.NO_RUNNER_STARTED:
+    if saved.runtime == "docker":
+        if (
+            runtime.scope != EvidenceScope.CONTAINER_CGROUP_V2
+            or runtime.container is None
+            or runtime.container.labels.request_digest != request_digest
+            or (error is None and not isinstance(runtime, NormalCompletionQuiescence))
+        ):
+            raise AgentCompletionRefused()
+    elif runtime.scope == EvidenceScope.NO_RUNNER_STARTED:
         if not isinstance(runtime, TerminationReceipt) or error not in (
             (ErrorClass.HARNESS_ERROR,)
             if kind == "agent"
@@ -173,6 +183,7 @@ def _report(
         (grant,),
         saved.grant_history_count,
         personal_codex=personal_codex,
+        runtime=saved.runtime,
     )
     return TerminalReport(
         outcome="succeeded" if error is None else "failed",
@@ -364,7 +375,13 @@ async def record_attempt_completion(
     await _outputs(authority, current, source_binding_digest, kind)
     now = normalise_timestamp(authority.clock())
     binding = _checked_grant(current, now)
-    report = _report(current, error, kind, personal_codex=personal_codex)
+    report = _report(
+        current,
+        error,
+        kind,
+        request_digest=request_digest,
+        personal_codex=personal_codex,
+    )
     outcome = prepare_outcome_record(
         authority.scope.namespace_id, saved.id, binding, report, saved.desired_state
     )

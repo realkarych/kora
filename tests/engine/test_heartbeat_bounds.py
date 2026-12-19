@@ -24,7 +24,7 @@ def test_closed_producer_ascii_bounds_include_every_persisted_field() -> None:
         for item in producers
     )
 
-    assert bounds == (4499, 6363, 4267, 3279)
+    assert bounds == (4499, 7809, 4267, 3279)
     assert all(
         size <= bound <= HEARTBEAT_VALUE_BYTES
         for size, bound in zip(actual, bounds, strict=True)
