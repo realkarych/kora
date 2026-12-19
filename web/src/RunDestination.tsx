@@ -10,14 +10,38 @@ type Props = {
 
 export default function RunDestination({ namespace, run, busy, visit }: Props) {
   const [editing, setEditing] = useState(false)
-  const [error, setError] = useState('')
   const opener = useRef<HTMLButtonElement>(null)
-  const input = useRef<HTMLTextAreaElement>(null)
   const offset = useRef(0)
 
+  if (!editing) return <button type="button" className="open-run" ref={opener}
+    aria-disabled={busy} onClick={() => {
+      if (busy) return
+      offset.current = window.scrollY
+      setEditing(true)
+    }}>Open run by ID</button>
+
+  return <RunIdForm namespace={namespace} run={run} busy={busy} submitRun={id => visit(id, offset.current)}
+    cancel={() => {
+      setEditing(false)
+      queueMicrotask(() => { opener.current?.focus() })
+    }} />
+}
+
+type FormProps = {
+  namespace: string
+  run?: string
+  busy?: boolean
+  submitRun: (run: string) => boolean
+  cancel: () => void
+}
+
+export function RunIdForm({ namespace, run, busy, submitRun, cancel }: FormProps) {
+  const [error, setError] = useState('')
+  const input = useRef<HTMLTextAreaElement>(null)
+
+  useLayoutEffect(() => { input.current?.focus() }, [])
+
   useLayoutEffect(() => {
-    if (!editing) return
-    input.current?.focus()
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing) return
       event.preventDefault()
@@ -26,13 +50,7 @@ export default function RunDestination({ namespace, run, busy, visit }: Props) {
     }
     window.addEventListener('keydown', escape, true)
     return () => { window.removeEventListener('keydown', escape, true) }
-  }, [editing])
-
-  function cancel() {
-    setEditing(false)
-    setError('')
-    queueMicrotask(() => { opener.current?.focus() })
-  }
+  }, [cancel])
 
   function submit() {
     const value = input.current?.value
@@ -41,20 +59,13 @@ export default function RunDestination({ namespace, run, busy, visit }: Props) {
       setError('Enter the full run ID, starting with run_ and followed by 26 characters.')
     } else if (value === run) {
       setError('This run is already open. Enter another run ID.')
-    } else if (visit(value, offset.current)) {
+    } else if (submitRun(value)) {
       return
     } else {
       setError('Could not open this run. Try again or cancel.')
     }
     input.current?.focus()
   }
-
-  if (!editing) return <button type="button" className="open-run" ref={opener}
-    aria-disabled={busy} onClick={() => {
-      if (busy) return
-      offset.current = window.scrollY
-      setEditing(true)
-    }}>Open run by ID</button>
 
   return <form className="run-destination" autoComplete="off" aria-label="Open run by ID"
     onSubmit={event => { event.preventDefault(); submit() }}>

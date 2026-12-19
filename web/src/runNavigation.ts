@@ -54,7 +54,19 @@ export class RunNavigation {
 
   open(namespace: string, run: string, offset: number) {
     if (!this.displayed || !validRunEventsScope(namespace, run)) return false
-    const path = `/console/runs/${namespace}/${run}`
+    return this.push(`/console/runs/${namespace}/${run}`, offset)
+  }
+
+  fromSession(namespace: string, run: string) {
+    if (this.path !== '/console/session' || !validRunEventsScope(namespace, run)) return false
+    return this.push(`/console/runs/${namespace}/${run}`, 0)
+  }
+
+  session() {
+    return this.push('/console/session', window.scrollY)
+  }
+
+  private push(path: string, offset: number) {
     if (this.path !== location.pathname || path === this.path) return false
     const next = crypto.randomUUID()
     try {

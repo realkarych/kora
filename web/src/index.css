@@ -107,7 +107,7 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
   border-bottom: 1px solid var(--fill-gray);
 }
 .run-brand svg { flex: none; }
-.run-brand strong { font-size: 20px; letter-spacing: -0.04em; }
+.run-brand strong { flex: none; font-size: 20px; letter-spacing: -0.04em; }
 .run-brand span { margin-left: 12px; padding-left: 20px; border-left: 1px solid var(--line-gray); }
 .run-timeline .run-id { font-size: 14px; line-height: 20px; }
 .timeline-actions { display: flex; gap: 8px; position: absolute; top: 84px; right: 40px; }
@@ -230,13 +230,13 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .run-timeline[data-theme="dark"], body:has([data-theme="dark"]) { color-scheme: dark; }
 .run-brand:has(.account) { padding-block: 0; }
 .run-brand code { max-width: 46%; }
+.run-brand .session-return { flex: none; margin-left: auto; border-color: transparent; padding-inline: 4px; }
 .run-brand .account {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 44px;
   max-width: 32%;
-  margin-left: auto;
   border-color: transparent;
   padding-inline: 8px;
 }
@@ -287,12 +287,17 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .access-list p { font-size: 13px; }
 .access-list table { width: 100%; border-collapse: collapse; margin-top: 16px; }
 .access-list th, .access-list td { text-align: left; padding-block: 10px; }
-.access-list tr > :last-child { width: 7rem; text-align: right; }
+.access-list tr > :nth-child(2) { width: 7rem; text-align: right; }
+.access-list tr > :nth-child(3) { width: 8rem; text-align: right; }
 .access-list tbody tr { border-top: 1px solid var(--fill-gray); }
-.access-list button { margin: 12px 8px 0 0; }
+.access-list > button { margin: 12px 8px 0 0; }
+.access-list .run-choice { margin-block: -6px; padding-inline: 6px; min-width: 44px; min-height: 44px; }
+.access-list .chosen-run { border: 0; }
+.chosen-run .run-destination { margin: 0 0 8px; }
+.access-list .browse-graphs { min-width: 44px; min-height: 44px; }
 @media (max-width: 767px) {
   .run-brand span { display: none; }
-  .run-brand code { max-width: 38%; }
+  .run-brand code { min-width: 7ch; max-width: 38%; }
   .run-brand .account { padding-inline: 4px; max-width: 34%; gap: 4px; }
   .account-dialog .session-panel { padding: 12px 16px 24px; }
   .themes label { padding-right: 12px; }

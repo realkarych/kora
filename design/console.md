@@ -20,7 +20,11 @@ The [form](../web/src/GraphParameters.tsx) shows required keys, types and descri
 
 ### Reading a known run
 
-Open `/console/runs/{namespace}/{run_id}` or choose **Open run by ID** in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.
+After `kora open`, find the namespace on **Your session** and choose **Open run by ID** in its row. The namespace name still opens published graphs. Paste the exact run ID into the field for that namespace. Changing rows, changing pages or refreshing access discards the draft. Cancel or press Escape to return to the button.
+
+Choose **Your session** from a run to reload the first page of access, including after a refusal. Back and Forward also recheck the destination. The server authorizes each event read independently. The Account dialog on a run only shows access and session controls.
+
+You can also open `/console/runs/{namespace}/{run_id}` directly or choose **Open run by ID** on another run in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.
 
 The console requests the [saved result](../web/src/api/runResult.ts) automatically when the latest run-level event on the page is `run.succeeded`. The [scheduler](../src/kora/engine/run_settlement.py) records run settlement without a node or attempt ID. **Check for result** works when the page lacks that evidence.
 
