@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,9 @@ from tests.api.worker_support import worker_application
 from tests.plugins.authentication.support import AuthorityClock
 from tests.support.ast_modules import write_module
 from tests.support.parity import (
+    MAX_BRANCH_STATES,
     client_operations,
+    request_path,
     schema_operations,
     uncovered_operations,
 )
@@ -273,3 +276,122 @@ class KoraClient:
 
     assert operations["rewritten"] == set()
     assert operations["relative"] == set()
+
+
+def test_dynamic_route_resolution_checks_truth_and_nullness_contradictions(
+    tmp_path: Path,
+) -> None:
+    source = """
+class KoraClient:
+    async def checked(self, item):
+        if item:
+            if item is None:
+                await self._request_json("POST", "/api/v1/dead-null")
+        else:
+            if item is not None:
+                await self._request_json("POST", "/api/v1/falsy-present")
+        if item is None:
+            if item:
+                await self._request_json("POST", "/api/v1/dead-truthy")
+        else:
+            if not item:
+                await self._request_json("POST", "/api/v1/present-falsy")
+"""
+    write_module(tmp_path, "kora.client.transport", source)
+
+    operations = client_operations(tmp_path)
+
+    assert operations["checked"] == {
+        ("POST", "/api/v1/falsy-present"),
+        ("POST", "/api/v1/present-falsy"),
+    }
+
+
+def test_dynamic_route_resolution_prunes_dead_facts(tmp_path: Path) -> None:
+    dead_branches = "\n".join(
+        f"        if flag_{i}:\n            ignored = {i}" for i in range(20)
+    )
+    pruned_source = (
+        "class KoraClient:\n"
+        "    async def pruned(self):\n"
+        f"{dead_branches}\n"
+        '        return await self._request_json("GET", "/api/v1/items")\n'
+    )
+    write_module(tmp_path, "kora.client.transport", pruned_source)
+
+    operations = client_operations(tmp_path)
+
+    assert operations["pruned"] == {("GET", "/api/v1/items")}
+
+
+def test_dynamic_route_resolution_caps_branch_explosion(tmp_path: Path) -> None:
+    exploding_branches = "\n".join(
+        f'        if flag_{i}:\n            path += "/s{i}"' for i in range(10)
+    )
+    exploding_source = (
+        "class KoraClient:\n"
+        "    async def exploding(self):\n"
+        '        path = "/api/v1/items"\n'
+        f"{exploding_branches}\n"
+        '        return await self._request_json("GET", path)\n'
+    )
+    write_module(tmp_path, "kora.client.transport", exploding_source)
+
+    with pytest.raises(ValueError, match=f"exceeded {MAX_BRANCH_STATES} branch states"):
+        client_operations(tmp_path)
+
+
+def test_dynamic_route_resolution_scans_finally_after_return_and_raise(
+    tmp_path: Path,
+) -> None:
+    source = """
+class KoraClient:
+    async def returning(self):
+        path = "/api/v1/a"
+        try:
+            return await self._request_json("GET", path)
+        finally:
+            await self._request_json("POST", path + "/done")
+
+    async def raising(self, flag):
+        path = "/api/v1/live"
+        try:
+            if flag:
+                raise RuntimeError("boom")
+            return await self._request_json("PUT", path)
+        finally:
+            await self._request_json("DELETE", "/api/v1/cleanup")
+        await self._request_json("GET", "/api/v1/unreachable")
+
+    async def loop_returning(self):
+        path = "/api/v1/loop"
+        try:
+            for _ in (1, 2):
+                return await self._request_json("PUT", path)
+        finally:
+            await self._request_json("DELETE", path + "/cleanup")
+"""
+    write_module(tmp_path, "kora.client.transport", source)
+
+    operations = client_operations(tmp_path)
+
+    assert operations["returning"] == {
+        ("GET", "/api/v1/a"),
+        ("POST", "/api/v1/a/done"),
+    }
+    assert operations["raising"] == {
+        ("PUT", "/api/v1/live"),
+        ("DELETE", "/api/v1/cleanup"),
+    }
+    assert operations["loop_returning"] == {
+        ("PUT", "/api/v1/loop"),
+        ("DELETE", "/api/v1/loop/cleanup"),
+    }
+
+
+def test_request_path_deduplicates_identical_ternary_branches() -> None:
+    expr = ast.parse('"/api/v1/items" if cond else "/api/v1/items"', mode="eval").body
+
+    resolved = request_path(expr, {})
+
+    assert resolved == "/api/v1/items"

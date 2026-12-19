@@ -59,6 +59,9 @@ def module_constants(tree: ast.Module) -> dict[str, str]:
     return constants
 
 
+MAX_BRANCH_STATES = 256
+
+
 @dataclass(frozen=True)
 class BranchState:
     bindings: tuple[tuple[str, str], ...]
@@ -67,7 +70,43 @@ class BranchState:
 
 
 def _dedupe(states: Sequence[BranchState]) -> list[BranchState]:
-    return list(dict.fromkeys(states))
+    unique = list(dict.fromkeys(states))
+    if len(unique) > MAX_BRANCH_STATES:
+        raise ValueError(f"Parity scanner exceeded {MAX_BRANCH_STATES} branch states.")
+    return unique
+
+
+def _dedupe_eval(
+    results: Sequence[tuple[str | None, BranchState]],
+) -> list[tuple[str | None, BranchState]]:
+    unique = list(dict.fromkeys(results))
+    if len(unique) > MAX_BRANCH_STATES:
+        raise ValueError(f"Parity scanner exceeded {MAX_BRANCH_STATES} branch states.")
+    return unique
+
+
+def _live_names(statements: Sequence[ast.stmt]) -> frozenset[str]:
+    names: set[str] = set()
+    for stmt in statements:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                names.add(node.id)
+    return frozenset(names)
+
+
+def _prune_facts(
+    states: Sequence[BranchState], live: frozenset[str]
+) -> list[BranchState]:
+    return _dedupe(
+        [
+            BranchState(
+                state.bindings,
+                tuple((k, v) for k, v in state.nullness if k in live),
+                tuple((k, v) for k, v in state.truth if k in live),
+            )
+            for state in states
+        ]
+    )
 
 
 def _set_binding(state: BranchState, name: str, value: str | None) -> BranchState:
@@ -99,6 +138,8 @@ def _target_names(target: ast.expr) -> list[str]:
 def _refine_nullness(
     state: BranchState, name: str, present: bool
 ) -> BranchState | None:
+    if not present and dict(state.truth).get(name) is True:
+        return None
     facts = dict(state.nullness)
     if name in facts:
         return state if facts[name] == present else None
@@ -107,6 +148,8 @@ def _refine_nullness(
 
 
 def _refine_truth(state: BranchState, name: str, value: bool) -> BranchState | None:
+    if value and dict(state.nullness).get(name) is False:
+        return None
     facts = dict(state.truth)
     if name in facts:
         return state if facts[name] == value else None
@@ -214,14 +257,14 @@ def _eval_expr(
                 results.append(
                     (_concat_values(left_value, right_value, node.right), right_state)
                 )
-        return results
+        return _dedupe_eval(results)
     if isinstance(node, ast.IfExp):
         results = []
         for branch in _satisfy(node.test, True, state):
             results.extend(_eval_expr(node.body, branch))
         for branch in _satisfy(node.test, False, state):
             results.extend(_eval_expr(node.orelse, branch))
-        return results
+        return _dedupe_eval(results)
     return [(None, state)]
 
 
@@ -277,17 +320,22 @@ def _exec_block(
     statements: Sequence[ast.stmt],
     states: list[BranchState],
     found: set[tuple[str, str]],
+    exits: list[BranchState] | None = None,
+    outer_live: frozenset[str] = frozenset(),
 ) -> list[BranchState]:
     current = states
-    for stmt in statements:
+    for index, stmt in enumerate(statements):
         if not current:
             break
+        after_live = outer_live | _live_names(statements[index + 1 :])
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         if isinstance(stmt, ast.Return):
             if stmt.value is not None:
                 for state in current:
                     _scan_expr(stmt.value, state, found)
+            if exits is not None:
+                exits.extend(current)
             return []
         if isinstance(stmt, ast.Raise):
             if stmt.exc is not None:
@@ -296,12 +344,15 @@ def _exec_block(
             if stmt.cause is not None:
                 for state in current:
                     _scan_expr(stmt.cause, state, found)
+            if exits is not None:
+                exits.extend(current)
             return []
         if isinstance(stmt, (ast.Break, ast.Continue)):
             return []
         if isinstance(stmt, ast.Expr):
             for state in current:
                 _scan_expr(stmt.value, state, found)
+            current = _prune_facts(current, after_live)
             continue
         if isinstance(stmt, ast.Assign):
             for state in current:
@@ -313,6 +364,7 @@ def _exec_block(
                     name for target in stmt.targets for name in _target_names(target)
                 ]
                 current = _dedupe([_clear_names(state, names) for state in current])
+            current = _prune_facts(current, after_live)
             continue
         if isinstance(stmt, ast.AnnAssign):
             if stmt.value is not None:
@@ -323,6 +375,7 @@ def _exec_block(
                 else:
                     names = _target_names(stmt.target)
                     current = _dedupe([_clear_names(state, names) for state in current])
+                current = _prune_facts(current, after_live)
             continue
         if isinstance(stmt, ast.AugAssign):
             for state in current:
@@ -332,6 +385,7 @@ def _exec_block(
             else:
                 names = _target_names(stmt.target)
                 current = _dedupe([_clear_names(state, names) for state in current])
+            current = _prune_facts(current, after_live)
             continue
         if isinstance(stmt, ast.If):
             for state in current:
@@ -350,25 +404,29 @@ def _exec_block(
                     for branch in _satisfy(stmt.test, False, state)
                 ]
             )
-            after_true = _exec_block(stmt.body, true_states, found)
-            after_false = _exec_block(stmt.orelse, false_states, found)
-            current = _dedupe([*after_true, *after_false])
+            after_true = _exec_block(stmt.body, true_states, found, exits, after_live)
+            after_false = _exec_block(
+                stmt.orelse, false_states, found, exits, after_live
+            )
+            current = _prune_facts([*after_true, *after_false], after_live)
             continue
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
             for state in current:
                 _scan_expr(stmt.iter, state, found)
+            body_live = after_live | _live_names((stmt,))
             loop_names = _target_names(stmt.target)
             body_entry = _dedupe([_clear_names(state, loop_names) for state in current])
-            after_body = _exec_block(stmt.body, body_entry, found)
-            after_else = _exec_block(stmt.orelse, current, found)
-            current = _dedupe([*current, *after_body, *after_else])
+            after_body = _exec_block(stmt.body, body_entry, found, exits, body_live)
+            after_else = _exec_block(stmt.orelse, current, found, exits, after_live)
+            current = _prune_facts([*current, *after_body, *after_else], after_live)
             continue
         if isinstance(stmt, ast.While):
             for state in current:
                 _scan_expr(stmt.test, state, found)
-            after_body = _exec_block(stmt.body, current, found)
-            after_else = _exec_block(stmt.orelse, current, found)
-            current = _dedupe([*current, *after_body, *after_else])
+            body_live = after_live | _live_names((stmt,))
+            after_body = _exec_block(stmt.body, current, found, exits, body_live)
+            after_else = _exec_block(stmt.orelse, current, found, exits, after_live)
+            current = _prune_facts([*current, *after_body, *after_else], after_live)
             continue
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             for item in stmt.items:
@@ -381,11 +439,24 @@ def _exec_block(
                 for name in _target_names(item.optional_vars)
             ]
             entered = _dedupe([_clear_names(state, names) for state in current])
-            current = _exec_block(stmt.body, entered, found)
+            current = _prune_facts(
+                _exec_block(stmt.body, entered, found, exits, after_live), after_live
+            )
             continue
         if isinstance(stmt, (ast.Try, ast.TryStar)):
-            after_body = _exec_block(stmt.body, current, found)
-            after_else = _exec_block(stmt.orelse, after_body, found)
+            final_live = _live_names(stmt.finalbody)
+            handler_live = _live_names(
+                [node for handler in stmt.handlers for node in handler.body]
+            )
+            body_live = (
+                after_live | final_live | handler_live | _live_names(stmt.orelse)
+            )
+            branch_live = after_live | final_live
+            try_exits: list[BranchState] = []
+            after_body = _exec_block(stmt.body, current, found, try_exits, body_live)
+            after_else = _exec_block(
+                stmt.orelse, after_body, found, try_exits, branch_live
+            )
             handler_states: list[BranchState] = []
             for handler in stmt.handlers:
                 entry = (
@@ -393,20 +464,35 @@ def _exec_block(
                     if handler.name is not None
                     else current
                 )
-                handler_states.extend(_exec_block(handler.body, entry, found))
-            combined = _dedupe([*after_else, *handler_states])
-            current = (
-                _exec_block(stmt.finalbody, combined, found)
-                if stmt.finalbody
-                else combined
-            )
+                handler_states.extend(
+                    _exec_block(handler.body, entry, found, try_exits, branch_live)
+                )
+            combined = _prune_facts([*after_else, *handler_states], branch_live)
+            deduped_exits = _prune_facts(try_exits, branch_live)
+            if stmt.finalbody:
+                current = _prune_facts(
+                    _exec_block(stmt.finalbody, combined, found, exits, after_live),
+                    after_live,
+                )
+                if deduped_exits:
+                    _exec_block(stmt.finalbody, deduped_exits, found, exits, after_live)
+                    if exits is not None:
+                        exits.extend(deduped_exits)
+            else:
+                if exits is not None and deduped_exits:
+                    exits.extend(deduped_exits)
+                current = _prune_facts(combined, after_live)
             continue
     return current
 
 
 def request_path(node: ast.expr, constants: dict[str, str]) -> str | None:
     state = BranchState(tuple(sorted(constants.items())))
-    values = [value for value, _ in _eval_expr(node, state) if value is not None]
+    values = list(
+        dict.fromkeys(
+            value for value, _ in _eval_expr(node, state) if value is not None
+        )
+    )
     return values[0] if len(values) == 1 else None
 
 
