@@ -82,10 +82,6 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/namespaces/{}/runs/{}/events"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cost"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/result"),
-    }
-)
-INBOX_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
-    {
         ("GET", "/api/v1/namespaces/{}/inbox"),
         ("GET", "/api/v1/namespaces/{}/inbox/{}"),
         ("POST", "/api/v1/namespaces/{}/inbox/{}/respond"),
@@ -113,12 +109,11 @@ CLASSIFIED_TEAM_OPERATIONS: frozenset[tuple[str, str]] = (
     | FRONTEND_AUTH_OPERATIONS
     | TEAM_BROWSER_AUTH_OPERATIONS
     | STATIC_PARITY_OPERATIONS
-    | INBOX_OPERATIONS
 )
 EXPECTED_STATIC_PARITY_GAPS: list[str] = [
     f"{surface}: {method} {path}"
     for surface in ("cli", "mcp")
-    for method, path in sorted(TEAM_BROWSER_AUTH_OPERATIONS | INBOX_OPERATIONS)
+    for method, path in sorted(TEAM_BROWSER_AUTH_OPERATIONS)
 ]
 FORBIDDEN_WORKER_ROUTE_NAMES: tuple[str, ...] = (
     "worker_registration",
@@ -179,87 +174,6 @@ def _load_tree(module_name: str) -> ast.Module:
 
 def _is_name(node: ast.expr, expected: str) -> bool:
     return isinstance(node, ast.Name) and node.id == expected
-
-
-def _is_answer_is_none(node: ast.expr) -> bool:
-    return (
-        isinstance(node, ast.Compare)
-        and _is_name(node.left, "answer")
-        and len(node.ops) == 1
-        and isinstance(node.ops[0], ast.Is)
-        and len(node.comparators) == 1
-        and isinstance(node.comparators[0], ast.Constant)
-        and node.comparators[0].value is None
-    )
-
-
-def _client_inbox_request(
-    tree: ast.Module,
-) -> tuple[frozenset[str], tuple[str, ...], str | None, str | None]:
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "KoraClient":
-            for member in node.body:
-                if isinstance(member, ast.AsyncFunctionDef) and member.name == "inbox":
-                    base_segments: tuple[str, ...] = ()
-                    item_separator: str | None = None
-                    methods: frozenset[str] = frozenset()
-                    respond_suffix: str | None = None
-                    for child in ast.walk(member):
-                        if (
-                            isinstance(child, ast.Assign)
-                            and len(child.targets) == 1
-                            and _is_name(child.targets[0], "path")
-                            and isinstance(child.value, ast.JoinedStr)
-                        ):
-                            base_segments = tuple(
-                                part.value
-                                for part in child.value.values
-                                if isinstance(part, ast.Constant)
-                                and isinstance(part.value, str)
-                            )
-                        elif (
-                            isinstance(child, ast.AugAssign)
-                            and _is_name(child.target, "path")
-                            and isinstance(child.op, ast.Add)
-                            and isinstance(child.value, ast.BinOp)
-                            and isinstance(child.value.op, ast.Add)
-                            and isinstance(child.value.left, ast.Constant)
-                            and isinstance(child.value.left.value, str)
-                            and _is_name(child.value.right, "item")
-                        ):
-                            item_separator = child.value.left.value
-                        elif (
-                            isinstance(child, ast.Call)
-                            and isinstance(child.func, ast.Attribute)
-                            and _is_name(child.func.value, "self")
-                            and child.func.attr == "_request_json"
-                            and len(child.args) >= 2
-                        ):
-                            method_arg, path_arg = child.args[0], child.args[1]
-                            if (
-                                isinstance(method_arg, ast.IfExp)
-                                and _is_answer_is_none(method_arg.test)
-                                and isinstance(method_arg.body, ast.Constant)
-                                and isinstance(method_arg.body.value, str)
-                                and isinstance(method_arg.orelse, ast.Constant)
-                                and isinstance(method_arg.orelse.value, str)
-                            ):
-                                methods = frozenset(
-                                    {method_arg.body.value, method_arg.orelse.value}
-                                )
-                            if (
-                                isinstance(path_arg, ast.IfExp)
-                                and _is_answer_is_none(path_arg.test)
-                                and _is_name(path_arg.body, "path")
-                                and isinstance(path_arg.orelse, ast.BinOp)
-                                and isinstance(path_arg.orelse.op, ast.Add)
-                                and _is_name(path_arg.orelse.left, "path")
-                                and isinstance(path_arg.orelse.right, ast.Constant)
-                                and isinstance(path_arg.orelse.right.value, str)
-                            ):
-                                respond_suffix = path_arg.orelse.right.value
-                    return methods, base_segments, item_separator, respond_suffix
-    return frozenset(), (), None, None
 
 
 def _cli_inbox_handlers(tree: ast.Module) -> dict[str, int]:
@@ -485,7 +399,6 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
         FRONTEND_AUTH_OPERATIONS,
         TEAM_BROWSER_AUTH_OPERATIONS,
         STATIC_PARITY_OPERATIONS,
-        INBOX_OPERATIONS,
     )
     assert sum(len(bucket) for bucket in buckets) == len(CLASSIFIED_TEAM_OPERATIONS)
     assert operations == CLASSIFIED_TEAM_OPERATIONS
@@ -504,15 +417,11 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
 
 
-def test_team_inbox_operations_have_client_cli_and_mcp_wiring() -> None:
-    transport_tree = _load_tree("kora.client.transport")
+def test_team_inbox_operations_have_cli_and_mcp_wiring() -> None:
     cli_inbox_tree = _load_tree("kora.cli.inbox")
     cli_main_tree = _load_tree("kora.__main__")
     mcp_operating_tree = _load_tree("kora.mcp.operating")
 
-    methods, base_segments, item_separator, respond_suffix = _client_inbox_request(
-        transport_tree
-    )
     cli_handlers = _cli_inbox_handlers(cli_main_tree)
     cli_calls_inbox = any(
         isinstance(node, ast.Call)
@@ -524,10 +433,6 @@ def test_team_inbox_operations_have_client_cli_and_mcp_wiring() -> None:
     )
     declared_tools, dispatched_tools = _mcp_inbox_tools(mcp_operating_tree)
 
-    assert methods == frozenset({"GET", "POST"})
-    assert base_segments == ("/api/v1/namespaces/", "/inbox")
-    assert item_separator == "/"
-    assert respond_suffix == "/respond"
     assert cli_handlers == {"inbox": 6, "respond": 7}
     assert cli_calls_inbox is True
     assert declared_tools == {"kora_inbox", "kora_respond"}
