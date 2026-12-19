@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
 from types import TracebackType
 from typing import Self, TypeVar, cast
@@ -585,11 +586,26 @@ class KoraClient:
     ) -> GraphListing:
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphListing:
+            page = LaunchableGraphs.model_validate(value)
+            if cursor is not None and page.next_cursor == cursor:
+                raise ValueError("the graph page repeats the requested cursor")
+            if (
+                limit is not None
+                and re.fullmatch(r"[1-9][0-9]?|100", limit)
+                and len(page.items) > int(limit)
+            ):
+                raise ValueError("the graph page exceeds the requested limit")
+            if any(a.graph >= b.graph for a, b in pairwise(page.items)):
+                raise ValueError("graph names must be strictly increasing")
+            return GraphListing(page, value)
+
         values = (("limit", limit), ("cursor", cursor))
         return await self._request_json(
             "GET",
             LAUNCHABLE_GRAPHS_PATH.format(ns=namespace),
-            lambda value: GraphListing(LaunchableGraphs.model_validate(value), value),
+            decode,
             response_limit=GRAPH_RESPONSE_BYTES,
             query=tuple((key, value) for key, value in values if value is not None),
         )

@@ -8,16 +8,17 @@ from tests.cli.test_deploy_command import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.engine.graph_output_cases import child
 from tests.mcp.test_stdio_deploy import start
+from tests.support.observability import ProcessResult
 
 
-async def assert_invalid_read(
+async def read_through_clients(
     document: JsonObject,
     command: list[str],
     tool: str,
     arguments: JsonObject,
     *,
-    private: str,
-) -> None:
+    private: str | None = None,
+) -> tuple[ProcessResult, JsonObject]:
     body = json.dumps(document).encode()
     requests: list[bytes] = []
 
@@ -46,9 +47,26 @@ async def assert_invalid_read(
         ("CLI", cli.stdout + cli.stderr),
         ("MCP", json.dumps(session.lines).encode() + stderr),
     ):
-        if private.encode() in output or CREDENTIAL.encode() in output:
+        if CREDENTIAL.encode() in output or (
+            private is not None and private.encode() in output
+        ):
             leaks.append(client)
-    assert not leaks, "Clients disclosed private data from an invalid read"
+    assert not leaks, "Clients disclosed private data from a read"
+    return cli, result
+
+
+async def assert_invalid_read(
+    document: JsonObject,
+    command: list[str],
+    tool: str,
+    arguments: JsonObject,
+    *,
+    private: str,
+) -> None:
+    cli, result = await read_through_clients(
+        document, command, tool, arguments, private=private
+    )
+
     assert cli.code == 1
     assert result["isError"] is True
     assert result["structuredContent"] == json.loads(cli.stdout)

@@ -108,6 +108,8 @@ Both reads require current namespace read access (Viewer in team mode). They che
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
+The CLI and operating MCP reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if names repeat or arrive out of order, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. An empty page with a new cursor is valid.
+
 ### Schedule a weekly report
 
 Use the exact active version from `kora launchable-graphs weekly_report`. The following example submits the **same** message every Friday at 09:00 in Moscow. Supply the fixed inputs you want to repeat. A new deployment leaves this schedule unchanged. The service must be running with its scheduler and the matching execution profile.
