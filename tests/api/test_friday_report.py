@@ -242,6 +242,8 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
     assert delivered.empty()
     assert len(turns) == 2
     assert turns[0] == turns[1]
+    _, payload = turns[0].split("\n\nInput data (JSON)\n")
+    assert parse_json_object(json.loads(payload)) == params
     assert schedule.next_fire_at == FRIDAY + timedelta(days=7)
     assert visible == current
     assert saved.code == 0

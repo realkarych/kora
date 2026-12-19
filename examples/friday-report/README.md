@@ -18,7 +18,7 @@ The test reopens the database, finds Friday's run through MCP and compares its s
 
 These steps use subscription quota on each run and create a recurring schedule. Use a separate [personal installation and MCP setup](../../design/verification.md#create-a-personal-graph-through-mcp) with its service and worker running. Use synthetic inputs only. Command arguments can be visible to other processes.
 
-Set `KORA_URL`, `KORA_NAMESPACE=default` and the initial `KORA_TOKEN` for the CLI. Configure your MCP host to run `kora mcp --server operating` with `KORA_URL` and its own initial `KORA_MCP_TOKEN`. Keep the CLI token out of the MCP environment and both tokens out of prompts.
+In the CLI terminal use the same `base` as in the installation instructions, for example `base="$HOME/.local/share/kora"`. Export `KORA_URL`, `KORA_NAMESPACE=default` and the initial `KORA_TOKEN` for the CLI. Configure your MCP host with the absolute path to `$base/app/bin/kora`, the arguments `mcp --server operating`, `KORA_URL` and its own initial `KORA_MCP_TOKEN`. Keep the CLI token out of the MCP environment and both tokens out of prompts.
 
 ### Publish and check one run
 
@@ -26,8 +26,8 @@ From the repository root, compile and publish the reviewed graph.
 
 ```sh
 release=$(mktemp -d) &&
-  kora compile examples/weekly-report/graph.py --format json > "$release/graph.json" &&
-  kora deploy "$release/graph.json" --json
+  "$base/app/bin/kora" compile examples/weekly-report/graph.py --format json > "$release/graph.json" &&
+  "$base/app/bin/kora" deploy "$release/graph.json" --json
 ```
 
 Use the following tools in the MCP host with `namespace` set to `default`.
@@ -47,15 +47,15 @@ Call `kora_schedule` with the following arguments. Stop if a schedule already ex
 Replace `gv_ID` with the checked version ID. This repeats the **same five messages** every Friday at 09:00 Moscow time.
 
 ```sh
-kora schedule set weekly_report --graph-version gv_ID \
+"$base/app/bin/kora" schedule set weekly_report --graph-version gv_ID \
   --day fri --time 09:00 --timezone Europe/Moscow \
   --param "messages=$(cat examples/friday-report/messages.json)" --json
 ```
 
-Confirm the version and next Friday at 06:00 UTC through `kora_schedule` with `action` set to `show`. Leave the service running. After the scheduled time, check `items[0].last`. Require `outcome` to be `accepted`, the checked version and a fresh `run_id`. Follow and verify that run as above. Compare the saved report with `kora result run_ID --json` using Friday's ID.
+Confirm the version and next Friday at 06:00 UTC through `kora_schedule` with `action` set to `show`. Leave the service running. After the scheduled time, check `items[0].last`. Require `outcome` to be `accepted`, the checked version and a fresh `run_id`. Follow and verify that run as above. Compare the saved report with `"$base/app/bin/kora" result run_ID --json` using Friday's ID.
 
 Stop future runs when you finish.
 
 ```sh
-kora schedule pause weekly_report --json
+"$base/app/bin/kora" schedule pause weekly_report --json
 ```
