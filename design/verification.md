@@ -18,6 +18,10 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
 
+### Migration contention
+
+Run `uv run --no-sync pytest tests/db/test_shared_migration.py tests/db/test_postgres_migration_settings.py tests/db/test_transactions.py` against both local databases. Check cancellation and reopen, an incomplete upgrade, and simultaneous PostgreSQL readers and writers. Queue an exclusive request behind both, observe it in the server lock table and verify immediate refusal of new work both before and after the exclusive grant.
+
 ### Claude Code in the installed local runner
 
 Run the [local launcher tests](../tests/plugins/runtime/local/test_claude_runtime_launcher.py) with the wheel and its Claude extra installed. They use the Claude Agent SDK, a recorded CLI peer and a disposable file credential. The peer checks the rendered prompt by digest. The tests compare the live observation with the saved result after supervisor exit, then release the attempt. The adapter [refuses](../tests/plugins/harness/claude/test_adapter.py) a foreign harness, incompatible version or resume handle before launch. [Cancellation checks](../tests/plugins/harness/claude/test_session_lifecycle.py) exercise the SDK separately. These checks make no calls to Anthropic.
