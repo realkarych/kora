@@ -4,7 +4,7 @@ import socket
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import cast
+from datetime import UTC, datetime
 
 import pytest
 
@@ -26,9 +26,9 @@ from kora.plugins.harness.pi.mcp_witness_call import PiMcpWitnessCall
 from kora.plugins.harness.pi.shell_call import PiShellCall
 from kora.plugins.policy.allow_deny import AllowDenyPolicy
 from kora.protocols.common import FileStopBinding
+from kora.protocols.deadlines import ClockSample
 from kora.protocols.policy import PolicyDecision, PolicyLayers, ToolCallRequest
 from kora.protocols.secret_value import SecretValue
-from kora.protocols.time import SystemClock
 from kora.runner.calls import CallScope
 from kora.runner.process_stdio import StdioReader
 from tests.plugins.policy.policy_support import layers, workspace
@@ -43,8 +43,18 @@ class _MutableClock:
     def __init__(self, now_ns: int = 1_000_000_000) -> None:
         self.now_ns = now_ns
 
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
     def monotonic_ns(self) -> int:
         return self.now_ns
+
+    def sample(self) -> ClockSample:
+        return ClockSample(wall=self.now(), monotonic_ns=self.now_ns)
+
+    async def sleep_until(self, deadline_ns: int) -> None:
+        while self.now_ns < deadline_ns:
+            await asyncio.sleep(0)
 
 
 @dataclass
@@ -71,8 +81,18 @@ async def _read_peer_command(
     activate = json.loads(raw_activate)
     assert activate["kind"] == "activate"
     assert activate["nonce"] == NONCE
-    challenge = cast(str, activate["challenge"])
+    challenge = activate["challenge"]
+    assert isinstance(challenge, str)
     return command, challenge
+
+
+async def _cancel_peer(peer: asyncio.Task[None]) -> None:
+    if not peer.done():
+        peer.cancel()
+    try:
+        await peer
+    except asyncio.CancelledError:
+        pass
 
 
 @asynccontextmanager
@@ -110,7 +130,7 @@ async def _connected_channel(
             (reader, writer),
             nonce,
             clock.monotonic_ns() + cutoff_delta_ns,
-            cast(SystemClock, clock),
+            clock,
             lambda _final: None,
             noop_async,
             noop_final,
@@ -269,11 +289,14 @@ async def test_initialize_credential_prompt_and_usage_settlement(
             await pair.peer_writer.drain()
 
         peer = asyncio.create_task(fake_peer())
-        await pair.channel.initialize(ORIGIN, MODEL)
-        secret: SecretValue = kora_capture.scope.admit("sk-fixture-key")
-        await pair.channel.credential(secret)
-        answer = await pair.channel.prompt("hello")
-        await peer
+        try:
+            await pair.channel.initialize(ORIGIN, MODEL)
+            secret: SecretValue = kora_capture.scope.admit("sk-fixture-key")
+            await pair.channel.credential(secret)
+            answer = await pair.channel.prompt("hello")
+            await peer
+        finally:
+            await _cancel_peer(peer)
         rows, coverage = pair.channel.usage_snapshot()
 
     assert answer == "final-answer"
@@ -308,7 +331,7 @@ async def test_phase_mismatch_and_prompt_validation_refuse() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reported_failure_and_trailing_bytes_after_terminal() -> None:
+async def test_reported_failure_revokes_channel() -> None:
     async with _connected_channel() as pair:
 
         async def fail_peer() -> None:
@@ -326,12 +349,63 @@ async def test_reported_failure_and_trailing_bytes_after_terminal() -> None:
             await pair.peer_writer.drain()
 
         peer = asyncio.create_task(fail_peer())
-        with pytest.raises(BridgeReportedFailure) as failure:
-            await pair.channel.initialize(ORIGIN, MODEL)
-        await peer
+        try:
+            with pytest.raises(BridgeReportedFailure) as failure:
+                await pair.channel.initialize(ORIGIN, MODEL)
+            await peer
+        finally:
+            await _cancel_peer(peer)
 
     assert failure.value.code == "startup"
     assert failure.value.status is None
+    assert pair.revoked == [True]
+
+
+@pytest.mark.asyncio
+async def test_trailing_bytes_after_terminal_refuses_protocol(
+    kora_capture: Capture,
+) -> None:
+    async with _connected_channel(usage_exit=lambda: 0) as pair:
+
+        async def trailing_peer() -> None:
+            _, init_ch = await _read_peer_command(pair.peer_reader)
+            pair.peer_writer.write(
+                _encode({"kind": "ready", "nonce": NONCE, "challenge": init_ch})
+            )
+            await pair.peer_writer.drain()
+            _, cred_ch = await _read_peer_command(pair.peer_reader)
+            pair.peer_writer.write(
+                _encode(
+                    {"kind": "credential_ready", "nonce": NONCE, "challenge": cred_ch}
+                )
+            )
+            await pair.peer_writer.drain()
+            _, prompt_ch = await _read_peer_command(pair.peer_reader)
+            pair.peer_writer.write(
+                _encode(
+                    {
+                        "kind": "terminal",
+                        "nonce": NONCE,
+                        "challenge": prompt_ch,
+                        "text": "final-answer",
+                    }
+                )
+                + b"x"
+            )
+            pair.peer_writer.write_eof()
+            await pair.peer_writer.drain()
+
+        peer = asyncio.create_task(trailing_peer())
+        try:
+            await pair.channel.initialize(ORIGIN, MODEL)
+            await pair.channel.credential(kora_capture.scope.admit("sk-fixture-key"))
+            with pytest.raises(BridgeRefused) as refused:
+                await pair.channel.prompt("hello")
+            await peer
+        finally:
+            await _cancel_peer(peer)
+
+    assert refused.value.code == "protocol"
     assert pair.revoked == [True]
 
 
@@ -352,8 +426,11 @@ async def test_deadline_and_revoke_are_idempotent_and_note_usage_gap() -> None:
             await gap_pair.peer_writer.drain()
 
         peer = asyncio.create_task(init_peer())
-        await gap_pair.channel.initialize(ORIGIN, MODEL)
-        await peer
+        try:
+            await gap_pair.channel.initialize(ORIGIN, MODEL)
+            await peer
+        finally:
+            await _cancel_peer(peer)
         gap_pair.channel.revoke()
         gap_pair.channel.revoke()
         _, coverage = gap_pair.channel.usage_snapshot()
@@ -365,8 +442,9 @@ async def test_deadline_and_revoke_are_idempotent_and_note_usage_gap() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("violation", ["non-canonical", "oversized"])
 async def test_rejects_oversized_or_non_canonical_usage_frame(
-    kora_capture: Capture,
+    kora_capture: Capture, violation: str
 ) -> None:
     async with _connected_channel(usage_exit=lambda: 0) as pair:
 
@@ -384,32 +462,37 @@ async def test_rejects_oversized_or_non_canonical_usage_frame(
             )
             await pair.peer_writer.drain()
             _, prompt_ch = await _read_peer_command(pair.peer_reader)
-            payload = (
-                json.dumps(
-                    {
-                        "kind": "usage",
-                        "nonce": NONCE,
-                        "challenge": prompt_ch,
-                        "response": 1,
-                        "model": MODEL,
-                        "stage": "start",
-                        "gap": False,
-                        "observed_at": TIME_1,
-                    },
-                    separators=(", ", ": "),
-                ).encode()
-                + b"\n"
-            )
-            assert len(payload) <= MAX_USAGE_BYTES
+            frame: dict[str, object] = {
+                "kind": "usage",
+                "nonce": NONCE,
+                "challenge": prompt_ch,
+                "response": 1,
+                "model": MODEL,
+                "stage": "start",
+                "gap": False,
+                "observed_at": TIME_1,
+            }
+            if violation == "oversized":
+                base = _encode(frame)
+                pad_len = MAX_USAGE_BYTES + 1 - len(_encode({**frame, "pad": ""}))
+                frame["pad"] = "a" * pad_len
+                payload = _encode(frame)
+                assert len(base) <= MAX_USAGE_BYTES < len(payload)
+            else:
+                payload = json.dumps(frame, separators=(", ", ": ")).encode() + b"\n"
+                assert len(payload) <= MAX_USAGE_BYTES
             pair.peer_writer.write(payload)
             await pair.peer_writer.drain()
 
         peer = asyncio.create_task(peer_script())
-        await pair.channel.initialize(ORIGIN, MODEL)
-        await pair.channel.credential(kora_capture.scope.admit("sk-fixture-key"))
-        with pytest.raises(BridgeRefused) as refused:
-            await pair.channel.prompt("hello")
-        await peer
+        try:
+            await pair.channel.initialize(ORIGIN, MODEL)
+            await pair.channel.credential(kora_capture.scope.admit("sk-fixture-key"))
+            with pytest.raises(BridgeRefused) as refused:
+                await pair.channel.prompt("hello")
+            await peer
+        finally:
+            await _cancel_peer(peer)
 
     assert refused.value.code == "protocol"
     assert pair.revoked == [True]
@@ -438,7 +521,7 @@ async def test_cancellation_during_prompt_revokes_channel(
             await pair.peer_writer.drain()
             await _read_peer_command(pair.peer_reader)
             prompt_seen.set()
-            await asyncio.sleep(5)
+            await asyncio.Event().wait()
 
         peer = asyncio.create_task(silent_peer())
         try:
@@ -450,10 +533,6 @@ async def test_cancellation_during_prompt_revokes_channel(
             with pytest.raises(asyncio.CancelledError):
                 await task
         finally:
-            peer.cancel()
-            try:
-                await peer
-            except asyncio.CancelledError:
-                pass
+            await _cancel_peer(peer)
 
     assert pair.revoked == [True]

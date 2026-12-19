@@ -99,7 +99,7 @@ class _HangingClient:
         layers: PolicyLayers,
         protected_paths: tuple[str, ...],
     ) -> PolicyDecision:
-        await asyncio.sleep(5)
+        await asyncio.Event().wait()
         return PolicyDecision(True, "allowed")
 
 
@@ -398,16 +398,22 @@ async def test_file_calls_reject_non_string_path_invalid_reason_and_oversized_re
     tmp_path: Path, kora_capture: Capture
 ) -> None:
     context = context_for(kora_capture)
+    staged_paths: list[str] = []
+    dispatched = 0
 
     def oversized_stage(
         tool: PolicyFileTool, path: str, arguments: JsonObject
     ) -> FileOperation:
+        staged_paths.append(path)
+
         async def run(
             evidence: PolicyFileEvidence,
             cutoff_ns: int,
             current: object,
             bind_stop: FileStopBinding | None,
         ) -> str:
+            nonlocal dispatched
+            dispatched += 1
             return "x" * 8193
 
         return run
@@ -435,21 +441,21 @@ async def test_file_calls_reject_non_string_path_invalid_reason_and_oversized_re
     )
     cutoff = context.clock.monotonic_ns() + 1_000_000_000
 
-    with pytest.raises(PolicyFileRefused):
+    with pytest.raises(PolicyFileRefused, match="pi_file_refused"):
         await oversized_files.run(
             FileRequest("file-0", "read", {"path": 123}),
             cutoff,
             lambda: True,
             lambda stop: stop,
         )
-    with pytest.raises(PolicyFileRefused):
+    with pytest.raises(PolicyFileRefused, match="pi_file_refused"):
         await invalid_files.run(
             FileRequest("file-1", "read", {"path": "item.txt"}),
             cutoff,
             lambda: True,
             lambda stop: stop,
         )
-    with pytest.raises(PolicyFileRefused):
+    with pytest.raises(PolicyFileRefused, match="pi_file_refused"):
         await oversized_files.run(
             FileRequest("file-2", "read", {"path": "item.txt"}),
             cutoff,
@@ -457,8 +463,8 @@ async def test_file_calls_reject_non_string_path_invalid_reason_and_oversized_re
             lambda stop: stop,
         )
 
-    assert oversized_files.observer is None
-    assert invalid_files.observer is None
+    assert staged_paths == ["item.txt", "item.txt"]
+    assert dispatched == 1
 
 
 def test_mcp_witness_init_refuses_wrong_harness_or_output_format(
