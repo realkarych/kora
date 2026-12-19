@@ -81,6 +81,33 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 
 On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
 
+### Create a personal graph through MCP
+
+For an offline rehearsal, run `uv run --no-sync pytest tests/api/test_personal_authoring.py` in the development environment. The [test](../tests/api/test_personal_authoring.py) writes a new Python graph, uses two stdio processes against the personal service on loopback, corrects a rejected input and checks the prompt sent to a local Codex peer. It reopens SQLite and checks the saved answer and usage. The source and model reply are fixtures. Live authoring and execution on a clean Mac remain separate checks.
+
+For the live exercise on Apple silicon, use the [installation above](#run-the-feedback-graph-on-a-mac) and a ChatGPT sign-in. On a fresh checkout run only the installation command with the same `base`. Set `codex` to the absolute path of the pinned executable itself. A symlink or launcher will fail verification. The authoring client may incur its own charges. Starting a graph uses your subscription.
+
+In an operator terminal, start a new instance once. Keep its state, credentials and logs outside the author's workspace. Wait for `api.serving_bound` in the private log before connecting.
+
+```sh
+(
+  set -euC
+  umask 077
+  mkdir -m 700 "$base/personal"
+  cd "$base/personal"
+  KORA_PERSONAL_CODEX="$codex" "$base/app/bin/kora" api --port 8000 >credentials 2>service.log
+)
+```
+
+Configure a trusted local MCP client to launch the installed `kora` executable twice in a separate workspace, with arguments `mcp --server authoring` and `mcp --server operating`. In each server's protected environment set `KORA_URL=http://127.0.0.1:8000` and supply only the `KORA_MCP_TOKEN` value from the private credentials file. Keep `KORA_TOKEN` with the operator. Restrict the external agent's file access to the workspace. Keep credentials, the state path and logs out of its context and tool arguments. The two servers share the same personal grant. The Codex step inside the worker runs with MCP disabled.
+
+1. Ask the external agent to write a [single Codex step](graph.md#author-compile-release) named `assign` in a graph called `route_issue` in `default`. Require a nonempty string `issue`. Route guide errors to `docs` and software defects to `engineering` in the output field `owner`. Review the source.
+2. Use `kora_compile` with the local path and `format=json`. Save the successful `structuredContent` as JSON without reordering keys. Pass its file path to `kora_deploy`. Call `kora_launchable_graphs` with `namespace=default` and `graph=route_issue`. Check the input schema and match the graph version ID to the deployment receipt.
+3. Use `kora_trigger` with that `graph_version`, namespace, graph, a fresh idempotency key and `params={"issue":"The setup guide links to a missing page."}`. Follow `kora_runs` with `mode=events`, namespace and run ID until `run.succeeded` or failure. Check that `kora_result` for that run reports the pinned version, step `assign` and output `{"owner":"docs"}`.
+4. Stop the service. In the same private directory restart the API with the same executable and port, redirecting stdout and stderr to fresh private files. Preserve `credentials` and `.kora-data`. Reconnect the operating client and compare the saved result, attempt ID and usage with the first read.
+
+The synthetic issue is a rehearsal. For [personal acceptance](../README.md#personal-use), choose a real task, write down how to check the result in advance and repeat this workflow on a clean Mac with a live agent.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.
