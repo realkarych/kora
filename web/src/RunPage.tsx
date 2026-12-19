@@ -25,6 +25,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const [open, setOpen] = useState(false)
   const [graphs, setGraphs] = useState<string | null>(null)
   const [theme, setTheme] = useState<Theme>('system')
+  const initialRead = useRef<number | undefined>(undefined)
   const read = useRef<AbortController | null>(null)
   const logout = useRef<AbortController | null>(null)
   const account = useRef<HTMLButtonElement>(null)
@@ -38,11 +39,16 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     denyTranscripts(false)
   }
 
-  const discard = useCallback(() => {
+  const cancelRead = useCallback(() => {
+    window.clearTimeout(initialRead.current)
+    initialRead.current = undefined
     read.current?.abort()
     read.current = null
-    setAccess(null)
   }, [])
+  const discard = useCallback(() => {
+    cancelRead()
+    setAccess(null)
+  }, [cancelRead])
   const clear = useCallback((next: Phase) => {
     navigation.clear()
     discard()
@@ -92,21 +98,18 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       return
     }
     if (graphs) return
-    let current = true
     const focus = () => {
       if (marker !== csrfToken()) expire()
       else if (scope) discard()
       else refresh()
     }
-    queueMicrotask(() => { if (current) refresh() })
+    initialRead.current = window.setTimeout(refresh, 0)
     window.addEventListener('focus', focus)
     return () => {
-      current = false
       window.removeEventListener('focus', focus)
-      read.current?.abort()
-      read.current = null
+      cancelRead()
     }
-  }, [scope, phase, marker, discard, expire, refresh, graphs, generation])
+  }, [scope, phase, marker, cancelRead, discard, expire, refresh, graphs, generation])
 
   useLayoutEffect(() => () => { logout.current?.abort(); logout.current = null }, [])
 
@@ -177,7 +180,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           discard()
           setGraphs(namespace)
         }}
-        openRun={openFromSession}
+        key={`access-${String(generation)}`} openRun={openFromSession}
         signOut={() => { void signOut() }} load={position => { void load(position) }}
         theme={theme} chooseTheme={setTheme} />}
     </> : <div role="status">
