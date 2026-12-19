@@ -318,6 +318,15 @@ def test_cli_approval_leaves_invalid_context_paths_to_their_own_check(
                 ("IR028", APPROVAL_PATH + ("inputs", "gate")),
             ],
         ),
+        (
+            True,
+            {
+                "vcs_ref": "inputs.change",
+                "gate_digests": ["inputs.gate", "inputs.gate"],
+            },
+            None,
+            [("IR028", APPROVAL_PATH + ("config", "binds", "gate_digests", 1))],
+        ),
     ],
     ids=[
         "disabled-without-reads-heads",
@@ -325,6 +334,7 @@ def test_cli_approval_leaves_invalid_context_paths_to_their_own_check(
         "missing-vcs-ref",
         "optional-vcs-ref",
         "invalid-gate-digest",
+        "duplicate-gate-digest",
     ],
 )
 def test_cli_approval_binds_gate_respects_reads_heads(

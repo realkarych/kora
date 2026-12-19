@@ -2,7 +2,11 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from kora.db.connection import Database
+from kora.db.connection import (
+    Database,
+    DatabaseSnapshotRejected,
+    DatabaseWriterRejected,
+)
 from kora.db.identifiers import Clock, IdentifierGenerator
 from kora.db.pending_head_discovery import PendingHeadCandidate, PendingHeadPage
 from kora.engine.bound_approval import (
@@ -11,6 +15,7 @@ from kora.engine.bound_approval import (
     HeadReader,
     observe_pending_head,
 )
+from kora.engine.locks import LockError
 from kora.ir.vcs_ref import VcsRef
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.common import ProtocolContext
@@ -179,6 +184,9 @@ class PendingHeadObserver:
         except BoundApprovalInvalid:
             _emit_checked("invalid")
             return "invalid", reader.consumed
+        except (DatabaseSnapshotRejected, DatabaseWriterRejected, LockError):
+            _emit_checked("transient_db_error")
+            return "transient_db_error", reader.consumed
         except KoraProtocolError:
             _emit_checked("vcs_error")
             return "vcs_error", reader.consumed

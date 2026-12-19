@@ -117,6 +117,11 @@ def cli_approval_installation_findings(
                         "Bound approval gate digest must reference a direct command "
                         "result.",
                     )
+                elif gate_name in gate_names:
+                    yield (
+                        ("config", "binds", "gate_digests", index),
+                        "Bound approval gate_digests entries must be unique.",
+                    )
                 else:
                     gate_names.add(gate_name)
     for name, reference in inputs.items():

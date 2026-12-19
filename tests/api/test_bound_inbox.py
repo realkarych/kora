@@ -565,3 +565,262 @@ def test_bound_inbox_cli_rejects_invalid_flag_combinations(
     assert cursor_with_item.value.exit_code == 2
     assert bad_status.value.exit_code == 2
     assert reply_without_item.value.exit_code == 2
+
+
+@pytest.mark.asyncio
+async def test_bound_inbox_non_team_deadline_crossing_before_commit_refuses(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await _seed_tokens(database, case)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    from datetime import datetime
+
+    profile = installed_worker_profile("2000", heartbeat=True)
+    assert profile is not None
+
+    class _BeforeCommitClock(AuthorityClock):
+        def __init__(self, initial: datetime) -> None:
+            super().__init__(initial)
+            self.armed = False
+            self.calls = 0
+
+        def now(self) -> datetime:
+            if self.armed:
+                self.calls += 1
+                if self.calls >= 4:
+                    return START + timedelta(hours=2)
+            return super().now()
+
+    ticking_clock = _BeforeCommitClock(case.clock.moment)
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        kora_capture.diagnostics,
+        ticking_clock,
+        RequestIds(),
+        bound_inbox=BoundInboxRoutes(
+            database=database,
+            clock=ticking_clock,
+            identifiers=case.identifiers,
+            limits=profile.limits,
+            vcs=world.provider,
+            vcs_context=world.context,
+        ),
+    )
+    headers = {"authorization": f"Bearer {REVIEWER_CREDENTIAL}"}
+
+    async with (
+        lifespan(app),
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url=BASE_URL,
+            trust_env=False,
+        ) as http,
+    ):
+        detail = await http.get(
+            f"/api/v1/namespaces/default/inbox/bound/{opened.approval_id}",
+            headers=headers,
+        )
+        review = BoundInboxReview.model_validate_json(detail.content)
+        ticking_clock.armed = True
+        respond = await http.post(
+            f"/api/v1/namespaces/default/inbox/bound/{opened.approval_id}/respond",
+            headers=headers,
+            json={"revision": review.revision, "decision": "approve"},
+        )
+    async with database.read_transaction() as reader:
+        status = await reader.scalar(
+            select(approval_request.c.status).where(
+                approval_request.c.id == opened.approval_id
+            )
+        )
+
+    assert respond.status_code == 409
+    assert respond.json()["error"]["code"] == "API006"
+    assert status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_bound_inbox_mcp_respond_happy_path(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await _seed_tokens(database, case)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    fixture = _build_app(database, case, kora_capture, world.provider, world.context)
+    ctx = cast("ServerRequestContext[object]", object())
+
+    async with (
+        lifespan(fixture.app),
+        KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=fixture.app) as client,
+    ):
+        tools = OperatingTools(client, kora_capture.diagnostics)
+        review = await client.get_bound_inbox_item("default", opened.approval_id)
+        mcp_result = await tools.call_tool(
+            ctx,
+            types.CallToolRequestParams(
+                name="kora_bound_respond",
+                arguments={
+                    "namespace": "default",
+                    "item": opened.approval_id,
+                    "revision": review.response.revision,
+                    "decision": "approve",
+                    "comments": "Looks good",
+                },
+            ),
+        )
+
+    assert mcp_result.is_error is not True
+    assert mcp_result.structured_content is not None
+    assert mcp_result.structured_content["status"] == "approved"
+    assert mcp_result.structured_content["node_status"] == "succeeded"
+    assert mcp_result.structured_content["bound_commit_sha"] == world.base
+    assert mcp_result.structured_content["observed_head_sha"] == world.base
+
+
+@pytest.mark.asyncio
+async def test_bound_inbox_team_grant_authorizes_and_revokes(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    from sqlalchemy import update
+
+    from kora.db.tables import team_identity, team_membership, team_token
+    from kora.ir.json import JsonObject
+    from kora.protocols.authentication import (
+        AuthenticationCapabilities,
+        AuthenticationContext,
+        Principal,
+        RequestInfo,
+        TeamNamespaceGrant,
+    )
+    from kora.protocols.errors import KoraProtocolError
+
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await open_case_approval(database, case, make_spec(case, world))
+    owner_id = case.identifiers.new()
+    token_id = case.identifiers.new()
+    credential = "kora_test_team_reviewer_" + "t" * 24
+    digest = sha256(credential.encode("utf-8")).hexdigest()
+    clock = AuthorityClock(case.clock.moment)
+    expires_at = clock.moment + timedelta(hours=1)
+    async with database.transaction() as writer:
+        await writer.execute(
+            team_identity.insert().values(
+                id=owner_id,
+                issuer="https://idp.example.invalid",
+                subject="team-reviewer",
+                enabled=True,
+                created_at=clock.moment,
+                updated_at=clock.moment,
+            )
+        )
+        await writer.execute(
+            team_membership.insert().values(
+                owner_id=owner_id,
+                namespace_id=case.scope.namespace_id,
+                viewer=True,
+                operator=False,
+                editor=False,
+                admin=False,
+                transcripts=True,
+                approve=True,
+                created_at=clock.moment,
+                updated_at=clock.moment,
+            )
+        )
+        await writer.execute(
+            team_token.insert().values(
+                id=token_id,
+                owner_id=owner_id,
+                purpose="cli",
+                digest=digest,
+                created_at=clock.moment,
+                updated_at=clock.moment,
+                expires_at=expires_at,
+                revoked_at=None,
+            )
+        )
+
+    principal = Principal(
+        kind="user",
+        owner=owner_id,
+        token_id=token_id,
+        namespaces=(),
+        approve=False,
+        platform=False,
+        runtime=None,
+        team_grants=(
+            TeamNamespaceGrant(
+                namespace_id=case.scope.namespace_id,
+                viewer=True,
+                operator=False,
+                editor=False,
+                admin=False,
+                transcripts=True,
+                approve=True,
+            ),
+        ),
+    )
+
+    class _TeamAuth:
+        name = "test_team"
+        config_schema: JsonObject = {}
+
+        def capabilities(self) -> AuthenticationCapabilities:
+            return AuthenticationCapabilities()
+
+        async def authenticate(
+            self, request: RequestInfo, ctx: AuthenticationContext
+        ) -> Principal:
+            if request.authorization == f"Bearer {credential}":
+                return principal
+            raise KoraProtocolError("invalid_token", "invalid token", False, {})
+
+        async def revoke(self, token_id: str, ctx: AuthenticationContext) -> None:
+            return None
+
+    profile = installed_worker_profile("2000", heartbeat=True)
+    assert profile is not None
+    app = create_application(
+        _TeamAuth(),
+        kora_capture.diagnostics,
+        clock,
+        RequestIds(),
+        bound_inbox=BoundInboxRoutes(
+            database=database,
+            clock=clock,
+            identifiers=case.identifiers,
+            limits=profile.limits,
+            vcs=world.provider,
+            vcs_context=world.context,
+        ),
+    )
+    headers = {"authorization": f"Bearer {credential}"}
+
+    async with (
+        lifespan(app),
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url=BASE_URL,
+            trust_env=False,
+        ) as http,
+    ):
+        allowed = await http.get(
+            "/api/v1/namespaces/default/inbox/bound", headers=headers
+        )
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(team_membership)
+                .where(team_membership.c.owner_id == owner_id)
+                .values(approve=False)
+            )
+        revoked = await http.get(
+            "/api/v1/namespaces/default/inbox/bound", headers=headers
+        )
+
+    assert allowed.status_code == 200
+    assert len(BoundInboxPage.model_validate_json(allowed.content).items) == 1
+    assert revoked.status_code == 403

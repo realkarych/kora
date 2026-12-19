@@ -116,7 +116,6 @@ async def _add_bound_approval(
             needs_scheduling=False,
         )
         node_id = await seed.node(run_id, f"approve_{suffix}", status="pending")
-        artifact_id = case.artifact_id
         from kora.db.tables import artifact_version
         from tests.db.seed import DIGEST
 
@@ -545,3 +544,38 @@ async def test_observer_returns_noop_when_run_cancelled_during_check(
     assert batch.physical_calls == 1
     assert status == "pending"
     assert pool.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_observer_isolates_transient_db_lock_error_and_releases_credit(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    from kora.engine.locks import LockError
+
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await open_case_approval(database, case, make_spec(case, world))
+
+    class _LockErrorReader:
+        async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
+            raise LockError("simulated lock timeout")
+
+    pool = ObservationCreditPool(capacity=1)
+    observer = PendingHeadObserver(
+        database,
+        _LockErrorReader(),
+        world.context,
+        case.clock.now,
+        case.identifiers,
+        pool=pool,
+    )
+    sweep = PendingHeadSweep(page_size=10)
+
+    async with database.read_transaction() as conn:
+        page = await sweep.next_page(conn)
+    batch = await observer.process_page(page, lambda: False)
+
+    assert batch.changed is False
+    assert batch.physical_calls == 1
+    assert pool.in_use == 0
+    assert pool.available == 1

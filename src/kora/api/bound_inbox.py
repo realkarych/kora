@@ -280,6 +280,7 @@ class BoundInboxRoutes:
                 and permits(principal, namespace_id, NamespaceOperation.RESULT)
             ):
                 return refusal(Code.FORBIDDEN)
+            expiry = None
             if is_team:
                 expiry = await TeamDirectory().reviewer_expiry(
                     reader,
@@ -294,6 +295,8 @@ class BoundInboxRoutes:
                 records, next_cursor = await list_bound_approvals(
                     reader, namespace_id, cursor=cursor, status=status_filter
                 )
+                if expiry is not None and expiry <= self.clock.now():
+                    return refusal(Code.FORBIDDEN)
                 return _json_response(
                     BoundInboxPage(
                         items=tuple(record.item for record in records),
@@ -304,6 +307,8 @@ class BoundInboxRoutes:
             if record is None:
                 return refusal(Code.NOT_FOUND)
             if not post:
+                if expiry is not None and expiry <= self.clock.now():
+                    return refusal(Code.FORBIDDEN)
                 return _json_response(
                     BoundInboxReview(
                         item=record.item,
@@ -390,11 +395,12 @@ class BoundInboxRoutes:
                 reply=(principal, answer, active),
                 observed_head_sha=observed_head,
                 vcs_error=vcs_error,
+                expected_target_ref=snapshot.target_ref,
             )
-            if is_team and resolution.status in ("approved", "rejected"):
+            if resolution.status in ("approved", "rejected"):
 
                 def before_commit() -> None:
-                    if not active():
+                    if is_team and not active():
                         raise TeamAuthorityInvalid()
                     if (
                         snapshot.wake_at is not None

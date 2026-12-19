@@ -64,6 +64,7 @@ CHANNEL_PATTERN: Final[str] = r"^[a-z][a-z0-9_.-]{0,63}$"
 MAX_GATE_DIGESTS: Final[int] = 32
 MAX_BOUND_DIGESTS_BYTES: Final[int] = 4_096
 MAX_FORM_BYTES: Final[int] = 16_384
+MAX_EVALUATION_ERROR_BYTES: Final[int] = 4_096
 MAX_OBSERVATION_BYTES: Final[int] = 65_536
 MAX_BACKOFF_FAILURES: Final[int] = 1_000_000
 BASE_BACKOFF_SECONDS: Final[int] = 5
@@ -1112,24 +1113,30 @@ def _parse_optional_cost(
     return cost, digest
 
 
-def _parse_optional_error(raw: object) -> WireBoundApprovalError | None:
-    if raw is None:
+def _parse_optional_error(
+    raw: object, *, present: bool
+) -> WireBoundApprovalError | None:
+    if not present:
         return None
+    if raw is None:
+        raise BoundApprovalInvalid("evaluation_error is missing or oversized")
     try:
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
-        if not isinstance(payload, dict):
-            return None
-        mapping = cast(dict[object, object], payload)
-        error_class = mapping.get("error_class")
-        reason = mapping.get("reason")
-        if not isinstance(error_class, str) or not isinstance(reason, str):
-            return None
+        parsed = parse_json_object(payload, max_bytes=MAX_EVALUATION_ERROR_BYTES)
+        error_class = parsed.get("error_class")
+        reason = parsed.get("reason")
+        if (
+            set(parsed.keys()) != {"error_class", "reason"}
+            or not isinstance(error_class, str)
+            or not isinstance(reason, str)
+        ):
+            raise BoundApprovalInvalid("evaluation_error is invalid")
         return WireBoundApprovalError(
             error_class=ErrorClass(error_class),
             reason=reason,
         )
     except (ValidationError, ValueError):
-        return None
+        raise BoundApprovalInvalid("evaluation_error is invalid") from None
 
 
 def _parse_bound_status(value: str) -> BoundApprovalStatus:
@@ -1176,6 +1183,7 @@ def _build_bound_record(
         raw_cost,
         raw_observation,
         raw_error,
+        error_present,
         wait_status,
         node_status,
         run_status,
@@ -1194,7 +1202,7 @@ def _build_bound_record(
             )
         if observation.current is not None:
             target_ref = observation.current.ref
-    parsed_error = _parse_optional_error(raw_error)
+    parsed_error = _parse_optional_error(raw_error, present=bool(error_present))
     deadline = None if wake_at is None else normalise_timestamp(cast(datetime, wake_at))
     observed = (
         str(observed_sha)
@@ -1249,7 +1257,9 @@ def _bound_record_statement(
     observation_text, _ = payload_projection(
         connection, timer.observation, MAX_OBSERVATION_BYTES
     )
-    error_text, _ = payload_projection(connection, req.evaluation_error, 4096)
+    error_text, _ = payload_projection(
+        connection, req.evaluation_error, MAX_EVALUATION_ERROR_BYTES
+    )
     return cast(
         Select[tuple[object, ...]],
         (
@@ -1273,6 +1283,7 @@ def _bound_record_statement(
                 cost_text,
                 observation_text,
                 error_text,
+                req.evaluation_error.is_not(None),
                 timer.status,
                 node.status,
                 parent.status,
@@ -1454,6 +1465,7 @@ async def resolve_bound_approval(
     reply: tuple[Principal, BoundInboxAnswer, Callable[[], bool]] | None = None,
     observed_head_sha: str | None = None,
     vcs_error: str | None = None,
+    expected_target_ref: VcsRef | None = None,
 ) -> BoundApprovalResolution:
     """Resolve, expire, or invalidate a commit-bound approval under the run lock."""
     await _require_writer_scope(context)
@@ -1587,6 +1599,20 @@ async def resolve_bound_approval(
             observed_head_sha=record.item.observed_head_sha,
         )
     active_target_ref = observation.current.ref
+    if expected_target_ref is not None and active_target_ref != expected_target_ref:
+        raise BoundApprovalConflict("pending_head target ref changed during resolution")
+    if reply is not None:
+        _, reply_answer, reply_active = reply
+        if reply_answer.revision != record.revision or not reply_active():
+            return BoundApprovalResolution(
+                status="stale",
+                approval_id=record.item.id,
+                wait_id=record.wait_id,
+                approval_status=record.item.status,
+                node_status=record.node_status,
+                bound_commit_sha=record.item.bound_commit_sha,
+                observed_head_sha=record.item.observed_head_sha,
+            )
     if vcs_error == MISSING_REF_CODE:
         invalidated = await _invalidate_pending_head(
             connection,
