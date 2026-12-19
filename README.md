@@ -34,6 +34,8 @@ Expect JSON with three nodes named `agent`, `gate` and `approve`. To compile the
 
 [Run the report on a Mac](design/verification.md#run-the-feedback-graph-on-a-mac) to see how two customers with one billing complaint each outrank 30 delivery complaints from one customer. The installed worker uses your Codex sign-in, then runs a checked Python module. Read the report, message IDs and token counts with `kora result run_ID --json` after restarting Kora.
 
+[Check team storage on Linux](design/verification.md#isolated-team-storage-on-linux) with `bash deploy/team/check.sh`. The check runs the installed API and scheduler with a recorded worker turn, PostgreSQL and a versioned S3 bucket. It verifies a teammate's access after restart and removes the test installation on exit.
+
 [Engineering design](design/README.md) · [Apache License 2.0](LICENSE)
 
 ## From an issue to a pull request

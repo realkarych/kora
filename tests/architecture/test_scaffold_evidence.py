@@ -954,7 +954,17 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
     supervisor = "test_pi_ordinary_installed_supervisor_uses_qualified_kit"
     doctor = "test_ordinary_installed_doctor_refuses_substituted_members"
     sessions = tuple(
-        f"{LAUNCH_MODULES[3]}::{supervisor}[{case}]" for case in ("timeout", "success")
+        f"{LAUNCH_MODULES[3]}::{supervisor}[{case}]"
+        for case in ("success", "http-401-extra", "error[timeout]")
+    )
+    failures = tuple(
+        f"{LAUNCH_MODULES[3]}::{supervisor}[{case}]"
+        for case in ("http-401", "http-429", "http-500", "error", "timeout", "invalid")
+    )
+    rechecks = (
+        f"{LAUNCH_MODULES[3]}::test_pi_sdk_rechecks_installation_before_activation",
+        f"{LAUNCH_MODULES[3]}::test_pi_sdk_rechecks_staged_authority_before_key[changed-bytes]",
+        f"{LAUNCH_MODULES[3]}::test_pi_sdk_rechecks_staged_authority_before_key[ancestor-module]",
     )
     substitutions = tuple(
         f"{LAUNCH_MODULES[3]}::{doctor}[{member}]"
@@ -962,23 +972,32 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
     )
     neighbours = (
         f"{LAUNCH_MODULES[3]}::Case::{supervisor}[success]",
+        f"{LAUNCH_MODULES[3]}::Case::{supervisor}[timeout]",
+        f"{LAUNCH_MODULES[3]}::Case::test_pi_sdk_rechecks_installation_before_activation",
         f"{LAUNCH_MODULES[3]}::{doctor}_extra[node]",
     )
-    other_module = f"{LAUNCH_MODULES[2]}::{supervisor}[success]"
-    native = (*sessions, *substitutions, *neighbours)
-    nodes = (*launch_nodes(platform), *native, other_module)
+    other_module = tuple(
+        f"{LAUNCH_MODULES[2]}::{supervisor}[{case}]" for case in ("success", "timeout")
+    )
+    native = (*sessions, *failures, *substitutions, *rechecks, *neighbours)
+    nodes = (*launch_nodes(platform), *native, *other_module)
 
     partition = local_runtime_partition(nodes, platform)
 
     if platform == "macos-15":
         assert partition[FIRST_LAUNCH] == (
             *MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
+            *failures,
             *neighbours,
         )
         assert partition[SECOND_LAUNCH] == (
             *MACOS_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
             *substitutions,
-            other_module,
+            *other_module,
+        )
+        assert partition[MACOS_EXTRA_LAUNCH_LANE] == (
+            *MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE],
+            *rechecks,
         )
         assert partition[MACOS_PI_SEQUENCE_LANE] == (*MACOS_SEQUENCE_CASES, *sessions)
     else:
@@ -988,7 +1007,7 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
         )
         assert partition[SECOND_LAUNCH] == (
             *LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
-            other_module,
+            *other_module,
         )
     assert sorted(node for lane in partition.values() for node in lane) == sorted(nodes)
 

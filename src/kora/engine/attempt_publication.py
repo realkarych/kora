@@ -8,6 +8,8 @@ from kora.db.dependency_reads import selected_target
 from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.db.types import DIGEST_LENGTH
+from kora.engine.readiness import PreparedReadiness, ReadinessNode
+from kora.protocols.worker_claim_wire import ClaimWireRejected
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,34 @@ async def published_input(
     ):
         return None
     return PublishedInput(producer, producer_kind, output, type_name, version, digest)
+
+
+async def read_published_inputs(
+    connection: AsyncConnection,
+    run_id: str,
+    readiness: PreparedReadiness,
+    node: ReadinessNode,
+) -> dict[str, PublishedInput]:
+    kinds = {entry.path: entry.kind for entry in readiness.nodes}
+    published: dict[str, PublishedInput] = {}
+    for entry in node.inputs:
+        if entry.producer == "$params":
+            continue
+        if entry.output is None or entry.producer not in kinds:
+            raise ClaimWireRejected()
+        saved = await published_input(
+            connection,
+            run_id,
+            entry.producer,
+            kinds[entry.producer],
+            entry.output,
+            entry.type_name,
+        )
+        if saved is not None:
+            published[entry.name] = saved
+        elif not entry.optional:
+            raise ClaimWireRejected()
+    return published
 
 
 @dataclass(frozen=True, slots=True)
