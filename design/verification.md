@@ -81,6 +81,26 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 
 On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
 
+### Isolated team storage on Linux
+
+Use a trusted checkout, Bash, OpenSSL and a local Linux Docker engine with Compose, BuildKit and ext4-backed Docker volumes. The Linux VM in Docker Desktop can supply the engine. The build needs network access to fetch pinned images, Python wheels, pnpm and frontend packages. Run from the repository root.
+
+```sh
+bash deploy/team/check.sh
+```
+
+The [launcher](../deploy/team/check.sh) generates a private project name and disposable credentials. The [Compose file](../deploy/team/compose.yaml) publishes no ports and uses an internal network. PostgreSQL and RustFS keep separate project volumes. The bucket setup enables object versions. The [test image](../deploy/team/Dockerfile) builds a wheel from the sdist offline after installing the locked dependencies. The check runs as an unprivileged user with a read-only container filesystem. Local artifact staging requires its own anonymous ext4 volume. A tmpfs or overlay staging root fails the local provider checks.
+
+Expect three passing [phases](../tests/team_authorization/compose.py).
+
+1. Apply the database migrations, deploy the feedback graph, start a run and check the saved answer. Repeat each conditional copy of the request, summary and session. Remove the application container and staging volume, then remove both services while keeping their data volumes.
+2. Restart PostgreSQL alone. A fresh application must return HTTP 503 for the authorized result read while the object service is unavailable.
+3. Restart RustFS. A fresh application verifies the result, graph version and usage for the authorized colleague. Another namespace, missing transcript access and a revoked grant must return HTTP 403 without reading objects.
+
+The exit handler removes only this project's containers, network, volumes and locally built image, then checks for remaining project resources. Pulled images and shared build caches stay in place. A forced kill or daemon loss can prevent cleanup. Use the printed project name to identify any leftovers before removing them.
+
+The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
+
 ### Local webhook checks
 
 Exercise the [signed delivery](interfaces.md#receive-a-local-webhook) with synthetic keys and a local server. Use both metadata databases for the [migration](../tests/db/test_webhook_binding_migration.py), [HTTP and key checks](../tests/api/test_webhooks.py), [team HTTPS clients](../tests/team_authorization/test_webhooks.py) and [start and replay checks](../tests/engine/test_webhook_start.py). The [personal scenario](../tests/api/test_webhook_scenario.py) uses a recorded response, closes the SQLite service and reads the saved output after reopening it. It also checks that the delivery signature cannot read the output. No external webhook service, provider credential or subscription is required.
@@ -194,7 +214,11 @@ The three required Scaffold status names keep the Python patch numbers registere
 
 On Linux and macOS with Python 3.11, the two installed conformance jobs share a [partition](../tests/scaffold_evidence.py) of the collected tests. Both macOS jobs verify the frontend artifact from the same workflow attempt. The evidence check compares each selection and its results with the complete collection and rejects gaps, duplicates and tests run by the wrong job.
 
-The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of five macOS jobs or two Linux jobs. On macOS the installed Pi supervisor cases run with the sequence tests in job 5 and the doctor checks for substituted files run in job 2. On Linux both groups run with the native Pi tools in job 1. Job 2 runs the installed Pi read, sequence and harness suite modules in one pytest session so they share one core wheel build. Each module still installs its own copy in a separate environment. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
+The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of five macOS jobs or two Linux jobs. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
+
+On macOS, job 1 uses its existing Pi installation for the supervisor HTTP and policy failures (`http-401`, `http-429`, `http-500`, `error`, `timeout` and `invalid`). Job 5 runs the other supervisor cases and all installed sequence tests. Job 3 checks the copied SDK before activation and before key delivery. Job 2 runs the doctor checks for substituted files.
+
+On Linux, job 1 runs all of these supervisor, SDK and doctor checks with the native Pi tools. Job 2 runs the installed Pi read, sequence and harness suite modules in one pytest session so they share one core wheel build. Each module still installs its own copy in a separate environment.
 
 Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Preserve release qualification independently.
 
