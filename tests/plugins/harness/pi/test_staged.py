@@ -30,10 +30,7 @@ from kora.plugins.harness.pi.staged import (
     provider_metadata,
 )
 from kora.plugins.harness.pi.usage import PiUsage
-from kora.protocols.agent_session_snapshot import (
-    StructuredCandidateMissing,
-    checked_structured_output,
-)
+from kora.protocols.agent_session_snapshot import checked_structured_output
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import (
     EventSink,
@@ -338,19 +335,19 @@ def test_finalise_output_candidate_handling(
         assert result.output.value == expected_value
 
 
-def test_finalise_completed_rejected_by_checked_structured_output() -> None:
+def test_finalise_completed_accepted_by_checked_structured_output() -> None:
     harness = PiHarness()
     result = harness.finalise(
         _summary(status="completed", terminal='{"ok":true}'),
         RunnerOutcome("completed", "none", None, None),
     )
 
-    with pytest.raises(StructuredCandidateMissing):
-        checked_structured_output(result)
+    output = checked_structured_output(result)
 
     assert result.terminal_reason == "completed"
     assert result.output is not None
     assert result.output.source == "result_text"
+    assert output.value == {"ok": True}
 
 
 def test_finalise_runner_cause_overrides_error_and_clears_output() -> None:
