@@ -342,3 +342,138 @@ def test_cleanup_runs_only_after_durable_termination_evidence(tmp_path: Path) ->
     assert CONTAINER_ID not in engine_state.containers
     assert spec.volume_name not in engine_state.volumes
     assert any(req.method == "DELETE" for req in engine_state.requests)
+
+
+@pytest.mark.parametrize(
+    "ipc_mode",
+    ["host", "shareable", "", "container:other"],
+)
+def test_resolve_ambiguous_create_rejects_unsafe_ipc_mode(
+    tmp_path: Path, ipc_mode: str
+) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    record = registry.get(key)
+    assert record is not None
+    state = FakeEngineState(images={spec.image: {"Id": DIGEST_IMAGE}})
+    payload = spec.to_engine_payload()
+    cast(JsonObject, payload["HostConfig"])["IpcMode"] = ipc_mode
+    state.add_container_record(
+        CONTAINER_ID, spec.container_name, payload, image_id=DIGEST_IMAGE
+    )
+
+    with run_fake_engine(state) as server:
+        with pytest.raises(VerificationError, match="unsafe_ipc_mode"):
+            resolve_ambiguous_create(
+                EngineClient.from_path(server.socket_path), record, spec.labels
+            )
+
+
+def test_resolve_ambiguous_create_rejects_bad_labels_and_drifted_id(
+    tmp_path: Path,
+) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    reserved = registry.get(key)
+    assert reserved is not None
+    created = registry.record_created(key, container_id=CONTAINER_ID)
+    state = FakeEngineState(images={spec.image: {"Id": DIGEST_IMAGE}})
+    state.add_container_record(
+        OTHER_CONTAINER_ID,
+        spec.container_name,
+        spec.to_engine_payload(),
+        image_id=DIGEST_IMAGE,
+    )
+    wrong_labels = dict(spec.labels)
+    wrong_labels["kora.worker.domain"] = "domain-other"
+
+    with run_fake_engine(state) as server:
+        client = EngineClient.from_path(server.socket_path)
+        with pytest.raises(VerificationError, match="invalid_labels"):
+            resolve_ambiguous_create(client, reserved, {})
+        with pytest.raises(VerificationError, match="labels_digest_mismatch"):
+            resolve_ambiguous_create(client, reserved, wrong_labels)
+        before_lookup = len(state.requests)
+        with pytest.raises(VerificationError, match="container_id_mismatch"):
+            resolve_ambiguous_create(client, created, spec.labels)
+
+    assert before_lookup == 0
+
+
+@pytest.mark.parametrize("field_name", ["CapAdd", "Binds"])
+def test_resolve_ambiguous_create_rejects_null_cap_add_and_binds(
+    tmp_path: Path, field_name: str
+) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    record = registry.get(key)
+    assert record is not None
+    state = FakeEngineState(images={spec.image: {"Id": DIGEST_IMAGE}})
+    payload = spec.to_engine_payload()
+    cast(JsonObject, payload["HostConfig"])[field_name] = None
+    state.add_container_record(
+        CONTAINER_ID, spec.container_name, payload, image_id=DIGEST_IMAGE
+    )
+    expected = (
+        "extra_capabilities" if field_name == "CapAdd" else "forbidden_bind_mount"
+    )
+
+    with run_fake_engine(state) as server:
+        with pytest.raises(VerificationError, match=expected):
+            resolve_ambiguous_create(
+                EngineClient.from_path(server.socket_path), record, spec.labels
+            )
+
+
+def test_verify_termination_fails_closed_for_missing_or_symlink_cgroup_root(
+    tmp_path: Path,
+) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    registry.record_created(key, container_id=CONTAINER_ID)
+    record = registry.record_running(
+        key, container_id=CONTAINER_ID, started_at="2026-12-19T21:00:00Z"
+    )
+    inspected = _make_inspected(spec)
+    missing_root = tmp_path / "does-not-exist"
+    real_root = tmp_path / "real-cgroup"
+    real_root.mkdir()
+    symlink_root = tmp_path / "linked-cgroup"
+    os.symlink(real_root, symlink_root)
+
+    with pytest.raises(VerificationError, match="cgroup_still_present"):
+        verify_termination(inspected, record, spec.labels, cgroup_root=missing_root)
+    with pytest.raises(VerificationError, match="cgroup_still_present"):
+        verify_termination(inspected, record, spec.labels, cgroup_root=symlink_root)
+
+
+@pytest.mark.parametrize("mode", ["omitted", "none"])
+def test_verify_termination_rejects_missing_or_null_config_image(
+    tmp_path: Path, mode: str
+) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    cgroup_root = tmp_path / "cgroup"
+    cgroup_root.mkdir()
+    registry.record_created(key, container_id=CONTAINER_ID)
+    record = registry.record_running(
+        key, container_id=CONTAINER_ID, started_at="2026-12-19T21:00:00Z"
+    )
+    inspected = _make_inspected(spec)
+    config = cast(JsonObject, inspected["Config"])
+    if mode == "omitted":
+        config.pop("Image")
+    else:
+        config["Image"] = None
+
+    with pytest.raises(VerificationError, match="floating_image_ref"):
+        verify_termination(inspected, record, spec.labels, cgroup_root=cgroup_root)
+
+
+def test_verify_termination_rejects_zero_finished_at(tmp_path: Path) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    cgroup_root = tmp_path / "cgroup"
+    cgroup_root.mkdir()
+    registry.record_created(key, container_id=CONTAINER_ID)
+    record = registry.record_running(
+        key, container_id=CONTAINER_ID, started_at="2026-12-19T21:00:00Z"
+    )
+    inspected = _make_inspected(spec, finished_at="0001-01-01T00:00:00Z")
+
+    with pytest.raises(VerificationError, match="invalid_finished_at"):
+        verify_termination(inspected, record, spec.labels, cgroup_root=cgroup_root)

@@ -62,10 +62,10 @@ def _decode_json_object(
 ) -> JsonObject:
     try:
         decoded: object = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         raise EngineError(
             "invalid_response", method=method, endpoint=endpoint, status=status
-        ) from error
+        ) from None
     if not isinstance(decoded, dict):
         raise EngineError(
             "invalid_response", method=method, endpoint=endpoint, status=status
@@ -78,10 +78,10 @@ def _decode_json_array(
 ) -> list[JsonObject]:
     try:
         decoded: object = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         raise EngineError(
             "invalid_response", method=method, endpoint=endpoint, status=status
-        ) from error
+        ) from None
     if not isinstance(decoded, list):
         raise EngineError(
             "invalid_response", method=method, endpoint=endpoint, status=status
@@ -177,12 +177,12 @@ class EngineClient:
                             status=status,
                         )
                     return status, payload
-        except TimeoutError as error:
-            raise EngineError("timeout", method=method, endpoint=endpoint) from error
-        except (OSError, HTTPException) as error:
+        except TimeoutError:
+            raise EngineError("timeout", method=method, endpoint=endpoint) from None
+        except (OSError, HTTPException):
             raise EngineError(
                 "transport_error", method=method, endpoint=endpoint
-            ) from error
+            ) from None
 
     def info(self) -> JsonObject:
         status, payload = self._raw_request(
@@ -193,7 +193,12 @@ class EngineClient:
         )
 
     def inspect_image(self, image_ref: str) -> JsonObject | None:
-        if not image_ref or "\x00" in image_ref:
+        if (
+            not image_ref
+            or len(image_ref) > 512
+            or "\x00" in image_ref
+            or ".." in image_ref
+        ):
             raise EngineError("invalid_image_ref")
         endpoint = f"images/{quote(image_ref, safe='')}/json"
         status, payload = self._raw_request(

@@ -1,4 +1,5 @@
 import os
+import stat
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -83,6 +84,12 @@ def cgroup_paths(
 def cgroup_v2_absent(
     container_id: str, cgroup_root: Path = DEFAULT_CGROUP_ROOT
 ) -> bool:
+    try:
+        info = os.lstat(cgroup_root)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
     return all(
         not os.path.lexists(path) for path in cgroup_paths(container_id, cgroup_root)
     )
@@ -111,15 +118,14 @@ def verify_container_identity(
         raise VerificationError("image_digest_mismatch")
     config = _as_mapping(data.get("Config"), "invalid_config")
     config_image = config.get("Image")
-    if config_image is not None:
-        try:
-            _, config_digest = validate_image_ref(
-                config_image if isinstance(config_image, str) else ""
-            )
-        except SpecValidationError as error:
-            raise VerificationError("floating_image_ref") from error
-        if config_digest != expected_image_digest:
-            raise VerificationError("image_digest_mismatch")
+    if not isinstance(config_image, str):
+        raise VerificationError("floating_image_ref")
+    try:
+        _, config_digest = validate_image_ref(config_image)
+    except SpecValidationError as error:
+        raise VerificationError("floating_image_ref") from error
+    if config_digest != expected_image_digest:
+        raise VerificationError("image_digest_mismatch")
     actual_labels = _as_string_dict(config.get("Labels"), "invalid_labels")
     if actual_labels != dict(expected_labels):
         raise VerificationError("labels_mismatch")
@@ -145,11 +151,13 @@ def verify_hardened_config(
         raise VerificationError("unsafe_network_mode")
     if host.get("PidMode") not in ("", "private"):
         raise VerificationError("unsafe_pid_mode")
+    if host.get("IpcMode") != "private":
+        raise VerificationError("unsafe_ipc_mode")
     if host.get("Privileged") is not False:
         raise VerificationError("privileged_container")
     if host.get("ReadonlyRootfs") is not True:
         raise VerificationError("writable_rootfs")
-    if host.get("CapAdd"):
+    if host.get("CapAdd") != []:
         raise VerificationError("extra_capabilities")
     if host.get("CapDrop") != ["ALL"]:
         raise VerificationError("missing_cap_drop")
@@ -165,7 +173,7 @@ def verify_hardened_config(
     if not _is_strict_int(memory) or cast(int, memory) <= 0:
         raise VerificationError("missing_memory_limit")
     binds = host.get("Binds")
-    if binds:
+    if binds != []:
         raise VerificationError("forbidden_bind_mount")
     host_mounts = host.get("Mounts")
     if host_mounts is not None:
@@ -204,6 +212,10 @@ def resolve_ambiguous_create(
     expected_labels: Mapping[str, str],
 ) -> str | None:
     """Resolve an ambiguous create by name and labels; fail closed on drift."""
+    if not expected_labels:
+        raise VerificationError("invalid_labels")
+    if compute_labels_digest(expected_labels) != record.labels_digest:
+        raise VerificationError("labels_digest_mismatch")
     by_name = engine.inspect_container(record.container_name)
     by_labels = engine.list_containers_by_labels(expected_labels, include_stopped=True)
     if len(by_labels) > 1:
@@ -217,6 +229,8 @@ def resolve_ambiguous_create(
         container_id = validate_container_id(raw_id)
     except EngineError as error:
         raise VerificationError("invalid_container_id") from error
+    if record.container_id is not None and container_id != record.container_id:
+        raise VerificationError("container_id_mismatch")
     if by_labels and by_labels[0].get("Id") != container_id:
         raise VerificationError("ambiguous_identity")
     verify_container_identity(
@@ -271,7 +285,11 @@ def verify_termination(
     if not isinstance(oom_killed, bool):
         raise VerificationError("invalid_oom_killed")
     finished_at = state.get("FinishedAt")
-    if not isinstance(finished_at, str) or not finished_at:
+    if (
+        not isinstance(finished_at, str)
+        or not finished_at
+        or finished_at == "0001-01-01T00:00:00Z"
+    ):
         raise VerificationError("invalid_finished_at")
     if not cgroup_v2_absent(container_id, cgroup_root):
         raise VerificationError("cgroup_still_present")

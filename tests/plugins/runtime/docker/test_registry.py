@@ -225,3 +225,21 @@ def test_corrupt_and_symlink_records_are_refused(tmp_path: Path) -> None:
     os.symlink(target, record_path)
     with pytest.raises(BindingCorruptError, match="symlink_refused"):
         registry.get(key)
+
+
+def test_symlink_and_fifo_lock_files_are_refused(tmp_path: Path) -> None:
+    root = tmp_path / "bindings"
+    registry = BindingRegistry(root)
+    key = _make_key()
+    lock_path = root / f"{key.digest()}.lock"
+    target = tmp_path / "outside.lock"
+    target.write_text("", encoding="utf-8")
+    os.symlink(target, lock_path)
+
+    with pytest.raises(BindingCorruptError, match="symlink_refused"):
+        registry.get(key)
+
+    lock_path.unlink()
+    os.mkfifo(lock_path)
+    with pytest.raises(BindingCorruptError, match="non_regular_lock"):
+        registry.get(key)

@@ -427,7 +427,10 @@ def _write_atomic(dir_fd: int, name: str, encoded: bytes) -> None:
         try:
             view = memoryview(encoded)
             while view:
-                view = view[os.write(descriptor, view) :]
+                written = os.write(descriptor, view)
+                if written <= 0:
+                    raise OSError(errno.EIO, "short write")
+                view = view[written:]
             _synchronize(descriptor)
         finally:
             os.close(descriptor)
@@ -480,16 +483,31 @@ class BindingRegistry:
         self, key: BindingKey
     ) -> Generator[tuple[int, str], None, None]:
         dir_fd = _open_directory(self.root)
-        digest = key.digest()
-        lock_name = f"{digest}.lock"
-        record_name = f"{digest}.json"
-        lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
+        lock_fd: int | None = None
         try:
+            digest = key.digest()
+            lock_name = f"{digest}.lock"
+            record_name = f"{digest}.json"
+            lock_flags = (
+                os.O_RDWR
+                | os.O_CREAT
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
+            try:
+                lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise BindingCorruptError("symlink_refused") from None
+                raise
+            info = os.fstat(lock_fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise BindingCorruptError("non_regular_lock")
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             yield dir_fd, record_name
         finally:
-            os.close(lock_fd)
+            if lock_fd is not None:
+                os.close(lock_fd)
             os.close(dir_fd)
 
     def _read_locked(

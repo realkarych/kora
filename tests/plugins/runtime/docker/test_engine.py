@@ -149,5 +149,36 @@ def test_engine_rejects_invalid_inputs_and_missing_socket(tmp_path: Path) -> Non
 
     with pytest.raises(EngineError, match="invalid_container_id"):
         client.start_container("../etc/passwd")
-    with pytest.raises(EngineError, match="transport_error"):
+    with pytest.raises(EngineError, match="invalid_image_ref"):
+        client.inspect_image("")
+    with pytest.raises(EngineError, match="invalid_image_ref"):
+        client.inspect_image(f"ghcr.io/../bad@{DIGEST_IMAGE}")
+    with pytest.raises(EngineError, match="invalid_image_ref"):
+        client.inspect_image("a" * 513)
+    with pytest.raises(EngineError, match="transport_error") as captured:
         client.info()
+
+    assert captured.value.__cause__ is None
+    assert captured.value.__suppress_context__ is True
+    assert str(missing) not in str(captured.value)
+
+
+def test_engine_strips_raw_json_decode_cause_and_timeout_cause() -> None:
+    malformed = FakeEngineState(override_raw_body=b"{SENSITIVE_BODY_SENTINEL_NOT_JSON")
+    slow = FakeEngineState(delay_seconds=0.3)
+
+    with run_fake_engine(malformed) as server:
+        client = EngineClient.from_path(server.socket_path)
+        with pytest.raises(EngineError, match="invalid_response") as bad_json:
+            client.info()
+
+    with run_fake_engine(slow) as server:
+        client = EngineClient.from_path(server.socket_path, timeout_seconds=0.05)
+        with pytest.raises(EngineError, match="timeout") as timed_out:
+            client.info()
+
+    assert bad_json.value.__cause__ is None
+    assert bad_json.value.__suppress_context__ is True
+    assert "SENSITIVE_BODY_SENTINEL_NOT_JSON" not in str(bad_json.value)
+    assert timed_out.value.__cause__ is None
+    assert timed_out.value.__suppress_context__ is True
