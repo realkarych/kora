@@ -16,6 +16,7 @@ type Props = {
   run: string
   marker: string
   expire: () => void
+  revokeReview: () => void
   access: ResultAccess | 'refreshing'
   events: RunEvent[]
   inspecting: boolean
@@ -170,7 +171,7 @@ function Summary({ events, saved, children }: {
   </section>
 }
 
-function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
+function Result({ namespace, run, marker, expire, revokeReview, events, inspecting }: Props) {
   const [revision, check] = useState(() => runEvent(events)?.kind === 'run.succeeded' ? 1 : 0)
   const [read, setRead] = useState<ResultRead | null>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -186,6 +187,7 @@ function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
         expire()
         return
       }
+      if (response.kind === 'api-error' && response.status === 403) revokeReview()
       if (response.kind === 'ready' && button.current === document.activeElement) {
         button.current?.closest('section')?.focus({ preventScroll: true })
       }
@@ -193,7 +195,7 @@ function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [namespace, run, marker, expire, revision])
+  }, [namespace, run, marker, expire, revokeReview, revision])
 
   const loading = revision > 0 && !read
   return <Summary events={events} saved={read?.kind === 'ready' ? read : undefined}>

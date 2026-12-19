@@ -81,10 +81,11 @@ type TimelineProps = Scope & {
   signOut: () => void
   expire: () => void
   refreshed: () => void
+  revokeReview: () => void
 }
 
 export default function RunTimeline({
-  namespace, run, access, marker, suspended, signOut, expire, refreshed, navigation, visit,
+  namespace, run, access, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Selection | null>(null)
@@ -251,7 +252,7 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {!source && !origin && destination}
-    {page && keepSummary && <RunSummary namespace={namespace} run={run} events={page.items}
+    {page && keepSummary && <RunSummary namespace={namespace} run={run} events={page.items} revokeReview={revokeReview}
       access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
     {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
       namespace={namespace} run={run} marker={marker} expire={expire}

@@ -35,6 +35,9 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   const feedback = page.getByRole('textbox', { name: /Feedback/u })
   const open = page.getByRole('button', { name: 'Review in Inbox' })
   const draft = 'Private draft'
+  const forbidden = { status: 403, json: { error: {
+    code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_synthetic', retryable: false,
+  } } }
   const hidden = async () => {
     assert.equal(await page.locator('.inbox article, .inbox pre, .inbox textarea, .review-decision button').count(), 0)
     assert.equal(await page.getByText(item.question).count(), 0)
@@ -146,7 +149,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert.equal(await feedback.inputValue(), '')
   await feedback.fill(draft)
 
-  await refresh(route => route.fulfill({ status: 403, json: {} }))
+  await refresh(route => route.fulfill(forbidden))
   await page.getByText(/Inbox requires Viewer/u).waitFor()
 
   await hidden()
@@ -165,9 +168,6 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   const first = await opening
   await page.getByText('Checking Inbox…').waitFor()
   const discarded = page.waitForEvent('requestfailed', { predicate: request => request === first })
-  const forbidden = { status: 403, json: { error: {
-    code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_synthetic', retryable: false,
-  } } }
 
   await refresh(route => route.fulfill(forbidden))
   prepared()
@@ -209,7 +209,15 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await hidden()
   assert.equal(await open.count(), 0)
   assert.equal(await page.locator('.history-list').count(), 1)
+  assert(await page.getByRole('button', { name: 'Retry result' }).isVisible())
   await page.unroute(result)
+  const reloaded = page.waitForResponse(history)
+
+  await page.getByRole('button', { name: 'Reload latest' }).click()
+  await reloaded
+  await page.getByRole('button', { name: 'Check for result' }).waitFor()
+
+  assert.equal(await open.count(), 0)
   await focus()
   await open.click()
 
