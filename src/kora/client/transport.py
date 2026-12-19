@@ -61,7 +61,14 @@ from kora.models.console import (
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
-from kora.models.inbox import InboxPage, InboxReceipt, InboxReview
+from kora.models.inbox import (
+    BoundInboxPage,
+    BoundInboxReceipt,
+    BoundInboxReview,
+    InboxPage,
+    InboxReceipt,
+    InboxReview,
+)
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
     LaunchableGraph,
@@ -89,7 +96,7 @@ from kora.protocols.history import (
     GrantHistoryPage,
     GrantHistorySnapshot,
 )
-from kora.protocols.inbox import InboxAnswer
+from kora.protocols.inbox import BoundApprovalFilter, BoundInboxAnswer, InboxAnswer
 from kora.protocols.worker_claim_wire import MAX_CLAIM_BYTES
 from kora.protocols.worker_heartbeats import (
     HeartbeatResponse,
@@ -114,6 +121,9 @@ GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
+BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
+BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
+BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
 GRANT_HISTORY_PATH: str = "/api/v1/attempts/{att}/grants"
 IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,255}")
 USAGE_PATH: str = "/api/v1/attempts/{att}/usage"
@@ -194,6 +204,24 @@ class GraphDefault:
 @dataclass(frozen=True, slots=True)
 class InboxResult:
     response: InboxPage | InboxReview | InboxReceipt
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class BoundInboxPageResult:
+    response: BoundInboxPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class BoundInboxReviewResult:
+    response: BoundInboxReview
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class BoundInboxReceiptResult:
+    response: BoundInboxReceipt
     document: JsonObject
 
 
@@ -563,6 +591,92 @@ class KoraClient:
             response_limit=2 * 1024 * 1024,
             query=() if cursor is None else (("cursor", cursor),),
             body=None if answer is None else answer.model_dump(mode="json"),
+        )
+
+    async def list_bound_inbox(
+        self,
+        namespace: str,
+        *,
+        cursor: str | None = None,
+        status: BoundApprovalFilter | None = None,
+    ) -> BoundInboxPageResult:
+        if not NAMESPACE.fullmatch(namespace):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        if cursor is not None and not re.fullmatch(
+            r"[0-7][0-9A-HJKMNP-TV-Z]{25}", cursor
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        query: list[tuple[str, str]] = []
+        if cursor is not None:
+            query.append(("cursor", cursor))
+        if status is not None:
+            if status not in (
+                "pending",
+                "approved",
+                "rejected",
+                "expired",
+                "invalidated",
+                "all",
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+            query.append(("status", status))
+        return await self._request_json(
+            "GET",
+            BOUND_INBOX_PATH.format(ns=namespace),
+            lambda value: BoundInboxPageResult(
+                BoundInboxPage.model_validate(value), value
+            ),
+            response_limit=2 * 1024 * 1024,
+            query=tuple(query),
+        )
+
+    async def get_bound_inbox_item(
+        self, namespace: str, item: str
+    ) -> BoundInboxReviewResult:
+        if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
+            r"[0-7][0-9A-HJKMNP-TV-Z]{25}", item
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> BoundInboxReviewResult:
+            review = BoundInboxReview.model_validate(value)
+            if review.item.id != item or review.item.revision() != review.revision:
+                raise ValueError("mismatched bound review")
+            return BoundInboxReviewResult(review, value)
+
+        return await self._request_json(
+            "GET",
+            BOUND_REVIEW_PATH.format(ns=namespace, item=item),
+            decode,
+            response_limit=2 * 1024 * 1024,
+        )
+
+    async def respond_bound_inbox(
+        self, namespace: str, item: str, answer: BoundInboxAnswer
+    ) -> BoundInboxReceiptResult:
+        if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
+            r"[0-7][0-9A-HJKMNP-TV-Z]{25}", item
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> BoundInboxReceiptResult:
+            receipt = BoundInboxReceipt.model_validate(value)
+            if (
+                receipt.id != item
+                or receipt.decision != answer.decision
+                or (receipt.status == "approved") != (answer.decision == "approve")
+                or (receipt.node_status == "succeeded")
+                != (answer.decision == "approve")
+            ):
+                raise ValueError("mismatched bound decision")
+            return BoundInboxReceiptResult(receipt, value)
+
+        return await self._request_json(
+            "POST",
+            BOUND_ANSWER_PATH.format(ns=namespace, item=item),
+            decode,
+            response_limit=2 * 1024 * 1024,
+            body=answer.model_dump(mode="json"),
         )
 
     async def list_launchable_graphs(

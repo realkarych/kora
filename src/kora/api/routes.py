@@ -27,6 +27,9 @@ class RouteName(StrEnum):
     RESUME_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
+    BOUND_REVIEW = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
+    BOUND_ANSWER = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
     ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
@@ -95,6 +98,9 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.BOUND_INBOX: frozenset({"GET"}),
+    RouteName.BOUND_REVIEW: frozenset({"GET"}),
+    RouteName.BOUND_ANSWER: frozenset({"POST"}),
     RouteName.INBOX: frozenset({"GET"}),
     RouteName.REVIEW: frozenset({"GET"}),
     RouteName.ANSWER: frozenset({"POST"}),
@@ -122,6 +128,9 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RESUME_WEEKLY,
         RouteName.RUN_EVENTS,
         RouteName.RUN_COST,
+        RouteName.BOUND_INBOX,
+        RouteName.BOUND_REVIEW,
+        RouteName.BOUND_ANSWER,
         RouteName.INBOX,
         RouteName.REVIEW,
         RouteName.ANSWER,

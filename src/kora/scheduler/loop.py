@@ -11,6 +11,7 @@ from kora.engine.team_execution import TeamExecution
 from kora.observability.errors import raise_safe
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 from kora.scheduler.discovery import Discovery
+from kora.scheduler.pending_head import PendingHeadObserver
 from kora.scheduler.tick import LIFECYCLE, Tick, emit
 
 
@@ -54,11 +55,16 @@ def first_claim_scheduler(
     read_seconds: float = 10.0,
     page_size: int = 100,
     team: TeamExecution | None = None,
+    pending_heads: PendingHeadObserver | None = None,
 ) -> Scheduler:
     if not admission.installed or admission.global_limit != 1:
         raise ValueError("first-Claim scheduling requires single-slot admission")
     return bounded_claim_scheduler(
-        admission, read_seconds=read_seconds, page_size=page_size, team=team
+        admission,
+        read_seconds=read_seconds,
+        page_size=page_size,
+        team=team,
+        pending_heads=pending_heads,
     )
 
 
@@ -68,6 +74,7 @@ def bounded_claim_scheduler(
     read_seconds: float = 10.0,
     page_size: int = 100,
     team: TeamExecution | None = None,
+    pending_heads: PendingHeadObserver | None = None,
 ) -> Scheduler:
     capacity = admission.global_limit
     if (
@@ -102,5 +109,6 @@ def bounded_claim_scheduler(
                 team=team if admission.installation.team_codex else None,
                 sources=limits.sources,
             ),
+            pending_heads=pending_heads,
         )
     )
