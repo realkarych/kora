@@ -133,6 +133,8 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
                 },
             }
         }
+        if syntax.review is not None:
+            nodes[syntax.review.name] = syntax.review.declaration()
         if syntax.report is not None:
             types = BUILTIN_TYPES
             nodes[syntax.report.name] = {

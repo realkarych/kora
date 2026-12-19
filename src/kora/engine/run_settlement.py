@@ -165,6 +165,7 @@ class QueuedTeamAttempt:
     node_id: str
     node_path: str
     attempt_id: str
+    review: tuple[str, str] | None = None
 
     def require_profile(self) -> None:
         if self.team.confirmed() is not True:
@@ -187,17 +188,23 @@ async def _settle_queued(
         context, queued.attempt_id, refused_at=now, revoked_runtime=queued.team.runtime
     ):
         return RunSettlementState.UNCHANGED
-    await context.connection.execute(
-        update(node_instance)
-        .where(node_instance.c.id == queued.node_id)
-        .values(status="cancelled", updated_at=now)
-    )
-    await context.event(
-        "node.cancelled",
-        {"node_path": queued.node_path, "reason": "cancel"},
-        now,
-        queued.node_id,
-    )
+    for entry in ((queued.node_id, queued.node_path), queued.review):
+        if entry is None:
+            continue
+        node_id, path = entry
+        await context.connection.execute(
+            update(node_instance)
+            .where(
+                node_instance.c.id == node_id, node_instance.c.run_id == context.run_id
+            )
+            .values(status="cancelled", updated_at=now)
+        )
+        await context.event(
+            "node.cancelled",
+            {"node_path": path, "reason": "cancel"},
+            now,
+            node_id,
+        )
     await context.connection.execute(
         update(run)
         .where(run.c.id == context.run_id)

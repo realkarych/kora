@@ -226,7 +226,8 @@ def _facts(
     if selection.personal_codex or selection.team_codex:
         parameters = request.parameter_bytes()
         if len(parameters) > 65536 or (
-            len(document.graph.nodes) == 2
+            selection.personal_codex
+            and len(document.graph.nodes) == 2
             and (
                 selection.accepts_report_params is None
                 or not selection.accepts_report_params(parameters)
