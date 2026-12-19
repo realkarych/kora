@@ -61,12 +61,14 @@ from kora.models.console import (
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
+from kora.models.inbox import InboxPage, InboxReceipt, InboxReview
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
     LaunchableGraphDetails,
     LaunchableGraphs,
 )
 from kora.models.request_uploads import RequestUploadRequest
+from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
@@ -85,6 +87,7 @@ from kora.protocols.history import (
     GrantHistoryPage,
     GrantHistorySnapshot,
 )
+from kora.protocols.inbox import InboxAnswer
 from kora.protocols.worker_claim_wire import MAX_CLAIM_BYTES
 from kora.protocols.worker_heartbeats import (
     HeartbeatResponse,
@@ -106,6 +109,7 @@ LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
+RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 GRANT_HISTORY_PATH: str = "/api/v1/attempts/{att}/grants"
 IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,255}")
@@ -179,6 +183,12 @@ class ScheduleResult:
 
 
 @dataclass(frozen=True, slots=True)
+class InboxResult:
+    response: InboxPage | InboxReview | InboxReceipt
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
 class GraphListing:
     response: LaunchableGraphs
     document: JsonObject
@@ -198,6 +208,12 @@ class ListedRunEvents:
 
 def listed_run_events(value: JsonObject) -> ListedRunEvents:
     return ListedRunEvents(RunEventPage.model_validate(value), value)
+
+
+@dataclass(frozen=True, slots=True)
+class SavedRunCost:
+    response: RunCostTree
+    document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
@@ -469,6 +485,59 @@ class KoraClient:
             success=CREATED_OR_OK,
         )
 
+    async def inbox(
+        self,
+        namespace: str,
+        item: str | None = None,
+        *,
+        cursor: str | None = None,
+        answer: InboxAnswer | None = None,
+    ) -> InboxResult:
+        if not NAMESPACE.fullmatch(namespace) or (
+            (item is not None and cursor is not None)
+            or (item is None and answer is not None)
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        for key in (cursor, item):
+            if key is not None and not re.fullmatch(
+                r"[0-7][0-9A-HJKMNP-TV-Z]{25}", key
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        path = f"/api/v1/namespaces/{namespace}/inbox"
+        if item is not None:
+            path += "/" + item
+
+        def decode(value: JsonObject) -> InboxResult:
+            if item is None:
+                return InboxResult(InboxPage.model_validate(value), value)
+            if answer is None:
+                review = InboxReview.model_validate(value)
+                if (
+                    review.item.id != item
+                    or review.item.revision() != review.revision
+                    or review.result.run_id != review.item.run_id
+                    or review.result.graph_version_id != review.item.graph_version_id
+                ):
+                    raise ValueError("mismatched review")
+                return InboxResult(review, value)
+            receipt = InboxReceipt.model_validate(value)
+            if (
+                receipt.id != item
+                or receipt.decision != answer.decision
+                or (receipt.run_status == "succeeded") != (answer.decision == "approve")
+            ):
+                raise ValueError("mismatched decision")
+            return InboxResult(receipt, value)
+
+        return await self._request_json(
+            "GET" if answer is None else "POST",
+            path if answer is None else path + "/respond",
+            decode,
+            response_limit=2 * 1024 * 1024,
+            query=() if cursor is None else (("cursor", cursor),),
+            body=None if answer is None else answer.model_dump(mode="json"),
+        )
+
     async def list_launchable_graphs(
         self,
         namespace: str,
@@ -618,6 +687,24 @@ class KoraClient:
             response_limit=1024,
             body=selection.model_dump(mode="json"),
             success=frozenset({201}),
+        )
+
+    async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> SavedRunCost:
+            response = RunCostTree.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return SavedRunCost(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_COST_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=COST_BYTES,
         )
 
     async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:

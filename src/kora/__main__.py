@@ -916,6 +916,7 @@ def serve_sqlite_api(
     from kora.api.graph_services import GraphServices, deployment_selection
     from kora.api.installed_scheduler import installed_root_admission
     from kora.api.installed_worker import installed_worker_profile
+    from kora.api.run_cost_route import RunCostRoute
     from kora.api.run_event_route import RunEventRoute
     from kora.api.serving import (
         ServingFailure,
@@ -1019,6 +1020,7 @@ def serve_sqlite_api(
             clock,
             new_instance_id,
             deployment,
+            run_cost=RunCostRoute(database, clock),
             run_events=RunEventRoute(database, clock),
             console=console.routes(database, clock, authentication)
             if console
@@ -1260,6 +1262,41 @@ def compose_application(
         deploy_command(environment, diagnostics, path, as_json)
 
     @app.command(
+        name="inbox",
+        help="List pending questions or inspect one result and its evidence.",
+    )
+    def inbox(
+        item: Annotated[str | None, typer.Argument(help="Question ID.")] = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.inbox import inbox_command
+
+        inbox_command(environment, diagnostics, namespace, item, cursor, as_json)
+
+    @app.command(name="respond", help="Approve or reject an exact Inbox revision.")
+    def respond(
+        item: str,
+        revision: str = typer.Option(..., "--revision"),
+        decision: str = typer.Option(..., "--decision", help="approve or reject"),
+        comments: str = typer.Option("", "--comments"),
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.inbox import inbox_command
+
+        inbox_command(
+            environment,
+            diagnostics,
+            namespace,
+            item,
+            None,
+            as_json,
+            (revision, decision, comments),
+        )
+
+    @app.command(
         name="launchable-graphs",
         help="List active graphs or inspect one graph's input schema.",
     )
@@ -1342,6 +1379,16 @@ def compose_application(
             tuple(param or ()),
             as_json,
         )
+
+    @app.command(name="cost", help="Inspect saved costs by attempt and model.")
+    def cost(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.cost import cost_command
+
+        cost_command(environment, diagnostics, run, namespace, as_json)
 
     @app.command(name="result", help="Read a successful run's saved JSON output.")
     def result(

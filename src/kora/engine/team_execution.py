@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
 from kora.ir.document import GraphDocument
+from kora.ir.inbox import inbox_graph
 from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
 from kora.ir.topology import AgentNode
@@ -75,6 +76,7 @@ class TeamExecution:
 
     def supports(self, document: GraphDocument) -> bool:
         graph = document.graph
+        review = self.namespace_id is not None and inbox_graph(graph.nodes)
         return (
             self.confirmed() is True
             and document.runtime.runtime == self.runtime
@@ -83,7 +85,8 @@ class TeamExecution:
             and graph.subgraphs is MISSING
             and bool(graph.nodes)
             and all(
-                isinstance(node, AgentNode)
+                (review and node.kind == "human_input")
+                or isinstance(node, AgentNode)
                 and node.config.harness == self.harness
                 and node.protected_paths in (MISSING, ())
                 and supported_tools(node.config.tool_policy)

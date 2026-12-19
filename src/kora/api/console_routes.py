@@ -33,6 +33,7 @@ from kora.api.graph_deployment_route import BodyRejected, read_json_body
 from kora.api.launchable_graphs import LaunchableGraphsRoute
 from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
+from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import TriggerHandler
@@ -135,10 +136,23 @@ class ConsoleRoutes:
         framework: FastAPI,
         run_events: RunEventRoute | None,
         run_result: RunResultRoute | None,
+        inbox: str | None = None,
+        run_cost: RunCostRoute | None = None,
     ) -> None:
+        async def current_session(request: Request) -> Response:
+            if not self.same_origin(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            return await read_session_page(
+                request,
+                self.authorize_session,
+                self.database,
+                self.sessions.clock,
+                inbox,
+            )
+
         framework.add_api_route(
             RouteName.CURRENT_SESSION.value,
-            self.current_session,
+            current_session,
             methods=list(CONSOLE_ROUTES[RouteName.CURRENT_SESSION]),
             operation_id="read_current_session",
             response_model=CurrentSessionPage,
@@ -197,8 +211,11 @@ class ConsoleRoutes:
                 response_model=LoginLinkReceipt if issuing else None,
                 openapi_extra={"requestBody": request_body} if issuing else None,
             )
+        if run_cost is not None and run_cost.database is not self.database:
+            raise ValueError("Console and cost must use the same database.")
         for name, route in (
             (RouteName.CONSOLE_EVENTS, run_events),
+            (RouteName.CONSOLE_COST, run_cost),
             (RouteName.CONSOLE_RESULT, run_result),
         ):
             if route is not None:
@@ -460,18 +477,13 @@ class ConsoleRoutes:
             "same-origin"
         ] and request.headers.getlist("origin") in ([], [self.origin])
 
-    async def current_session(self, request: Request) -> Response:
-        if not self.same_origin(request):
-            return console_error(request, ApiErrorCode.FORBIDDEN)
-        return await read_session_page(
-            request, self.authorize_session, self.database, self.sessions.clock
-        )
-
     def run_read(
-        self, route: RunEventRoute | RunResultRoute
+        self, route: RunEventRoute | RunResultRoute | RunCostRoute
     ) -> Callable[[str, str, Request], Awaitable[Response]]:
         async def read(ns: str, run: str, request: Request) -> Response:
-            if not self.same_origin(request):
+            if not self.same_origin(request) or (
+                isinstance(route, RunCostRoute) and "authorization" in request.headers
+            ):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             current_exchange().authorize_run_read = partial(
                 self.authorize_read, request

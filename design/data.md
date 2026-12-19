@@ -51,6 +51,12 @@ In the [weekly report](../examples/weekly-report/graph.py), the report and comma
 
 Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
 
+### Versioned S3 object checks
+
+The optional `s3` extra pins the async client selected by ADR-0013. The internal [object adapter](../src/kora/plugins/storage/s3_objects.py) copies an already verified local object for isolated testing. The trusted caller supplies a dedicated versioned bucket, stable installation identity, namespace, source reference and bytes. Use a distinct installation identity for each physical store. The object key includes a namespace-specific prefix and the payload digest. A single conditional write includes the destination address and source reference digests. Reopen a copy only after checking its metadata, version, size and SHA-256. The returned `ContentRef` binds the source and observed object version. A replacement at the same key invalidates the reference even if the bytes match. The check accepts only nonempty payloads within the 4 MiB agent session limit.
+
+The adapter has no provider entry point, retention authority or delete operation. Cancellation, timeout and response loss leave the remote outcome unknown. After a conditional conflict the copy call can verify the current version and issue a new reference. This does not establish the outcome or closure of a prior write. Keep S3 selection closed until the provider passes [storage verification](verification.md#component-checklist), including durable creator attribution, bounded staging and reconciliation of late writes and deletes across restarts.
+
 ### Ordering and migration
 
 A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
@@ -73,6 +79,10 @@ ADR-0031 reserves a controlled maintenance window for event positions. Use the n
 ## Cost of one useful result
 
 ADR-0010 records usage per attempt and model. Include discarded alternatives, failures, retries and superseded work. Preserve fresh input, cache reads, cache writes and output separately when supplied. Normalize counters that already include cache reads before adding them. For resumed sessions report the delta of whole-session counters. Record complete, partial or unavailable coverage. A missing observation remains unknown. Retain the known subtotal and label incomplete coverage. Keep subscription consumption distinct from token counts and API price estimates.
+
+The [run cost reader](../src/kora/db/run_cost.py) joins all physical attempts in the selected run to their retained model rows in one read snapshot. A replacement report occupies the same attempt and model slot. The [API](../src/kora/api/run_cost_route.py) applies the existing [accounting rules](../src/kora/engine/approval_cost_totals.py) independently to the run, each step and each attempt. Add no live counters, result usage or approval snapshots. A later read can reflect a late report or a corrected estimate. Prices come from the saved estimates.
+
+Read `token_totals` as five separate counts. Output already includes reasoning. An entry in `unknown_token_fields` marks a lower bound, including zero when nothing is known. Missing reports and coverage gaps make every run count a lower bound. An empty ledger has known zero cost. A started agent without a report has unavailable coverage. A subscription alone is `not_billable` with no USD amount. With some priced rows and some missing, unpriced or subscription usage, `known_usd_estimate` is a subtotal and `usd_estimate` stays null. Coverage is independent of pricing. An unsettled execution with priced rows can have a numeric estimate and partial coverage. `observed_at` gives the oldest covered observation time and is null for an empty ledger or a missing report.
 
 A dollar estimate is a soft limit. Account for reporting delay and the configured overshoot allowance. A disconnected worker can delay updates indefinitely. Mark the last known total as partial and show its observation time. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
 

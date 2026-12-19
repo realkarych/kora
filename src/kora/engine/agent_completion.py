@@ -7,6 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import artifact_version, attempt, attempt_dispatcher, node_instance
 from kora.db.types import normalise_timestamp
+from kora.engine.approval_cost import ApprovalCostUnavailable
+from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
     WORKER_ERROR_CLASSES,
@@ -28,6 +30,7 @@ from kora.engine.expiry_context import (
     ExpiryState,
     bounded_json,
 )
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     GraphVersionPin,
@@ -35,6 +38,7 @@ from kora.engine.graph_version_identity import (
 )
 from kora.engine.heartbeat_context import HeartbeatContext
 from kora.engine.heartbeat_evidence import accept_heartbeat_evidence
+from kora.engine.inbox import open_review
 from kora.engine.locks import LockError
 from kora.engine.outcome_records import prepare_outcome_record, receipt_document
 from kora.engine.readiness import version_readiness
@@ -44,6 +48,7 @@ from kora.engine.run_settlement import (
     settle_run,
 )
 from kora.ir import ErrorClass
+from kora.ir.inbox import inbox_step
 from kora.observability.errors import raise_safe
 from kora.protocols.evidence import (
     ClosureEvidence,
@@ -221,12 +226,13 @@ async def _outputs(
         raise AgentCompletionRefused()
 
 
-async def _advance_report(
+async def _advance_successor(
     authority: ExpiryContext,
     agent: str,
     pin: GraphVersionPin,
     limits: GraphVersionIdentityLimits,
     success: bool,
+    team: bool,
 ) -> bool:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -247,9 +253,12 @@ async def _advance_report(
     if len(readiness.nodes) != 2:
         raise AgentCompletionRefused()
     first, command = readiness.nodes
+    review = (
+        inbox_step(object_at(checked.values.ir, ["graph", "nodes"])) if team else None
+    )
     if (
         first.path != agent
-        or command.kind != "command"
+        or command.kind != ("human_input" if review else "command")
         or command.required_predecessors != (agent,)
     ):
         raise AgentCompletionRefused()
@@ -260,7 +269,7 @@ async def _advance_report(
             .where(
                 node.run_id == authority.run_id,
                 node.node_path == command.path,
-                node.kind == "command",
+                node.kind == command.kind,
                 node.status == "pending",
                 node.top_level.is_(True),
             )
@@ -277,6 +286,8 @@ async def _advance_report(
     ):
         raise AgentCompletionRefused()
     if success:
+        if review is not None:
+            await open_review(authority, checked, review, found[0])
         await authority.mark(authority.clock())
     return success
 
@@ -423,7 +434,9 @@ async def _finish(
     if (
         kind == "agent"
         and graph is not None
-        and await _advance_report(authority, node.node_path, *graph, error is None)
+        and await _advance_successor(
+            authority, node.node_path, *graph, error is None, not personal_codex
+        )
     ):
         return
     if await settle_run(authority) is not RunSettlementState.SETTLED:
@@ -457,6 +470,8 @@ async def finish_agent(
         SQLAlchemyError,
         LockError,
         ExpiryFailed,
+        ApprovalCostOverflow,
+        ApprovalCostUnavailable,
         RunSettlementFailed,
         DependencySettlementFailed,
     ):
