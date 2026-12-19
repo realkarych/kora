@@ -23,9 +23,10 @@ from kora.protocols.evidence import (
     NormalCompletionQuiescence,
     TerminationReceipt,
 )
+from kora.protocols.worker_claim_system import ClaimSystem
 from tests.api.claim_support import admit_expiry_run
 from tests.api.deployment_cases import evaluator
-from tests.engine.claim_support import WORKER_BYTES, claim_case, state
+from tests.engine.claim_support import WORKER_BYTES, ClaimCase, claim_case, state
 from tests.engine.heartbeat_support import (
     HEARTBEAT_LIMITS,
     heartbeat_body,
@@ -50,7 +51,22 @@ async def claimed(
     await admit_expiry_run(database, case, "1s" if fault == "deadline" else "1h")
     decision = await case.claim(database)
     assert decision.delivery is not None
-    grant = decision.delivery.system
+    async with database.transaction() as connection:
+        await connection.execute(
+            update(node_instance)
+            .where(node_instance.c.id == case.binding.node_id)
+            .values(attempt_count=1)
+        )
+    async with closed_grant(
+        database, case, decision.delivery.system, fault=fault
+    ) as result:
+        yield result
+
+
+@asynccontextmanager
+async def closed_grant(
+    database: Database, case: ClaimCase, grant: ClaimSystem, *, fault: str = ""
+) -> AsyncGenerator[tuple[ExpiryContext, HeartbeatContext]]:
     now = case.clock.now()
     closure = self_closure(grant)
     runtime: NormalCompletionQuiescence | TerminationReceipt | None = None
@@ -104,11 +120,6 @@ async def claimed(
         )
         await authority.locks.acquire_scopes(authority.capacity_scopes("local"))
         await connection.execute(
-            update(node_instance)
-            .where(node_instance.c.id == case.binding.node_id)
-            .values(attempt_count=1)
-        )
-        await connection.execute(
             update(attempt)
             .where(attempt.c.id == grant.attempt_id)
             .values(execution_request=sealed_request())
@@ -140,7 +151,11 @@ async def claimed(
 
 
 async def publish(
-    authority: ExpiryContext, current: HeartbeatContext, fault: str = ""
+    authority: ExpiryContext,
+    current: HeartbeatContext,
+    fault: str = "",
+    *,
+    digests: dict[str, str] | None = None,
 ) -> None:
     now = authority.clock()
     for name, kind in OUTPUTS:
@@ -165,7 +180,7 @@ async def publish(
                 attempt_id=current.attempt.id,
                 output_name="summary" if fault == "duplicate" else name,
                 type_name=kind,
-                contract_digest="d" * 64,
+                contract_digest="d" * 64 if digests is None else digests[name],
                 validation_result=validation,
                 digest_selection={"fields": [""]},
                 digest=digest,
