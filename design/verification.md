@@ -112,6 +112,19 @@ The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel
 
 The test supplies signed OIDC replies and uses the [recorded supervisor](../tests/team_authorization/test_team_worker.py). It spends no model quota and makes no claim about live provider access or native isolation. The browser sends only a login nonce, run ID, result digest and fixed stage names through a private pipe. The check writes no screenshots or traces.
 
+### Team Inbox in Chromium
+
+For this opt-in [Inbox check](../tests/team_authorization/installed_inbox.py), use the [Linux setup and wheel build above](#team-release-in-chromium) with Docker. Replace the final pytest command inside the subshell with
+
+```sh
+PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
+  "$app/bin/python" -I -m pytest tests/team_authorization/installed_inbox.py
+```
+
+An editor publishes the [review graph](../examples/review/graph.py) from Git and starts it in [Chromium](../web/tests/browser/team-inbox.ts). A teammate uses a separate disposable session to check the saved classifications, versions, digests and token counts, then approves with feedback. After the service and worker restart, a fresh session should see an empty Inbox. Expect HTTP 409 for a conflicting answer, the same result, one recorded decision and no new work.
+
+The browser uses loopback HTTPS and receives real Kora responses. The fixture supplies locally signed OIDC replies, a fixed clock and a recorded supervisor with synthetic output, usage and process evidence. Expect partial usage coverage and no dollar estimate. No external account, live model or paid quota is involved.
+
 ### Installed team Codex with local responses
 
 Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. The test is the sole reader of `KORA_TEST_TEAM_CODEX`. The service has no environment switch for this profile.
