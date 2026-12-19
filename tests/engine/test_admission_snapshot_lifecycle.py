@@ -5,8 +5,9 @@ import pytest
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
-from kora.db.connection import Database, Lifecycle
+from kora.db.connection import Database, DatabaseSettings, Lifecycle
 from kora.engine.admission_snapshot import (
+    AdmissionCandidateUnavailable,
     AdmissionSnapshotRejected,
     acquire_admission_snapshot,
 )
@@ -15,9 +16,21 @@ from kora.engine.price_initialization import PriceConfiguration
 from kora.ir.json import JsonObject
 from tests.api.deployment_cases import preparer, skeleton_ir
 from tests.api.support import api_capture
-from tests.db.closing import ConnectionLedger, narrow_database, until
+from tests.db.closing import (
+    CONDITION_DEADLINE_SECONDS,
+    ConnectionLedger,
+    WriterCutoffLoop,
+    narrow_database,
+    until,
+)
+from tests.db.native_read_support import owned_reader
 from tests.db.seed import START
-from tests.engine.admission_snapshot_support import LIMITS, acquire, snapshot_case
+from tests.engine.admission_snapshot_support import (
+    LIMITS,
+    AdmissionSnapshotCase,
+    acquire,
+    snapshot_case,
+)
 from tests.engine.test_admission_initialization import initializer, rates
 from tests.engine.test_claim_snapshot import PausedClaimRead
 
@@ -105,34 +118,56 @@ async def test_admission_snapshot_expired_deadline_never_checks_out(
     assert ledger.checkouts == ledger.outstanding == database.units_in_flight() == 0
 
 
+def expire_held_read(settings: DatabaseSettings, case: AdmissionSnapshotCase) -> None:
+    loop = WriterCutoffLoop()
+
+    async def exercise() -> None:
+        async with owned_reader(settings) as reader:
+            ledger = ConnectionLedger(reader)
+            with PausedClaimRead(reader) as pause:
+                deadline = loop.time() + CONDITION_DEADLINE_SECONDS
+                pending = asyncio.create_task(
+                    acquire_admission_snapshot(
+                        reader,
+                        case.node_id,
+                        LIMITS,
+                        observed_at=case.promotion.clock.now(),
+                        periodic_recheck=True,
+                        deadline=deadline,
+                    )
+                )
+                try:
+                    await asyncio.wait_for(
+                        pause.entered.wait(), CONDITION_DEADLINE_SECONDS
+                    )
+                    assert ledger.outstanding == 1
+
+                    loop.advance_to(deadline)
+
+                    with pytest.raises(AdmissionCandidateUnavailable):
+                        await asyncio.wait_for(pending, CONDITION_DEADLINE_SECONDS)
+                finally:
+                    pause.release.set()
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+
+            assert ledger.outstanding == reader.units_in_flight() == 0
+            assert (await acquire(reader, case)).candidate.node_id == case.node_id
+        assert ledger.opened == ledger.closed
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        runner.run(exercise())
+
+
 @pytest.mark.asyncio
 async def test_admission_snapshot_deadline_cancels_held_acquisition(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     case = await snapshot_case(database, preparer, api_capture)
-    ledger = ConnectionLedger(database)
-    deadline = asyncio.get_running_loop().time() + 1.0
-    with PausedClaimRead(database) as pause:
-        pending = asyncio.create_task(
-            acquire_admission_snapshot(
-                database,
-                case.node_id,
-                LIMITS,
-                observed_at=case.promotion.clock.now(),
-                periodic_recheck=True,
-                deadline=deadline,
-            )
-        )
-        await asyncio.wait_for(pause.entered.wait(), 10.0)
 
-        try:
-            with pytest.raises(AdmissionSnapshotRejected):
-                await pending
-        finally:
-            pause.release.set()
+    await asyncio.to_thread(expire_held_read, database.settings, case)
 
-    assert ledger.outstanding == database.units_in_flight() == 0
-    assert (await acquire(database, case)).candidate.node_id == case.node_id
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio
