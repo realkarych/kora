@@ -9,11 +9,22 @@ from kora.models.run_events import ULID_PATTERN, EventCursor, EventLimit
 
 GRAPH_RESPONSE_BYTES = 1024 * 1024
 GraphName = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+VersionId = Annotated[StrictStr, Field(pattern=f"^gv_{ULID_PATTERN}$")]
+
+
+class SetDefaultRequest(WireRecord):
+    graph_version: VersionId
+    expected_graph_version: VersionId
+
+
+class SetDefaultCommand(SetDefaultRequest):
+    namespace: GraphName
+    graph: GraphName
 
 
 class LaunchableGraph(WireRecord):
     graph: GraphName
-    graph_version_id: Annotated[StrictStr, Field(pattern=f"^gv_{ULID_PATTERN}$")]
+    graph_version_id: VersionId
     number: Annotated[StrictInt, Field(ge=1, le=9007199254740991)]
 
 

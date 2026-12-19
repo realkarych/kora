@@ -13,6 +13,7 @@ from kora.api.run_trigger_limits import START_PREPARATION
 from kora.cel_eval.binding import load_binding
 from kora.cel_eval.thread import EvaluationThread, Evaluator
 from kora.db.connection import Database, DatabaseSettings, Dialect
+from kora.db.graph_defaults import save_graph_default
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import IdentifierGenerator
@@ -444,6 +445,27 @@ async def test_manual_start_detects_a_changed_latest_version(
     assert stale == StartAcceptance(AcceptanceOutcome.STALE)
     assert all(not table for table in rows.values())
     assert retried.graph_version_id == newer
+
+
+@pytest.mark.asyncio
+async def test_rollback_during_preparation_rejects_the_unpinned_candidate(
+    database: Database, evaluator: Evaluator
+) -> None:
+    case = await deploy(database, evaluator)
+    await redeploy(database, evaluator, case, "Version B.")
+    request = request_for(case)
+    facts = await facts_for(database, case, request)
+    assert isinstance(facts, ManualStartFacts)
+
+    async with database.transaction() as writer:
+        await save_graph_default(writer, case.graph_id, 1, AT)
+    stale = await commit(database, case, request, facts)
+    rows = await start_rows(database)
+    retried = accepted(await start(database, case, seconds=1))
+
+    assert stale == StartAcceptance(AcceptanceOutcome.STALE)
+    assert all(not table for table in rows.values())
+    assert retried.graph_version_id == case.version_id
 
 
 @pytest.mark.asyncio

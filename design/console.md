@@ -20,7 +20,7 @@ Add feedback if needed. **Approve and finish** completes the run and makes its s
 
 ### Starting a published graph
 
-Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's highest active version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a deployment changed the version before the form opened, reload the list and choose again.
+Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a publication or rollback changed the default before the form opened, reload the list and choose again.
 
 The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission.
 
@@ -56,7 +56,7 @@ Choose **Show cost by attempt** on the run page, including for a failed run. The
 | Cost | Where did the budget go? | Totals by run and attempt, failed branches, model, cache coverage and unknown amounts |
 | System | Why is eligible work waiting? | Worker availability, limits, queue and recovery state at the permitted scope |
 
-The console supports four actions. Start a run on the latest active version using the graph's parameter form, answer an Inbox request, retry a failed node or cancel a run or node. Before retry or cancellation, preview affected nodes and attempts with exact counts and paged details. Show the selected retry strategy when applicable. The API rechecks permissions and state when applying the action.
+The console supports four actions. Start a run on the inspected default version using the graph's parameter form, answer an Inbox request, retry a failed node or cancel a run or node. Before retry or cancellation, preview affected nodes and attempts with exact counts and paged details. Show the selected retry strategy when applicable. The API rechecks permissions and state when applying the action.
 
 A run URL identifies the namespace and run. Never put credentials or unbounded payloads into a link. Preserve the user's focus and scroll position when opening details. Keep the selected run stable when a newer one starts. An empty graph definition, no runs, no matching filter, inaccessible data and a connection error need different messages and recovery actions.
 

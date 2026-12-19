@@ -176,7 +176,7 @@ export async function graphLaunchChecks(output: string) {
     await page.goBack()
     read = route => respond(route, 'request', { ...card, number: 8 })
     await inspect(page)
-    await page.getByText(/active version changed/u).waitFor()
+    await page.getByText(/default version changed/u).waitFor()
 
     assert.equal(await field.count(), 0)
     read = route => respond(route, 'request', { ...graph, params_schema: { $ref: 'artifact:messages', minimum: 0.5 } })
