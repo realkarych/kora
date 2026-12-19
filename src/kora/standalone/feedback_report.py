@@ -84,6 +84,38 @@ def build_report(data: object, groups: object) -> dict[str, object]:
     }
 
 
+def candidate_ids(data: object) -> list[str]:
+    if not isinstance(data, dict) or "items" not in data:
+        raise FeedbackInvalid()
+    seen: dict[str, None] = {}
+    for item in _items(cast(dict[str, object], data)["items"], MAX_MESSAGES):
+        if not isinstance(item, dict):
+            raise FeedbackInvalid()
+        key = _identifier(cast(dict[str, object], item).get("id"))
+        if key in seen:
+            raise FeedbackInvalid()
+        seen[key] = None
+    return list(seen)
+
+
+def selection_report(data: object, selection: object, mode: str) -> dict[str, object]:
+    candidates = candidate_ids(data)
+    if not isinstance(selection, dict):
+        raise FeedbackInvalid()
+    ids = cast(dict[str, object], selection).get("ids")
+    if type(ids) is not list or len(cast(list[object], ids)) > len(candidates):
+        raise FeedbackInvalid()
+    chosen = {_identifier(value) for value in cast(list[object], ids)}
+    ordered = [key for key in candidates if key in chosen]
+    if len(ordered) != len(cast(list[object], ids)):
+        raise FeedbackInvalid()
+    if mode == "matches":
+        return {"selected": ordered}
+    if mode == "suggestions":
+        return {"review": candidates, "suggested": ordered}
+    raise FeedbackInvalid()
+
+
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -97,8 +129,19 @@ def _main() -> int:
         if len(raw) > MAX_INPUT_BYTES:
             raise FeedbackInvalid()
         document: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
-        request = _object(document, {"data", "groups"})
-        report = build_report(request["data"], request["groups"])
+        if type(document) is not dict:
+            raise FeedbackInvalid()
+        request = cast(dict[str, object], document)
+        if request.keys() == {"data", "groups"}:
+            report = build_report(request["data"], request["groups"])
+        elif request.keys() == {"data", "matches"}:
+            report = selection_report(request["data"], request["matches"], "matches")
+        elif request.keys() == {"data", "suggestions"}:
+            report = selection_report(
+                request["data"], request["suggestions"], "suggestions"
+            )
+        else:
+            raise FeedbackInvalid()
         output = json.dumps(report, sort_keys=True, separators=(",", ":")).encode(
             "ascii"
         )

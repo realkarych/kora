@@ -172,6 +172,7 @@ def prepare_attempt_admission(
             prepare_claim_timeout(material.run_timeout),
             prepare_claim_timeout(material.attempt_timeout),
             material.published_inputs,
+            material.gate,
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation
