@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import (
+    CTE,
     FromClause,
     Text,
     and_,
@@ -233,29 +234,78 @@ def _summary_from_row(row: RowMapping, *, prefix: str = "") -> ArtifactSummaryRe
     )
 
 
+def _preview_sizes_cte(
+    connection: AsyncConnection, namespace_id: str, artifact_id: str
+) -> CTE:
+    raw_inline_size = byte_size(connection, artifact_version.c.inline)
+    raw_derived_size = byte_size(connection, artifact_version.c.derived_payload)
+    return (
+        select(
+            artifact_version.c.id.label("preview_id"),
+            raw_inline_size.label("inline_bytes"),
+            case(
+                (artifact_version.c.inline.is_(None), raw_derived_size),
+                else_=None,
+            ).label("derived_payload_bytes"),
+        )
+        .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
+        .where(
+            run.c.namespace_id == namespace_id,
+            artifact_version.c.id == artifact_id,
+            artifact_version.c.status == PUBLISHED_STATUS,
+        )
+        .limit(1)
+        .cte("artifact_preview_sizes")
+        .prefix_with("MATERIALIZED")
+    )
+
+
 def _preview_projection(
-    connection: AsyncConnection,
+    preview_sizes: CTE,
 ) -> list[ColumnElement[str] | ColumnElement[int]]:
     allowance = PREVIEW_MAX_BYTES * JSON_TRANSPORT_MULTIPLIER + JSON_TRANSPORT_OVERHEAD
-    inline_size = byte_size(connection, artifact_version.c.inline).label("inline_bytes")
-    derived_size = byte_size(connection, artifact_version.c.derived_payload).label(
-        "derived_payload_bytes"
-    )
     inline_text = case(
-        (inline_size <= allowance, sql_cast(artifact_version.c.inline, Text)),
+        (
+            preview_sizes.c.inline_bytes <= allowance,
+            sql_cast(artifact_version.c.inline, Text),
+        ),
         else_=None,
     ).label("inline")
     derived_text = case(
         (
             and_(
                 artifact_version.c.inline.is_(None),
-                derived_size <= allowance,
+                preview_sizes.c.derived_payload_bytes <= allowance,
             ),
             sql_cast(artifact_version.c.derived_payload, Text),
         ),
         else_=None,
     ).label("derived_payload")
-    return [inline_text, inline_size, derived_text, derived_size]
+    return [
+        inline_text,
+        preview_sizes.c.inline_bytes,
+        derived_text,
+        preview_sizes.c.derived_payload_bytes,
+    ]
+
+
+async def artifact_run_scope(
+    connection: AsyncConnection, namespace_id: str, artifact_id: str
+) -> str | None:
+    """Return owning run_id if artifact_id is published within namespace_id."""
+    if "\x00" in artifact_id:
+        raise ValueError("invalid artifact identifier")
+    found = await connection.scalar(
+        select(artifact_version.c.run_id)
+        .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
+        .where(
+            run.c.namespace_id == namespace_id,
+            artifact_version.c.id == artifact_id,
+            artifact_version.c.status == PUBLISHED_STATUS,
+        )
+        .limit(1)
+    )
+    return None if found is None else str(found)
 
 
 async def run_artifact_scope(
@@ -315,12 +365,19 @@ async def read_artifact_detail(
             connection, artifact_version.c.digest_selection, METADATA_JSON_MAX_BYTES
         ),
     ]
+    source: FromClause = artifact_version.join(
+        run, artifact_version.c.run_id == run.c.id
+    )
     if include_preview:
-        projection.extend(_preview_projection(connection))
+        preview_sizes = _preview_sizes_cte(connection, namespace_id, artifact_id)
+        source = source.join(
+            preview_sizes, artifact_version.c.id == preview_sizes.c.preview_id
+        )
+        projection.extend(_preview_projection(preview_sizes))
     row = await first_mapping(
         connection,
         select(*projection)
-        .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
+        .select_from(source)
         .where(
             run.c.namespace_id == namespace_id,
             artifact_version.c.id == artifact_id,
@@ -396,19 +453,15 @@ async def read_artifact_lineage_page(
     take = _page_limit(limit) + 1
     if (after_input_name is None) != (after_peer_id is None):
         raise ValueError("invalid lineage cursor pair")
+    if (
+        "\x00" in artifact_id
+        or (after_input_name is not None and "\x00" in after_input_name)
+        or (after_peer_id is not None and "\x00" in after_peer_id)
+    ):
+        raise ValueError("invalid lineage cursor value")
     if direction not in ("upstream", "downstream"):
         raise ValueError("invalid lineage direction")
-    anchor_exists = await connection.scalar(
-        select(artifact_version.c.id)
-        .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
-        .where(
-            run.c.namespace_id == namespace_id,
-            artifact_version.c.id == artifact_id,
-            artifact_version.c.status == PUBLISHED_STATUS,
-        )
-        .limit(1)
-    )
-    if anchor_exists is None:
+    if await artifact_run_scope(connection, namespace_id, artifact_id) is None:
         return None
     anchor = artifact_version.alias("anchor")
     anchor_run = run.alias("anchor_run")

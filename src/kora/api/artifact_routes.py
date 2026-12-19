@@ -25,6 +25,7 @@ from kora.db.artifact_reads import (
     ArtifactReadTooLarge,
     ArtifactSummaryRecord,
     LineageEdgeRecord,
+    artifact_run_scope,
     read_artifact_detail,
     read_artifact_lineage_page,
     read_artifact_page,
@@ -446,6 +447,7 @@ class ArtifactDetailRoute:
         scoped: asyncio.Event,
         body: asyncio.Future[bool],
     ) -> tuple[Response, int]:
+        run_public_id: str | None = None
         try:
             principal = current_exchange().principal
             if principal is None:
@@ -456,6 +458,13 @@ class ArtifactDetailRoute:
                     return namespace, 0
                 if _ARTIFACT_PATTERN.fullmatch(art) is None:
                     return _refusal(ApiErrorCode.VALIDATION), 0
+                artifact_id = art[4:]
+                raw_run_id = await artifact_run_scope(
+                    connection, namespace, artifact_id
+                )
+                if raw_run_id is None:
+                    return _refusal(ApiErrorCode.NOT_FOUND), 0
+                run_public_id = "run_" + raw_run_id
                 scoped.set()
                 if request.scope.get("query_string") or (
                     body.done() and not body.result()
@@ -467,7 +476,7 @@ class ArtifactDetailRoute:
                 record = await read_artifact_detail(
                     connection,
                     namespace,
-                    art[4:],
+                    artifact_id,
                     include_preview=include_preview,
                 )
             if record is None:
@@ -477,7 +486,9 @@ class ArtifactDetailRoute:
             if len(content) > ARTIFACT_DETAIL_BYTES:
                 return _projection_too_large(detail.run_id), 0
         except ArtifactReadTooLarge:
-            return _projection_too_large(art), 0
+            if run_public_id is None:
+                return _refusal(ApiErrorCode.INTERNAL), 0
+            return _projection_too_large(run_public_id), 0
         except (ArtifactReadRefused, ValidationError):
             return _refusal(ApiErrorCode.INTERNAL), 0
         except DatabaseSnapshotRejected as error:
@@ -506,6 +517,7 @@ class ArtifactLineageRoute:
         scoped: asyncio.Event,
         body: asyncio.Future[bool],
     ) -> tuple[Response, int]:
+        run_public_id: str | None = None
         try:
             async with self.database.read_snapshot(deadline=deadline) as connection:
                 namespace = await _authorize_namespace(connection, ns)
@@ -513,10 +525,16 @@ class ArtifactLineageRoute:
                     return namespace, 0
                 if _ARTIFACT_PATTERN.fullmatch(art) is None:
                     return _refusal(ApiErrorCode.VALIDATION), 0
+                artifact_id = art[4:]
+                raw_run_id = await artifact_run_scope(
+                    connection, namespace, artifact_id
+                )
+                if raw_run_id is None:
+                    return _refusal(ApiErrorCode.NOT_FOUND), 0
+                run_public_id = "run_" + raw_run_id
                 scoped.set()
                 if body.done() and not body.result():
                     return _refusal(ApiErrorCode.VALIDATION), 0
-                artifact_id = art[4:]
                 try:
                     query = parse_lineage_query(request.scope.get("query_string", b""))
                     position = decode_lineage_position(query, namespace, artifact_id)
@@ -562,9 +580,11 @@ class ArtifactLineageRoute:
             )
             content = page.model_dump_json().encode()
             if len(content) > ARTIFACT_PAGE_BYTES:
-                return _projection_too_large(art), 0
+                return _projection_too_large(run_public_id), 0
         except ArtifactReadTooLarge:
-            return _projection_too_large(art), 0
+            if run_public_id is None:
+                return _refusal(ApiErrorCode.INTERNAL), 0
+            return _projection_too_large(run_public_id), 0
         except (ArtifactReadRefused, ValidationError):
             return _refusal(ApiErrorCode.INTERNAL), 0
         except DatabaseSnapshotRejected as error:

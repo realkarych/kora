@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 from dataclasses import dataclass
@@ -36,7 +37,11 @@ from kora.models.artifacts import (
     LineageEdge,
     LineagePage,
 )
-from kora.protocols.authentication import NamespaceGrant, Principal
+from kora.protocols.authentication import (
+    NamespaceGrant,
+    Principal,
+    TeamNamespaceGrant,
+)
 from tests.api.support import api_capture
 from tests.db.seed import DIGEST, START, Seeder
 from tests.plugins.authentication.support import AuthorityClock
@@ -84,6 +89,29 @@ def _principal(namespace_id: str, *, transcripts: bool) -> Principal:
         owner="tester",
         namespaces=(
             NamespaceGrant(namespace_id=namespace_id, transcripts=transcripts),
+        ),
+        approve=False,
+        platform=False,
+        runtime=None,
+    )
+
+
+def _team_principal(namespace_id: str, *, viewer: bool, transcripts: bool) -> Principal:
+    return Principal(
+        token_id=namespace_id,
+        kind="user",
+        owner="team-tester",
+        namespaces=(),
+        team_grants=(
+            TeamNamespaceGrant(
+                namespace_id=namespace_id,
+                viewer=viewer,
+                transcripts=transcripts,
+                operator=False,
+                editor=False,
+                admin=False,
+                approve=False,
+            ),
         ),
         approve=False,
         platform=False,
@@ -247,6 +275,16 @@ async def test_run_artifacts_route_paginates_and_scopes_cursors(
             f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
             f"?limit=2&cursor={cross_run_cursor}"
         )
+        cross_ns_cursor = ArtifactListPosition(
+            namespace=other.namespace_id,
+            run=primary.run_id,
+            limit=2,
+            after=expected[0],
+        ).encode()
+        cross_ns_res = await client.get(
+            f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
+            f"?limit=2&cursor={cross_ns_cursor}"
+        )
         padded_cursor = page_one.next_cursor + "="
         padded_res = await client.get(
             f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
@@ -283,6 +321,7 @@ async def test_run_artifacts_route_paginates_and_scopes_cursors(
     assert page_two.next_cursor is None
     assert wrong_limit_res.status_code == 422
     assert cross_run_res.status_code == 422
+    assert cross_ns_res.status_code == 422
     assert padded_res.status_code == 422
     assert bad_id_res.status_code == 422
     assert duplicate_res.status_code == 422
@@ -364,9 +403,9 @@ async def test_artifact_detail_route_enforces_transcripts_and_bounds(
     assert truncated.preview is None
     assert truncated.preview_truncated is True
     assert meta_limit_res.status_code == 409
-    assert json.loads(meta_limit_res.content)["error"]["details"]["reason"] == (
-        "read_projection_too_large"
-    )
+    meta_error = json.loads(meta_limit_res.content)["error"]
+    assert meta_error["details"]["reason"] == "read_projection_too_large"
+    assert meta_error["details"]["run_id"] == f"run_{primary.run_id}"
     assert unpublished_res.status_code == 404
     assert foreign_res.status_code == 404
     assert forbidden_res.status_code == 403
@@ -386,12 +425,15 @@ async def test_artifact_lineage_route_traverses_and_validates(
         database, primary, output_name="up_draft", status="pending"
     )
     anchor = await _insert_artifact(database, primary, output_name="anchor")
-    down = await _insert_artifact(database, primary, output_name="down")
+    down_one = await _insert_artifact(database, primary, output_name="down1")
+    down_two = await _insert_artifact(database, primary, output_name="down2")
     await _insert_lineage(database, anchor, "in_a", up_one)
     await _insert_lineage(database, anchor, "in_b", up_two)
     await _insert_lineage(database, anchor, "in_foreign", up_foreign)
     await _insert_lineage(database, anchor, "in_draft", up_draft)
-    await _insert_lineage(database, down, "src", anchor)
+    await _insert_lineage(database, down_one, "src", anchor)
+    await _insert_lineage(database, down_two, "src", anchor)
+    expected_down = sorted([down_one, down_two])
     app = _build_app(
         database, _principal(primary.namespace_id, transcripts=False), api_capture
     )
@@ -411,9 +453,15 @@ async def test_artifact_lineage_route_traverses_and_validates(
             f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
             f"?direction=downstream&limit=1&cursor={up_page_one.next_cursor}"
         )
-        down_res = await client.get(
+        down_page_one_res = await client.get(
             f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
-            "?direction=downstream"
+            "?direction=downstream&limit=1"
+        )
+        assert down_page_one_res.status_code == 200
+        down_page_one = LineagePage.model_validate_json(down_page_one_res.content)
+        down_page_two_res = await client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
+            f"?direction=downstream&limit=1&cursor={down_page_one.next_cursor}"
         )
         invalid_direction_res = await client.get(
             f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
@@ -428,6 +476,25 @@ async def test_artifact_lineage_route_traverses_and_validates(
         bad_cursor_res = await client.get(
             f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
             f"?direction=upstream&cursor={bad_cursor}"
+        )
+        nul_payload = json.dumps(
+            {
+                "version": 1,
+                "operation": "artifact_lineage",
+                "order": "input_peer_asc",
+                "namespace": primary.namespace_id,
+                "artifact": anchor,
+                "direction": "upstream",
+                "limit": 1,
+                "after_input_name": "in\x00a",
+                "after_peer_id": up_one,
+            },
+            separators=(",", ":"),
+        ).encode()
+        nul_cursor = base64.urlsafe_b64encode(nul_payload).rstrip(b"=").decode("ascii")
+        nul_cursor_res = await client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
+            f"?direction=upstream&limit=1&cursor={nul_cursor}"
         )
         foreign_anchor_res = await client.get(
             f"/api/v1/namespaces/default/artifacts/art_{up_foreign}/lineage"
@@ -445,6 +512,18 @@ async def test_artifact_lineage_route_traverses_and_validates(
             f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
             f"?direction=upstream&limit=1&cursor={cross_art_cursor}"
         )
+        cross_ns_cursor = ArtifactLineagePosition(
+            namespace=other.namespace_id,
+            artifact=anchor,
+            direction="upstream",
+            limit=1,
+            after_input_name="in_a",
+            after_peer_id=up_one,
+        ).encode()
+        cross_ns_res = await client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{anchor}/lineage"
+            f"?direction=upstream&limit=1&cursor={cross_ns_cursor}"
+        )
 
     assert up_page_one_res.headers["cache-control"] == "no-store"
     assert [edge.input_name for edge in up_page_one.items] == ["in_a"]
@@ -453,15 +532,137 @@ async def test_artifact_lineage_route_traverses_and_validates(
     up_page_two = LineagePage.model_validate_json(up_page_two_res.content)
     assert [edge.input_name for edge in up_page_two.items] == ["in_b"]
     assert up_page_two.next_cursor is None
-    assert down_res.status_code == 200
-    down_page = LineagePage.model_validate_json(down_res.content)
-    assert [edge.artifact_version_id for edge in down_page.items] == [f"art_{down}"]
+    assert [edge.artifact_version_id for edge in down_page_one.items] == [
+        f"art_{expected_down[0]}"
+    ]
+    assert down_page_two_res.status_code == 200
+    down_page_two = LineagePage.model_validate_json(down_page_two_res.content)
+    assert [edge.artifact_version_id for edge in down_page_two.items] == [
+        f"art_{expected_down[1]}"
+    ]
+    assert down_page_two.next_cursor is None
     assert wrong_direction_res.status_code == 422
     assert invalid_direction_res.status_code == 422
     assert missing_direction_res.status_code == 422
     assert bad_cursor_res.status_code == 422
+    assert nul_cursor_res.status_code == 422
     assert foreign_anchor_res.status_code == 404
     assert cross_art_res.status_code == 422
+    assert cross_ns_res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_team_grants_matrix_and_deferred_scope_event(
+    database: Database, api_capture: Capture
+) -> None:
+    primary = await _seed_run(database, "default")
+    other = await _seed_run(database, "other")
+    art_id = await _insert_artifact(database, primary, inline={"secret": "team-value"})
+    foreign_id = await _insert_artifact(database, other, inline={"secret": "other"})
+    no_viewer_app = _build_app(
+        database,
+        _team_principal(primary.namespace_id, viewer=False, transcripts=False),
+        api_capture,
+    )
+    viewer_app = _build_app(
+        database,
+        _team_principal(primary.namespace_id, viewer=True, transcripts=False),
+        api_capture,
+    )
+    transcript_app = _build_app(
+        database,
+        _team_principal(primary.namespace_id, viewer=True, transcripts=True),
+        api_capture,
+    )
+
+    async with (
+        _client(no_viewer_app) as no_viewer_client,
+        _client(viewer_app) as viewer_client,
+        _client(transcript_app) as transcript_client,
+    ):
+        denied_list = await no_viewer_client.get(
+            f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
+        )
+        denied_detail = await no_viewer_client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{art_id}"
+        )
+        denied_lineage = await no_viewer_client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{art_id}/lineage"
+            "?direction=upstream"
+        )
+        viewer_list = await viewer_client.get(
+            f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
+        )
+        viewer_detail = await viewer_client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{art_id}"
+        )
+        viewer_lineage = await viewer_client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{art_id}/lineage"
+            "?direction=upstream"
+        )
+        full_detail = await transcript_client.get(
+            f"/api/v1/namespaces/default/artifacts/art_{art_id}"
+        )
+    detail_scoped = asyncio.Event()
+    lineage_scoped = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    body = loop.create_future()
+    body.set_result(True)
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": f"/api/v1/namespaces/default/artifacts/art_{foreign_id}",
+            "query_string": b"direction=upstream",
+            "headers": [],
+        }
+    )
+    exchange = Exchange(
+        request_id="req_scope",
+        logger=api_capture.diagnostics.logger(COMPONENT),
+        principal=_team_principal(primary.namespace_id, viewer=True, transcripts=True),
+    )
+    token = CURRENT.set(exchange)
+    try:
+        detail_missing, _ = await ArtifactDetailRoute(database=database).detail(
+            "default",
+            f"art_{foreign_id}",
+            request,
+            loop.time() + 5,
+            detail_scoped,
+            body,
+        )
+        lineage_missing, _ = await ArtifactLineageRoute(
+            database=database, clock=AuthorityClock(START)
+        ).lineage(
+            "default",
+            f"art_{foreign_id}",
+            request,
+            loop.time() + 5,
+            lineage_scoped,
+            body,
+        )
+    finally:
+        CURRENT.reset(token)
+
+    assert denied_list.status_code == 403
+    assert denied_detail.status_code == 403
+    assert denied_lineage.status_code == 403
+    assert viewer_list.status_code == 200
+    assert viewer_detail.status_code == 200
+    assert viewer_lineage.status_code == 200
+    redacted = ArtifactDetail.model_validate_json(viewer_detail.content)
+    assert redacted.preview_redacted is True
+    assert redacted.preview is None
+    assert "team-value" not in viewer_detail.text
+    assert full_detail.status_code == 200
+    revealed = ArtifactDetail.model_validate_json(full_detail.content)
+    assert revealed.preview_redacted is False
+    assert revealed.preview == {"secret": "team-value"}
+    assert detail_missing.status_code == 404
+    assert lineage_missing.status_code == 404
+    assert detail_scoped.is_set() is False
+    assert lineage_scoped.is_set() is False
 
 
 def test_artifact_models_and_cli_formatters() -> None:

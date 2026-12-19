@@ -42,7 +42,9 @@ ArtifactLimit = Annotated[StrictInt, Field(ge=1, le=ARTIFACT_MAX_LIMIT)]
 ArtifactCursor = Annotated[
     StrictStr, Field(max_length=CURSOR_BYTES, pattern=CURSOR_PATTERN)
 ]
-ArtifactName = Annotated[StrictStr, Field(min_length=1, max_length=255)]
+ArtifactName = Annotated[
+    StrictStr, Field(min_length=1, max_length=255, pattern=r"^[^\x00]+$")
+]
 ArtifactStatus = Literal["published"]
 ArtifactSize = Annotated[StrictInt, Field(ge=0)]
 LineageDirection = Literal["upstream", "downstream"]

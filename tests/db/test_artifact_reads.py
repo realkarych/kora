@@ -8,6 +8,7 @@ from kora.db.artifact_reads import (
     PREVIEW_MAX_BYTES,
     ArtifactReadRefused,
     ArtifactReadTooLarge,
+    artifact_run_scope,
     read_artifact_detail,
     read_artifact_lineage_page,
     read_artifact_page,
@@ -265,6 +266,12 @@ async def test_read_artifact_detail_bounds_preview_and_metadata(
         primary,
         inline={"text": "a" * (PREVIEW_MAX_BYTES + 100)},
     )
+    large_derived_id = await _insert_artifact(
+        database,
+        primary,
+        inline=None,
+        derived_payload={"text": "d" * (PREVIEW_MAX_BYTES + 100)},
+    )
     huge_preview_id = await _insert_artifact(
         database,
         primary,
@@ -286,6 +293,9 @@ async def test_read_artifact_detail_bounds_preview_and_metadata(
         large_preview = await read_artifact_detail(
             connection, primary.namespace_id, large_preview_id, include_preview=True
         )
+        large_derived = await read_artifact_detail(
+            connection, primary.namespace_id, large_derived_id, include_preview=True
+        )
         huge_preview = await read_artifact_detail(
             connection, primary.namespace_id, huge_preview_id, include_preview=True
         )
@@ -305,6 +315,10 @@ async def test_read_artifact_detail_bounds_preview_and_metadata(
     assert large_preview.preview_source == "inline"
     assert large_preview.preview is None
     assert large_preview.preview_truncated is True
+    assert large_derived is not None
+    assert large_derived.preview_source == "derived_payload"
+    assert large_derived.preview is None
+    assert large_derived.preview_truncated is True
     assert huge_preview is not None
     assert huge_preview.preview_source == "inline"
     assert huge_preview.preview is None
@@ -353,8 +367,18 @@ async def test_read_artifact_lineage_traversal_pagination_and_isolation(
             after_peer_id=upstream_page_one[1].consumed_artifact_version_id,
             limit=2,
         )
-        downstream = await read_artifact_lineage_page(
-            connection, primary.namespace_id, anchor, "downstream", limit=10
+        downstream_page_one = await read_artifact_lineage_page(
+            connection, primary.namespace_id, anchor, "downstream", limit=1
+        )
+        assert downstream_page_one is not None
+        downstream_page_two = await read_artifact_lineage_page(
+            connection,
+            primary.namespace_id,
+            anchor,
+            "downstream",
+            after_input_name=downstream_page_one[0].input_name,
+            after_peer_id=downstream_page_one[0].artifact_version_id,
+            limit=1,
         )
         foreign_anchor = await read_artifact_lineage_page(
             connection, other.namespace_id, anchor, "upstream", limit=10
@@ -362,10 +386,18 @@ async def test_read_artifact_lineage_traversal_pagination_and_isolation(
         unpublished_anchor = await read_artifact_lineage_page(
             connection, primary.namespace_id, up_draft, "downstream", limit=10
         )
+        anchor_scope = await artifact_run_scope(
+            connection, primary.namespace_id, anchor
+        )
+        foreign_scope = await artifact_run_scope(connection, other.namespace_id, anchor)
+        unpublished_scope = await artifact_run_scope(
+            connection, primary.namespace_id, up_draft
+        )
 
     assert upstream_page_two is not None
-    assert downstream is not None
+    assert downstream_page_two is not None
     expected_alpha = sorted([up_one, up_two])
+    expected_down = sorted([down_one, down_two])
     assert [
         (edge.input_name, edge.consumed_artifact_version_id, edge.artifact.id)
         for edge in upstream_page_one
@@ -378,12 +410,18 @@ async def test_read_artifact_lineage_traversal_pagination_and_isolation(
         (edge.input_name, edge.consumed_artifact_version_id)
         for edge in upstream_page_two
     ] == [("beta", up_one)]
-    assert [edge.artifact_version_id for edge in downstream] == sorted(
-        [down_one, down_two]
+    assert [edge.artifact_version_id for edge in downstream_page_one] == expected_down
+    assert [edge.artifact_version_id for edge in downstream_page_two] == [
+        expected_down[1]
+    ]
+    assert all(
+        edge.artifact.id == edge.artifact_version_id for edge in downstream_page_one
     )
-    assert all(edge.artifact.id == edge.artifact_version_id for edge in downstream)
     assert foreign_anchor is None
     assert unpublished_anchor is None
+    assert anchor_scope == primary.run_id
+    assert foreign_scope is None
+    assert unpublished_scope is None
 
 
 @pytest.mark.asyncio
@@ -402,3 +440,14 @@ async def test_read_artifact_lineage_rejects_invalid_cursor_pair(
                 "upstream",
                 after_input_name="only-name",
             )
+        with pytest.raises(ValueError, match="invalid lineage cursor value"):
+            await read_artifact_lineage_page(
+                connection,
+                primary.namespace_id,
+                anchor,
+                "upstream",
+                after_input_name="bad\x00name",
+                after_peer_id=anchor,
+            )
+        with pytest.raises(ValueError, match="invalid artifact identifier"):
+            await artifact_run_scope(connection, primary.namespace_id, "bad\x00id")
