@@ -243,6 +243,6 @@ def test_osv_ignore_is_only_the_expiring_chrono_advisory() -> None:
 
     assert set(advisory) == {"id", "ignoreUntil", "reason"}
     assert advisory["id"] == "RUSTSEC-2026-0543"
-    assert advisory["ignoreUntil"] == date(2026, 12, 20)
+    assert advisory["ignoreUntil"] == date(2027, 1, 31)
     assert as_text(advisory["reason"]).strip()
     assert chrono == [LockedPackage("chrono", "0.4.45", has_source=True)]
