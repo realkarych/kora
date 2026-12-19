@@ -1,5 +1,5 @@
 import ast
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -12,9 +12,11 @@ from starlette.responses import Response
 
 from kora.api.application import AgentTransition, create_application
 from kora.api.console_assets import ConsoleAssets
+from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.team_routes import TeamRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
@@ -148,8 +150,7 @@ def _route_inventory(
     public: list[tuple[str, str]] = []
     hidden: list[tuple[str, str]] = []
     for route in framework.routes:
-        if not isinstance(route, APIRoute):
-            continue
+        assert isinstance(route, APIRoute)
         target = public if route.include_in_schema else hidden
         for method in sorted(route.methods or ()):
             target.append((method.upper(), normalized(route.path)))
@@ -176,43 +177,122 @@ def _load_tree(module_name: str) -> ast.Module:
     return parse_module(SourceModule(path, module_name))
 
 
-def _client_inbox_literals(tree: ast.Module) -> set[str]:
+def _is_name(node: ast.expr, expected: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == expected
+
+
+def _is_answer_is_none(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Compare)
+        and _is_name(node.left, "answer")
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], ast.Is)
+        and len(node.comparators) == 1
+        and isinstance(node.comparators[0], ast.Constant)
+        and node.comparators[0].value is None
+    )
+
+
+def _client_inbox_request(
+    tree: ast.Module,
+) -> tuple[frozenset[str], tuple[str, ...], str | None, str | None]:
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == "KoraClient":
             for member in node.body:
                 if isinstance(member, ast.AsyncFunctionDef) and member.name == "inbox":
-                    return {
-                        child.value
-                        for child in ast.walk(member)
-                        if isinstance(child, ast.Constant)
-                        and isinstance(child.value, str)
-                    }
-    return set()
-
-
-def _decorated_command_names(tree: ast.Module) -> set[str]:
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            for decorator in node.decorator_list:
-                if (
-                    isinstance(decorator, ast.Call)
-                    and isinstance(decorator.func, ast.Attribute)
-                    and decorator.func.attr == "command"
-                ):
-                    for keyword in decorator.keywords:
+                    base_segments: tuple[str, ...] = ()
+                    item_separator: str | None = None
+                    methods: frozenset[str] = frozenset()
+                    respond_suffix: str | None = None
+                    for child in ast.walk(member):
                         if (
-                            keyword.arg == "name"
-                            and isinstance(keyword.value, ast.Constant)
-                            and isinstance(keyword.value.value, str)
+                            isinstance(child, ast.Assign)
+                            and len(child.targets) == 1
+                            and _is_name(child.targets[0], "path")
+                            and isinstance(child.value, ast.JoinedStr)
                         ):
-                            names.add(keyword.value.value)
-    return names
+                            base_segments = tuple(
+                                part.value
+                                for part in child.value.values
+                                if isinstance(part, ast.Constant)
+                                and isinstance(part.value, str)
+                            )
+                        elif (
+                            isinstance(child, ast.AugAssign)
+                            and _is_name(child.target, "path")
+                            and isinstance(child.op, ast.Add)
+                            and isinstance(child.value, ast.BinOp)
+                            and isinstance(child.value.op, ast.Add)
+                            and isinstance(child.value.left, ast.Constant)
+                            and isinstance(child.value.left.value, str)
+                            and _is_name(child.value.right, "item")
+                        ):
+                            item_separator = child.value.left.value
+                        elif (
+                            isinstance(child, ast.Call)
+                            and isinstance(child.func, ast.Attribute)
+                            and _is_name(child.func.value, "self")
+                            and child.func.attr == "_request_json"
+                            and len(child.args) >= 2
+                        ):
+                            method_arg, path_arg = child.args[0], child.args[1]
+                            if (
+                                isinstance(method_arg, ast.IfExp)
+                                and _is_answer_is_none(method_arg.test)
+                                and isinstance(method_arg.body, ast.Constant)
+                                and isinstance(method_arg.body.value, str)
+                                and isinstance(method_arg.orelse, ast.Constant)
+                                and isinstance(method_arg.orelse.value, str)
+                            ):
+                                methods = frozenset(
+                                    {method_arg.body.value, method_arg.orelse.value}
+                                )
+                            if (
+                                isinstance(path_arg, ast.IfExp)
+                                and _is_answer_is_none(path_arg.test)
+                                and _is_name(path_arg.body, "path")
+                                and isinstance(path_arg.orelse, ast.BinOp)
+                                and isinstance(path_arg.orelse.op, ast.Add)
+                                and _is_name(path_arg.orelse.left, "path")
+                                and isinstance(path_arg.orelse.right, ast.Constant)
+                                and isinstance(path_arg.orelse.right.value, str)
+                            ):
+                                respond_suffix = path_arg.orelse.right.value
+                    return methods, base_segments, item_separator, respond_suffix
+    return frozenset(), (), None, None
 
 
-def _mcp_inbox_tools(tree: ast.Module) -> tuple[set[str], set[str]]:
+def _cli_inbox_handlers(tree: ast.Module) -> dict[str, int]:
+    handlers: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        command_name: str | None = None
+        for decorator in node.decorator_list:
+            if (
+                isinstance(decorator, ast.Call)
+                and isinstance(decorator.func, ast.Attribute)
+                and decorator.func.attr == "command"
+            ):
+                for keyword in decorator.keywords:
+                    if (
+                        keyword.arg == "name"
+                        and isinstance(keyword.value, ast.Constant)
+                        and isinstance(keyword.value.value, str)
+                        and keyword.value.value in {"inbox", "respond"}
+                    ):
+                        command_name = keyword.value.value
+        if command_name is None:
+            continue
+        for child in ast.walk(node):
+            if isinstance(child, ast.Call) and _is_name(child.func, "inbox_command"):
+                handlers[command_name] = len(child.args)
+    return handlers
+
+
+def _mcp_inbox_tools(tree: ast.Module) -> tuple[set[str], dict[str, bool]]:
     declared: set[str] = set()
-    dispatched: set[str] = set()
+    dispatched: dict[str, bool] = {}
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
@@ -236,15 +316,18 @@ def _mcp_inbox_tools(tree: ast.Module) -> tuple[set[str], set[str]]:
             and isinstance(node.test.comparators[0], ast.Constant)
             and isinstance(node.test.comparators[0].value, str)
             and node.test.comparators[0].value in {"kora_inbox", "kora_respond"}
-            and any(
-                isinstance(child, ast.Call)
-                and isinstance(child.func, ast.Attribute)
-                and child.func.attr == "inbox"
-                for stmt in node.body
-                for child in ast.walk(stmt)
-            )
         ):
-            dispatched.add(node.test.comparators[0].value)
+            for stmt in node.body:
+                for child in ast.walk(stmt):
+                    if (
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and child.func.attr == "inbox"
+                    ):
+                        has_answer = any(
+                            keyword.arg == "answer" for keyword in child.keywords
+                        )
+                        dispatched[node.test.comparators[0].value] = has_answer
     return declared, dispatched
 
 
@@ -252,79 +335,74 @@ async def _unexpected_transition(att: str, body: AgentTransition) -> Response:
     raise AssertionError(f"unexpected transition for {att}: {body.phase}")
 
 
-def _call_team_with_worker_route(
+def _worker_route_application(
     name: str,
     database: Database,
     capture: Capture,
     clock: AuthorityClock,
-    client: OidcClient,
-    transport: AsyncClient,
-) -> None:
+    team: TeamRoutes,
+) -> Callable[[], ApiExchange]:
     profile = installed_worker_profile("2000", heartbeat=True)
     assert profile is not None
     limits = profile.limits
     identifiers = IdentifierGenerator(clock.now)
     runtimes = {"local": LOCAL_CAPABILITIES}
-    team = team_routes(
-        ORIGIN,
-        ConsoleAssets(b"doc", {}),
-        database,
-        clock,
-        replace(client, redirect_uri=ORIGIN + CALLBACK),
-        transport,
-    )
     match name:
         case "worker_registration":
-            create_application(
+            registration = WorkerRegistrationRoute(
+                database, runtimes, clock, capture.diagnostics
+            )
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
                 RequestIds(),
                 team=team,
-                worker_registration=WorkerRegistrationRoute(
-                    database, runtimes, clock, capture.diagnostics
-                ),
+                worker_registration=registration,
             )
         case "worker_claims":
             poll = WorkerClaimPoll(
                 database, runtimes, clock, limits, profile.uncertainty
             )
-            create_application(
+            claims = WorkerClaimsRoute(poll)
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
                 RequestIds(),
                 team=team,
-                worker_claims=WorkerClaimsRoute(poll),
+                worker_claims=claims,
             )
         case "worker_history":
-            create_application(
+            history = WorkerHistoryRoute(
+                database,
+                limits.history,
+                clock,
+                worker_bytes=limits.worker_bytes,
+                read_timeout=limits.read_seconds,
+            )
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
                 RequestIds(),
                 team=team,
-                worker_history=WorkerHistoryRoute(
-                    database,
-                    limits.history,
-                    clock,
-                    worker_bytes=limits.worker_bytes,
-                    read_timeout=limits.read_seconds,
-                ),
+                worker_history=history,
             )
         case "worker_usage":
-            create_application(
+            usage = WorkerUsageRoute(
+                database, READ, clock, identifiers, lock_timeout_ms=1000
+            )
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
                 RequestIds(),
                 team=team,
-                worker_usage=WorkerUsageRoute(
-                    database, READ, clock, identifiers, lock_timeout_ms=1000
-                ),
+                worker_usage=usage,
             )
         case "agent_transition":
-            create_application(
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
@@ -333,33 +411,33 @@ def _call_team_with_worker_route(
                 agent_transition=_unexpected_transition,
             )
         case "worker_heartbeat":
-            create_application(
+            heartbeat = WorkerHeartbeatRoute(
+                database,
+                limits.history,
+                limits.expiry,
+                clock,
+                identifiers,
+                worker_bytes=limits.worker_bytes,
+                read_timeout=limits.read_seconds,
+                lock_timeout_ms=1000,
+            )
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
                 RequestIds(),
                 team=team,
-                worker_heartbeat=WorkerHeartbeatRoute(
-                    database,
-                    limits.history,
-                    limits.expiry,
-                    clock,
-                    identifiers,
-                    worker_bytes=limits.worker_bytes,
-                    read_timeout=limits.read_seconds,
-                    lock_timeout_ms=1000,
-                ),
+                worker_heartbeat=heartbeat,
             )
         case "admission_initialization":
-            create_application(
+            admission = AdmissionInitialization(database, clock, identifiers.new)
+            return lambda: create_application(
                 team.authenticator,
                 capture.diagnostics,
                 clock,
                 RequestIds(),
                 team=team,
-                admission_initialization=AdmissionInitialization(
-                    database, clock, identifiers.new
-                ),
+                admission_initialization=admission,
             )
         case _:
             raise AssertionError(f"unknown worker route argument: {name}")
@@ -432,23 +510,28 @@ def test_team_inbox_operations_have_client_cli_and_mcp_wiring() -> None:
     cli_main_tree = _load_tree("kora.__main__")
     mcp_operating_tree = _load_tree("kora.mcp.operating")
 
-    inbox_literals = _client_inbox_literals(transport_tree)
-    cli_commands = _decorated_command_names(cli_main_tree)
+    methods, base_segments, item_separator, respond_suffix = _client_inbox_request(
+        transport_tree
+    )
+    cli_handlers = _cli_inbox_handlers(cli_main_tree)
     cli_calls_inbox = any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "inbox"
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "client"
+        and _is_name(node.func.value, "client")
+        and any(keyword.arg == "answer" for keyword in node.keywords)
         for node in ast.walk(cli_inbox_tree)
     )
     declared_tools, dispatched_tools = _mcp_inbox_tools(mcp_operating_tree)
 
-    assert {"GET", "POST", "/inbox", "/", "/respond"} <= inbox_literals
-    assert {"inbox", "respond"} <= cli_commands
+    assert methods == frozenset({"GET", "POST"})
+    assert base_segments == ("/api/v1/namespaces/", "/inbox")
+    assert item_separator == "/"
+    assert respond_suffix == "/respond"
+    assert cli_handlers == {"inbox": 6, "respond": 7}
     assert cli_calls_inbox is True
     assert declared_tools == {"kora_inbox", "kora_respond"}
-    assert dispatched_tools == {"kora_inbox", "kora_respond"}
+    assert dispatched_tools == {"kora_inbox": False, "kora_respond": True}
 
 
 @pytest.mark.asyncio
@@ -460,16 +543,21 @@ async def test_team_application_rejects_every_worker_route_argument(
     name: str,
 ) -> None:
     clock = AuthorityClock()
-
     async with AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            transport,
+        )
+        build = _worker_route_application(name, database, api_capture, clock, team)
+
         with pytest.raises(
             ValueError, match="Team sign-in requires a separate application"
         ):
-            _call_team_with_worker_route(
-                name, database, api_capture, clock, client, transport
-            )
-
-    assert name in FORBIDDEN_WORKER_ROUTE_NAMES
+            build()
 
 
 def test_classification_reports_worker_and_unclassified_leaks() -> None:
