@@ -24,6 +24,7 @@ from kora.engine.start_records import (
     StartRecordRejected,
     decode_start_receipt,
 )
+from kora.engine.webhook_start import WEBHOOK_PREFIX, matches_webhook_key
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
@@ -192,16 +193,29 @@ async def _read_receipt(
     connection: AsyncConnection,
     identity: ManualStartIdentity,
     key: str,
+    webhook_id: str | None,
 ) -> StartReplay:
     expected_kind = "cron" if key.startswith("cron:") and " " in key else "manual"
+    if webhook_id is not None:
+        if not matches_webhook_key(key, webhook_id):
+            raise StartRecordRejected()
+        expected_kind = "webhook"
+    elif key.startswith(WEBHOOK_PREFIX):
+        raise StartRecordRejected()
     result = None
     row = None
     try:
+        fields = inbound_event.c
+        outcome = (
+            fields.start_outcome
+            if webhook_id is None
+            else case((fields.auth_kind == "hmac", fields.start_outcome))
+        )
         result = await connection.execute(
-            select(inbound_event.c.start_outcome).where(
-                inbound_event.c.namespace_id == identity.namespace_id,
-                inbound_event.c.name == f"kora.start:{identity.graph_id}",
-                inbound_event.c.idempotency_key == key,
+            select(outcome).where(
+                fields.namespace_id == identity.namespace_id,
+                fields.name == f"kora.start:{identity.graph_id}",
+                fields.idempotency_key == key,
             )
         )
         try:
@@ -218,7 +232,9 @@ async def _read_receipt(
     if row is None:
         return replay_result(ReplayOutcome.ABSENT)
     receipt = decode_start_receipt(row[0])
-    if receipt.kind != expected_kind:
+    if receipt.kind != expected_kind or (
+        webhook_id is not None and receipt.binding_id != webhook_id
+    ):
         raise StartRecordRejected()
     if (receipt.namespace_id, receipt.graph_id) != (
         identity.namespace_id,
@@ -235,11 +251,15 @@ async def replay_manual_start(
     principal: Principal,
     identity: ManualStartIdentity,
     key: str,
+    *,
+    webhook_id: str | None = None,
 ) -> StartReplay:
     if not permits(principal, identity.namespace_id, NamespaceOperation.START):
         return replay_result(ReplayOutcome.REFUSED)
     try:
-        return await _read_receipt(connection, _checked_identity(identity, key), key)
+        return await _read_receipt(
+            connection, _checked_identity(identity, key), key, webhook_id
+        )
     finally:
         del principal, identity, key
 
@@ -251,6 +271,8 @@ async def recheck_locked_manual_start_receipt(
     request: PreparedManualStartRequest,
     key: str,
     run_id: str,
+    *,
+    webhook_id: str | None = None,
 ) -> StartReplay:
     identity: ManualStartIdentity | None = None
     try:
@@ -272,7 +294,7 @@ async def recheck_locked_manual_start_receipt(
         ):
             raise_safe(StartReadFailed())
         locks.require_connection(connection)
-        result = await _read_receipt(connection, identity, key)
+        result = await _read_receipt(connection, identity, key, webhook_id)
         locks.require_connection(connection)
         return result
     finally:
@@ -287,11 +309,13 @@ async def recheck_locked_manual_start_version(
     key: str,
     run_id: str,
     expected_version_id: str,
+    *,
+    webhook_id: str | None = None,
 ) -> ManualStartVersionRecheck:
     selected: str | None = None
     try:
         replay = await recheck_locked_manual_start_receipt(
-            connection, locks, principal, request, key, run_id
+            connection, locks, principal, request, key, run_id, webhook_id=webhook_id
         )
         if replay.outcome is not ReplayOutcome.ABSENT:
             return ManualStartVersionRecheck(replay, False)
@@ -381,6 +405,8 @@ async def read_manual_start_candidate(
     principal: Principal,
     request: PreparedManualStartRequest,
     key: str,
+    *,
+    webhook_id: str | None = None,
 ) -> ManualStartCandidate:
     if type(request) is not PreparedManualStartRequest:
         del request, key, principal
@@ -391,7 +417,9 @@ async def read_manual_start_candidate(
     try:
         try:
             try:
-                replay = await replay_manual_start(connection, principal, identity, key)
+                replay = await replay_manual_start(
+                    connection, principal, identity, key, webhook_id=webhook_id
+                )
             except (StartRecordRejected, StartReadFailed) as error:
                 raise_safe(type(error)())
             if replay.outcome is not ReplayOutcome.ABSENT:

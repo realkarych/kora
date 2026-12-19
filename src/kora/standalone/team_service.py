@@ -66,6 +66,7 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.team_supervisor import qualify_offline_codex
 from kora.standalone.team_worker import TeamSupervisor, TeamWorker
+from kora.standalone.webhook_keys import webhook_keys
 
 
 class TeamService:
@@ -112,7 +113,11 @@ class TeamService:
                 raise AgentExecutionRefused()
 
     async def application(
-        self, preparer: DeploymentPreparer, team: TeamRoutes
+        self,
+        preparer: DeploymentPreparer,
+        team: TeamRoutes,
+        *,
+        webhook_secrets: Path | None = None,
     ) -> ApiExchange:
         await self._check_database()
         deployment = GraphServices(
@@ -126,6 +131,7 @@ class TeamService:
             self.clock,
             self.identifiers.new,
             deployment,
+            webhook_keys=webhook_keys(webhook_secrets),
             run_cost=RunCostRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),

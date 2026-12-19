@@ -15,7 +15,11 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import AcquiredGraphSnapshot
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
-from kora.engine.start_capacity import Overlap, resolve_manual_overlap
+from kora.engine.start_capacity import (
+    Overlap,
+    resolve_manual_overlap,
+    resolve_webhook_overlap,
+)
 from kora.engine.start_parameter_cel import (
     ParameterCelFailure,
     ParameterCelRejected,
@@ -74,6 +78,7 @@ class ManualStartFacts:
         "namespace_id",
         "pin",
         "overlap",
+        "webhook_overlap",
         "timeout",
         "retention",
         "_request_digest",
@@ -84,6 +89,7 @@ class ManualStartFacts:
     namespace_id: str
     pin: GraphVersionPin
     overlap: Overlap
+    webhook_overlap: Overlap
     timeout: str | None
     retention: Retention | MISSING
     _request_digest: str
@@ -96,7 +102,7 @@ class ManualStartFacts:
         issuer: object,
         request: PreparedManualStartRequest,
         pin: GraphVersionPin,
-        settings: tuple[Overlap, str | None, Retention | MISSING],
+        settings: tuple[Overlap | MISSING, str | None, Retention | MISSING],
         candidate: ManualStartCandidate,
         projection: bytes,
         team: TeamExecution | None = None,
@@ -108,7 +114,8 @@ class ManualStartFacts:
         for name, value in (
             ("namespace_id", request.identity.namespace_id),
             ("pin", pin),
-            ("overlap", settings[0]),
+            ("overlap", resolve_manual_overlap(settings[0])),
+            ("webhook_overlap", resolve_webhook_overlap(settings[0])),
             ("timeout", settings[1]),
             ("retention", settings[2]),
             ("_candidate", candidate),
@@ -239,7 +246,7 @@ def _facts(
             return StartRefusal.PARAMETERS
     runtime_limits = document.runtime.limits
     settings = (
-        resolve_manual_overlap(document.graph.overlap),
+        document.graph.overlap,
         None
         if runtime_limits is MISSING or runtime_limits.timeout is MISSING
         else runtime_limits.timeout,

@@ -114,7 +114,7 @@ Run `kora cost run_ID` or choose **Show cost by attempt** on the run page. Both 
 
 ### 3. Start runs and inspect attempts
 
-Start runs on demand, on a schedule or by webhook. Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. Saved results follow the [retention policy](design/data.md#artifact-handling) after workspace cleanup.
+Start runs on demand, on a schedule or by [signed local webhook](design/interfaces.md#receive-a-local-webhook). Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. Saved results follow the [retention policy](design/data.md#artifact-handling) after workspace cleanup.
 
 ### 4. Release workflows like code
 
