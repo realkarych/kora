@@ -309,15 +309,13 @@ async def _advance_successor(
     return selected is not None
 
 
-async def _finish(
+async def record_attempt_completion(
     authority: ExpiryContext,
     current: HeartbeatContext,
     request_digest: str,
     source_binding_digest: str | None,
     error: ErrorClass | None,
     kind: str,
-    graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None,
-    inputs: BranchInputs | None,
     personal_codex: bool,
 ) -> None:
     connection = authority.connection
@@ -449,22 +447,6 @@ async def _finish(
         node.id,
         saved.id,
     )
-    if (
-        kind == "agent"
-        and graph is not None
-        and await _advance_successor(
-            authority,
-            node.node_path,
-            *graph,
-            error is None,
-            saved.id,
-            inputs,
-            not personal_codex,
-        )
-    ):
-        return
-    if await settle_run(authority) is not RunSettlementState.SETTLED:
-        raise AgentCompletionRefused()
 
 
 async def finish_agent(
@@ -480,17 +462,31 @@ async def finish_agent(
     personal_codex: bool = True,
 ) -> None:
     try:
-        await _finish(
+        await record_attempt_completion(
             authority,
             current,
             request_digest,
             source_binding_digest,
             error,
             kind,
-            graph,
-            inputs,
             personal_codex,
         )
+        if (
+            kind == "agent"
+            and graph is not None
+            and await _advance_successor(
+                authority,
+                current.node.node_path,
+                *graph,
+                error is None,
+                current.attempt.id,
+                inputs,
+                not personal_codex,
+            )
+        ):
+            return
+        if await settle_run(authority) is not RunSettlementState.SETTLED:
+            raise AgentCompletionRefused()
     except (
         ValueError,
         SQLAlchemyError,

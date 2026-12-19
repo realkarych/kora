@@ -222,6 +222,37 @@ async def _register_claim_case(
     *,
     capacity: int = 1,
 ) -> ClaimCase:
+    case = await register_claim_worker(
+        database, binding, pin, execution_domain_id, process, capacity=capacity
+    )
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run)
+            .where(run.c.id == binding.run.run_id)
+            .values(status="running", started_at=START)
+        )
+        await writer.execute(
+            update(node_instance)
+            .where(node_instance.c.id == binding.node_id)
+            .values(status="queued", current_attempt_id=binding.attempt_id)
+        )
+        await writer.execute(
+            update(attempt)
+            .where(attempt.c.id == binding.attempt_id)
+            .values(status="created", execution_state="not_started")
+        )
+    return case
+
+
+async def register_claim_worker(
+    database: Database,
+    binding: ClaimSourceBinding,
+    pin: GraphVersionPin,
+    execution_domain_id: str = DEFAULT_EXECUTION_DOMAIN,
+    process: ProcessIdentity | None = None,
+    *,
+    capacity: int = 1,
+) -> ClaimCase:
     async with database.transaction() as writer:
         seeder = Seeder(writer)
         token_id = await seeder.token("c" * 64, kind="worker", owner="claim-worker")
@@ -271,21 +302,6 @@ async def _register_claim_case(
             portable=False,
             now=START,
             event_id=seeder.new_id(),
-        )
-        await writer.execute(
-            update(run)
-            .where(run.c.id == binding.run.run_id)
-            .values(status="running", started_at=START)
-        )
-        await writer.execute(
-            update(node_instance)
-            .where(node_instance.c.id == binding.node_id)
-            .values(status="queued", current_attempt_id=binding.attempt_id)
-        )
-        await writer.execute(
-            update(attempt)
-            .where(attempt.c.id == binding.attempt_id)
-            .values(status="created", execution_state="not_started")
         )
     return ClaimCase(
         binding,
