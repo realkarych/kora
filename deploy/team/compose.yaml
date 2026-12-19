@@ -1,0 +1,61 @@
+services:
+  check:
+    build:
+      context: ../..
+      dockerfile: deploy/team/Dockerfile
+    environment:
+      TEST_DATABASE_PASSWORD: ${TEST_DATABASE_PASSWORD:?}
+      TEST_STORE: ${TEST_STORE:?}
+      TEST_ACCESS: ${TEST_ACCESS:?}
+      TEST_SECRET: ${TEST_SECRET:?}
+    volumes:
+      - /staging
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  postgres:
+    image: postgres:16.16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    environment:
+      POSTGRES_USER: kora
+      POSTGRES_PASSWORD: ${TEST_DATABASE_PASSWORD:?}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "kora"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  objects:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    environment:
+      RUSTFS_ACCESS_KEY: ${TEST_ACCESS:?}
+      RUSTFS_SECRET_KEY: ${TEST_SECRET:?}
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - objects:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  bucket:
+    image: amazon/aws-cli@sha256:d65adaae3d922167c7e726bc66049180e199db21b69fe73677d4a1c134064ee6
+    environment:
+      AWS_ACCESS_KEY_ID: ${TEST_ACCESS:?}
+      AWS_SECRET_ACCESS_KEY: ${TEST_SECRET:?}
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://objects:9000
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        aws s3api create-bucket --bucket artifacts
+        aws s3api put-bucket-versioning --bucket artifacts --versioning-configuration Status=Enabled
+networks:
+  default:
+    internal: true
+volumes:
+  database:
+  objects:

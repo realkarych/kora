@@ -1,8 +1,10 @@
 import asyncio
+from dataclasses import dataclass
 from enum import StrEnum
 
 from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.dependency_reads import read_dependency_node, selected_target
 from kora.db.identifiers import is_identifier
@@ -10,6 +12,7 @@ from kora.db.tables import node_instance
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import POSTGRESQL, normalise_timestamp
 from kora.engine.dependency_rules import (
+    FAILURES,
     FINISHED,
     DependencyOutcome,
     decide_dependencies,
@@ -18,7 +21,7 @@ from kora.engine.expiry import observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
-from kora.engine.readiness import PreparedReadiness
+from kora.engine.readiness import PreparedReadiness, ReadinessNode
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
@@ -45,6 +48,58 @@ class DependencySettlementState(StrEnum):
 class DependencySettlementFailed(RuntimeError):
     def __init__(self) -> None:
         super().__init__("dependency settlement failed")
+
+
+@dataclass(frozen=True, slots=True)
+class DependencyDecision:
+    outcome: DependencyOutcome
+    reason: str | None = None
+
+
+async def read_dependencies(
+    connection: AsyncConnection,
+    run_id: str,
+    target: ReadinessNode,
+    predecessors: tuple[ReadinessNode, ...],
+    *,
+    absent_producers: tuple[str, ...] = (),
+) -> DependencyDecision:
+    if tuple(node.path for node in predecessors) != target.predecessors:
+        return DependencyDecision(DependencyOutcome.REFUSED)
+    states: dict[str, str] = {}
+    owner: ReadinessNode | None = None
+    for predecessor in predecessors:
+        path = predecessor.path
+        saved = await read_dependency_node(
+            connection, run_id, path, predecessor.kind, predecessor.trigger_rule
+        )
+        if saved is None or (
+            path in absent_producers and saved.status not in ("skipped", *FAILURES)
+        ):
+            return DependencyDecision(DependencyOutcome.REFUSED)
+        if target.path in predecessor.targets:
+            owner = predecessor
+        states[path] = saved.status
+    outcome = decide_dependencies(target.trigger_rule, tuple(states.values()))
+    if outcome in (DependencyOutcome.WAITING, DependencyOutcome.REFUSED):
+        return DependencyDecision(outcome)
+    if owner is not None:
+        gate = decide_dependencies("all_success", (states[owner.path],))
+        if gate is not DependencyOutcome.SATISFIED:
+            return DependencyDecision(gate, "trigger_rule_unsatisfied")
+        choice = await selected_target(connection, run_id, owner.path, owner.targets)
+        if choice is None:
+            return DependencyDecision(DependencyOutcome.REFUSED)
+        if choice != target.path:
+            return DependencyDecision(DependencyOutcome.SKIPPED, "branch_not_selected")
+    if outcome is not DependencyOutcome.SATISFIED:
+        return DependencyDecision(outcome, "trigger_rule_unsatisfied")
+    required = decide_dependencies(
+        "all_success", tuple(states[path] for path in target.required_predecessors)
+    )
+    if required is not DependencyOutcome.SATISFIED:
+        return DependencyDecision(required, "required_input_unavailable")
+    return DependencyDecision(DependencyOutcome.SATISFIED)
 
 
 async def _settle_dependencies(
@@ -91,37 +146,13 @@ async def _settle_dependencies(
         return DependencySettlementState.UNCHANGED
     if current.status != "pending" or not current.unbound or not current.unexpired:
         return DependencySettlementState.REFUSED
-    states: dict[str, str] = {}
-    excluded = False
-    for path in target.predecessors:
-        predecessor = nodes[path]
-        saved = await read_dependency_node(
-            context.connection,
-            context.run_id,
-            predecessor.path,
-            predecessor.kind,
-            predecessor.trigger_rule,
-        )
-        if saved is None:
-            return DependencySettlementState.REFUSED
-        if target.path in predecessor.targets and saved.status == "succeeded":
-            choice = await selected_target(
-                context.connection, context.run_id, path, predecessor.targets
-            )
-            if choice is None:
-                return DependencySettlementState.REFUSED
-            excluded = choice != target.path
-        states[path] = saved.status
-    outcome = decide_dependencies(target.trigger_rule, tuple(states.values()))
-    reason = "trigger_rule_unsatisfied"
-    if excluded:
-        outcome = DependencyOutcome.SKIPPED
-        reason = "branch_not_selected"
-    elif outcome is DependencyOutcome.SATISFIED:
-        outcome = decide_dependencies(
-            "all_success", tuple(states[path] for path in target.required_predecessors)
-        )
-        reason = "required_input_unavailable"
+    decision = await read_dependencies(
+        context.connection,
+        context.run_id,
+        target,
+        tuple(nodes[path] for path in target.predecessors),
+    )
+    outcome = decision.outcome
     now = normalise_timestamp(context.clock())
     expiry = await observe_run_expiry(context, observed_at=now)
     if expiry is ExpiryState.EXPIRED:
@@ -137,7 +168,7 @@ async def _settle_dependencies(
     )
     await context.event(
         f"node.{outcome.value}",
-        {"node_path": target.path, "reason": reason},
+        {"node_path": target.path, "reason": decision.reason},
         now,
         node_id,
     )

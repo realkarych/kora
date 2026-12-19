@@ -178,7 +178,12 @@ async def test_direct_oidc_session_and_revocable_clients_over_https(
         )
         async with (
             serve(app, listener, tls) as access,
-            AsyncClient(base_url=origin, trust_env=False, verify=trust) as browser,
+            AsyncClient(
+                base_url=origin,
+                trust_env=False,
+                verify=trust,
+                headers={"Connection": "close"},
+            ) as browser,
         ):
             query = sign_in_query(await browser.get(LOGIN))
             transport.send.return_value = httpx.Response(

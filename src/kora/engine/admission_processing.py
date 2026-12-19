@@ -30,7 +30,7 @@ from kora.engine.attempt_admission import (
 )
 from kora.engine.attempt_preparation import prepare_attempt_admission
 from kora.engine.attempt_preparation_budget import AttemptPreparationLimits
-from kora.engine.attempt_publication import PublishedInput, published_input
+from kora.engine.attempt_publication import PublishedInput, read_published_inputs
 from kora.engine.claim_material import ClaimRuntimeSelection
 from kora.engine.claim_timing import first_claim_deadline
 from kora.engine.deadline_records import DeadlineRecordRejected
@@ -108,26 +108,23 @@ class AdmissionProcessor:
             raise ClaimWireRejected()
         inputs = [entry for entry in node.inputs if entry.producer != "$params"]
         if self.installation.personal_codex and node.kind == "command":
-            if len(inputs) != 1:
-                raise ClaimWireRejected()
-            entry = inputs[0]
-            if entry.output is None or entry.optional:
-                raise ClaimWireRejected()
-            async with self.database.read_snapshot(deadline=deadline) as connection:
-                saved = await published_input(
-                    connection,
-                    candidate.run.run_id,
-                    entry.producer,
-                    "agent",
-                    entry.output,
-                    entry.type_name,
+            if (
+                len(inputs) != 1
+                or inputs[0].optional
+                or not any(
+                    producer.path == inputs[0].producer and producer.kind == "agent"
+                    for producer in source.readiness.nodes
                 )
-            if saved is None:
+            ):
                 raise ClaimWireRejected()
-            return {entry.name: saved}
-        if self.installed and (node.kind != "agent" or node.predecessors or inputs):
+        elif self.installed and (node.kind != "agent" or node.predecessors or inputs):
             raise ClaimWireRejected()
-        return {}
+        if not inputs:
+            return {}
+        async with self.database.read_snapshot(deadline=deadline) as connection:
+            return await read_published_inputs(
+                connection, candidate.run.run_id, source.readiness, node
+            )
 
     async def _source_ready(
         self, context: ExpiryContext, prepared: PreparedAttemptAdmission
