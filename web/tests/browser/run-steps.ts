@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
+import { saved } from './run-result.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const run = 'run_01JCE8H63M86YBS2P0NN4R3JDH'
@@ -32,6 +34,17 @@ const latest = [
   row(5, 'node.ready', peer, null), failed,
 ]
 const earlier = row(3, 'node.queued', node, first)
+const review = {
+  item: {
+    version: 1, question: 'Accept report?', id: node.slice(5), graph: 'report', step: 'review', agent: saved.node_path,
+    deadline: '2099-12-16T09:00:00.123456Z', run_id: run, graph_version_id: saved.graph_version_id,
+    attempt_id: saved.attempt_id, result_id: '01JCE8H63M86YBS2P0NN4R3JDR', session_id: '01JCE8H63M86YBS2P0NN4R3JDS',
+    result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), schema_digest: 'c'.repeat(64),
+    graph_digest: 'd'.repeat(64), source_digest: 'e'.repeat(64), cost_digest: 'f'.repeat(64),
+  },
+  revision: '0'.repeat(64), result: saved,
+  cost: { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' },
+}
 
 async function inspectSteps(page: Page, width: number, directory: string) {
   const steps = page.locator('.run-steps')
@@ -91,6 +104,9 @@ export async function runStepChecks(directory: string) {
   const diagnostics = new Diagnostics()
   const assets = join(webRoot, '../src/kora/api/static')
   const reads: string[] = []
+  const session = new AbortController()
+  let reviewer = true
+  let reviewReads = 0
   let items = latest
   let denied = false
   try {
@@ -108,10 +124,14 @@ export async function runStepChecks(directory: string) {
       } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(pathname)) {
         await route.fulfill({ path: join(assets, pathname) })
       } else if (pathname === '/api/v1/auth/current-session' && search === '?limit=100') {
-        await route.fulfill({ json: {
-          owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: false }],
+        if (!session.signal.aborted) await once(session.signal, 'abort')
+        await route.fulfill({ headers: reviewer ? { 'X-Kora-Inbox': 'default' } : {}, json: {
+          owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: reviewer }],
           next_cursor: null, observed_at: observed,
         } })
+      } else if (pathname === '/console/api/v1/namespaces/default/inbox/' + review.item.id) {
+        reviewReads++
+        await route.fulfill({ json: review })
       } else if (pathname === events + run + '/events') {
         reads.push(search)
         if (denied) {
@@ -132,6 +152,33 @@ export async function runStepChecks(directory: string) {
       }
     })
 
+    items = [row(9, 'approval.requested', node, null), row(8, 'node.waiting', node, null)]
+    await page.goto(origin + address)
+    await opener.press('Enter')
+    await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
+
+    assert.equal(await dialog.locator('.relation').count(), 0)
+
+    await page.keyboard.press('Escape')
+    session.abort()
+    await page.getByRole('button', { name: 'Review in Inbox' }).waitFor()
+
+    assert(await opener.evaluate(button => button === document.activeElement))
+
+    const feedback = page.getByLabel('Feedback (optional)')
+    await page.getByRole('button', { name: 'Review in Inbox' }).press('Enter')
+    await feedback.fill('Check sources')
+
+    await opener.press('Enter')
+    await dialog.getByRole('button', { name: 'Close details' }).press('Enter')
+
+    assert.equal(await feedback.inputValue(), 'Check sources')
+    assert.equal(reviewReads, 1)
+    assert.deepEqual(reads, ['?limit=20'])
+
+    reviewer = false
+    items = latest
+    reads.length = 0
     await page.goto(origin + address)
     await page.getByText(/need transcript access/u).waitFor()
     await page.evaluate(async () => { await document.fonts.ready })
@@ -222,6 +269,7 @@ export async function runStepChecks(directory: string) {
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
     await context.close()
   } finally {
+    session.abort()
     checkCleanup(await owner.close())
   }
 }

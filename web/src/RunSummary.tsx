@@ -91,6 +91,18 @@ function State({ state, run }: { state: string; run?: boolean }) {
 }
 
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
+  const list = useRef<HTMLUListElement>(null)
+  useLayoutEffect(() => {
+    const current = list.current
+    return () => {
+      const active = document.activeElement
+      if (!active || !current?.contains(active)) return
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) document.getElementById(active.id)?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+
   const nodes = new Map<string, RunEvent>()
   for (const event of events) {
     const node = event.node_instance_id
@@ -101,7 +113,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
     {nodes.size > 0 && <>
       <h2>Step events on this page</h2>
       <p>Latest node event per instance, newest first</p>
-      <ul>{Array.from(nodes, ([node, event]) => {
+      <ul ref={list}>{Array.from(nodes, ([node, event]) => {
         const state = event.kind.slice('node.'.length)
         const final = result && event.attempt_id === 'att_' + result.attempt_id
         const stepId = 'step-' + event.id

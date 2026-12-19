@@ -208,6 +208,7 @@ export default function RunTimeline({
   const busy = view.kind === 'loading'
   const page = displayed?.page
   const source = page?.items.find(event => event.id === selection?.event)
+  const inspectingStep = selection?.stepId ?? origin?.selection.stepId
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload
   const retry = view.kind !== 'ready' && view.retry
@@ -260,7 +261,7 @@ export default function RunTimeline({
         if (marker !== csrfToken()) { expire(); return }
         select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
       }}
-      access={access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
+      access={access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
     {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
       namespace={namespace} run={run} marker={marker} expire={expire}
       denied={failure => {
