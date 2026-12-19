@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,15 @@ from kora.client import KoraClient
 from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import artifact_version, attempt, node_instance, run, run_inputs
+from kora.db.tables import (
+    artifact_version,
+    attempt,
+    event,
+    node_instance,
+    run,
+    run_inputs,
+    usage_record,
+)
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -25,6 +34,7 @@ from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatg
 from kora.plugins.storage.content_files import content_path
 from kora.protocols.harness import EventSink
 from kora.protocols.storage_models import ContentRef
+from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.personal_exchange import PersonalClient
@@ -37,6 +47,76 @@ from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.codex.test_personal import server
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+def recorded_service(
+    storage_dir: Path,
+    database: Database,
+    clock: SystemClock,
+    api_capture: Capture,
+    answers: list[str],
+    turns: list[str],
+    delivered: asyncio.Queue[WorkerClaim],
+    after: Callable[[WorkerClaim], Awaitable[None]] | None = None,
+) -> PersonalService:
+    async def recorded_turn(
+        *,
+        executable: Path,
+        prompt: str,
+        output_schema: JsonObject,
+        sink: EventSink,
+        deadline: float,
+        stop: asyncio.Event,
+        closure: PersonalClosure | None = None,
+    ) -> ChatGPTTurn:
+        index = len(turns)
+        turns.append(prompt)
+        root = storage_dir / f"turn-{index}"
+        root.mkdir(mode=0o700)
+        home, workspace = root / "home", root / "workspace"
+        home.mkdir()
+        gate = server(
+            root,
+            home,
+            workspace,
+            "complete",
+            prompt=prompt,
+            schema=output_schema,
+            answer=answers[index],
+        )
+        return await run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=workspace,
+            prompt=prompt,
+            output_schema=output_schema,
+            sink=sink,
+            deadline=deadline,
+            stop=stop,
+            closure=closure,
+        )
+
+    class RecordedWorker(PersonalWorker):
+        turn = staticmethod(recorded_turn)
+
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            await super().execute(client, claim)
+            if after is not None:
+                await after(claim)
+            delivered.put_nowait(claim)
+
+    class RecordedService(PersonalService):
+        worker_type = RecordedWorker
+
+        def process_identity(self) -> IdentityObservation:
+            actual = super().process_identity()
+            assert actual.process is not None
+            leader = actual.process.identity.model_copy(update={"leads_group": True})
+            return replace(actual, process=replace(actual.process, identity=leader))
+
+    return RecordedService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
 
 
 @pytest.mark.asyncio
@@ -68,7 +148,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         )
 
     params = batch("C2")
-    answers = [
+    groups = [
         [
             {"topic": "billing", "message_ids": ["M4", "M3"]},
             {"topic": "delivery", "message_ids": ["M2", "M1"]},
@@ -82,6 +162,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         [{"topic": "delivery", "message_ids": ["M1", "M2", "M3", "M4"]}],
         [{"topic": "unknown", "message_ids": ["M1", "M2", "M3", "M4"]}],
     ]
+    answers = [json.dumps({"groups": answer}) for answer in groups]
     expected = [
         {
             "topics": [
@@ -102,82 +183,36 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     turns: list[str] = []
 
-    async def recorded_turn(
-        *,
-        executable: Path,
-        prompt: str,
-        output_schema: JsonObject,
-        sink: EventSink,
-        deadline: float,
-        stop: asyncio.Event,
-        closure: PersonalClosure | None = None,
-    ) -> ChatGPTTurn:
-        index = len(turns)
-        turns.append(prompt)
-        root = storage_dir / f"turn-{index}"
-        root.mkdir(mode=0o700)
-        home, workspace = root / "home", root / "workspace"
-        home.mkdir()
-        gate = server(
-            root,
-            home,
-            workspace,
-            "complete",
-            prompt=prompt,
-            schema=output_schema,
-            answer=json.dumps({"groups": answers[index]}),
-        )
-        return await run_gated_chatgpt_turn(
-            gate,
-            home=home,
-            workspace=workspace,
-            prompt=prompt,
-            output_schema=output_schema,
-            sink=sink,
-            deadline=deadline,
-            stop=stop,
-            closure=closure,
-        )
-
-    class RecordedWorker(PersonalWorker):
-        turn = staticmethod(recorded_turn)
-
-        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
-            await super().execute(client, claim)
-            if claim.execution_context.kind == "agent" and len(turns) == 4:
-                async with database.transaction() as writer:
-                    await writer.execute(
-                        update(run_inputs)
-                        .where(run_inputs.c.run_id == claim.run_id)
-                        .values(params=canonical_bytes(batch("C1")))
+    async def corrupt(claim: WorkerClaim) -> None:
+        if claim.execution_context.kind == "agent" and len(turns) == 4:
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(run_inputs)
+                    .where(run_inputs.c.run_id == claim.run_id)
+                    .values(params=canonical_bytes(batch("C1")))
+                )
+        if claim.execution_context.kind == "agent" and len(turns) == 5:
+            async with database.read_transaction() as reader:
+                stored = await reader.scalar(
+                    select(artifact_version.c.storage_ref).where(
+                        artifact_version.c.attempt_id == claim.attempt_id,
+                        artifact_version.c.output_name == "summary",
                     )
-            if claim.execution_context.kind == "agent" and len(turns) == 5:
-                async with database.read_transaction() as reader:
-                    stored = await reader.scalar(
-                        select(artifact_version.c.storage_ref).where(
-                            artifact_version.c.attempt_id == claim.attempt_id,
-                            artifact_version.c.output_name == "summary",
-                        )
-                    )
-                assert isinstance(stored, str)
-                ref = ContentRef.model_validate_json(stored)
-                (service.root / "artifacts").joinpath(
-                    *content_path(ref.address)
-                ).unlink()
-            delivered.put_nowait(claim)
-
-    class RecordedService(PersonalService):
-        worker_type = RecordedWorker
-
-        def process_identity(self) -> IdentityObservation:
-            actual = super().process_identity()
-            assert actual.process is not None
-            leader = actual.process.identity.model_copy(update={"leads_group": True})
-            return replace(actual, process=replace(actual.process, identity=leader))
+                )
+            assert isinstance(stored, str)
+            ref = ContentRef.model_validate_json(stored)
+            (service.root / "artifacts").joinpath(*content_path(ref.address)).unlink()
 
     database = Database(settings, observe_sqlite_serving=True)
-    service = RecordedService(
-        database, storage_dir / "unused", clock, api_capture.diagnostics
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        answers,
+        turns,
+        delivered,
+        corrupt,
     )
     app = service.application(preparer)
     runs: list[str] = []
@@ -347,3 +382,207 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         {"triage": "succeeded", "rank": "failed"},
         {"triage": "failed", "rank": "upstream_failed"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_typed_branch_runs_only_the_selected_check_and_preserves_usage(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    compiled = await compile_json(Path("examples/match-request/graph.py").resolve())
+    assert compiled.code == 0
+    ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
+    deploy = DeployRequest(graph="match_request", ir=OpaqueObject(ir), resources=())
+    answers = ['{"ids":["A"]}', '{"ids":["B","A"]}', '{"ids":["X"]}', '{"ids":[1]}']
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    turns: list[str] = []
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir, database, clock, api_capture, answers, turns, delivered
+    )
+    app = service.application(preparer)
+    runs: list[str] = []
+    commands: list[WorkerClaim] = []
+    items: JsonObject = {
+        "items": [
+            {"id": "A", "text": "missing order"},
+            {"id": "B", "text": "missing receipt"},
+        ]
+    }
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            await service.recover()
+            version = (
+                await operator.deploy("default", deploy)
+            ).response.graph_version_id
+            duplicate = OpaqueObject(
+                {"request": "x", "items": [{"id": "A"}, {"id": "A"}]}
+            )
+            with pytest.raises(ApiError) as refused:
+                await operator.trigger(
+                    "default",
+                    "match_request",
+                    TriggerRequest(params=duplicate, graph_version=version),
+                    "duplicate-candidates",
+                )
+            assert refused.value.status == 422
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(service.run())
+                try:
+                    for index, request in enumerate(
+                        ("lost parcel", "missing", "unrelated", "invalid")
+                    ):
+                        params = OpaqueObject({**items, "request": request})
+                        accepted = (
+                            await operator.trigger(
+                                "default",
+                                "match_request",
+                                TriggerRequest(params=params, graph_version=version),
+                                f"match-{index}",
+                            )
+                        ).response
+                        assert isinstance(accepted, AcceptedRun)
+                        runs.append(accepted.run_id)
+                        agent = await asyncio.wait_for(delivered.get(), 15)
+                        assert (agent.node_path, agent.params) == ("find", params)
+                        if index < 3:
+                            commands.append(await asyncio.wait_for(delivered.get(), 15))
+                finally:
+                    service.stop()
+    finally:
+        await database.close_sqlite_serving()
+
+    assert delivered.empty()
+    assert [command.node_path for command in commands] == ["link", "review", "link"]
+    database = Database(settings, observe_sqlite_serving=True)
+    reopened = PersonalService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
+    app = reopened.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            for index, run_id in enumerate(runs):
+                async with database.read_transaction() as reader:
+                    nodes = {
+                        row.node_path: row
+                        for row in await reader.execute(
+                            select(node_instance).where(
+                                node_instance.c.run_id == run_id[4:]
+                            )
+                        )
+                    }
+                    events = (
+                        await reader.scalars(
+                            select(event.c.payload).where(
+                                event.c.run_id == run_id[4:],
+                                event.c.kind == "branch.selected",
+                            )
+                        )
+                    ).all()
+                    costs = (
+                        await reader.execute(
+                            select(usage_record).where(
+                                usage_record.c.attempt_id
+                                == nodes["find"].current_attempt_id
+                            )
+                        )
+                    ).all()
+                assert len(costs) == 1
+                assert costs[0].usd_estimate is None
+                assert costs[0].billing_class == "subscription"
+                saved = (await operator.get_run_cost("default", run_id)).response
+                attempted = (
+                    {"find"} if index == 3 else {"find", commands[index].node_path}
+                )
+                assert [
+                    (step.node_path, item.attempt_id)
+                    for step in saved.nodes
+                    for item in step.attempts
+                ] == [
+                    (path, "att_" + nodes[path].current_attempt_id)
+                    for path in sorted(attempted)
+                ]
+                assert saved.cost.usd_estimate is None
+                (model,) = saved.cost.models
+                assert model.billing_classes == ("subscription",)
+                totals = saved.token_totals
+                assert (
+                    totals.input_tokens,
+                    totals.cached_input_tokens,
+                    totals.output_tokens,
+                ) == (50, 20, 10)
+                owner = nodes["decide"]
+                assert owner.attempt_count == 0
+                if index == 3:
+                    assert not events
+                    assert owner.branch_selection is None
+                    assert (
+                        owner.status
+                        == nodes["link"].status
+                        == nodes["review"].status
+                        == "upstream_failed"
+                    )
+                else:
+                    target = commands[index].node_path
+                    other = nodes["link" if target == "review" else "review"]
+                    assert owner.status == "succeeded"
+                    assert owner.branch_selection == [target]
+                    assert events == [
+                        {"node_path": "decide", "selected_targets": [target]}
+                    ]
+                    assert (other.status, other.attempt_count) == ("skipped", 0)
+                    assert nodes[target].status == (
+                        "failed" if index == 2 else "succeeded"
+                    )
+                if index >= 2:
+                    with pytest.raises(ApiError) as failed:
+                        await operator.get_run_result("default", run_id)
+                    assert failed.value.status == 404
+                    continue
+                result = (await operator.get_run_result("default", run_id)).response
+                assert result.graph_version_id == version
+                assert result.node_path == commands[index].node_path
+                assert result.attempt_id == commands[index].attempt_id
+                assert result.output == (
+                    {"selected": ["A"]}
+                    if index == 0
+                    else {"review": ["A", "B"], "suggested": ["A", "B"]}
+                )
+                (usage,) = result.usage
+                assert (
+                    usage.billing_class,
+                    usage.input_tokens,
+                    usage.cached_input_tokens,
+                    usage.output_tokens,
+                ) == ("subscription", 50, 20, 10)
+                assert result.usage_coverage.completeness == "partial"
+
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(node_instance)
+                    .where(
+                        node_instance.c.run_id == runs[0][4:],
+                        node_instance.c.node_path == "decide",
+                    )
+                    .values(branch_selection=["review"])
+                )
+            with pytest.raises(ApiError) as redirected:
+                await operator.get_run_result("default", runs[0])
+            assert redirected.value.status == 503
+    finally:
+        await database.close_sqlite_serving()

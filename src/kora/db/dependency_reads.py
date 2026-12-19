@@ -55,3 +55,32 @@ async def read_dependency_node(
     if row is None or type(row[0]) is not str:
         return None
     return DependencyNodeState(row[0], row[1], row[2])
+
+
+async def selected_target(
+    connection: AsyncConnection,
+    run_id: str,
+    owner: str,
+    targets: tuple[str, ...],
+    *,
+    consumed: dict[str, str] | None = None,
+) -> str | None:
+    node = node_instance.c
+    selection = case(
+        *((node.branch_selection == [target], target) for target in targets)
+    )
+    statement = select(selection).where(
+        node.run_id == run_id,
+        node.node_path == owner,
+        node.top_level.is_(True),
+        node.subgraph_attempt == 1,
+        node.kind == "branch",
+        node.status == "succeeded",
+        node.current_attempt_id.is_(None),
+        node.attempt_count == 0,
+        node.deadline_expired_at.is_(None),
+    )
+    if consumed is not None:
+        statement = statement.where(node.consumed_versions == consumed)
+    result = await connection.scalar(statement)
+    return result if isinstance(result, str) else None

@@ -29,7 +29,7 @@ from kora.engine.attempt_capacity import (
     PreparedGraphCaps,
     check_attempt_capacity,
 )
-from kora.engine.attempt_publication import PublishedInput, inputs_current
+from kora.engine.attempt_publication import BranchGate, PublishedInput, inputs_current
 from kora.engine.claim_sources import insert_claim_attempt
 from kora.engine.claim_timing import ClaimTimeout
 from kora.engine.dependency_rules import (
@@ -72,6 +72,7 @@ class PreparedAttemptAdmission:
     run_timeout: ClaimTimeout
     attempt_timeout: ClaimTimeout
     published_inputs: tuple[PublishedInput, ...] = ()
+    gate: BranchGate | None = None
 
 
 class AttemptAdmissionState(StrEnum):
@@ -221,7 +222,7 @@ async def _dependencies_match(
     return decide_dependencies(
         prepared.trigger_rule, tuple(states)
     ) is DependencyOutcome.SATISFIED and await inputs_current(
-        context.connection, context.run_id, prepared.published_inputs
+        context.connection, context.run_id, prepared.published_inputs, prepared.gate
     )
 
 

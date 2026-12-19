@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from graphlib import TopologicalSorter
 
 from pydantic import MISSING
 
@@ -8,7 +9,8 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
-from kora.ir.first_slice_configuration import KINDS, validate_first_slice_configuration
+from kora.ir.feedback import report_branch
+from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
@@ -18,7 +20,7 @@ PREPARED: EventSpec = CATALOG.register(
         "engine.readiness.prepared",
         COMPONENT,
         Level.DEBUG,
-        "sequential readiness view prepared",
+        "graph readiness view prepared",
         {"prepared": FieldKind.BOOLEAN},
     )
 )
@@ -26,7 +28,7 @@ PREPARED: EventSpec = CATALOG.register(
 
 class ReadinessRejected(ValueError):
     def __init__(self) -> None:
-        super().__init__("sequential readiness view is unavailable")
+        super().__init__("graph readiness view is unavailable")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -47,6 +49,7 @@ class ReadinessNode:
     predecessors: tuple[str, ...]
     required_predecessors: tuple[str, ...]
     inputs: tuple[ReadinessInput, ...]
+    targets: tuple[str, ...] = ()
 
     def declared_inputs(self) -> JsonObject:
         return {
@@ -90,11 +93,9 @@ def version_readiness(
     ).authored_configuration_supported:
         raise ReadinessRejected()
     nodes = document.graph.nodes
-    by_kind = {node.kind: name for name, node in nodes.items()}
-    ordered = tuple(by_kind[kind] for kind in KINDS if kind in by_kind)
-    prepared: list[ReadinessNode] = []
-    for name in ordered:
-        node = nodes[name]
+    branch = report_branch(document.graph)
+    prepared: dict[str, ReadinessNode] = {}
+    for name, node in nodes.items():
         inputs: list[ReadinessInput] = []
         predecessors = set(() if node.depends_on is MISSING else node.depends_on)
         required_predecessors: set[str] = set()
@@ -118,16 +119,23 @@ def version_readiness(
                 predecessors.add(source.from_)
                 if source.optional is not True:
                     required_predecessors.add(source.from_)
-        prepared.append(
-            ReadinessNode(
-                name,
-                node.kind,
-                "all_success" if node.trigger_rule is MISSING else node.trigger_rule,
-                tuple(value for value in ordered if value in predecessors),
-                tuple(value for value in ordered if value in required_predecessors),
-                tuple(inputs),
-            )
+        prepared[name] = ReadinessNode(
+            name,
+            node.kind,
+            "all_success" if node.trigger_rule is MISSING else node.trigger_rule,
+            tuple(sorted(predecessors)),
+            tuple(sorted(required_predecessors)),
+            tuple(inputs),
+            (branch.positive, branch.negative)
+            if branch and name == branch.owner
+            else (),
         )
+    ordered = tuple(
+        TopologicalSorter(
+            {name: prepared[name].predecessors for name in sorted(prepared)}
+        ).static_order()
+    )
+    position = {name: index for index, name in enumerate(ordered)}
     return PreparedReadiness(
         (
             scope.namespace_id,
@@ -135,7 +143,20 @@ def version_readiness(
             scope.version_id,
             pin.execution_contract_digest,
         ),
-        tuple(prepared),
+        tuple(
+            replace(
+                prepared[name],
+                predecessors=tuple(
+                    sorted(prepared[name].predecessors, key=position.__getitem__)
+                ),
+                required_predecessors=tuple(
+                    sorted(
+                        prepared[name].required_predecessors, key=position.__getitem__
+                    )
+                ),
+            )
+            for name in ordered
+        ),
     )
 
 

@@ -38,6 +38,14 @@ The embedded worker sends usage and closure through the private API. Completion 
 
 The report uses a separate claim. Admission binds the published summary version to the originating run. The service checks that binding again at claim and replay, then compares the parameters with the sealed Codex request. A failed agent leaves the dependent command upstream-failed. A missing or corrupt input prevents launch and closes the command attempt. The API validates the report and publishes it with its command receipt. For a two-step graph, `result` identifies the command attempt and returns the agent's usage and coverage.
 
+## Branch readiness
+
+The [readiness view](../src/kora/engine/readiness.py) orders instances by their data and control dependencies. During completion of the personal agent, the engine checks the saved expression facts against the pinned version and cuts the referenced fields from the verified summary and claim parameters. The [branch evaluator](../src/kora/engine/branch_selection.py) uses the existing typed CEL evaluator and its data and cost limits. The branch has no worker attempt.
+
+Under the run lock, the engine records the consumed summary version, `branch_selection`, the `branch.selected` event and success in the same transaction. The excluded target becomes `skipped`. A failed producer leaves the branch and both targets `upstream_failed`. An evaluation error fails the branch with `config_error` and leaves both targets `upstream_failed`. Admission, claim, replay and saved result reads check the current selection and summary version. Only the selected report consumes a command attempt. The result carries the original agent usage.
+
+The next independent step is to exercise readiness with two simultaneously eligible siblings and an untargeted join. Keep the owner check on direct targets and apply the join's own trigger rule. For subgraphs, scope the owner and targets to a concrete body iteration and test a changed selection on retry. Neither expansion nor parallel dispatch is enabled here.
+
 ## Implementation anchors
 
 - [Run promotion](../src/kora/engine/run_promotion.py), [attempt claims](../src/kora/engine/attempt_claims.py), [lease recovery](../src/kora/engine/lease_recovery.py), [completion](../src/kora/engine/completion.py) and [retry policies](../src/kora/engine/graph_retry_policies.py).
