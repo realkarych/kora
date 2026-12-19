@@ -16,7 +16,7 @@ The test reopens the database, finds Friday's run through MCP and compares its s
 
 ## Use your own installation
 
-These steps use subscription quota on each run and create a recurring schedule. Use a separate [personal installation](../../design/verification.md#run-the-feedback-graph-on-a-mac) with its service and worker running. Use synthetic inputs only. Command arguments can be visible to other processes.
+These steps use subscription quota on each run and create a recurring schedule. Use a separate [personal installation and MCP setup](../../design/verification.md#create-a-personal-graph-through-mcp) with its service and worker running. Use synthetic inputs only. Command arguments can be visible to other processes.
 
 Set `KORA_URL`, `KORA_NAMESPACE=default` and the initial `KORA_TOKEN` for the CLI. Configure your MCP host to run `kora mcp --server operating` with `KORA_URL` and its own initial `KORA_MCP_TOKEN`. Keep the CLI token out of the MCP environment and both tokens out of prompts.
 

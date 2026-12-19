@@ -2,7 +2,6 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,28 +15,22 @@ from kora.db.connection import Database
 from kora.db.tables import api_token, namespace
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.graphs import DeployResponse
-from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
 from kora.models.schedules import ScheduleResponse
 from kora.models.worker_claims import WorkerClaim
-from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
-from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
-from kora.protocols.harness import EventSink
-from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
-from kora.standalone.personal_exchange import PersonalClient
 from kora.standalone.personal_service import PersonalService
-from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
+from tests.api.personal_mcp import running_worker, saved_result, tool, tools
 from tests.api.support import api_capture, storage_dir
+from tests.api.test_report_scenario import recorded_service
 from tests.cli.test_compile_command import compile_json
 from tests.cli.test_deploy_command import kora
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import StdioSession, start
+from tests.mcp.test_stdio_deploy import StdioSession
 from tests.plugins.authentication.support import AuthorityClock
-from tests.plugins.harness.codex.test_personal import server
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -48,83 +41,18 @@ SHOW: JsonObject = {**TARGET, "action": "show"}
 FRIDAY = datetime(2026, 12, 18, 6, tzinfo=UTC)
 
 
-def recorded_service(
-    directory: Path, delivered: asyncio.Queue[WorkerClaim]
-) -> type[PersonalService]:
-    roots = iter((directory / "manual", directory / "scheduled"))
-
-    async def recorded_turn(
-        *,
-        executable: Path,
-        prompt: str,
-        output_schema: JsonObject,
-        sink: EventSink,
-        deadline: float,
-        stop: asyncio.Event,
-        closure: PersonalClosure | None = None,
-    ) -> ChatGPTTurn:
-        groups = [
-            {"topic": "delivery", "message_ids": ["M4", "M3", "M1"]},
-            {"topic": "billing", "message_ids": ["M5", "M2"]},
-        ]
-        root = next(roots)
-        home, workspace = root / "home", root / "workspace"
-        home.mkdir(parents=True)
-        gate = server(
-            root,
-            home,
-            workspace,
-            "complete",
-            prompt=prompt,
-            schema=output_schema,
-            answer=json.dumps({"groups": groups}),
-        )
-        return await run_gated_chatgpt_turn(
-            gate,
-            home=home,
-            workspace=workspace,
-            prompt=prompt,
-            output_schema=output_schema,
-            sink=sink,
-            deadline=deadline,
-            stop=stop,
-            closure=closure,
-        )
-
-    class RecordedWorker(PersonalWorker):
-        turn = staticmethod(recorded_turn)
-
-        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
-            await super().execute(client, claim)
-            delivered.put_nowait(claim)
-
-    class RecordedService(PersonalService):
-        worker_type = RecordedWorker
-
-        def process_identity(self) -> IdentityObservation:
-            actual = super().process_identity()
-            assert actual.process is not None
-            leader = actual.process.identity.model_copy(update={"leads_group": True})
-            return replace(actual, process=replace(actual.process, identity=leader))
-
-    return RecordedService
-
-
 @asynccontextmanager
 async def clients(
     service: PersonalService, preparer: DeploymentPreparer, issued: BootstrapResult
 ) -> AsyncGenerator[tuple[dict[str, str], StdioSession]]:
-    cli, mcp = issued.cli_credential, issued.mcp_credential
+    cli = issued.cli_credential
     assert cli is not None
-    assert mcp is not None
-    assert cli != mcp
     try:
         async with running_app(service.application(preparer)) as origin:
             await service.recover()
-            session = await start(
-                {"KORA_URL": origin, "KORA_MCP_TOKEN": mcp}, "operating"
-            )
-            try:
+            async with tools(
+                origin, issued, "operating", "My delivery is late."
+            ) as session:
                 yield (
                     {
                         "KORA_URL": origin,
@@ -133,40 +61,8 @@ async def clients(
                     },
                     session,
                 )
-            finally:
-                code, stderr = await session.close()
-            assert code == 0
-            assert all(
-                value.encode() not in stderr
-                for value in (cli, mcp, "My delivery is late.")
-            )
     finally:
         await service.database.close_sqlite_serving()
-
-
-async def tool(
-    session: StdioSession, name: str, arguments: JsonObject, *, denied: bool = False
-) -> JsonObject:
-    response = await session.request(
-        "tools/call", {"name": name, "arguments": arguments}
-    )
-    result = child(response, "result")
-    assert result.get("isError", False) is denied
-    document = child(result, "structuredContent")
-    if denied:
-        assert child(document, "error")["code"] == "API005"
-        assert "message_ids" not in str(result)
-    return document
-
-
-@asynccontextmanager
-async def running_worker(service: PersonalService) -> AsyncGenerator[None]:
-    async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(service.run())
-        try:
-            yield
-        finally:
-            service.stop()
 
 
 async def completed_report(
@@ -181,15 +77,6 @@ async def completed_report(
     return rank
 
 
-async def saved_report(mcp: StdioSession, run_id: str) -> JsonObject:
-    target: JsonObject = {"namespace": "default", "run_id": run_id}
-    history = await tool(mcp, "kora_runs", {**target, "mode": "events"})
-    page = RunEventPage.model_validate(history)
-    [finished] = [event for event in page.items if event.kind == "run.succeeded"]
-    assert finished.run_id == run_id
-    return await tool(mcp, "kora_result", target)
-
-
 async def check_preview(
     mcp: StdioSession,
     inputs: JsonObject,
@@ -200,7 +87,7 @@ async def check_preview(
         await tool(mcp, "kora_trigger", {**inputs, "idempotency_key": "friday-preview"})
     )
     rank = await completed_report(delivered, child(inputs, "params"))
-    checked = await saved_report(mcp, preview.run_id)
+    checked = await saved_result(mcp, preview.run_id)
 
     assert preview.run_id == "run_" + rank.run_id
     assert checked["run_id"] == preview.run_id
@@ -244,15 +131,20 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
     definition.write_bytes(compiled.stdout)
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
 
-    def installation(profile: type[PersonalService]) -> PersonalService:
-        return profile(
-            Database(settings, observe_sqlite_serving=True),
-            storage_dir / "unused",
-            clock,
-            api_capture.diagnostics,
-        )
-
-    service = installation(recorded_service(storage_dir, delivered))
+    groups = [
+        {"topic": "delivery", "message_ids": ["M4", "M3", "M1"]},
+        {"topic": "billing", "message_ids": ["M5", "M2"]},
+    ]
+    turns: list[str] = []
+    service = recorded_service(
+        storage_dir,
+        Database(settings, observe_sqlite_serving=True),
+        clock,
+        api_capture,
+        [json.dumps({"groups": groups})] * 2,
+        turns,
+        delivered,
+    )
     async with (
         clients(service, preparer, issued) as (cli, mcp),
         running_worker(service),
@@ -278,7 +170,7 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
                 "time": "09:00",
                 "timezone": "Europe/Moscow",
             },
-            denied=True,
+            error="API005",
         )
         assert await tool(mcp, "kora_schedule", SHOW) == {"items": []}
 
@@ -314,13 +206,18 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
             "09:00",
             "Europe/Moscow",
         )
-        await tool(mcp, "kora_schedule", {**TARGET, "action": "pause"}, denied=True)
+        await tool(mcp, "kora_schedule", {**TARGET, "action": "pause"}, error="API005")
         assert await tool(mcp, "kora_schedule", SHOW) == shown
 
         clock.moment = FRIDAY
         rank = await completed_report(delivered, params)
 
-    reopened = installation(PersonalService)
+    reopened = PersonalService(
+        Database(settings, observe_sqlite_serving=True),
+        storage_dir / "unused",
+        clock,
+        api_capture.diagnostics,
+    )
     async with clients(reopened, preparer, issued) as (cli, mcp):
         current = await tool(mcp, "kora_schedule", SHOW)
         [schedule] = ScheduleResponse.model_validate(current).items
@@ -328,11 +225,11 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
         assert last is not None
         assert last.run_id is not None
         target: JsonObject = {"namespace": "default", "run_id": last.run_id}
-        report = await saved_report(mcp, last.run_id)
+        report = await saved_result(mcp, last.run_id)
 
         assert issued.mcp_credential is not None
         await remove_transcripts(reopened.database, issued.mcp_credential)
-        await tool(mcp, "kora_result", target, denied=True)
+        await tool(mcp, "kora_result", target, error="API005")
         visible = await tool(mcp, "kora_schedule", SHOW)
         saved = await kora(["result", last.run_id, "--json"], cli)
         paused = await kora(["schedule", "pause", "weekly_report", "--json"], cli)
@@ -343,6 +240,8 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
     assert last.run_id == "run_" + rank.run_id
     assert last.run_id != preview_id
     assert delivered.empty()
+    assert len(turns) == 2
+    assert turns[0] == turns[1]
     assert schedule.next_fire_at == FRIDAY + timedelta(days=7)
     assert visible == current
     assert saved.code == 0

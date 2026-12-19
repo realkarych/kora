@@ -1,7 +1,4 @@
 import asyncio
-import json
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
 
@@ -13,7 +10,6 @@ from kora.db.connection import Database
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployResponse
 from kora.models.launchable_graphs import LaunchableGraphDetails
-from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
 from kora.models.worker_claims import WorkerClaim
@@ -21,11 +17,12 @@ from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.personal_service import PersonalService
 from tests.api.deployment_cases import preparer
+from tests.api.personal_mcp import running_worker, saved_result, tool, tools
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_report_scenario import recorded_service
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import StdioSession, start, written
+from tests.mcp.test_stdio_deploy import written
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -65,31 +62,6 @@ TARGET: JsonObject = {"namespace": "default", "graph": "route_issue"}
 ISSUE = "The setup guide links to a missing page."
 
 
-@asynccontextmanager
-async def tools(origin: str, token: str, role: str) -> AsyncGenerator[StdioSession]:
-    session = await start({"KORA_URL": origin, "KORA_MCP_TOKEN": token}, role)
-    try:
-        yield session
-    finally:
-        code, stderr = await session.close()
-        assert code == 0
-        if (
-            token.encode() in stderr
-            or token in json.dumps(session.lines)
-            or ISSUE.encode() in stderr
-        ):
-            raise AssertionError("MCP exposed a credential or logged a private input")
-
-
-async def operate(
-    session: StdioSession, name: str, arguments: JsonObject, *, refused: bool = False
-) -> JsonObject:
-    reply = await session.request("tools/call", {"name": name, "arguments": arguments})
-    result = child(reply, "result")
-    assert result.get("isError", False) is refused
-    return child(result, "structuredContent")
-
-
 @pytest.mark.asyncio
 async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
     tmp_path: Path,
@@ -103,7 +75,7 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     cli, token = issued.cli_credential, issued.mcp_credential
-    if cli is None or token is None or cli == token:
+    if cli is None or token is None:
         raise AssertionError("Expected distinct initial credentials")
     turns: list[str] = []
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
@@ -121,8 +93,8 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
     try:
         async with (
             running_app(service.application(preparer)) as origin,
-            tools(origin, token, "authoring") as author,
-            tools(origin, token, "operating") as operator,
+            tools(origin, issued, "authoring", ISSUE) as author,
+            tools(origin, issued, "operating", ISSUE) as operator,
         ):
             await service.recover()
             compiled = await author.compile(source)
@@ -134,31 +106,23 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
                 child(deployed, "structuredContent")
             )
             card = LaunchableGraphDetails.model_validate(
-                await operate(operator, "kora_launchable_graphs", TARGET)
+                await tool(operator, "kora_launchable_graphs", TARGET)
             )
             request: JsonObject = {
                 **TARGET,
                 "graph_version": card.graph_version_id,
                 "idempotency_key": "issue-42",
             }
-            invalid = await operate(operator, "kora_trigger", request, refused=True)
+            await tool(operator, "kora_trigger", request, error="API003")
             accepted = AcceptedRun.model_validate(
-                await operate(
+                await tool(
                     operator, "kora_trigger", {**request, "params": {"issue": ISSUE}}
                 )
             )
-            async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(service.run())
-                try:
-                    claim = await asyncio.wait_for(delivered.get(), 40)
-                finally:
-                    service.stop()
-            lookup: JsonObject = {"namespace": "default", "run_id": accepted.run_id}
-            history = RunEventPage.model_validate(
-                await operate(operator, "kora_runs", {**lookup, "mode": "events"})
-            )
+            async with running_worker(service):
+                claim = await asyncio.wait_for(delivered.get(), 40)
             saved = RunResult.model_validate(
-                await operate(operator, "kora_result", lookup)
+                await saved_result(operator, accepted.run_id)
             )
     finally:
         await database.close_sqlite_serving()
@@ -172,11 +136,11 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
         )
         async with (
             running_app(reader.application(preparer)) as origin,
-            tools(origin, token, "operating") as operator,
+            tools(origin, issued, "operating", ISSUE) as operator,
         ):
             await reader.recover()
             restored = RunResult.model_validate(
-                await operate(operator, "kora_result", lookup)
+                await saved_result(operator, accepted.run_id)
             )
     finally:
         await database.close_sqlite_serving()
@@ -198,15 +162,11 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
         card.graph_version_id == version.graph_version_id == accepted.graph_version_id
     )
     assert card.params_schema["required"] == ["issue"]
-    assert child(invalid, "error")["code"] == "API003"
     assert turns == [
         "Route guide errors to docs and software defects to engineering.\n\n"
         'Input data (JSON)\n{"issue":"The setup guide links to a missing page."}'
     ]
     assert saved.run_id == accepted.run_id == "run_" + claim.run_id
-    assert [
-        event.run_id for event in history.items if event.kind == "run.succeeded"
-    ] == [accepted.run_id]
     assert saved.graph_version_id == version.graph_version_id
     assert saved.node_path == "assign"
     assert saved.attempt_id == claim.attempt_id

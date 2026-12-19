@@ -119,6 +119,8 @@ Configure a trusted local MCP client to launch the installed `kora` executable t
 
 The synthetic issue is a rehearsal. For [personal acceptance](../README.md#personal-use), choose a real task, write down how to check the result in advance and repeat this workflow on a clean Mac with a live agent.
 
+To schedule a checked report, follow the [Friday walkthrough](../examples/friday-report/README.md). The operating client can inspect the schedule. The operator sets and pauses it with the CLI.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.
