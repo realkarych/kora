@@ -109,10 +109,13 @@ export async function runStepChecks(directory: string) {
   let reviewReads = 0
   let items = latest
   let denied = false
+  const returnRead = new AbortController()
+  let holdReturn = false
   try {
     const browser = await owner.startBrowser()
     const context = await contextFor(browser, origin, diagnostics)
     const page = await context.newPage()
+    const account = page.getByRole('button', { name: 'Account and access, operator' })
     const opener = page.getByRole('button', { name: 'Inspect step ' + node })
     const dialog = page.getByRole('dialog')
     await page.route(origin + '/**', async (route, request) => {
@@ -126,7 +129,8 @@ export async function runStepChecks(directory: string) {
       } else if (pathname === '/api/v1/auth/current-session' && search === '?limit=100') {
         if (!session.signal.aborted) await once(session.signal, 'abort')
         await route.fulfill({ headers: reviewer ? { 'X-Kora-Inbox': 'default' } : {}, json: {
-          owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: reviewer }],
+          owner: 'operator', approve: false, platform: false,
+          items: [{ name: holdReturn && denied ? 'support' : 'default', transcripts: reviewer }],
           next_cursor: null, observed_at: observed,
         } })
       } else if (pathname === '/console/api/v1/namespaces/default/inbox/' + review.item.id) {
@@ -134,6 +138,7 @@ export async function runStepChecks(directory: string) {
         await route.fulfill({ json: review })
       } else if (pathname === events + run + '/events') {
         reads.push(search)
+        if (holdReturn && !returnRead.signal.aborted) await once(returnRead.signal, 'abort')
         if (denied) {
           await route.fulfill({ status: 403, json: { error: {
             code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_denied', retryable: false,
@@ -246,6 +251,7 @@ export async function runStepChecks(directory: string) {
     await page.getByLabel('Run ID in default').fill(other)
     await page.keyboard.press('Enter')
     await page.getByText('No events yet.').waitFor()
+    await account.waitFor()
 
     assert.equal(await page.locator('dialog, .run-steps').count(), 0)
 
@@ -264,11 +270,50 @@ export async function runStepChecks(directory: string) {
     denied = true
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await page.getByText('API005').waitFor()
+    await account.waitFor()
 
     assert.equal(await page.locator('dialog, .run-steps, .history-list').count(), 0)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+
+    denied = false
+    await page.getByRole('button', { name: 'Your session' }).click()
+    await page.getByRole('button', { name: 'Open run by ID' }).click()
+    await page.getByLabel('Run ID in default').fill(run)
+    await page.keyboard.press('Enter')
+    await account.waitFor()
+    await opener.press('Enter')
+    await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: first }).press('Enter')
+    await dialog.getByRole('button', { name: 'Follow this attempt' }).press('Enter')
+    await dialog.getByRole('button', { name: 'Earlier events' }).press('Enter')
+    await dialog.getByText('Earlier page').waitFor()
+    holdReturn = true
+    const url = origin + events + run + '/events?limit=20'
+    const pending = page.waitForRequest(url)
+    await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+    const original = await pending
+    const stopped = page.waitForEvent('requestfailed', { predicate: request => request === original })
+    const replacement = page.waitForRequest(url)
+
+    denied = true
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await stopped
+    const recheck = await replacement
+    const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === recheck })
+    await page.keyboard.press('Escape')
+    await cancelled
+    returnRead.abort()
+    await page.getByText('This namespace is no longer in your session.').waitFor()
+
+    assert.equal(original.failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(recheck.failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(await page.locator('dialog, .run-steps, .history-list, .run-destination').count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'requestfailed', 'requestfailed'])
+    await page.getByRole('button', { name: 'Your session' }).click()
+    await page.getByRole('rowheader', { name: 'support' }).waitFor()
+    assert.equal(await page.getByRole('rowheader', { name: 'default' }).count(), 0)
     await context.close()
   } finally {
+    returnRead.abort()
     session.abort()
     checkCleanup(await owner.close())
   }

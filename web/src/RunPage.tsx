@@ -141,6 +141,8 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   }
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null
+  const unlisted = access?.kind === 'ready' && !access.continued && access.page.next_cursor === null
+    && !access.page.items.some(item => item.name === scope?.namespace)
   const resultAccess = !access ? 'checking' : access.kind !== 'ready' ? 'unavailable'
     : transcriptsDenied ? 'denied' : access.inbox === scope?.namespace ? 'reviewer' : 'requestable'
 
@@ -171,7 +173,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>
-      {scope && <RunTimeline key={generation} {...scope} access={resultAccess} marker={marker} suspended={open} expire={expire}
+      {scope && <RunTimeline key={generation} {...scope} access={resultAccess} unlisted={unlisted} marker={marker} suspended={open} expire={expire}
         navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
         refreshed={refresh} signOut={() => { void signOut() }} />}
       {graphs && inbox && <Inbox namespace={graphs} marker={marker} expire={expire}
