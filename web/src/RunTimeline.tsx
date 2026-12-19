@@ -269,6 +269,19 @@ export default function RunTimeline({
       return visit(target, offset)
     }} />
 
+  const cost = view.kind === 'ready' && !suspended && !origin && <RunCost
+    key={selection?.attempt}
+    target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
+    namespace={namespace} run={run} marker={marker} expire={expire}
+    denied={failure => {
+      navigation.clear()
+      select(null)
+      requested.current = null
+      restore.current = true
+      setView(historyFailure(failure))
+      refreshed()
+    }} />
+
   return <>
     {!initial && <div className="timeline-actions">
       {reload && <button type="button" ref={latest} aria-disabled={busy}
@@ -282,15 +295,7 @@ export default function RunTimeline({
         select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
       }}
       access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
-    {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
-      namespace={namespace} run={run} marker={marker} expire={expire}
-      denied={failure => {
-        navigation.clear()
-        requested.current = null
-        restore.current = true
-        setView(historyFailure(failure))
-        refreshed()
-      }} />}
+    {!source && cost}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>
@@ -320,7 +325,7 @@ export default function RunTimeline({
           onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
       </div>
       {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
-        stepId={selection.stepId}
+        stepId={selection.stepId} cost={cost}
         attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}

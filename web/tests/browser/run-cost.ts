@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 
-export async function runCostChecks(page: Page, directory: string, url: string, run: string) {
+export function costReport(run: string, first: string, retry: string) {
   const at = '2026-12-16T09:00:00.123456Z'
   const counts = {
     input_tokens: 120, cached_input_tokens: 0, cache_creation_tokens: 0, output_tokens: 60, reasoning_tokens: 30,
@@ -20,12 +20,16 @@ export async function runCostChecks(page: Page, directory: string, url: string, 
   const cost = { ...common, ...mixed, models: [{ ...model, ...totals, ...mixed, billing_classes: ['api_key', 'subscription'] }] }
   const node = { node_instance_id: 'node_01JCE8H63M86YBS2P0NN4R3JDK', node_path: 'triage', cancel_cause: null, unsettled: false }
   const attempts = [
-    { ...node, number: 1, status: 'failed', attempt_id: 'att_01JCE8H63M86YBS2P0NN4R3JDM',
+    { ...node, number: 1, status: 'failed', attempt_id: first,
       cost: { ...common, ...priced, models: [{ ...model, ...priced, billing_classes: ['api_key'] }] } },
-    { ...node, number: 2, status: 'succeeded', attempt_id: 'att_01JCE8H63M86YBS2P0NN4R3JDK',
+    { ...node, number: 2, status: 'succeeded', attempt_id: retry,
       cost: { ...common, ...plan, models: [{ ...model, ...plan, billing_classes: ['subscription'] }] } },
   ]
-  const tree = { run_id: run, cost, token_totals: totals, nodes: [{ node_path: 'triage', cost, attempts }] }
+  return { run_id: run, cost, token_totals: totals, nodes: [{ node_path: 'triage', cost, attempts }] } as const
+}
+
+export async function runCostChecks(page: Page, directory: string, url: string, run: string) {
+  const tree = costReport(run, 'att_01JCE8H63M86YBS2P0NN4R3JDM', 'att_01JCE8H63M86YBS2P0NN4R3JDK')
   const section = page.getByRole('region', { name: 'Run cost' })
   let reads = 0
   await page.route(url, async (route, request) => {
