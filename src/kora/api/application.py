@@ -33,6 +33,7 @@ from kora.api.routes import (
     ActiveCatalog,
     RouteName,
 )
+from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
@@ -52,6 +53,7 @@ from kora.models.launchable_graphs import (
     LaunchableGraphs,
     LaunchableGraphsQuery,
 )
+from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEventPage, RunEventsQuery
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
@@ -151,7 +153,9 @@ class ApiDispatch:
                 return
         if matched is not None:
             exchange.route = matched.name.value
-            if matched.name in (
+            if matched.name is RouteName.RUN_COST and not exchange.response_policy:
+                exchange.response_policy = ((b"cache-control", b"no-store"),)
+            elif matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
                 RouteName.TRIGGERS,
                 RouteName.WEEKLY,
@@ -202,6 +206,7 @@ class ApiDispatch:
                     RouteName.RESUME_WEEKLY,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
+                    RouteName.RUN_COST,
                     RouteName.INBOX,
                     RouteName.REVIEW,
                     RouteName.ANSWER,
@@ -292,6 +297,7 @@ def create_application(
     deployment: GraphServices | None = None,
     *,
     run_events: RunEventRoute | None = None,
+    run_cost: RunCostRoute | None = None,
     run_result: RunResultRoute | None = None,
     worker_registration: WorkerRegistrationRoute | None = None,
     worker_claims: WorkerClaimsRoute | None = None,
@@ -315,7 +321,7 @@ def create_application(
             or team.console.sessions.clock is not clock
             or any(
                 route is not None and route.database is not team.console.database
-                for route in (deployment, run_events, run_result)
+                for route in (deployment, run_events, run_cost, run_result)
             )
             or (deployment is not None and deployment.selection.personal_codex)
             or any(
@@ -344,6 +350,7 @@ def create_application(
         value is not None
         for value in (
             deployment,
+            run_cost,
             run_result,
             worker_claims,
             worker_history,
@@ -543,6 +550,18 @@ def create_application(
                 ]
             },
         )
+    if run_cost is not None:
+        framework.add_api_route(
+            RouteName.RUN_COST.value,
+            run_cost,
+            methods=["GET"],
+            operation_id="get_run_cost",
+            response_model=RunCostTree,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
     if run_result is not None:
         framework.add_api_route(
             RouteName.RUN_RESULT.value,
@@ -619,7 +638,11 @@ def create_application(
         )
     if console is not None:
         console.register(
-            framework, run_events, run_result, inbox.namespace_id if inbox else None
+            framework,
+            run_events,
+            run_result,
+            inbox=inbox.namespace_id if inbox else None,
+            run_cost=run_cost,
         )
     if team is not None:
         team.register(framework)
