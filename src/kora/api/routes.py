@@ -42,6 +42,7 @@ class RouteName(StrEnum):
     REDEEM_LOGIN = REDEEM_PATH
     CONSOLE_LOGOUT = "/api/v1/auth/session"
     CURRENT_SESSION = "/api/v1/auth/current-session"
+    CONSOLE_ROOT = "/"
     SESSION_PAGE = "/console/session"
     CONSOLE_PAGE = "/console/runs/{ns}/{run}"
     CONSOLE_ASSET = "/assets/{asset}"
@@ -68,6 +69,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.REDEEM_LOGIN: frozenset({"GET"}),
     RouteName.CONSOLE_LOGOUT: frozenset({"DELETE"}),
     RouteName.CURRENT_SESSION: frozenset({"GET"}),
+    RouteName.CONSOLE_ROOT: frozenset({"GET"}),
     RouteName.SESSION_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
