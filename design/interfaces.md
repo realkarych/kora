@@ -71,6 +71,10 @@ kora trigger support_topic --namespace default --graph-version gv_ID \
 
 For authoring MCP, call `kora_compile` with the extracted `path` and `format` set to `json`. Save its successful `structuredContent` as JSON without reordering keys and pass that file's `path` to `kora_deploy`. Use [operating MCP](#start-a-published-graph) for inspection and submission.
 
+For an existing compiled YAML definition, use `kora deploy graph.yaml --json` or pass the same path to `kora_deploy`. Both clients accept one regular UTF-8 file up to 4 MiB. They read JSON first. The `.yaml` and `.yml` extensions also allow a single YAML 1.2 document with string keys and JSON values. Dates and timestamps stay strings. Quote text that resembles a boolean, number or null. Tags, anchors, aliases, merge keys, duplicate keys and nonfinite numbers are rejected locally.
+
+Preserve the key order and value types when converting a definition. Equivalent YAML and JSON reuse the same release under the same execution contract. The clients send JSON to the API, which checks the full request against its 4 MiB limit and validates the graph. Compilation still produces JSON.
+
 The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
 
 The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2.
