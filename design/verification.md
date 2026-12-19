@@ -114,6 +114,8 @@ The exit handler removes only this project's containers, network, volumes and lo
 
 The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
 
+Deployment container assets for the decoupled `kora serve-team` and `kora worker` stack live separately in [`deploy/team-server/`](../deploy/team-server/README.md). Offline structural checks run in `tests/team_authorization/test_team_compose.py`. Live Linux x86_64 Docker build, PostgreSQL/RustFS startup, `seccomp`/`prctl` serving-barrier enforcement, and capability-dropped container execution remain pending verification on a Linux Docker host.
+
 ### Docker supervisor restart on Linux
 
 Run this [opt-in probe](../tests/plugins/runtime/docker/lifecycle.py) on the Linux host of an empty, disposable Docker Engine with a private Unix socket, Engine API 1.45, pidfds and a visible cgroup v2 hierarchy. Use the default Docker or systemd cgroup layout. Preload the Python 3.11.18 Bookworm image from the [team build](../deploy/team/Dockerfile) into the containerd image store. Its image ID must match the pinned index digest. The probe never pulls an image. Pass the local socket path explicitly.
