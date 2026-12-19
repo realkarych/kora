@@ -10,6 +10,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
 )
 from kora.db.deadline_discovery import DueAttemptSweep, RunningRunSweep
+from kora.db.pending_head_discovery import PendingHeadSweep
 from kora.db.pending_runs import PendingRunSweep
 from kora.db.reads import MarkedRunSweep
 from kora.engine.admission_discovery import AdmissionSweep
@@ -29,6 +30,7 @@ class Discovery:
         self.admission = AdmissionSweep(self.size)
         self.leases = DueAttemptSweep("lease", self.size)
         self.deadlines = DueAttemptSweep("deadline", self.size)
+        self.pending_heads = PendingHeadSweep(self.size)
 
     async def read(
         self, read: Callable[[AsyncConnection], Awaitable[Page]], deadline: float

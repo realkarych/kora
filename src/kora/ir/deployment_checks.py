@@ -71,6 +71,7 @@ class DeploymentSelection:
     accepts_report_params: Callable[[bytes], bool] | None = None
     team_codex: bool = False
     accepts_selection_params: Callable[[bytes], bool] | None = None
+    reads_heads: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,7 +342,9 @@ def installation_findings(
     return checks.collector.finish()
 
 
-def approval_installation_findings(document: GraphDocument) -> DiagnosticCollection:
+def approval_installation_findings(
+    document: GraphDocument, *, reads_heads: bool = False
+) -> DiagnosticCollection:
     collector = DiagnosticCollector()
     if inbox_graph(document.graph.nodes):
         return collector.finish()
@@ -349,7 +352,7 @@ def approval_installation_findings(document: GraphDocument) -> DiagnosticCollect
         if not isinstance(node, HumanInputNode):
             continue
         for suffix, message in cli_approval_installation_findings(
-            node, document.graph.nodes
+            node, document.graph.nodes, reads_heads=reads_heads
         ):
             collector.add(
                 node_refusal(
@@ -402,7 +405,10 @@ def check_deployment_document(
     outcomes = (
         *_authored_outcomes(document),
         (installation_findings(document, selection), True),
-        (approval_installation_findings(document), True),
+        (
+            approval_installation_findings(document, reads_heads=selection.reads_heads),
+            True,
+        ),
         (agent_secret_findings(document, runtimes, policy), True),
         (network_policy_findings(document, runtimes, policy), True),
     )

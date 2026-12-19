@@ -274,3 +274,96 @@ def test_cli_approval_leaves_invalid_context_paths_to_their_own_check(
     assert [(error.code, error.path) for error in result.diagnostics.errors] == [
         ("IR002", APPROVAL_PATH + ("config", "context"))
     ]
+
+
+@pytest.mark.parametrize(
+    ("reads_heads", "binds", "change_override", "expected_paths"),
+    [
+        (
+            False,
+            {"vcs_ref": "inputs.change", "gate_digests": ["inputs.gate"]},
+            None,
+            [
+                ("IR028", APPROVAL_PATH + ("config", "binds")),
+                ("IR028", APPROVAL_PATH + ("inputs",)),
+            ],
+        ),
+        (
+            True,
+            {"vcs_ref": "inputs.change", "gate_digests": ["inputs.gate"]},
+            None,
+            [],
+        ),
+        (
+            True,
+            {},
+            None,
+            [
+                ("IR028", APPROVAL_PATH + ("config", "binds", "vcs_ref")),
+                ("IR028", APPROVAL_PATH + ("inputs", "change")),
+            ],
+        ),
+        (
+            True,
+            {"vcs_ref": "inputs.change", "gate_digests": ["inputs.gate"]},
+            {"optional": True},
+            [("IR028", APPROVAL_PATH + ("config", "binds", "vcs_ref"))],
+        ),
+        (
+            True,
+            {"vcs_ref": "inputs.change", "gate_digests": ["inputs.missing"]},
+            None,
+            [
+                ("IR028", APPROVAL_PATH + ("config", "binds", "gate_digests", 0)),
+                ("IR028", APPROVAL_PATH + ("inputs", "gate")),
+            ],
+        ),
+        (
+            True,
+            {
+                "vcs_ref": "inputs.change",
+                "gate_digests": ["inputs.gate", "inputs.gate"],
+            },
+            None,
+            [("IR028", APPROVAL_PATH + ("config", "binds", "gate_digests", 1))],
+        ),
+    ],
+    ids=[
+        "disabled-without-reads-heads",
+        "valid-with-reads-heads",
+        "missing-vcs-ref",
+        "optional-vcs-ref",
+        "invalid-gate-digest",
+        "duplicate-gate-digest",
+    ],
+)
+def test_cli_approval_binds_gate_respects_reads_heads(
+    reads_heads: bool,
+    binds: JsonObject,
+    change_override: JsonObject | None,
+    expected_paths: list[tuple[str, tuple[str | int, ...]]],
+) -> None:
+    from dataclasses import replace
+
+    ir = skeleton_ir()
+    approval = child(ir, "graph", "nodes", "approve")
+    change_input: JsonObject = {
+        "type": "VcsRef",
+        "from": "agent",
+        "output": "patch",
+    }
+    if change_override is not None:
+        change_input.update(change_override)
+    child(approval, "inputs")["change"] = change_input
+    child(approval, "config")["binds"] = binds
+    document = GraphDocument.model_validate(ir)
+    selection = replace(SKELETON_SELECTION, reads_heads=reads_heads)
+
+    result = check_deployment_document(document, selection, DEFAULT_POLICY)
+
+    findings = [
+        (error.code, error.path)
+        for error in result.diagnostics.errors
+        if error.code == "IR028"
+    ]
+    assert findings == expected_paths
