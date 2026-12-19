@@ -74,7 +74,7 @@ def installed_preparation_reservation(
     execution_contract_read_reservation(limits.graph)
     canonical = limits.graph.identity.max_encoded_bytes
     ir = min(canonical, limits.graph.resources.logical.ir_bytes)
-    count = 2 if personal_codex else int(team_codex)
+    count = 3 if personal_codex else int(team_codex)
     return _reservation(ir, canonical, limits, count, 64 * count, True)
 
 

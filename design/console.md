@@ -46,6 +46,8 @@ The feedback table pairs each topic's reported unique customer count with its so
 
 ### Inspecting costs
 
+In **Inspect step**, select an attempt and choose **Show attempt cost**. The inspector shows that attempt's status, estimate, usage coverage and model reports, including for a failed attempt. It matches the attempt ID in the current run and checks the node instance ID when the event supplies one. A missing attempt has its own notice. An unknown price, a known subtotal and subscription usage remain distinct. Returning to an attempt requires a fresh read.
+
 Choose **Show cost by attempt** on the run page, including for a failed run. The [cost section](../web/src/RunCost.tsx) reads the [whole run](interfaces.md#inspect-recorded-run-cost) independently of the displayed events and saved output. Compare the total with each step and its attempts. **Refresh cost** reads the latest retained reports. Rechecking history, changing runs or signing out clears the breakdown. No transcript grant is needed to inspect cost.
 
 ## Navigation and actions

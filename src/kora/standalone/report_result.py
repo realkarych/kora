@@ -4,7 +4,7 @@ from hashlib import sha256
 from kora.engine.report_inputs import ReportSource
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.command_result import CommandResult
-from kora.ir.feedback import ReportMode, feedback_config
+from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.structured_output import (
     parse_structured_output,
@@ -17,9 +17,8 @@ from kora.models.worker_claims import WorkerClaim
 from kora.protocols.first_agent import FirstAgentMismatch
 from kora.standalone.feedback_report import (
     FeedbackInvalid,
-    build_report,
     candidate_ids,
-    selection_report,
+    checked_report,
     validate_data,
 )
 from kora.standalone.report_process import report_revision
@@ -66,7 +65,7 @@ class UnavailableReport:
 @dataclass(frozen=True, slots=True, repr=False)
 class ReportRequest:
     source: ReportSource
-    summary: JsonObject
+    summaries: dict[str, JsonObject]
 
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
         check_personal_grant(claim, installation, "command")
@@ -82,27 +81,27 @@ class ReportRequest:
             != {"namespace": {}, "node": {"tool_policy": {}}}
             or claim.execution_policy.get("semantics")
             != claim.execution_context.execution_semantics
-            or sha256(
-                parse_structured_output(self.summary).canonical_bytes()
-            ).hexdigest()
-            != source.summary_digest
+            or self.summaries.keys() != {item.name for item in source.inputs}
+            or any(
+                sha256(
+                    parse_structured_output(self.summaries[item.name]).canonical_bytes()
+                ).hexdigest()
+                != item.summary_digest
+                for item in source.inputs
+            )
         ):
             raise FirstAgentMismatch()
         return source.request(claim.attempt_id, report_revision())
 
+    def document(self) -> JsonObject:
+        return {"data": self.source.params, **self.summaries}
+
     def stdin(self) -> bytes:
-        return canonical_bytes(
-            {"data": self.source.params, self.source.mode.value: self.summary}
-        )
+        return canonical_bytes(self.document())
 
     def verify(self, value: JsonObject) -> None:
         expected = parse_json_object(
-            build_report(self.source.params, self.summary)
-            if self.source.mode is ReportMode.RANK
-            else selection_report(
-                self.source.params, self.summary, self.source.mode.value
-            ),
-            max_bytes=1024 * 1024,
+            checked_report(dict(self.document())), max_bytes=1024 * 1024
         )
         if not same_descriptor(value, expected):
             raise FeedbackInvalid()

@@ -1,6 +1,11 @@
 import pytest
 
-from kora.standalone.feedback_report import FeedbackInvalid, build_report, validate_data
+from kora.standalone.feedback_report import (
+    FeedbackInvalid,
+    build_report,
+    checked_report,
+    validate_data,
+)
 
 
 def message(identity: str, customer: str) -> dict[str, str]:
@@ -86,3 +91,29 @@ def test_rejects_invalid_messages_before_classification(messages: object) -> Non
 
     with pytest.raises(FeedbackInvalid):
         validate_data(data)
+
+
+def test_empty_answers_produce_an_empty_comparison() -> None:
+    data = {"items": [{"id": "one"}], "request": "missing"}
+
+    report = checked_report({"data": data, "left": {"ids": []}, "right": {"ids": []}})
+
+    assert report == {"both": [], "left_only": [], "right_only": []}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"ids": ["a", "a"]}, {"ids": ["other"]}, {"ids": [], "extra": []}],
+)
+@pytest.mark.parametrize("role", ["left", "right"])
+def test_comparison_rejects_invalid_answers(role: str, answer: object) -> None:
+    data = {"items": [{"id": "a"}, {"id": "b"}], "request": "match"}
+    request: dict[str, object] = {
+        "data": data,
+        "left": {"ids": []},
+        "right": {"ids": []},
+    }
+    request[role] = answer
+
+    with pytest.raises(FeedbackInvalid):
+        checked_report(request)

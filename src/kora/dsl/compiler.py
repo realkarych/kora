@@ -113,11 +113,12 @@ def chain_nodes(syntax: GraphSyntax) -> JsonObject:
 
 def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
     if isinstance(syntax, ParameterGraph):
-        agent = syntax.agent
         types: tuple[str, ...] = ("AgentSession", "StructuredOutput")
         params: JsonObject = syntax.params
-        nodes: JsonObject = {
-            agent.name: {
+        nodes: JsonObject = {}
+        for producer in syntax.agents:
+            agent = producer.agent
+            nodes[agent.name] = {
                 "kind": "agent",
                 "source": location(agent.line),
                 "inputs": {"data": {"type": "StructuredOutput", "from": "$params"}},
@@ -125,14 +126,19 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
                     "harness": agent.harness,
                     "prompt": agent.prompt,
                     "workspace": {"repo": "local"},
-                    "output_schema": syntax.output_schema,
+                    "output_schema": producer.output_schema,
                 },
                 "outputs": {
                     "session": {"type": "AgentSession"},
                     "summary": {"type": "StructuredOutput"},
                 },
             }
-        }
+        if syntax.join is not None:
+            types = BUILTIN_TYPES
+            nodes[syntax.join.path] = {
+                **syntax.join.declaration(),
+                "source": location(syntax.last_line),
+            }
         if syntax.review is not None:
             nodes[syntax.review.name] = syntax.review.declaration()
         owner = None
@@ -140,12 +146,12 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
             owner = syntax.branch.owner
             nodes[owner] = {
                 **syntax.branch.declaration(),
-                "source": location(syntax.branch_line),
+                "source": location(syntax.last_line),
             }
         for report in syntax.reports:
             types = BUILTIN_TYPES
             nodes[report.name] = {
-                **feedback_node(agent.name, report.mode, owner),
+                **feedback_node(syntax.agents[0].agent.name, report.mode, owner),
                 "source": location(report.line),
             }
     else:
