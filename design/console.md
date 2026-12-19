@@ -12,9 +12,11 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 
 ### Reviewing a team result
 
-The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window rechecks access and reloads the question. Feedback stays in memory only while the same revision is available.
+The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.
 
 On **Your session**, choose **Inbox** beside the namespace, or choose **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
+
+A 403 on the saved result closes the review and clears the draft. Kora takes the same precaution if it cannot validate the response status and error envelope. The run history stays available, and the next session check can restore the option to review. A refusal from Inbox alone can reflect missing approval rights and does not sign the reviewer out.
 
 Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.
 
