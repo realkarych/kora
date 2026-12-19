@@ -1,10 +1,11 @@
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 import typer
 
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 
 PROGRAM_NAME: str = "kora"
+UNINSTALLED_VERSION: str = "uninstalled"
 CLI_COMPONENT: str = CATALOG.register_component("cli")
 
 PROCESS_STARTED: EventSpec = CATALOG.register(
@@ -46,7 +47,10 @@ THREAD_FAILED: EventSpec = CATALOG.register(
 
 
 def kora_version() -> str:
-    return version(PROGRAM_NAME)
+    try:
+        return version(PROGRAM_NAME)
+    except PackageNotFoundError:
+        return UNINSTALLED_VERSION
 
 
 def show_version(value: bool) -> None:
