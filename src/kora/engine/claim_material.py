@@ -10,10 +10,12 @@ from kora.engine.attempt_publication import BranchGate, PublishedInput
 from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.locks import COMPONENT
+from kora.engine.readiness import branch_targets
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.engine.team_execution import AGENT_FIELDS, TeamExecution
+from kora.ir.config import BranchConfig
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import (
     ObjectReader,
@@ -200,6 +202,9 @@ def select_claim_node(
         if not isinstance(owner, dict):
             raise ClaimWireRejected()
         if owner.get("kind") == "branch":
+            owner_config = BranchConfig.model_validate(owner.get("config"))
+            if node_name not in branch_targets(owner_config):
+                continue
             inputs = owner.get("inputs")
             if gate is not None or not isinstance(inputs, dict) or len(inputs) != 1:
                 raise ClaimWireRejected()

@@ -14,7 +14,6 @@ from kora.db.claim_sources import (
     ClaimSourceReadLimits,
     verify_claim_source_binding,
 )
-from kora.db.dependency_reads import read_dependency_node
 from kora.db.native_values import native_value_bound
 from kora.db.tables import attempt, namespace, node_instance, price_table, wait
 from kora.db.transactions import raise_private_metadata_error
@@ -32,11 +31,8 @@ from kora.engine.attempt_capacity import (
 from kora.engine.attempt_publication import BranchGate, PublishedInput, inputs_current
 from kora.engine.claim_sources import insert_claim_attempt
 from kora.engine.claim_timing import ClaimTimeout
-from kora.engine.dependency_rules import (
-    FAILURES,
-    DependencyOutcome,
-    decide_dependencies,
-)
+from kora.engine.dependency_rules import DependencyOutcome
+from kora.engine.dependency_settlement import read_dependencies
 from kora.engine.expiry import observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.graph_version_identity import GraphVersionPin
@@ -62,8 +58,7 @@ PREPARED: EventSpec = CATALOG.register(
 class PreparedAttemptAdmission:
     binding: ClaimSourceBinding
     pin: GraphVersionPin
-    kind: str
-    trigger_rule: str
+    node: ReadinessNode
     runtime: str
     namespace_revision: int
     sources: PreparedClaimSources
@@ -149,7 +144,8 @@ async def _eligible(
             context.scope.version_id,
             context.run_id,
         )
-        or prepared.kind not in ("agent", "command")
+        or prepared.node.path != binding.node_path
+        or prepared.node.kind not in ("agent", "command")
         or (
             connection.dialect.name == POSTGRESQL
             and not await writable_postgres_transaction(connection)
@@ -174,8 +170,8 @@ async def _eligible(
         select(node_instance.c.status).where(
             node_instance.c.id == binding.node_id,
             node_instance.c.status.in_(states),
-            node_instance.c.kind == prepared.kind,
-            node_instance.c.trigger_rule == prepared.trigger_rule,
+            node_instance.c.kind == prepared.node.kind,
+            node_instance.c.trigger_rule == prepared.node.trigger_rule,
             node_instance.c.top_level.is_(True),
             node_instance.c.subgraph_attempt == 1,
             node_instance.c.attempt_count == 0,
@@ -204,24 +200,14 @@ async def _eligible(
 async def _dependencies_match(
     context: ExpiryContext, prepared: PreparedAttemptAdmission
 ) -> bool:
-    states: list[str] = []
-    for predecessor in prepared.predecessors:
-        saved = await read_dependency_node(
-            context.connection,
-            context.run_id,
-            predecessor.path,
-            predecessor.kind,
-            predecessor.trigger_rule,
-        )
-        if saved is None or (
-            predecessor.path in prepared.absent_producers
-            and saved.status not in ("skipped", *FAILURES)
-        ):
-            return False
-        states.append(saved.status)
-    return decide_dependencies(
-        prepared.trigger_rule, tuple(states)
-    ) is DependencyOutcome.SATISFIED and await inputs_current(
+    decision = await read_dependencies(
+        context.connection,
+        context.run_id,
+        prepared.node,
+        prepared.predecessors,
+        absent_producers=prepared.absent_producers,
+    )
+    return decision.outcome is DependencyOutcome.SATISFIED and await inputs_current(
         context.connection, context.run_id, prepared.published_inputs, prepared.gate
     )
 

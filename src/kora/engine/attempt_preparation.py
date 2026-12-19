@@ -151,8 +151,7 @@ def prepare_attempt_admission(
         return PreparedAttemptAdmission(
             binding,
             pin,
-            node.kind,
-            node.trigger_rule,
+            node,
             selection.runtime,
             policy.revision,
             prepared_sources,

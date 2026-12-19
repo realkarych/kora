@@ -81,6 +81,7 @@ async def attempt_admission_case(
     root_trigger_rule: str | None = None,
     promotion: PromotionCase | None = None,
     node_path: str = "agent",
+    readiness: PreparedReadiness | None = None,
 ) -> AttemptAdmissionCase:
     if promotion is None:
         promotion = await promotion_case(database, root_trigger_rule=root_trigger_rule)
@@ -134,7 +135,8 @@ async def attempt_admission_case(
         database, binding.run, RunInputField.PARAMS, INPUT_LIMITS
     )
     assert params is not None
-    readiness = prepare_readiness(checked, max_ir_bytes=len(checked.canonical_ir))
+    if readiness is None:
+        readiness = prepare_readiness(checked, max_ir_bytes=len(checked.canonical_ir))
     return AttemptAdmissionCase(
         promotion, checked, readiness, params, binding, price, policy
     )
