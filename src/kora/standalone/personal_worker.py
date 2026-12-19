@@ -1,12 +1,15 @@
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import ClassVar
 
 from kora.api.agent_execution import AgentExecutionRefused
+from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
+from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
@@ -26,6 +29,7 @@ from kora.plugins.harness.codex.personal_result import (
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
+from kora.runner.filesystem import FilesystemError
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClient,
@@ -44,6 +48,7 @@ class PersonalWorker:
     channel: PersonalChannel
     clock: Clock
     stop: asyncio.Event
+    recovery: AsyncExitStack
 
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
@@ -74,19 +79,33 @@ class PersonalWorker:
             payload = request.payload
         attempt = claim.attempt_id
         await client.transition(attempt, "seal", payload)
-        digest = "sha256:" + sha256(payload).hexdigest()
         heartbeat = WorkerHeartbeat(
             lease_epoch=grant.lease_epoch, dispatcher_id=grant.dispatcher_id
         )
-        lease = await client.heartbeat_attempt(attempt, heartbeat)
-        if lease.desired_state != "run" or lease.mode != "execute":
-            raise AgentExecutionRefused()
         closure = PersonalClosure(
             registry=self.registry,
             grant=grant,
             history=claim.grant_history,
             attempt_id=attempt,
         )
+        try:
+            lease = await client.heartbeat_attempt(attempt, heartbeat)
+        except ApiError as error:
+            detail = error.body.get("error")
+            if (
+                error.status == 409
+                and error.code == ApiErrorCode.CONFLICT
+                and isinstance(detail, dict)
+                and detail.get("retryable") is True
+                and detail.get("details") == {"reason": "lock_timeout"}
+            ):
+                self.recovery.push_async_callback(
+                    self._close_unstarted, client, claim, payload, closure, error
+                )
+            raise
+        if lease.desired_state != "run" or lease.mode != "execute":
+            raise AgentExecutionRefused()
+        digest = "sha256:" + sha256(payload).hexdigest()
         now = self.clock.now()
         budget = min(90.0, (lease.lease_until - now).total_seconds() - 15)
         stall = claim.limits.get("stall_after_us")
@@ -101,6 +120,7 @@ class PersonalWorker:
             )
         started = self.clock.monotonic_ns()
         outcome: PersonalResult | ReportResult | ErrorClass
+        sink = None
         if isinstance(report, UnavailableReport):
             await complete(asyncio.to_thread(closure.reserve))
             await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
@@ -146,6 +166,58 @@ class PersonalWorker:
                 outcome = ErrorClass.HARNESS_ERROR
             except PersonalResultError:
                 outcome = ErrorClass.ARTIFACT_INVALID
+        else:
+            raise AgentExecutionRefused()
+        delivery = TurnDelivery(attempt, digest, outcome)
+        await self._finish(client, claim, payload, closure, delivery, sink)
+
+    async def _close_unstarted(
+        self,
+        client: PersonalClient,
+        claim: WorkerClaim,
+        payload: bytes,
+        closure: PersonalClosure,
+        refusal: ApiError,
+    ) -> None:
+        agent = claim.execution_context.kind == "agent"
+        delivery = TurnDelivery(
+            claim.attempt_id,
+            "sha256:" + sha256(payload).hexdigest(),
+            ErrorClass.HARNESS_ERROR if agent else ErrorClass.COMMAND_FAILED,
+        )
+        try:
+            await complete(asyncio.to_thread(closure.reserve))
+            await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
+            await self._finish(
+                client,
+                claim,
+                payload,
+                closure,
+                delivery,
+                PersonalUsageSink() if agent else None,
+            )
+        except (
+            AgentExecutionRefused,
+            ApiError,
+            ClientError,
+            FilesystemError,
+            OSError,
+        ) as failure:
+            raise refusal from failure
+
+    async def _finish(
+        self,
+        client: PersonalClient,
+        claim: WorkerClaim,
+        payload: bytes,
+        closure: PersonalClosure,
+        delivery: TurnDelivery,
+        sink: PersonalUsageSink | None,
+    ) -> None:
+        attempt = claim.attempt_id
+        grant = claim.current_grant
+        if sink is not None:
+            outcome = delivery.outcome
             if isinstance(outcome, PersonalResult):
                 rows, coverage = outcome.usage, outcome.usage_coverage
             else:
@@ -160,8 +232,6 @@ class PersonalWorker:
                     coverage=coverage,
                 ),
             )
-        else:
-            raise AgentExecutionRefused()
         if closure.evidence is None:
             raise AgentExecutionRefused()
         closed = await client.heartbeat_attempt(
@@ -178,7 +248,7 @@ class PersonalWorker:
             or closed.grant_history_verified != claim.grant_history
         ):
             raise AgentExecutionRefused()
-        self.channel.delivery = TurnDelivery(attempt, digest, outcome)
+        self.channel.delivery = delivery
         try:
             await client.transition(attempt, "complete", payload)
         finally:
