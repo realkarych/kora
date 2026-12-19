@@ -260,7 +260,16 @@ async def _advance_successor(
     if team and review is None:
         raise AgentCompletionRefused()
     kinds = ("human_input",) if team else ("branch", "command")
-    if (
+    comparison = not team and tuple(item.kind for item in readiness.nodes) == (
+        "agent",
+        "agent",
+        "command",
+    )
+    if comparison:
+        if agent not in readiness.nodes[-1].required_predecessors:
+            raise AgentCompletionRefused()
+        dependents = [readiness.nodes[-1]]
+    elif (
         first.path != agent
         or first.kind != "agent"
         or any(
@@ -290,6 +299,13 @@ async def _advance_successor(
         state = await settle_dependencies(
             authority, pin, readiness, identity, target.path
         )
+        if comparison:
+            if state is DependencySettlementState.SETTLED:
+                return False
+            if state is not DependencySettlementState.UNCHANGED:
+                raise AgentCompletionRefused()
+            await authority.mark(authority.clock())
+            return True
         if state != (
             DependencySettlementState.UNCHANGED
             if selected == target.path

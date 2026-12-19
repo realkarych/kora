@@ -32,7 +32,7 @@ One attempt represents one runtime submission and one unit of usage accounting (
 
 The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). The original deadline sets the nominal time to request interruption and, 30 seconds later, forced termination. Actual termination can occur later. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
 
-The personal SQLite service runs one local attempt at a time. A Codex step may feed one installed Python report command. It checks the graph at deployment, start and admission, binds the entire parameter object to the run and seals the literal prompt and JSON input before launch. The agent runs in an empty directory. This path has no checkout, Git output or approval. Configuration and parameters each have a 64 KiB limit. The model turn is limited to 90 seconds with time reserved for shutdown.
+The personal SQLite service runs one local attempt at a time. One or two Codex steps can supply an installed Python report command. It checks the graph at deployment, start and admission, binds the entire parameter object to the run and seals the literal prompt and JSON input before launch. The agent runs in an empty directory. This path has no checkout, Git output or approval. Configuration and parameters each have a 64 KiB limit. The model turn is limited to 90 seconds with time reserved for shutdown.
 
 The embedded worker sends usage and closure through the private API. Completion verifies the live grant, request, answer schema, session and saved usage before committing both artifact references and the terminal state together. Failed or incomplete turns publish no answer. Storage can retain unreferenced content after an interrupted publication. Reads recheck the pair and its source binding. Unknown prices remain unknown.
 
@@ -52,7 +52,23 @@ The [engine scenario](../tests/engine/test_join_readiness.py) uses one pinned ve
 
 [Settlement](../src/kora/engine/dependency_settlement.py) and [admission](../src/kora/engine/attempt_admission.py) wait for all distinct data and control predecessors to finish, including for `one_success` and `one_failed`. The join then applies its own `trigger_rule` and requires every mandatory producer to have succeeded. A failed or skipped producer can supply an absent optional input. A missing publication from a successful producer blocks admission. Bind published versions by input name and recheck them under the run lock before reserving an attempt. Competing admissions can queue the join only once.
 
-The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. The installed personal and team profiles still reject this topology. Enabling it requires an owner decision on supported graph shapes, worker input delivery and execution limits. Subgraph expansion and retry across body iterations remain separate work.
+The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. The general form with arbitrary producers, trigger rules and optional inputs remains unavailable in both installations.
+
+### Personal comparison
+
+The [ticket comparison](graph.md#compare-two-independent-answers) admits exactly two independent local Codex agents and one terminal report. Both roots can be ready at once. The installed service executes them one at a time. Only the offline comparison test uses two worker slots with local replies. The team profile rejects the comparison.
+
+Each node gets one attempt and at most 90 seconds of work within the existing lease and deadlines. The run parameters and each agent configuration are separately limited to 64 KiB. Agents have no tools or checkout. The trusted command receives at most 1 MiB on standard input and writes at most 256 KiB to `report.json`. Each slot uses its own grant, sealed request and result channel. The scheduler accounts for each attempt and keeps the run open until both agents settle. If either fails, the command becomes `upstream_failed` without an attempt.
+
+Admission, claim and replay bind both mandatory publications by name. The [command request](../src/kora/engine/report_inputs.py) uses `kora.feedback.join.v1` for this shape. It binds the run, graph version, parameters, command attempt and script revision to a producer path, attempt, summary version and digest for each of `left` and `right`. Single-source requests retain their original format. Before launch the service checks both summary and session pairs, usage and sealed agent requests against the pinned run. An unavailable input closes the command attempt without starting a process. Publication rechecks the bindings under the run lock. Saved reads recheck the evidence, receipt and computed report.
+
+### Reading a branch inside a subgraph
+
+For an existing body of a top-level subgraph, the [dependency reader](../src/kora/db/dependency_reads.py) checks the running wrapper's ID, path and current `subgraph_attempt` in the same run. The choice contains a local name. If `loop@2.decide` selects `right`, the target must be `loop@2.right`. [IR010](../src/kora/ir/graph_links.py) forbids `attempt_invariant` on branches and their direct targets.
+
+This read covers one input produced locally in the same iteration. It checks the consumed version against the producer's current attempt. A missing target, an old input version or two published versions of the same output leave the choice unresolved. Reuse of an invariant producer's output is outside this check.
+
+The [database tests](../tests/db/test_branch_iterations.py) save two iterations on SQLite and PostgreSQL. The first selects `left` and records its success. The second selects `right` and has its own pending `left`. Reopening the database preserves that distinction. The scheduler still operates on top-level nodes. It does not expand a subgraph or start a new iteration.
 
 ## Implementation anchors
 

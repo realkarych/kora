@@ -25,6 +25,14 @@
 .cost-attempt { padding: 12px 0; border-top: 1px solid var(--line-gray); }
 .cost-attempt .cost-heading { justify-content: space-between; }
 .cost-attempt code { margin-block: 4px; }
+.inspector-content .run-cost { margin-block: 8px 0; }
+.inspector-content .cost-heading button { flex: 1; }
+.inspector-content .cost-attempt { margin-top: 12px; padding: 12px; background: var(--fill-gray); border: 0; }
+.inspector-content .cost-attempt .cost-heading { display: grid; gap: 4px; margin-bottom: 8px; }
+.inspector-content .cost-attempt time { display: inline-block; margin: 0; }
+.inspector-content .cost-model { grid-template-columns: minmax(0, 1fr); padding: 12px 0 0; }
+.inspector-content .run-cost dl { display: block; }
+.inspector-content .run-cost dl div { flex-direction: row; text-align: left; gap: 8px; }
 @media (max-width: 960px) {
   .cost-total, .cost-model { grid-template-columns: minmax(0, 1fr); }
 }

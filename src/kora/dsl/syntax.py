@@ -8,7 +8,13 @@ from pydantic import TypeAdapter, ValidationError
 
 from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
-from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE, ReportBranch, ReportMode
+from kora.ir.feedback import (
+    FEEDBACK_COMMAND,
+    REPORT_FILE,
+    ReportBranch,
+    ReportMode,
+    ReportTarget,
+)
 from kora.ir.inbox import InboxStep
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
@@ -71,16 +77,23 @@ class Report:
 
 
 @dataclass(frozen=True, slots=True)
+class ParameterAgent:
+    binding: str
+    agent: Agent
+    output_schema: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
 class ParameterGraph:
     name: str
     namespace: str
-    agent: Agent
-    output_schema: JsonObject
+    agents: tuple[ParameterAgent, ...]
     params: JsonObject
     line: int
     reports: tuple[Report, ...]
     branch: ReportBranch | None
-    branch_line: int
+    last_line: int
+    join: ReportTarget | None
     review: InboxStep | None
 
 
@@ -313,13 +326,17 @@ def literal_schema(schema: ast.expr) -> JsonObject:
         ) from None
 
 
-def feedback_report(
-    statement: ast.stmt, reserved_names: frozenset[str], binding: str, producer: Agent
-) -> Report:
-    target, source = assignment(statement, reserved_names | {binding})
+def report_call(
+    statement: ast.stmt,
+    reserved_names: frozenset[str],
+    producers: tuple[ParameterAgent, ...],
+) -> tuple[str, str, ast.expr]:
+    target, source = assignment(
+        statement, reserved_names | {item.binding for item in producers}
+    )
     call = node_call(source, "command", statement.lineno)
     name = ir_literal(call.args[0], NODE_ID)
-    if name == producer.name:
+    if any(name == item.agent.name for item in producers):
         raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL002")
     config = fields(call, {"cmd", "inputs", "output", "output_file"})
     cmd = config["cmd"]
@@ -332,7 +349,46 @@ def feedback_report(
     output = config["output"]
     if not declares_output(output, "report", "StructuredOutput"):
         raise SourceRefusal("Declare the report as StructuredOutput.", output.lineno)
-    inputs = config["inputs"]
+    return target, name, config["inputs"]
+
+
+def joined_report(
+    statement: ast.stmt,
+    reserved_names: frozenset[str],
+    producers: tuple[ParameterAgent, ...],
+) -> ReportTarget:
+    _, name, inputs = report_call(statement, reserved_names, producers)
+    if isinstance(inputs, ast.Dict) and len(inputs.keys) == 3:
+        refs = {
+            literal(key, inputs.lineno): item
+            for key, item in zip(inputs.keys, inputs.values, strict=True)
+        }
+        agents = {item.binding: item.agent.name for item in producers}
+        if (
+            refs.keys() == {"data", "left", "right"}
+            and literal(refs["data"], inputs.lineno) == "$params"
+        ):
+            paths = {
+                key: agents[value.value.id]
+                for key, value in refs.items()
+                if isinstance(value, ast.Attribute)
+                and value.attr == "summary"
+                and isinstance(value.value, ast.Name)
+                and value.value.id in agents
+            }
+            if len(set(paths.values())) == 2:
+                return ReportTarget(name, tuple(paths.items()))
+    raise SourceRefusal(
+        "Bind data to $params and left and right to distinct agent summaries.",
+        inputs.lineno,
+        "DSL003",
+    )
+
+
+def feedback_report(
+    statement: ast.stmt, reserved_names: frozenset[str], producer: ParameterAgent
+) -> Report:
+    target, name, inputs = report_call(statement, reserved_names, (producer,))
     if isinstance(inputs, ast.Dict) and len(inputs.keys) == 2:
         refs = {
             literal(key, inputs.lineno): item
@@ -346,10 +402,10 @@ def feedback_report(
             "data" in refs
             and literal(refs["data"], inputs.lineno) == "$params"
             and isinstance(summary, ast.Attribute)
-            and is_name(summary.value, binding)
+            and is_name(summary.value, producer.binding)
             and summary.attr == "summary"
         ):
-            return Report(target, mode, name, call.lineno)
+            return Report(target, mode, name, statement.lineno)
     raise SourceRefusal(
         "Bind data to $params and the report input to the agent summary.",
         inputs.lineno,
@@ -409,12 +465,10 @@ def branch_statement(
     )
 
 
-def parameter_graph(
-    function: ast.FunctionDef, decorator: ast.Call, reserved_names: frozenset[str]
-) -> ParameterGraph:
-    graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
-    fixed_value(graph["runtime"], "local")
-    binding, source = assignment(function.body[0], reserved_names)
+def parameter_agent(
+    statement: ast.stmt, reserved_names: frozenset[str]
+) -> ParameterAgent:
+    binding, source = assignment(statement, reserved_names)
     call = node_call(source, "agent", source.lineno)
     config = fields(call, {"harness", "prompt", "inputs", "output", "output_schema"})
     fixed_value(config["harness"], "codex")
@@ -427,6 +481,17 @@ def parameter_graph(
     ):
         raise SourceRefusal("Bind data to $params.", inputs.lineno, "DSL003")
     output_schema = literal_schema(config["output_schema"])
+    output_schema.setdefault("$schema", SCHEMA_DIALECT)
+    return ParameterAgent(
+        binding, agent(call, config, commit_reference=False), output_schema
+    )
+
+
+def parameter_graph(
+    function: ast.FunctionDef, decorator: ast.Call, reserved_names: frozenset[str]
+) -> ParameterGraph:
+    graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
+    fixed_value(graph["runtime"], "local")
     params: JsonObject = (
         literal_schema(graph["params"]) if "params" in graph else {"type": "object"}
     )
@@ -434,8 +499,10 @@ def parameter_graph(
         raise SourceRefusal(
             "The parameter schema must allow an object.", graph["params"].lineno
         )
-    output_schema.setdefault("$schema", SCHEMA_DIALECT)
-    producer = agent(call, config, commit_reference=False)
+    initial = parameter_agent(function.body[0], reserved_names)
+    binding, producer = initial.binding, initial.agent
+    agents: tuple[ParameterAgent, ...] = (initial,)
+    join = None
     reports: tuple[Report, ...] = ()
     branch = None
     review = None
@@ -461,12 +528,20 @@ def parameter_graph(
                 step.lineno,
             )
         review = InboxStep(producer.name, name, question)
+    elif len(function.body) == 3:
+        sibling = parameter_agent(function.body[1], reserved_names | {binding})
+        if sibling.agent.name == producer.name:
+            raise SourceRefusal(
+                "Node IDs must be distinct.", sibling.agent.line, "DSL002"
+            )
+        agents = (initial, sibling)
+        join = joined_report(last, reserved_names, agents)
     elif len(function.body) >= 2:
-        first = feedback_report(function.body[1], reserved_names, binding, producer)
+        first = feedback_report(function.body[1], reserved_names, initial)
         reports = (first,)
         if len(function.body) == 4:
             second = feedback_report(
-                function.body[2], reserved_names | {first.binding}, binding, producer
+                function.body[2], reserved_names | {first.binding}, initial
             )
             if second.name == first.name:
                 raise SourceRefusal("Node IDs must be distinct.", second.line, "DSL002")
@@ -475,13 +550,13 @@ def parameter_graph(
     return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
-        producer,
-        output_schema,
+        agents,
         params,
         function.lineno,
         reports,
         branch,
-        function.body[-1].lineno,
+        last.lineno,
+        join,
         review,
     )
 
@@ -657,7 +732,7 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool, bool]:
     parameterized = (
         len(module.body) == 3
         and isinstance(module.body[2], ast.FunctionDef)
-        and len(module.body[2].body) in (1, 2)
+        and len(module.body[2].body) in (1, 2, 3)
     )
     allowed = {
         "kora": {"graph", "node"} if parameterized else {"approval", "graph", "node"},
@@ -751,7 +826,7 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
         raise SourceRefusal(
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
-    if branching or len(function.body) in (1, 2):
+    if branching or len(function.body) in (1, 2, 3):
         return parameter_graph(function, decorator, reserved_names)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
     fixed_value(config["runtime"], "local")

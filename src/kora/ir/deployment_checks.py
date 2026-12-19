@@ -20,7 +20,7 @@ from kora.ir.edge_types import validate_edge_types
 from kora.ir.export_types import validate_export_types
 from kora.ir.expression_syntax import validate_expression_syntax
 from kora.ir.fan_out_types import validate_fan_out_types
-from kora.ir.feedback import report_branch, valid_feedback_node
+from kora.ir.feedback import report_branch, report_join, valid_feedback_node
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import COMPONENT, safe_source, validate_graph_links
 from kora.ir.inbox import inbox_graph
@@ -197,8 +197,7 @@ class InstallationChecks:
 def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool:
     graph = document.graph
     if (
-        (len(graph.nodes) not in (1, 2) and report_branch(graph) is None)
-        or document.runtime.model_dump(mode="json", by_alias=True)
+        document.runtime.model_dump(mode="json", by_alias=True)
         != {"runtime": "local", "vcs": "git"}
         or document.secrets is not MISSING
     ):
@@ -208,7 +207,11 @@ def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool
         for name, node in graph.nodes.items()
         if isinstance(node, AgentNode)
     ]
-    if len(agents) != 1:
+    if not team and report_join(graph) is not None:
+        return all(_literal_agent(node) for _, node in agents)
+    if len(agents) != 1 or (
+        len(graph.nodes) not in (1, 2) and report_branch(graph) is None
+    ):
         return False
     name, node = agents[0]
     if node.inputs is MISSING or len(node.inputs) != 1:
@@ -221,6 +224,12 @@ def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool
             else any(valid_feedback_node(other, name) for other in graph.nodes.values())
         )
     ):
+        return False
+    return _literal_agent(node)
+
+
+def _literal_agent(node: AgentNode) -> bool:
+    if node.inputs is MISSING or len(node.inputs) != 1:
         return False
     imported = next(iter(node.inputs.values()))
     config = node.config
@@ -259,6 +268,15 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
+    if not selection.personal_codex and report_join(graph) is not None:
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Comparisons require the personal Codex installation.",
+                path=("graph", "nodes"),
+                hint=INSTALLATION_HINT,
+            )
+        )
     if not selection.personal_codex and report_branch(graph) is not None:
         checks.collector.add(
             Diagnostic(
@@ -299,9 +317,9 @@ def installation_findings(
                 message="The graph is incompatible with personal Codex execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use one local Codex step with a literal prompt, one $params "
-                    "input and a summary schema. Only the installed feedback report "
-                    "command can follow it."
+                    "Use a supported local Codex graph with literal prompts, "
+                    "$params inputs and summary schemas. Use the installed "
+                    "feedback report command for comparisons."
                 ),
             )
         )

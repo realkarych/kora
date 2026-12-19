@@ -104,7 +104,9 @@ function withinOutputDepth(value: unknown, depth = 1): boolean {
 
 export type ResultRead = ReadFailure | { kind: 'ready'; result: RunResult; json: string; full: boolean }
 
-export async function readRunResult(namespace: string, run: string, signal: AbortSignal): Promise<ResultRead> {
+export async function readRunResult(
+  namespace: string, run: string, signal: AbortSignal, onForbidden: () => void,
+): Promise<ResultRead> {
   const origin = window.location.origin
   if (!exactMatch(browserOriginPattern, origin) || !validRunEventsScope(namespace, run)) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
@@ -113,10 +115,14 @@ export async function readRunResult(namespace: string, run: string, signal: Abor
   const exchange = { requestId: null, errorText: null }
   try {
     budget.check()
-    const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/result`, {
-      headers: { Accept: 'application/json' }, credentials: 'same-origin', mode: 'same-origin',
-      redirect: 'error', cache: 'no-store', signal: budget.signal,
-    }), budget.check, exchange)
+    const response = await readResponse(async () => {
+      const wire = await window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/result`, {
+        headers: { Accept: 'application/json' }, credentials: 'same-origin', mode: 'same-origin',
+        redirect: 'error', cache: 'no-store', signal: budget.signal,
+      })
+      if (wire.status === 403 && !signal.aborted) onForbidden()
+      return wire
+    }, budget.check, exchange)
     const text = await response.text()
     budget.check()
     let full = text.length > 65536
