@@ -14,10 +14,11 @@ const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
-type Origin = Readonly<{ cursor: string | null; selection: Selection & { attempt: string }; offset: number }>
+type Inspection = Selection & { stepId?: string }
+type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
-  | { kind: 'ready'; displayed: DisplayedPage; missing?: boolean }
+  | { kind: 'ready'; displayed: DisplayedPage; missing?: string }
   | Failure
 
 function Notice({ failure }: { failure: Failure }) {
@@ -29,10 +30,12 @@ function Notice({ failure }: { failure: Failure }) {
   </>
 }
 
-function checkedSelection(page: ListRunEventsResponse, selection: Selection | null) {
+function checkedSelection(page: ListRunEventsResponse, selection: Inspection | null) {
   if (!selection) return null
   const source = page.items.find(item => item.id === selection.event)
   if (!source || source.node_instance_id !== selection.node || source.attempt_id !== selection.recorded) return null
+  if (selection.stepId && page.items.find(item => item.node_instance_id === selection.node
+    && item.kind.startsWith('node.')) !== source) return null
   if (selection.attempt === null || source.attempt_id === selection.attempt) return selection
   return source.node_instance_id !== null && page.items.some(item => item.node_instance_id === source.node_instance_id
     && item.attempt_id === selection.attempt) ? selection : null
@@ -88,7 +91,7 @@ export default function RunTimeline({
   namespace, run, access, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
-  const [selection, select] = useState<Selection | null>(null)
+  const [selection, select] = useState<Inspection | null>(null)
   const [origin, follow] = useState<Origin | null>(null)
   const returning = useRef<Origin | null>(null)
   const moving = useRef<{ previous: string | null; revalidating: boolean } | null>(null)
@@ -165,7 +168,9 @@ export default function RunTimeline({
         select(confirmed)
         if (confirmed) restoring.current = target
         else restore.current = true
-        setView({ kind: 'ready', displayed: { page: result.page, cursor }, missing: !confirmed })
+        const missing = target.selection.stepId ? 'The selected step or attempt has changed. Inspect the step again.'
+          : 'The selected event or its attempt is no longer on this page.'
+        setView({ kind: 'ready', displayed: { page: result.page, cursor }, missing: confirmed ? undefined : missing })
       } else {
         const position = restoring.current
         select(current => checkedSelection(result.page, position?.selection ?? current))
@@ -205,6 +210,7 @@ export default function RunTimeline({
   const page = displayed?.page
   const keepSummary = view.kind === 'ready' || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
+  const inspectingStep = selection?.stepId ?? origin?.selection.stepId
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload
   const retry = view.kind !== 'ready' && view.retry
@@ -253,7 +259,11 @@ export default function RunTimeline({
     </div>}
     {!source && !origin && destination}
     {page && keepSummary && <RunSummary namespace={namespace} run={run} events={page.items} revokeReview={revokeReview}
-      access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
+      inspectStep={(event, stepId) => {
+        if (marker !== csrfToken()) { expire(); return }
+        select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
+      }}
+      access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
     {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
       namespace={namespace} run={run} marker={marker} expire={expire}
       denied={failure => {
@@ -273,8 +283,7 @@ export default function RunTimeline({
       </div>}
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
-          : busy ? view.label : view.missing ? 'The selected event or its attempt is no longer on this page.'
-            : page?.items.length === 0 ? 'No events yet.' : null}
+          : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
       </div>
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}
@@ -292,11 +301,13 @@ export default function RunTimeline({
           onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
       </div>
       {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
+        stepId={selection.stepId}
         attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}
       </EventInspector>}
       {!suspended && origin && displayed && <AttemptHistory key={displayed.cursor} run={run}
+        stepId={origin.selection.stepId}
         attempt={origin.selection.attempt} openerId={origin.selection.event} events={page.items}
         latest={displayed.cursor === null} more={cursor != null} busy={busy} loading={busy ? view.label : undefined}
         close={close} earlier={() => { if (cursor != null) void load(cursor, 'traverse') }}

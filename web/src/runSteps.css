@@ -1,0 +1,17 @@
+.run-steps li .inspect-step {
+  margin: -8px -8px -8px auto;
+  padding: 4px 8px;
+  border-color: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.inspect-step span { margin-left: 4px; }
+.run-steps .inspect-step:hover { text-decoration: underline; text-underline-offset: 4px; }
+.run-steps .inspect-step:disabled { visibility: hidden; }
+
+@media (min-width: 1280px) {
+  .run-timeline #event-inspector:modal { position: fixed; inset: 0 0 0 auto; height: 100dvh; }
+  #event-inspector:modal::backdrop { background: rgb(0 0 0 / 32%); }
+  body:has(#event-inspector:modal) { overflow: hidden; }
+}
