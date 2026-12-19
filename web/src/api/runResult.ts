@@ -90,7 +90,8 @@ export function validResult(value: unknown, run: string): value is RunResult {
     && typeof graph_version_id === 'string' && exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graph_version_id)
     && typeof attempt_id === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, attempt_id)
     && typeof node_path === 'string' && exactMatch(/^[!-~]{1,1024}$/u, node_path)
-    && isRecord(value.output) && Array.isArray(value.usage) && value.usage.length <= 64
+    && isRecord(value.output) && withinOutputDepth(value.output)
+    && Array.isArray(value.usage) && value.usage.length <= 64
     && value.usage.every(usage) && coverage(value.usage_coverage) && validJsonUnicode(value)
 }
 
@@ -128,7 +129,7 @@ export async function readRunResult(namespace: string, run: string, signal: Abor
       budget.check()
       return failure
     }
-    if (!validResult(value, run) || !withinOutputDepth(value.output)) throw new RunEventsFailure('schema')
+    if (!validResult(value, run)) throw new RunEventsFailure('schema')
     const json = full ? text : JSON.stringify(value.output, null, 2)
     budget.check()
     return { kind: 'ready', result: value, json, full }

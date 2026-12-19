@@ -88,7 +88,7 @@ function refusal(status: number, code: string) {
   } } }
 }
 
-function nestedOutput(kind: 'object' | 'array', depth: number) {
+export function nestedOutput(kind: 'object' | 'array', depth: number) {
   let child: unknown = kind
   for (let level = 1; level < depth; level++) child = kind === 'array' ? [child] : { child }
   return { child }

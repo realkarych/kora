@@ -5,7 +5,7 @@ import type { Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
-import { events, saved } from './run-result.ts'
+import { events, nestedOutput, saved } from './run-result.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const root = '/console/api/v1/namespaces/default/'
@@ -64,7 +64,7 @@ export async function graphLaunchChecks(output: string) {
   }
   const revision = '0'.repeat(64)
   const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
-  const review = { item, revision, result: saved, cost }
+  let reviewOutput: object = saved.output
   const empty = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
   const historyPage = events(saved.run_id, false)
   const [approval, step, started] = historyPage.items
@@ -115,7 +115,7 @@ export async function graphLaunchChecks(output: string) {
       } else if (path === root + 'inbox') {
         await route.fulfill({ json: { items: [item], next_cursor: null } })
       } else if (path === root + 'inbox/' + item.id) {
-        await route.fulfill({ json: review })
+        await route.fulfill({ json: { item, revision, result: { ...saved, output: reviewOutput }, cost } })
       } else if (path === root + 'inbox/' + item.id + '/respond') {
         assert.equal(request.method(), 'POST')
         assert.equal(await request.headerValue('x-csrf-token'), csrf)
@@ -334,6 +334,17 @@ export async function graphLaunchChecks(output: string) {
     await page.getByRole('button', { name: 'Reject' }).click()
     await page.getByText(/changed, expired/u).waitFor()
     assert.equal(await page.locator('pre').count(), 0)
+    reviewOutput = nestedOutput('array', 17)
+    await page.getByRole('button', { name: 'All questions' }).click()
+
+    await page.getByText(item.question).click()
+    await page.getByText('Could not load the Inbox. Try again.').waitFor()
+
+    assert.equal(await page.locator('pre').count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Reject' }).count(), 0)
+
+    reviewOutput = saved.output
     await page.getByRole('button', { name: 'All questions' }).click()
     await page.getByText(item.question).click()
     await page.getByRole('button', { name: 'Approve and finish' }).click()
