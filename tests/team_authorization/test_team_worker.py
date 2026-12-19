@@ -78,6 +78,7 @@ from tests.api.deployment_cases import preparer
 from tests.api.scheduler_claim_support import service_identity
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
+from tests.api.test_graph_default import pause_default_change
 from tests.api.worker_support import registration
 from tests.cli.test_compile_command import compile_json
 from tests.db.closing import ConnectionLedger
@@ -876,3 +877,116 @@ async def test_dispatch_rechecks_authority_after_seal(
         assert state.current_dispatcher_open is True
         assert case.runner.turns == 0
         assert not worker.execution.confirmed()
+
+
+async def publish_revisions(
+    case: TeamCase, browser: AsyncClient, editor: dict[str, str]
+) -> tuple[str, str]:
+    _, first = await case.publish(browser, editor)
+    revised = deepcopy(case.ir)
+    child(revised, "graph", "nodes", "triage", "config")["prompt"] = (
+        "Group tickets by topic."
+    )
+    deployed = await browser.post(
+        BASE + "/versions",
+        json={"graph": "feedback", "ir": revised, "resources": []},
+        headers=editor,
+    )
+    second = DeployResponse.model_validate_json(deployed.content).graph_version_id
+    return first, second
+
+
+@pytest.mark.asyncio
+async def test_rollback_requires_editor_until_commit(
+    case: TeamCase, directory: TeamDirectory
+) -> None:
+    database = case.service.database
+    roles = directory.membership
+    async with case.open() as (_, browser):
+        editor = await case.login(browser, SUBJECT)
+        first, second = await publish_revisions(case, browser, editor)
+        change = {"graph_version": first, "expected_graph_version": second}
+        async with pause_default_change(
+            database, browser, BASE + "/default-version", editor, change
+        ) as pending:
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(roles)
+                    .where(
+                        roles.c.namespace_id == case.service.namespace_id,
+                        roles.c.editor.is_(True),
+                    )
+                    .values(editor=False)
+                )
+        refused = await pending
+        card = await browser.get(
+            "/api/v1/namespaces/default/launchable-graphs/feedback", headers=editor
+        )
+
+    assert refused.status_code == 403
+    assert card.json()["graph_version_id"] == second
+
+
+@pytest.mark.asyncio
+async def test_rollback_keeps_an_accepted_run_and_its_reopened_result_on_b(
+    case: TeamCase, storage_dir: Path
+) -> None:
+    service = case.service
+    async with case.open() as (worker, browser):
+        editor = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        first, second = await publish_revisions(case, browser, editor)
+        headers = editor | {"idempotency-key": "unpinned"}
+        accepted = await browser.post(
+            BASE + "/runs", json={"params": PARAMS}, headers=headers
+        )
+        receipt = AcceptedRun.model_validate_json(accepted.content)
+        path = f"/api/v1/namespaces/default/runs/{receipt.run_id}/result"
+
+        selected = await browser.put(
+            BASE + "/default-version",
+            json={"graph_version": first, "expected_graph_version": second},
+            headers=editor,
+        )
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        saved = await browser.get(path, headers=viewer)
+        replayed = await browser.post(
+            BASE + "/runs", json={"params": PARAMS}, headers=headers
+        )
+
+    reopened = Database(service.database.settings)
+    try:
+        restarted = TeamService(
+            reopened,
+            service.namespace_id,
+            storage_dir / "store",
+            service.clock,
+            service.diagnostics,
+        )
+        app = await case.routes(restarted)
+        async with (
+            lifespan(app),
+            AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            ) as browser,
+        ):
+            result = await browser.get(path, headers=viewer)
+            card = await browser.get(
+                "/api/v1/namespaces/default/launchable-graphs/feedback", headers=viewer
+            )
+    finally:
+        await reopened.close()
+
+    assert first != second
+    assert selected.status_code == 200
+    assert accepted.status_code == 201
+    assert replayed.status_code == 200
+    assert replayed.json() == accepted.json()
+    assert saved.status_code == result.status_code == 200
+    assert saved.content == result.content
+    output = RunResult.model_validate_json(result.content)
+    assert output.graph_version_id == receipt.graph_version_id == second
+    assert output.output == ANSWER
+    assert card.json()["graph_version_id"] == first
+    assert case.runner.turns == 1

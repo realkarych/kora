@@ -15,6 +15,7 @@ from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_erro
 from kora.api.console_session_page import take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
 from kora.api.exchange import ApiExchange, current_exchange, method_of
+from kora.api.graph_default_route import GraphDefaultRoute
 from kora.api.graph_deployment_route import deployment_handler
 from kora.api.graph_services import GraphServices
 from kora.api.inbox import InboxRoutes
@@ -157,6 +158,7 @@ class ApiDispatch:
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
             elif matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
+                RouteName.GRAPH_DEFAULT,
                 RouteName.TRIGGERS,
                 RouteName.WEEKLY,
                 RouteName.PAUSE_WEEKLY,
@@ -200,6 +202,7 @@ class ApiDispatch:
                     RouteName.GRAPH_VERSIONS,
                     RouteName.GRAPH_RUNS,
                     RouteName.LAUNCHABLE_GRAPHS,
+                    RouteName.GRAPH_DEFAULT,
                     RouteName.TRIGGERS,
                     RouteName.WEEKLY,
                     RouteName.PAUSE_WEEKLY,
@@ -469,6 +472,9 @@ def create_application(
         )
 
         launchable = LaunchableGraphsRoute(deployment)
+        GraphDefaultRoute(launchable, clock, team is not None, authenticator).register(
+            framework
+        )
         ScheduleRoutes(deployment, clock, team is not None, authenticator).register(
             framework
         )

@@ -19,9 +19,15 @@ from kora.client.settings import (
     read_client_settings,
     read_namespace,
 )
-from kora.client.transport import IDEMPOTENCY_KEY, DeployedGraphVersion, TriggeredRun
+from kora.client.transport import (
+    IDEMPOTENCY_KEY,
+    DeployedGraphVersion,
+    GraphDefault,
+    TriggeredRun,
+)
 from kora.ir.json import JsonObject
 from kora.models.graphs import OpaqueObject
+from kora.models.launchable_graphs import SetDefaultCommand
 from kora.models.runs import SkippedRun, TriggerRequest
 from kora.observability import (
     CATALOG,
@@ -43,6 +49,16 @@ DEPLOY_FINISHED: EventSpec = CATALOG.register(
         CLI_COMPONENT,
         Level.DEBUG,
         "kora deploy finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+DEFAULT_FINISHED: EventSpec = CATALOG.register(
+    EventSpec(
+        "cli.set_default.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "kora set-default finished",
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
@@ -128,6 +144,43 @@ def deploy_command(
         as_json,
         _summary,
         lambda deployed: deployed.document,
+    )
+
+
+def set_default_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    namespace: str | None,
+    graph: str,
+    graph_version: str,
+    expected_graph_version: str,
+    as_json: bool,
+) -> None:
+    async def call() -> GraphDefault:
+        try:
+            command = SetDefaultCommand(
+                namespace=read_namespace(environment, namespace),
+                graph=graph,
+                graph_version=graph_version,
+                expected_graph_version=expected_graph_version,
+            )
+        except ValidationError:
+            _stderr("kora: invalid graph or version identifier")
+            raise typer.Exit(EXIT_USAGE) from None
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        async with settings.client(diagnostics) as client:
+            return await client.set_default(command)
+
+    report(
+        diagnostics,
+        DEFAULT_FINISHED,
+        call,
+        as_json,
+        lambda result: (
+            f"{result.response.graph} defaults to {result.response.graph_version_id} "
+            f"(number {result.response.number})"
+        ),
+        lambda result: result.document,
     )
 
 

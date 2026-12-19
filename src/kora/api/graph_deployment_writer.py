@@ -25,6 +25,7 @@ from kora.api.graph_publication_values import (
     prepare_graph_publication_binds,
 )
 from kora.db.connection import Database, Dialect
+from kora.db.graph_defaults import clear_graph_default
 from kora.db.graph_deployment_reads import (
     active_version_by_deployment_digest,
     graph_id_by_name,
@@ -199,6 +200,8 @@ async def _publish(
         graph_publication_admission_statement(dialect),
         binds.admission_values(admission),
     )
+    if not created:
+        await clear_graph_default(connection, graph_id)
     return PublishedGraphVersion(version_id, number, digests, False)
 
 
