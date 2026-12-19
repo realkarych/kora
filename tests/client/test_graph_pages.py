@@ -47,8 +47,12 @@ async def test_clients_refuse_inconsistent_graph_pages(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("items", "following"),
-    [([], "next_page"), ([FIRST, SECOND], None)],
-    ids=["empty-page", "ordered-releases"],
+    [
+        ([], "next_page"),
+        ([FIRST, SECOND], None),
+        ([FIRST, {**SECOND, "number": FIRST["number"]}], None),
+    ],
+    ids=["empty-page", "ordered-releases", "same-number"],
 )
 async def test_clients_accept_graph_pages_that_make_progress(
     items: list[JsonObject], following: str | None
