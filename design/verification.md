@@ -202,14 +202,25 @@ NFR-3 retains three separate obligations. Measure scheduling from dependencies s
 
 ## Measurements and qualification
 
-To measure [independent runs](../tests/measurements/test_independent_runs.py), run `uv run --offline --no-sync pytest -q -s -x -m measurement tests/measurements/test_independent_runs.py` in the prepared environment. Each batch submits 10, 100 or 1,000 distinct inputs to one graph version on SQLite. A local agent fixture returns one invalid answer per batch. The check follows each result and attempt, verifies the single slot is released and checks that scheduling drains. The 1,000-run case can take hours. Keep the host awake throughout the measurement. On macOS, prefix the command with `caffeinate -i` to prevent idle sleep during the run. Worker leases continue to expire while the host sleeps.
-
 Keep numerical checks in their approved categories. A bounded queue, byte cap, physical release, cancellation deadline or other blocking condition stays blocking. Report process-wide deltas and diagnostic elapsed time separately, including failures to meet a target. Do not average away a violation.
 
 - The pricing 256-second and metadata 120-second comparisons are diagnostic. Keep all 63 pricing cases, 18 parent resource identities, child and cleanup limits, byte limits and job deadlines. Preserve the 60-second cooperative cleanup default outside the shorter adverse test.
 - Preserve [CEL logical budgets](graph.md#data-bounds-cost-and-evaluation) and the compact protocol. Historical calibration work does not introduce a new test run.
 - Keep the 240-cycle instrumented study in [conformance lifetime qualification](../.github/workflows/conformance-lifetime.yml) and the release-specific storage checks in [storage qualification](../.github/workflows/storage.yml). Ordinary lifecycle, cancellation, storage integrity and resource closure regressions remain required.
 Before publishing local tooling or storage, the release owner must inspect complete, successful qualification evidence for the exact release revision for each included component. Missing, skipped, incomplete, cancelled or failed checks cannot qualify a release. Each supported harness version also needs a documented live compatibility check outside deterministic CI.
+
+### Independent runs
+
+Run the [two-slot scenario](../tests/api/test_worker_slots.py) and the [scheduler limits](../tests/scheduler/test_bounded_slots.py) first. The first two local agent processes must receive their distinct requests before either can answer. Check that a bad answer leaves its peer intact and a subsequent run can use the released capacity. Stop the service with two live turns and a third target waiting. Both processes must acknowledge interruption, close their grants with evidence and release their leases. The third target must receive no grant. A separate case sends a valid request through the wrong slot. The service refuses it, retains the open grant and lets the other slot finish. On SQLite and PostgreSQL, check graph and runtime limits, a smaller registered worker, replay, pending cancellation and recovery of one expired lease while its peer remains current.
+
+```sh
+uv run --offline --no-sync pytest -q tests/api/test_worker_slots.py tests/scheduler/test_bounded_slots.py
+uv run --offline --no-sync pytest -q -s -x -m measurement tests/measurements/test_independent_runs.py
+```
+
+The [measurement](../tests/measurements/test_independent_runs.py) runs 10, 100 and 1,000 distinct targets on one SQLite graph version, first with one slot and then with four. Append `-k '4-'` for the four-slot series alone. Keep the host awake throughout the measurement, which can take hours. On macOS prefix the command with `caffeinate -i` to prevent idle sleep. Worker leases continue to expire while the host sleeps.
+
+At 1,000 entries an exact replay must return its original run and a new target must receive HTTP 409. The first group of local processes waits for every slot at the start of the turn. Each process records its PID before responding. Check the admission and grant intervals independently against the bound. Verify every served result against the input, version, run and attempt, one deliberate failure with no result, closed waits, scheduler drain and resource release. Worker and turn seconds sum overlapping durations. Use elapsed seconds for the batch comparison. This exercise uses local replies and measures independent runs, separate from NFR-3.
 
 ### Browser benchmark exclusion
 

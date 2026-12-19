@@ -56,10 +56,10 @@ from kora.runner.identity import (
     NativeIdentityReader,
     complete_identity,
 )
-from kora.scheduler.loop import first_claim_scheduler
+from kora.scheduler.loop import bounded_claim_scheduler
 from kora.standalone._embedded_worker import EmbeddedWorkerBinding
 from kora.standalone._startup import StartupRefused, prepare_local_state
-from kora.standalone._worker_credential import COMPONENT, activate
+from kora.standalone._worker_credential import COMPONENT, WorkerCredential, activate
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_installation import InstallationRefused
 from kora.standalone.agent_records import AgentRecords
@@ -75,6 +75,7 @@ from kora.standalone.report_result import (
     accepts_report_params,
     accepts_selection_params,
 )
+from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
 
 
 class PersonalService:
@@ -119,8 +120,17 @@ class PersonalService:
             self.selection,
             self.capabilities,
         )
-        self.scheduler = first_claim_scheduler(
-            admission, read_seconds=profile.limits.read_seconds
+        capacity = self.worker_type.capacity
+        if (
+            type(capacity) is not int
+            or not 1 <= capacity <= MAX_SLOTS
+            or (capacity > 1 and self.worker_type.turn is PersonalWorker.turn)
+        ):
+            raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
+        self.capacity = capacity
+        self.scheduler = bounded_claim_scheduler(
+            replace(admission, global_limit=capacity),
+            read_seconds=profile.limits.read_seconds,
         )
 
     def application(
@@ -185,12 +195,10 @@ class PersonalService:
         log = diagnostics.logger(COMPONENT)
         limits = self.profile.limits
         runtimes = {"local": self.capabilities}
-        task = asyncio.current_task()
         observation = self.process_identity()
         process = observation.process
         if (
-            task is None
-            or observation.state != IdentityState.PRESENT
+            observation.state != IdentityState.PRESENT
             or process is None
             or process.dead
             or not complete_identity(process.identity)
@@ -198,7 +206,6 @@ class PersonalService:
         ):
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
         installation = self._installation()
-        channel = PersonalChannel()
         async with AsyncExitStack() as resources:
             credential = await activate(database, clock, resources, diagnostics, log)
             registration = WorkerRegistration(
@@ -207,13 +214,38 @@ class PersonalService:
                 runtime="local",
                 execution_domain_id=installation.execution_domain_id,
                 version=kora_version(),
-                capacity=1,
+                capacity=self.capacity,
                 process=process.identity,
             )
+            poll = WorkerClaimPoll(
+                database, runtimes, clock, limits, self.profile.uncertainty
+            )
+            await poll.recover_expiry(diagnostics)
+            dispatch = WorkerDispatch(registration, ids, self.stop_requested)
+            await dispatch.run(
+                lambda: self._slot(installation, credential, poll, dispatch)
+            )
+
+    async def _slot(
+        self,
+        installation: FirstAgentInstallation,
+        credential: WorkerCredential,
+        poll: WorkerClaimPoll,
+        dispatch: WorkerDispatch,
+    ) -> None:
+        task = asyncio.current_task()
+        if task is None:
+            raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
+        database, clock, ids = self.database, self.clock, self.identifiers
+        diagnostics = self.diagnostics
+        log = diagnostics.logger(COMPONENT)
+        limits = self.profile.limits
+        runtimes = {"local": self.capabilities}
+        registration = dispatch.registration
+        channel = PersonalChannel()
+        async with AsyncExitStack() as resources:
             claims = PersonalClaims(
-                WorkerClaimPoll(
-                    database, runtimes, clock, limits, self.profile.uncertainty
-                ),
+                poll,
                 AgentExecution(database, clock, ids, limits, self.records),
                 self.records,
                 installation,
@@ -222,7 +254,6 @@ class PersonalService:
                 clock,
                 log,
             )
-            await claims.recover_expiry(diagnostics)
             private = create_application(
                 StaticTokenAuthenticator({}, database),
                 diagnostics,
@@ -263,7 +294,6 @@ class PersonalService:
                 registration,
                 channel,
                 clock,
-                ids,
                 self.stop_requested,
             )
             async with PersonalClient(
@@ -272,9 +302,10 @@ class PersonalService:
                 asgi_app=private,
                 diagnostics=diagnostics,
             ) as client:
-                await worker.run(
+                await dispatch.serve(
                     client,
                     binding.client(private, credential.token, diagnostics=diagnostics),
+                    lambda claim: worker.execute(client, claim),
                 )
 
 

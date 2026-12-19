@@ -91,7 +91,7 @@ async def check_new_mark(service: PersonalService, run_id: str) -> None:
 
 
 async def check_history(
-    database: Database, attempts: dict[str, str], failure: str
+    database: Database, attempts: dict[str, str], failure: str, slots: int
 ) -> tuple[int, int]:
     size = len(attempts)
     history = (
@@ -148,14 +148,15 @@ async def check_history(
         ]
 
     assert outstanding == 0
-    assert capacities == [1]
+    assert capacities == [slots]
     assert counts == [size, size, size, size, 2 * (size - 1)]
     assert len(terminal) == len(rows) == size
     assert {"run_" + key: state for key, state in terminal} == {
         key: "run.failed" if key == failure else "run.succeeded" for key in attempts
     }
     assert {"run_" + row.run_id: row.attempt_id for row in rows} == attempts
-    prior_end = None
+    reservations = [(row.created_at, 1) for row in rows]
+    reservations.extend((row.finished_at, -1) for row in rows)
     intervals = [(row.granted_at, 1) for row in rows]
     intervals.extend((row.closed_at, -1) for row in rows)
     for row in rows:
@@ -165,19 +166,19 @@ async def check_history(
         assert row.error_class == ("artifact_invalid" if failed else None)
         assert row.created_at <= row.granted_at < row.closed_at <= row.finished_at
         assert row.finished_at <= row.run_finished
-        assert prior_end is None or prior_end <= row.created_at
-        prior_end = row.finished_at
-    occupied = peak = 0
-    for _, delta in sorted(intervals):
-        occupied += delta
-        peak = max(peak, occupied)
-    assert peak == capacities[0]
-    assert occupied == 0
+    for lifetime in (reservations, intervals):
+        occupied = peak = 0
+        for _, delta in sorted(lifetime):
+            occupied += delta
+            assert 0 <= occupied <= slots
+            peak = max(peak, occupied)
+        assert peak == slots
+        assert occupied == 0
     assert waits
     for status, reason in waits:
         assert status == "satisfied"
         assert reason["kind"] == "concurrency_limit"
         assert reason["scope"]["kind"] == "global"
         assert reason["limit_name"] == "max_running_attempts"
-        assert reason["limit"] == reason["used"] == 1
+        assert reason["limit"] == reason["used"] == slots
     return len(waits), peak

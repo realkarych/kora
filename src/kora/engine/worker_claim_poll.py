@@ -78,7 +78,11 @@ from kora.engine.claim_snapshot import (
 )
 from kora.engine.claim_sources import claim_sources_current
 from kora.engine.expiry import finish_run_expiry
-from kora.engine.expiry_context import ExpiryContext, ExpiryFailed
+from kora.engine.expiry_context import (
+    ACTIVE_ATTEMPT_STATUSES,
+    ExpiryContext,
+    ExpiryFailed,
+)
 from kora.engine.grant_history import acquire_history, prepare_history
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
@@ -487,6 +491,10 @@ class WorkerClaimPoll:
         )
         if not legacy and (
             saved.runtime != query.runtime
+            or (
+                saved.status not in ACTIVE_ATTEMPT_STATUSES
+                and not saved.recovery_required
+            )
             or (saved.lease_until is not None and saved.lease_until > now)
             or saved.execution_domain_id not in (None, query.execution_domain_id)
         ):
