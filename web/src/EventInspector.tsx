@@ -166,6 +166,7 @@ export function AttemptHistory({
 
 type InspectorProps = {
   children: ReactNode
+  cost: ReactNode
   source: RunEvent
   stepId?: string
   events: RunEvent[]
@@ -176,7 +177,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, stepId, events, attempt, busy, choose, follow, close, children }: InspectorProps) {
+export default function EventInspector({ source, stepId, events, attempt, busy, choose, follow, close, cost, children }: InspectorProps) {
   const node = source.node_instance_id
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
@@ -189,6 +190,7 @@ export default function EventInspector({ source, stepId, events, attempt, busy, 
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
     {attempt !== null && <button type="button" className="follow-attempt" aria-disabled={busy}
       onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
+    {attempt !== null && cost}
     {attempt !== null && source.attempt_id !== attempt && <>
       <h3>Selected event</h3>
       <strong><EventKind event={source} /></strong>
