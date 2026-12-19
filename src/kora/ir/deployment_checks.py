@@ -23,6 +23,7 @@ from kora.ir.fan_out_types import validate_fan_out_types
 from kora.ir.feedback import valid_feedback_node
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import COMPONENT, safe_source, validate_graph_links
+from kora.ir.inbox import inbox_graph
 from kora.ir.inline_schemas import validate_inline_schemas
 from kora.ir.input_paths import validate_input_paths
 from kora.ir.network_policies import network_policy_findings
@@ -192,7 +193,7 @@ class InstallationChecks:
             )
 
 
-def _literal_codex_graph(document: GraphDocument) -> bool:
+def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool:
     graph = document.graph
     if (
         len(graph.nodes) not in (1, 2)
@@ -213,7 +214,11 @@ def _literal_codex_graph(document: GraphDocument) -> bool:
         return False
     if len(graph.nodes) == 2 and (
         "data" not in node.inputs
-        or not any(valid_feedback_node(other, name) for other in graph.nodes.values())
+        or not (
+            (inbox_graph(graph.nodes) and graph.target is MISSING)
+            if team
+            else any(valid_feedback_node(other, name) for other in graph.nodes.values())
+        )
     ):
         return False
     imported = next(iter(node.inputs.values()))
@@ -255,9 +260,8 @@ def installation_findings(
     graph = document.graph
     if selection.team_codex and (
         selection.personal_codex
-        or len(graph.nodes) != 1
         or graph.subgraphs is not MISSING
-        or not _literal_codex_graph(document)
+        or not _literal_codex_graph(document, team=True)
     ):
         checks.collector.add(
             Diagnostic(
@@ -268,6 +272,14 @@ def installation_findings(
                     "Use one local Codex step with a literal prompt, "
                     "one $params input and a summary schema."
                 ),
+            )
+        )
+    if not selection.team_codex and inbox_graph(graph.nodes):
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Inbox review requires team Codex execution.",
+                path=("graph", "nodes"),
             )
         )
     if selection.personal_codex and not _literal_codex_graph(document):
@@ -303,6 +315,8 @@ def installation_findings(
 
 def approval_installation_findings(document: GraphDocument) -> DiagnosticCollection:
     collector = DiagnosticCollector()
+    if inbox_graph(document.graph.nodes):
+        return collector.finish()
     for name, node in document.graph.nodes.items():
         if not isinstance(node, HumanInputNode):
             continue

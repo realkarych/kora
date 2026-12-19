@@ -10,6 +10,14 @@ ADR-0015 makes the graph the primary inspection view. Authors edit the graph in 
 
 The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx), a [known-run page](../web/src/RunPage.tsx), a [timeline](../web/src/RunTimeline.tsx) and an [event inspector](../web/src/EventInspector.tsx). These locate the implemented views. The wider navigation and decision flow below are design targets.
 
+### Reviewing a team result
+
+The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window rechecks access and reloads the question. Feedback stays in memory only while the same revision is available.
+
+On **Your session**, choose **Inbox** beside the namespace, or choose **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
+
+Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.
+
 ### Starting a published graph
 
 Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's highest active version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a deployment changed the version before the form opened, reload the list and choose again.
@@ -27,6 +35,10 @@ The console requests the [saved result](../web/src/api/runResult.ts) automatical
 The browser uses the same HTTPS origin and session as the timeline at `GET /console/api/v1/namespaces/{ns}/runs/{run}/result`. The server checks current `transcripts` access on each read. A session page can omit a namespace because of pagination. An explicit denial suppresses the read. Missing results, denied access and interrupted reads leave permitted event history available. Changing runs, rechecking access and signing out discard the output and cancel pending reads. Returning to the page requires fresh authorization.
 
 The feedback table pairs each topic's reported unique customer count with its source message IDs in the supplied order. It cannot verify customer identity from IDs alone. The table bounds rendering to 100 topics and 1,000 message IDs. Larger reports and other output shapes remain readable as JSON, including the single-step classifications. Run usage lists the reported model and billing class, coverage and known token counts separately from the final step. Unknown counts stay unknown.
+
+### Inspecting costs
+
+Choose **Show cost by attempt** on the run page, including for a failed run. The [cost section](../web/src/RunCost.tsx) reads the [whole run](interfaces.md#inspect-recorded-run-cost) independently of the displayed events and saved output. Compare the total with each step and its attempts. **Refresh cost** reads the latest retained reports. Rechecking history, changing runs or signing out clears the breakdown. No transcript grant is needed to inspect cost.
 
 ## Navigation and actions
 

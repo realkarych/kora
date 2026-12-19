@@ -61,6 +61,7 @@ from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import ObjectReader
+from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
@@ -307,7 +308,7 @@ def _prepare_claim_snapshot(
         and team.namespace_id is not None
         and (
             team.namespace_id != scope.namespace_id
-            or len(nodes) != 1
+            or (len(nodes) != 1 and inbox_step(nodes) is None)
             or "subgraphs" in cast(JsonObject, raw["graph"])
             or "secrets" in raw
         )
