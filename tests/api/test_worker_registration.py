@@ -326,6 +326,7 @@ async def test_worker_route_principal_separation(
         "/healthz",
         "/api/v1/namespaces/{ns}/graphs/{graph}/versions",
         "/api/v1/namespaces/{ns}/graphs/{graph}/runs",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/default-version",
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers",
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly",
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause",

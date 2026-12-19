@@ -64,8 +64,10 @@ from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.inbox import InboxPage, InboxReceipt, InboxReview
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
+    LaunchableGraph,
     LaunchableGraphDetails,
     LaunchableGraphs,
+    SetDefaultCommand,
 )
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_cost import COST_BYTES, RunCostTree
@@ -97,6 +99,7 @@ from kora.protocols.worker_heartbeats import (
 
 OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
+GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
 TRIGGERS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
@@ -179,6 +182,12 @@ class TriggeredRun:
 @dataclass(frozen=True, slots=True)
 class ScheduleResult:
     response: ScheduleResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class GraphDefault:
+    response: LaunchableGraph
     document: JsonObject
 
 
@@ -483,6 +492,24 @@ class KoraClient:
             response_limit=DEPLOY_RESPONSE_BYTES,
             body=body,
             success=CREATED_OR_OK,
+        )
+
+    async def set_default(self, command: SetDefaultCommand) -> GraphDefault:
+        def decode(value: JsonObject) -> GraphDefault:
+            response = LaunchableGraph.model_validate(value)
+            if (
+                response.graph != command.graph
+                or response.graph_version_id != command.graph_version
+            ):
+                raise ValueError("The response identifies a different graph version.")
+            return GraphDefault(response, value)
+
+        return await self._request_json(
+            "PUT",
+            GRAPH_DEFAULT_PATH.format(ns=command.namespace, graph=command.graph),
+            decode,
+            response_limit=16384,
+            body=command.model_dump(mode="json", exclude={"namespace", "graph"}),
         )
 
     async def inbox(

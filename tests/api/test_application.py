@@ -424,6 +424,7 @@ async def test_route_authorization_table_covers_every_operation(
         ("/api/v1/openapi.json", {"GET"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/versions", {"POST"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/runs", {"POST"}),
+        ("/api/v1/namespaces/{ns}/graphs/{graph}/default-version", {"PUT"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers", {"GET"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly", {"PUT"}),
         ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause", {"POST"}),
@@ -462,12 +463,14 @@ async def test_parity_client_side_operations(
     assert [parse_json_object(tool)["name"] for tool in tools] == [
         "kora_deploy",
         "kora_compile",
+        "kora_set_default",
     ]
     assert isinstance(schema["paths"], dict)
     assert set(schema["paths"]) == {
         "/healthz",
         "/api/v1/namespaces/{ns}/graphs/{graph}/versions",
         "/api/v1/namespaces/{ns}/graphs/{graph}/runs",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/default-version",
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers",
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly",
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause",
