@@ -54,6 +54,14 @@ The [engine scenario](../tests/engine/test_join_readiness.py) uses one pinned ve
 
 The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. The installed personal and team profiles still reject this topology. Enabling it requires an owner decision on supported graph shapes, worker input delivery and execution limits. Subgraph expansion and retry across body iterations remain separate work.
 
+### Reading a branch inside a subgraph
+
+For an existing body of a top-level subgraph, the [dependency reader](../src/kora/db/dependency_reads.py) checks the running wrapper's ID, path and current `subgraph_attempt` in the same run. The choice contains a local name. If `loop@2.decide` selects `right`, the target must be `loop@2.right`. [IR010](../src/kora/ir/graph_links.py) forbids `attempt_invariant` on branches and their direct targets.
+
+This read covers one input produced locally in the same iteration. It checks the consumed version against the producer's current attempt. A missing target, an old input version or two published versions of the same output leave the choice unresolved. Reuse of an invariant producer's output is outside this check.
+
+The [database tests](../tests/db/test_branch_iterations.py) save two iterations on SQLite and PostgreSQL. The first selects `left` and records its success. The second selects `right` and has its own pending `left`. Reopening the database preserves that distinction. The scheduler still operates on top-level nodes. It does not expand a subgraph or start a new iteration.
+
 ## Implementation anchors
 
 - [Run promotion](../src/kora/engine/run_promotion.py), [attempt claims](../src/kora/engine/attempt_claims.py), [lease recovery](../src/kora/engine/lease_recovery.py), [completion](../src/kora/engine/completion.py) and [retry policies](../src/kora/engine/graph_retry_policies.py).
