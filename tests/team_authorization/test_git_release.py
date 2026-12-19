@@ -134,6 +134,27 @@ class Team:
     reader: KoraClient
 
 
+async def redeploy_yaml(team: Team, path: Path, ir: JsonObject) -> JsonObject:
+    expected_digest = sha256(json.dumps(ir, separators=(",", ":")).encode()).hexdigest()
+    path.write_text(
+        "".join(
+            f"{key}: {json.dumps(value, ensure_ascii=False)}\n"
+            for key, value in ir.items()
+        ),
+        encoding="utf-8",
+    )
+
+    cli = await kora(["deploy", str(path), "--json"], team.editor)
+    mcp = await team.authoring.call(path)
+    status = cli.code, mcp.get("isError", False)
+
+    assert status == (0, False)
+    receipt = child(mcp, "structuredContent")
+    assert receipt == json.loads(cli.stdout)
+    assert receipt["ir_digest"] == expected_digest
+    return receipt
+
+
 @pytest_asyncio.fixture
 async def team_clients(
     database: Database,
@@ -271,6 +292,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     next_file = written(tmp_path, "next.json", changed)
     deployed = child(await team.authoring.call(next_file), "structuredContent")
     earlier = await team.authoring.call(document)
+    first_yaml = await redeploy_yaml(team, tmp_path / "first.yaml", same)
     replay = await operate(
         team.operating,
         "trigger",
@@ -328,6 +350,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         expected_graph_version=newer,
     )
     reused = await team.authoring.call(next_file)
+    second_yaml = await redeploy_yaml(team, tmp_path / "second.yml", changed)
     after = await team.reader.list_launchable_graphs("default")
     details = await team.reader.get_launchable_graph("default", GRAPH)
     replayed = await operate(
@@ -363,6 +386,8 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     assert documents == [json.loads(compiled.stdout), changed]
     assert same == documents[0]
     for source, ir in zip((original, updated), documents, strict=True):
+        definition = child(ir, "graph")
+        assert (definition["namespace"], definition["id"]) == ("default", GRAPH)
         assert (
             child(ir, "meta")["source_digest"] == "sha256:" + sha256(source).hexdigest()
         )
@@ -372,6 +397,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     assert (
         repeated["structuredContent"]
         == earlier["structuredContent"]
+        == first_yaml
         == {**json.loads(published.stdout), "reused": True}
     )
     assert card == {
@@ -408,6 +434,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     assert child(stale, "error")["code"] == "API002"
     assert listing.document["items"] == [forward]
     assert child(reused, "structuredContent")["reused"] is True
+    assert second_yaml == reused["structuredContent"] == {**deployed, "reused": True}
     assert after.document["items"] == [restored]
     assert details.document == card
     assert replayed == default.document
