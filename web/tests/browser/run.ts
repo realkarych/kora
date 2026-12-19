@@ -12,6 +12,7 @@ import { failureChecks, runnerCancellation } from './negative.ts'
 import { smoke } from './smoke.ts'
 import { runnerChecks } from './runner-checks.ts'
 import { runResultChecks } from './run-result.ts'
+import { runStepChecks } from './run-steps.ts'
 import { graphLaunchChecks } from './graph-launch.ts'
 import { parseRunnerMode } from './runner-mode.ts'
 import { networkChecks } from './network.ts'
@@ -78,6 +79,8 @@ try {
   report.developmentSmoke = await smoke(webRoot, 'development', output)
   await runResultChecks(output)
   report.runResult = 'passed'
+  await runStepChecks(output)
+  report.runSteps = 'passed'
   await graphLaunchChecks(output)
   report.graphLaunch = 'passed'
   report.failureChecks = await failureChecks(webRoot, output)

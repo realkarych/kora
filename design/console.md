@@ -30,6 +30,8 @@ The [form](../web/src/GraphParameters.tsx) shows required keys, types and descri
 
 Open `/console/runs/{namespace}/{run_id}` or choose **Open run by ID** in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.
 
+Choose **Inspect step** beside an instance ID to see its events and distinct attempts on this page. Select an attempt and choose **Follow this attempt** to look through earlier pages. **Return to selected event** rechecks the original page. Close the inspector to return focus to the step. If a newer node event replaces the selected row, select the step again.
+
 The console requests the [saved result](../web/src/api/runResult.ts) automatically when the latest run-level event on the page is `run.succeeded`. The [scheduler](../src/kora/engine/run_settlement.py) records run settlement without a node or attempt ID. **Check for result** works when the page lacks that evidence.
 
 The browser uses the same HTTPS origin and session as the timeline at `GET /console/api/v1/namespaces/{ns}/runs/{run}/result`. The server checks current `transcripts` access on each read. A session page can omit a namespace because of pagination. An explicit denial suppresses the read. Missing results, denied access and interrupted reads leave permitted event history available. Changing runs, rechecking access and signing out discard the output and cancel pending reads. Returning to the page requires fresh authorization.
