@@ -61,6 +61,7 @@ from kora.models.console import (
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
+from kora.models.inbox import InboxPage, InboxReceipt, InboxReview
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
     LaunchableGraphDetails,
@@ -85,6 +86,7 @@ from kora.protocols.history import (
     GrantHistoryPage,
     GrantHistorySnapshot,
 )
+from kora.protocols.inbox import InboxAnswer
 from kora.protocols.worker_claim_wire import MAX_CLAIM_BYTES
 from kora.protocols.worker_heartbeats import (
     HeartbeatResponse,
@@ -175,6 +177,12 @@ class TriggeredRun:
 @dataclass(frozen=True, slots=True)
 class ScheduleResult:
     response: ScheduleResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class InboxResult:
+    response: InboxPage | InboxReview | InboxReceipt
     document: JsonObject
 
 
@@ -467,6 +475,59 @@ class KoraClient:
             response_limit=DEPLOY_RESPONSE_BYTES,
             body=body,
             success=CREATED_OR_OK,
+        )
+
+    async def inbox(
+        self,
+        namespace: str,
+        item: str | None = None,
+        *,
+        cursor: str | None = None,
+        answer: InboxAnswer | None = None,
+    ) -> InboxResult:
+        if not NAMESPACE.fullmatch(namespace) or (
+            (item is not None and cursor is not None)
+            or (item is None and answer is not None)
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        for key in (cursor, item):
+            if key is not None and not re.fullmatch(
+                r"[0-7][0-9A-HJKMNP-TV-Z]{25}", key
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        path = f"/api/v1/namespaces/{namespace}/inbox"
+        if item is not None:
+            path += "/" + item
+
+        def decode(value: JsonObject) -> InboxResult:
+            if item is None:
+                return InboxResult(InboxPage.model_validate(value), value)
+            if answer is None:
+                review = InboxReview.model_validate(value)
+                if (
+                    review.item.id != item
+                    or review.item.revision() != review.revision
+                    or review.result.run_id != review.item.run_id
+                    or review.result.graph_version_id != review.item.graph_version_id
+                ):
+                    raise ValueError("mismatched review")
+                return InboxResult(review, value)
+            receipt = InboxReceipt.model_validate(value)
+            if (
+                receipt.id != item
+                or receipt.decision != answer.decision
+                or (receipt.run_status == "succeeded") != (answer.decision == "approve")
+            ):
+                raise ValueError("mismatched decision")
+            return InboxResult(receipt, value)
+
+        return await self._request_json(
+            "GET" if answer is None else "POST",
+            path if answer is None else path + "/respond",
+            decode,
+            response_limit=2 * 1024 * 1024,
+            query=() if cursor is None else (("cursor", cursor),),
+            body=None if answer is None else answer.model_dump(mode="json"),
         )
 
     async def list_launchable_graphs(

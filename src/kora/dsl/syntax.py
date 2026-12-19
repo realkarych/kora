@@ -9,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE
+from kora.ir.inbox import InboxStep
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, HarnessName, NodeId
 from kora.ir.text import PLACEHOLDERS, utf8_length
@@ -75,6 +76,7 @@ class ParameterGraph:
     params: JsonObject
     line: int
     report: Report | None
+    review: InboxStep | None
 
 
 def preflight(source: str) -> None:
@@ -373,8 +375,28 @@ def parameter_graph(
     output_schema.setdefault("$schema", SCHEMA_DIALECT)
     producer = agent(call, config, commit_reference=False)
     report = None
+    review = None
     if len(function.body) == 2:
-        report = feedback_report(function.body[1], reserved_names, binding, producer)
+        last = function.body[1]
+        if isinstance(last, ast.Expr) and is_node_call(last.value, "human_input"):
+            step = last.value
+            args = fields(step, {"result", "question"})
+            name = ir_literal(step.args[0], NODE_ID)
+            question = literal(args["question"], step.lineno)
+            if (
+                name == producer.name
+                or not is_name(args["result"], binding)
+                or not question.strip()
+                or len(question) > 512
+                or not question.isprintable()
+            ):
+                raise SourceRefusal(
+                    "Use a distinct review step and a short question.",
+                    step.lineno,
+                )
+            review = InboxStep(producer.name, name, question)
+        else:
+            report = feedback_report(last, reserved_names, binding, producer)
     return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
@@ -383,6 +405,7 @@ def parameter_graph(
         params,
         function.lineno,
         report,
+        review,
     )
 
 

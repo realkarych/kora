@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../README.md#from-
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, graph discovery, manual starts, run events and saved results. Scheduling and full administration remain MVP targets.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), run events, saved results and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -28,6 +28,9 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
+| List questions | `GET /api/v1/namespaces/{ns}/inbox` | Page through pending questions for this reviewer |
+| Inspect evidence | `GET /api/v1/namespaces/{ns}/inbox/{item}` | Return the bound result, cost snapshot and revision |
+| Respond | `POST /api/v1/namespaces/{ns}/inbox/{item}/respond` | Accept one answer for that revision before expiry |
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
 
@@ -144,6 +147,18 @@ Apply namespace checks to every read, including later pages. Bind cursors to the
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
 
 When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+
+### Review a team result
+
+The [Inbox handler](../src/kora/api/inbox.py) is available in the team service. Use your own team credential with Viewer, transcripts and approve in the same namespace. The browser uses the corresponding same-origin paths prefixed with `/console`, a live session and CSRF protection for submission.
+
+| CLI | Operating MCP | Response |
+| --- | --- | --- |
+| `kora inbox --namespace default --json` | `kora_inbox(namespace="default")` | Up to 25 items in ID order. Pass `next_cursor` as `--cursor` or `cursor` to continue, including after an empty page |
+| `kora inbox ID --namespace default --json` | `kora_inbox(namespace="default", item=ID)` | The question, revision, saved step result and cost snapshot. The result's success describes the agent step while the run waits |
+| `kora respond ID --namespace default --revision SHA --decision approve --comments "Checked" --json` | `kora_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments="Checked")` | Item ID, decision and terminal run status |
+
+Read the evidence and obtain the person's decision before responding. Send a JSON object with the exact `revision`, `decision` (`approve` or `reject`) and optional `comments` of at most 2,048 characters. The request limit is 16 KiB and responses are bounded at 2 MiB. Changed evidence, expiry and duplicate answers return HTTP 409 with `API006`. Verify the run before acting again after an interrupted submission. See [approval binding](trust.md#approving-the-actual-result).
 
 ### Open a saved run on a personal Mac
 

@@ -351,7 +351,10 @@ function watchSafeDiagnostics(page: Page): void {
     const route = routeClass(response.url())
     const status = response.status()
     responseStatuses.set(response.request(), status)
-    if (route === 'access') accessReads.set(page, response.request())
+    if (route === 'access') {
+      accessReads.set(page, response.request())
+      if ('x-kora-inbox' in response.headers()) rejectDiagnostic('unexpected-team-inbox', route, status)
+    }
     if (route === undefined) {
       rejectDiagnostic('http-route', route, status)
       return
@@ -1932,19 +1935,26 @@ async function navigationRead(
   const path = `/console/api/v1/namespaces/${string(namespace)}/runs/${id}/events`
   const address = `${origin}/console/runs/${string(namespace)}/${id}`
   const count = evidence.routes.event?.length ?? 0
-  await checkPageRead(page, async (observed, began) => {
+  const emptyTarget = retryOnly && !items.length
+  if (emptyTarget) stage('empty-run-open')
+  await withPageReads(page, path, read => read(async (observed, began) => {
     await action()
+    if (emptyTarget) stage('empty-run-response')
     const { response, body } = await observed
+    if (emptyTarget) stage('empty-run-identity')
     assert.equal(page.url(), address)
     assert.equal(await page.locator('.run-id').textContent(), id)
     await assertPageResponse(response, cursor)
     if (items.length) await assertRenderedPage(page, body, items, began)
     else {
       assert.deepEqual(pageItems(body), [])
+      if (emptyTarget) stage('empty-run-render')
       await page.getByText('No events yet.').waitFor()
       assert.equal(await rows(page).count(), 0)
     }
+    if (emptyTarget) stage('empty-run-access')
     await checkBar(page)
+    if (emptyTarget) stage('empty-run-position')
     assert.equal(evidence.routes.event?.length, count + 1)
     assert(await page.evaluate(() => {
       const entry: unknown = history.state
@@ -1953,7 +1963,8 @@ async function navigationRead(
         && !document.querySelector('textarea')
     }))
     return response
-  }, path)
+  }, emptyTarget ? evidence.pagination.latestRead : undefined))
+  if (emptyTarget) stage('paged-navigation')
 }
 
 async function interruptDestination(page: Page): Promise<void> {
@@ -2143,8 +2154,11 @@ async function attemptPage(
 
 async function chooseAttempt(page: Page, event: Document, attempt: string): Promise<void> {
   await page.getByRole('button', { name: `Inspect node for ${string(event.id)}` }).press('Enter')
-  await page.locator('button.relation').filter({ hasText: attempt }).press('Enter')
-  assert.equal(await page.locator('.inspected-id').textContent(), attempt)
+  const node = page.getByRole('dialog', { name: 'Node instance', exact: true })
+  await node.locator('button.relation').filter({ hasText: attempt }).press('Enter')
+  const selected = page.getByRole('dialog', { name: 'Attempt', exact: true })
+  await selected.waitFor()
+  assert.equal(await selected.locator('.inspected-id').textContent(), attempt)
 }
 
 async function attemptAppearance(page: Page): Promise<void> {
@@ -2307,13 +2321,16 @@ async function traceAttempts(page: Page): Promise<void> {
     stage('attempt-displaced')
     const last = object(canonicalRows.at(-1))
     await chooseAttempt(page, last, first)
+    stage('attempt-displaced-follow')
     await followAttempt(page, first, canonicalRows, true, true)
+    stage('attempt-displaced-append')
     send({ type: 'append-event' })
     const changed = await receive()
     const current = object(changed.page)
     const previous = object(changed.previous)
     assert(pageItems(current).every(event => event.id !== last.id))
     assert(pageItems(current).some(event => event.attempt_id === first))
+    stage('attempt-displaced-return')
     await attemptPage(page, read, returnEvent(page), current, null)
     await page.locator('.history-notice').getByText('The selected event or its attempt is no longer on this page.').waitFor()
     assert(await page.locator('.timeline-observed h2').evaluate(el => el === document.activeElement))

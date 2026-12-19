@@ -1,7 +1,7 @@
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from sqlalchemy import Column, Table, insert, select, update
@@ -85,6 +85,45 @@ class TeamDirectory:
     async def require_schema(self, connection: AsyncConnection) -> None:
         if not await team_authorization_available(connection):
             raise TeamAuthorityInvalid()
+
+    async def reviewer_expiry(
+        self,
+        connection: AsyncConnection,
+        owner: str,
+        namespace_id: str,
+        token_id: str | None,
+        *,
+        lock: bool,
+    ) -> datetime | None:
+        await self.require_schema(connection)
+        person, grant, token = self.identity.c, self.membership.c, self.token.c
+        source = self.identity.join(self.membership, grant.owner_id == person.id)
+        if token_id is not None:
+            source = source.join(self.token, token.owner_id == person.id)
+        statement = (
+            select(person.id if token_id is None else token.expires_at)
+            .select_from(source)
+            .where(
+                person.id == owner,
+                person.enabled.is_(True),
+                grant.namespace_id == namespace_id,
+                grant.viewer.is_(True),
+                grant.transcripts.is_(True),
+                grant.approve.is_(True),
+            )
+        )
+        if token_id is not None:
+            statement = statement.where(
+                token.id == token_id, token.revoked_at.is_(None)
+            )
+        if lock:
+            statement = statement.with_for_update(read=True)
+        value = await connection.scalar(statement)
+        if value is None or await self._bounded_owner(connection, owner) != owner:
+            return None
+        if token_id is None:
+            return datetime.max.replace(tzinfo=UTC)
+        return value if isinstance(value, datetime) else None
 
     async def permits_mutation(
         self,

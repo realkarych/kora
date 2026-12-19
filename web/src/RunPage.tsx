@@ -3,6 +3,7 @@ import { csrfToken, endSession, sessionPage, type SessionResult } from './api/cu
 import type { RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
 import SessionPanel from './SessionPanel'
+import Inbox from './Inbox'
 import GraphCatalog from './GraphCatalog'
 
 type Scope = { namespace: string; run: string }
@@ -24,6 +25,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const [transcriptsDenied, denyTranscripts] = useState(false)
   const [open, setOpen] = useState(false)
   const [graphs, setGraphs] = useState<string | null>(null)
+  const [inbox, setInbox] = useState(false)
   const [theme, setTheme] = useState<Theme>('system')
   const initialRead = useRef<number | undefined>(undefined)
   const read = useRef<AbortController | null>(null)
@@ -88,9 +90,9 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       window.scrollTo(0, 0)
       heading.current?.focus({ preventScroll: true })
     }
-    document.title = scope ? `Run history · ${scope.namespace} · kora` : graphs ? 'Graphs · kora' : 'Session · kora'
+    document.title = scope ? `Run history · ${scope.namespace} · kora` : graphs ? (inbox ? 'Inbox · kora' : 'Graphs · kora') : 'Session · kora'
     return () => { document.title = 'kora' }
-  }, [scope, generation, graphs])
+  }, [scope, generation, graphs, inbox])
 
   useLayoutEffect(() => {
     if (phase !== 'active') {
@@ -140,7 +142,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null
   const resultAccess = !access ? 'checking' : access.kind !== 'ready' ? 'unavailable'
-    : transcriptsDenied ? 'denied' : 'requestable'
+    : transcriptsDenied ? 'denied' : access.inbox === scope?.namespace ? 'reviewer' : 'requestable'
 
   return <main className="run-timeline" data-theme={theme}>
     <header className="run-header">
@@ -164,7 +166,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           <bdi data-personal="">{owner ?? 'Account'}</bdi> <i aria-hidden="true">⌄</i>
         </button>}
       </div>
-      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : graphs ? 'Graphs' : 'Your session'}</h1>
+      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : graphs ? (inbox ? 'Inbox' : 'Graphs') : 'Your session'}</h1>
       {graphs && <code className="run-id">{graphs}</code>}
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
@@ -172,12 +174,15 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} marker={marker} suspended={open} expire={expire}
         navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
         refreshed={refresh} signOut={() => { void signOut() }} />}
-      {graphs && <GraphCatalog namespace={graphs} marker={marker} expire={endGraphSession}
+      {graphs && inbox && <Inbox namespace={graphs} marker={marker} expire={expire}
+        close={() => { setGraphs(null); heading.current?.focus() }} />}
+      {graphs && !inbox && <GraphCatalog namespace={graphs} marker={marker} expire={endGraphSession}
         close={() => { setGraphs(null); heading.current?.focus() }} />}
       {!graphs && (!scope || open) && <SessionPanel access={access} dialog={open} close={close}
-        browse={namespace => {
+        browse={(namespace, review = false) => {
           if (marker !== csrfToken()) { expire(); return }
           discard()
+          setInbox(review)
           setGraphs(namespace)
         }}
         key={`access-${String(generation)}`} openRun={openFromSession}

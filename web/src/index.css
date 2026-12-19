@@ -518,3 +518,47 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .graph-toolbar h2 { flex-basis: 100%; }
   .graph-parameters button[type="submit"] { width: 100%; }
 }
+
+.run-timeline .inbox-link { margin: 0 0 0 16px; }
+.inbox { overflow-wrap: anywhere; }
+.inbox .graph-toolbar { justify-content: space-between; margin-bottom: 20px; }
+.inbox .graph-toolbar button { margin: 0; }
+.inbox h2 { font-size: 22px; line-height: 30px; margin-bottom: 8px; }
+.inbox h3 { margin: 20px 0 10px; font-size: 16px; }
+.inbox p { margin-bottom: 12px; max-width: 70ch; }
+.inbox ul { max-width: 64rem; }
+.inbox li button, .review-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; justify-content: space-between; }
+.inbox li button { min-height: 80px; text-align: left; }
+.inbox li strong { font-size: 16px; }
+.inbox li code { width: 100%; }
+.inbox time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.review-heading { margin-bottom: 12px; }
+.waiting-label, .inbox li strong::before { color: light-dark(#865400, #ffc46e); }
+.waiting-label::before, .inbox li strong::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 2px solid;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+.review-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 26rem); gap: 20px 48px; }
+.inbox pre, .inbox textarea {
+  box-sizing: border-box;
+  padding: 14px;
+  width: 100%;
+  color: var(--text);
+  border-radius: 4px;
+}
+.inbox pre { font: 14px/21px var(--font-mono); background: var(--fill-gray); white-space: pre-wrap; max-height: 48vh; overflow: auto; }
+.inbox summary { cursor: pointer; font-weight: bold; padding: 8px 0; }
+.inbox dd { margin: 4px 0 12px; }
+.inbox textarea { display: block; font: inherit; resize: vertical; margin: 6px 0 12px; background: var(--canvas); border: 1px solid var(--line-gray); }
+.inbox .approve-review { color: var(--canvas); background: var(--text); }
+.inbox .approve-review:hover { background: var(--text); text-decoration: underline; }
+@media (max-width: 800px) {
+  .review-columns { grid-template-columns: minmax(0, 1fr); }
+  .review-decision { border-top: 1px solid var(--line-gray); }
+}
+.inbox p code, .inbox h3 code { display: inline; }

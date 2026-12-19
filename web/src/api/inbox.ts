@@ -1,0 +1,114 @@
+import { csrfToken } from './currentSession'
+import { browserOriginPattern, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, readResponse,
+  runBudget, validJsonUnicode, validRunEventsScope } from './runEvents'
+import { validResult, type RunResult } from './runResult'
+
+const digests = ['result_digest', 'session_digest', 'schema_digest', 'graph_digest', 'source_digest', 'cost_digest'] as const
+const ids = ['id', 'attempt_id', 'result_id', 'session_id'] as const
+const names = ['agent', 'graph', 'step'] as const
+type Item = Record<typeof digests[number] | typeof ids[number] | typeof names[number], string> & {
+  version: 1; run_id: string; graph_version_id: string; question: string; deadline: string
+}
+type Cost = { usd_estimate: string | null; pricing_status: string; completeness: string }
+export type Review = { kind: 'review'; item: Item; revision: string; result: RunResult; cost: Cost; json: string }
+export type View = Review | { kind: 'page'; items: Item[]; next: string | null }
+  | { kind: 'finished'; status: 'succeeded' | 'failed' }
+  | { kind: 'error'; message: string } | { kind: 'expired' }
+export type Action = { kind: 'list'; cursor?: string } | { kind: 'read'; id: string }
+  | { kind: 'submit'; id: string; revision: string; decision: 'approve' | 'reject'; comments: string }
+
+function key(value: unknown): value is string {
+  return typeof value === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, value)
+}
+
+function digest(value: unknown): value is string {
+  return typeof value === 'string' && exactMatch(/^[0-9a-f]{64}$/u, value)
+}
+
+function item(ns: string, value: unknown): value is Item {
+  return isRecord(value) && value.version === 1 && hasExactKeys(value,
+    ['version', 'question', 'deadline', 'run_id', 'graph_version_id', ...digests, ...ids, ...names])
+    && ids.every(id => key(value[id])) && digests.every(field => digest(value[field]))
+    && names.every(field => typeof value[field] === 'string' && exactMatch(namespacePattern, value[field]))
+    && typeof value.question === 'string' && value.question.trim() !== '' && Array.from(value.question).length <= 512
+    && typeof value.run_id === 'string' && validRunEventsScope(ns, value.run_id)
+    && typeof value.graph_version_id === 'string' && value.graph_version_id.startsWith('gv_') && key(value.graph_version_id.slice(3))
+    && instant(value.deadline)
+}
+
+function cost(value: unknown): value is Cost {
+  return isRecord(value) && value.version === 1 && typeof value.pricing_status === 'string'
+    && ['estimated', 'partially_priced', 'not_billable', 'unpriced'].includes(value.pricing_status)
+    && typeof value.completeness === 'string' && ['complete', 'partial', 'unavailable'].includes(value.completeness)
+    && (value.usd_estimate === null || (typeof value.usd_estimate === 'string' && exactMatch(/^\d+(?:\.\d+)?$/u, value.usd_estimate)))
+    && (value.pricing_status === 'estimated') === (value.usd_estimate !== null)
+}
+
+function decode(ns: string, action: Action, text: string): View {
+  let raw = text.length > 65536
+  const data: unknown = JSON.parse(text, (_, value: unknown): unknown => {
+    if (typeof value === 'number' && !Number.isSafeInteger(value)) raw = true
+    return value
+  })
+  if (isRecord(data) && validJsonUnicode(data)) {
+    if (action.kind === 'list' && Array.isArray(data.items) && data.items.length <= 25
+      && data.items.every((entry: unknown): entry is Item => item(ns, entry))
+      && (data.next_cursor === null || (key(data.next_cursor) && data.next_cursor !== action.cursor))) {
+      return { kind: 'page', items: data.items, next: data.next_cursor }
+    }
+    if (action.kind === 'read' && item(ns, data.item) && data.item.id === action.id && digest(data.revision)
+      && validResult(data.result, data.item.run_id) && data.result.graph_version_id === data.item.graph_version_id
+      && data.result.attempt_id === data.item.attempt_id && data.result.node_path === data.item.agent && cost(data.cost)) {
+      return { kind: 'review', item: data.item, revision: data.revision, result: data.result, cost: data.cost,
+        json: raw ? text : JSON.stringify(data.result.output, null, 2) }
+    }
+    if (action.kind === 'submit' && data.id === action.id && data.decision === action.decision) {
+      const status = action.decision === 'approve' ? 'succeeded' : 'failed'
+      if (data.run_status === status) return { kind: 'finished', status }
+    }
+  }
+  throw new Error('Invalid Inbox response')
+}
+
+export async function request(ns: string, action: Action, marker: string, signal: AbortSignal): Promise<View> {
+  const budget = runBudget(signal, 15000)
+  const origin = window.location.origin
+  try {
+    if (csrfToken() !== marker) return { kind: 'expired' }
+    if (!exactMatch(browserOriginPattern, origin) || !exactMatch(namespacePattern, ns)
+      || (action.kind === 'list' ? action.cursor !== undefined && !key(action.cursor) : !key(action.id))) {
+      throw new Error('Invalid Inbox destination')
+    }
+    const path = action.kind === 'list' ? (action.cursor ? '?cursor=' + action.cursor : '')
+      : '/' + action.id + (action.kind === 'submit' ? '/respond' : '')
+    const headers = new Headers({ Accept: 'application/json' })
+    const submit = action.kind === 'submit'
+    if (submit) {
+      headers.set('Content-Type', 'application/json')
+      headers.set('X-CSRF-Token', marker)
+    }
+    const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${ns}/inbox${path}`, {
+      headers, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+      signal: budget.signal, method: submit ? 'POST' : 'GET',
+      body: submit ? JSON.stringify({ revision: action.revision, decision: action.decision, comments: action.comments }) : undefined,
+    }), budget.check, { requestId: null, errorText: null }, undefined, false, 2 * 1024 * 1024)
+    const text = await response.text()
+    budget.check()
+    if (response.status === 401) return { kind: 'expired' }
+    if (response.status === 403) return { kind: 'error', message: 'Inbox requires Viewer, transcript and approval access in this namespace.' }
+    if (response.status === 409) {
+      const wire: unknown = JSON.parse(text)
+      const message = isRecord(wire) && isRecord(wire.error) && wire.error.code === 'API006' ? wire.error.message : null
+      if (message === 'This question has expired.' || message === 'This question has already been answered.'
+        || message === 'The reviewed result or evidence no longer matches.') return { kind: 'error', message }
+      return { kind: 'error', message: 'This question has changed, expired or already been answered. Reopen the Inbox to check.' }
+    }
+    if (response.ok) return decode(ns, action, text)
+  } catch {
+    if (signal.aborted) return { kind: 'expired' }
+  } finally {
+    budget.release()
+  }
+  return { kind: 'error', message: action.kind === 'submit'
+    ? 'Could not confirm the decision. Check the run before trying again.' : 'Could not load the Inbox. Try again.' }
+}
