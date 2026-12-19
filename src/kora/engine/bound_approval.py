@@ -1,15 +1,17 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Final, Literal, Protocol, Self, cast
+from typing import Annotated, Final, Literal, Protocol, Self, TypeGuard, cast
 
 from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database
+from kora.db.cost_reads import payload_projection
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
 from kora.db.tables import (
+    FINISHED_NODE_STATUSES,
     approval_request,
     artifact_version,
     event,
@@ -18,9 +20,15 @@ from kora.db.tables import (
     wait,
 )
 from kora.db.transactions import WriterTransactionError
-from kora.db.types import POSTGRESQL, JsonObject, canonical_json, normalise_timestamp
+from kora.db.types import (
+    POSTGRESQL,
+    JsonObject,
+    canonical_json,
+    normalise_timestamp,
+    parse_json,
+)
 from kora.engine.approval_cost import calculate_approval_cost
-from kora.engine.expiry_context import ExpiryContext, bounded_json
+from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.writer_mode import writable_postgres_transaction
@@ -59,9 +67,6 @@ MISSING_REF_CODE: Final[str] = "vcs_ref_missing"
 UNREACHABLE_CODE: Final[str] = "vcs_remote_unreachable"
 CANDIDATE_MOVED_CODE: Final[str] = "candidate_moved"
 INVALID_HEAD_CODE: Final[str] = "invalid_head_sha"
-TERMINAL_NODE_STATUSES: Final[frozenset[str]] = frozenset(
-    {"succeeded", "failed", "cancelled", "upstream_failed"}
-)
 
 CommitSha = Annotated[StrictStr, Field(pattern=OBJECT_ID_PATTERN.pattern)]
 GateKey = Annotated[StrictStr, Field(pattern=GATE_KEY_PATTERN)]
@@ -197,7 +202,7 @@ class _PendingSnapshot:
     target_ref: VcsRef
 
 
-def is_commit_sha(value: object) -> bool:
+def is_commit_sha(value: object) -> TypeGuard[str]:
     return type(value) is str and OBJECT_ID_PATTERN.fullmatch(value) is not None
 
 
@@ -227,9 +232,10 @@ def _bounded_observation_document(observation: PendingHeadObservation) -> JsonOb
 def _bounded_form_document(form: JsonObject) -> JsonObject:
     try:
         validated = parse_json_object(form, max_bytes=MAX_FORM_BYTES)
+        size = _canonical_json_size(validated)
     except ValueError:
         raise BoundApprovalInvalid("bound approval form is invalid") from None
-    if _canonical_json_size(validated) > MAX_FORM_BYTES:
+    if size > MAX_FORM_BYTES:
         raise BoundApprovalInvalid("bound approval form exceeds maximum byte size")
     return validated
 
@@ -238,8 +244,11 @@ def _parse_observation(raw: object) -> PendingHeadObservation:
     if raw is None:
         raise BoundApprovalInvalid("pending_head observation is missing or oversized")
     try:
-        return PendingHeadObservation.model_validate(raw)
-    except ValidationError:
+        payload: object = parse_json(raw) if isinstance(raw, str) else raw
+        parsed = PendingHeadObservation.model_validate(payload)
+        _bounded_observation_document(parsed)
+        return parsed
+    except (ValidationError, ValueError):
         raise BoundApprovalInvalid("pending_head observation is invalid") from None
 
 
@@ -303,10 +312,13 @@ async def _require_writer_scope(context: ExpiryContext) -> None:
             run.c.namespace_id == context.scope.namespace_id,
             run.c.graph_id == context.scope.graph_id,
             run.c.graph_version_id == context.scope.version_id,
+            run.c.status == "running",
+            run.c.finished_at.is_(None),
+            run.c.deadline_expired_at.is_(None),
         )
     )
     if owner is None:
-        raise BoundApprovalConflict("run does not match the provided scope")
+        raise BoundApprovalConflict("run is not active for the provided scope")
 
 
 def _build_initial_observation(spec: BoundApprovalSpec) -> PendingHeadObservation:
@@ -349,7 +361,7 @@ async def open_bound_approval(
     ).one_or_none()
     if node_row is None or node_row.node_path != spec.node_path:
         raise BoundApprovalConflict("target node does not exist in run")
-    if node_row.status in TERMINAL_NODE_STATUSES or node_row.status == "waiting":
+    if node_row.status in FINISHED_NODE_STATUSES or node_row.status == "waiting":
         raise BoundApprovalConflict("target node cannot open a bound approval")
     artifact_owner = await connection.scalar(
         select(artifact_version.c.id).where(
@@ -477,6 +489,9 @@ async def _load_bound_row(
     | None
 ):
     req, timer, node, parent = approval_request.c, wait.c, node_instance.c, run.c
+    observation_text, _ = payload_projection(
+        connection, timer.observation, MAX_OBSERVATION_BYTES
+    )
     statement = (
         select(
             req.id,
@@ -491,7 +506,7 @@ async def _load_bound_row(
             node.status,
             req.bound_commit_sha,
             req.delivery,
-            bounded_json(timer.observation, MAX_OBSERVATION_BYTES),
+            observation_text,
             parent.status,
         )
         .select_from(
@@ -826,6 +841,12 @@ async def observe_pending_head(
     if vcs_error is None and not is_commit_sha(observed_head):
         raise BoundApprovalInvalid("VCS head_sha returned an invalid commit SHA")
     async with database.transaction() as writer:
+        if writer.dialect.name == POSTGRESQL and not (
+            await writable_postgres_transaction(writer)
+        ):
+            raise BoundApprovalConflict(
+                "bound approval requires a writable PostgreSQL transaction"
+            )
         locks = TransitionLocks(writer)
         acquired = await locks.acquire_run(snapshot.run_id, wait=wait_for_lock)
         if not acquired:
@@ -883,6 +904,8 @@ async def observe_pending_head(
                 node_status,
                 observation.last_observed_head_sha,
             )
+        if observation.current.ref != snapshot.target_ref:
+            raise BoundApprovalConflict("pending_head target ref changed during check")
         now = normalise_timestamp(clock())
         if vcs_error == MISSING_REF_CODE:
             return await _invalidate_pending_head(
@@ -897,7 +920,20 @@ async def observe_pending_head(
                 now,
             )
         if vcs_error == UNREACHABLE_CODE:
-            failures = observation.backoff.failures + 1
+            existing_backoff = observation.backoff.next_attempt_at
+            if existing_backoff is not None and now < normalise_timestamp(
+                existing_backoff
+            ):
+                return PendingHeadOutcome(
+                    status="backoff_active",
+                    approval_id=snapshot.approval_id,
+                    wait_id=snapshot.wait_id,
+                    approval_status=APPROVAL_STATUS_PENDING,
+                    node_status="waiting",
+                    observed_head_sha=observation.last_observed_head_sha,
+                    backoff_until=normalise_timestamp(existing_backoff),
+                )
+            failures = min(observation.backoff.failures + 1, MAX_BACKOFF_FAILURES)
             next_attempt = now + _backoff_delay(failures)
             updated_observation = PendingHeadObservation(
                 current=observation.current,
@@ -929,8 +965,8 @@ async def observe_pending_head(
                 reason=UNREACHABLE_CODE,
                 backoff_until=next_attempt,
             )
-        if observed_head is None:
-            raise BoundApprovalInvalid("VCS head_sha returned no commit SHA")
+        if not is_commit_sha(observed_head):
+            raise BoundApprovalInvalid("VCS head_sha returned an invalid commit SHA")
         if observed_head != snapshot.bound_commit_sha:
             return await _invalidate_pending_head(
                 writer,

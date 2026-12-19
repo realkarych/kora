@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import CONFORMANCE_COMPONENT, utc_now
-from kora.db.connection import Database
+from kora.db.connection import Database, Dialect
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import (
     approval_request,
@@ -23,11 +23,13 @@ from kora.db.tables import (
 from kora.engine.bound_approval import (
     MAX_BACKOFF_SECONDS,
     MAX_GATE_DIGESTS,
+    MAX_OBSERVATION_BYTES,
     ApprovedHeadInvalid,
     BoundApprovalConflict,
     BoundApprovalInvalid,
     BoundApprovalSpec,
     HeadReader,
+    ObservationBackoff,
     OpenedBoundApproval,
     PendingHeadObservation,
     check_bound_head,
@@ -816,16 +818,312 @@ async def test_verify_approved_head_checks_live_git_remote(
         await verify_approved_head(world.provider, ref, world.base, world.context())
     assert moved_error.value.error_class is ErrorClass.CANDIDATE_MOVED
     assert moved_error.value.observed_head_sha == moved_sha
-    delete_branch(world)
-    with pytest.raises(ApprovedHeadInvalid) as missing_error:
-        await verify_approved_head(world.provider, ref, world.base, world.context())
-    assert missing_error.value.error_class is ErrorClass.ARTIFACT_INVALID
-    assert missing_error.value.reason == "vcs_ref_missing"
     with pytest.raises(KoraProtocolError) as unreachable_error:
         await verify_approved_head(
             world.provider, gone_ref, world.base, world.context()
         )
     assert unreachable_error.value.code == "vcs_remote_unreachable"
+
+
+@pytest.mark.asyncio
+async def test_verify_approved_head_rejects_deleted_branch(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    ref = make_ref(world, world.base)
+    delete_branch(world)
+
+    with pytest.raises(ApprovedHeadInvalid) as missing_error:
+        await verify_approved_head(world.provider, ref, world.base, world.context())
+
+    assert missing_error.value.error_class is ErrorClass.ARTIFACT_INVALID
+    assert missing_error.value.reason == "vcs_ref_missing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("node_status", "run_updates"),
+    [
+        ("skipped", {}),
+        ("pending", {"status": "pending"}),
+        ("pending", {"status": "succeeded"}),
+        ("pending", {"finished_at": START}),
+        ("pending", {"deadline_expired_at": START}),
+    ],
+)
+async def test_open_bound_approval_refuses_skipped_node_and_inactive_run(
+    database: Database,
+    tmp_path: Path,
+    kora_capture: Capture,
+    node_status: str,
+    run_updates: dict[str, object],
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database, node_status=node_status)
+    if run_updates:
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run).where(run.c.id == case.run_id).values(**run_updates)
+            )
+    spec = make_spec(case, world)
+
+    with pytest.raises(BoundApprovalConflict):
+        await open_case_approval(database, case, spec)
+
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+async def test_open_bound_approval_rejects_nul_character_in_form(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    spec = make_spec(case, world).model_copy(
+        update={"form": JsonObjectField({"question": "bad\u0000form"})}
+    )
+
+    with pytest.raises(BoundApprovalInvalid):
+        await open_case_approval(database, case, spec)
+
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+async def test_observe_pending_head_rejects_mutated_target_ref(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    barrier = BarrierReader(world.provider)
+    task = asyncio.create_task(
+        observe_pending_head(
+            database,
+            case.scope.namespace_id,
+            opened.approval_id,
+            barrier,
+            world.context(),
+            case.clock.now,
+            case.identifiers,
+        )
+    )
+    await asyncio.wait_for(barrier.entered.wait(), timeout=10)
+    mutated_ref = make_ref(world, world.base, branch="release")
+    assert opened.observation.current is not None
+    mutated_observation = opened.observation.model_copy(
+        update={
+            "current": opened.observation.current.model_copy(
+                update={"ref": mutated_ref}
+            )
+        }
+    ).model_dump(mode="json")
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(wait)
+            .where(wait.c.id == opened.wait_id)
+            .values(observation=mutated_observation)
+        )
+    barrier.release.set()
+
+    with pytest.raises(BoundApprovalConflict, match="target ref changed"):
+        await task
+
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+async def test_observe_pending_head_concurrent_unreachable_skips_double_backoff(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(
+        database, case, make_spec(case, world, repo=GONE_REPO)
+    )
+    barrier = BarrierReader(world.provider)
+    task = asyncio.create_task(
+        observe_pending_head(
+            database,
+            case.scope.namespace_id,
+            opened.approval_id,
+            barrier,
+            world.context(),
+            case.clock.now,
+            case.identifiers,
+        )
+    )
+    await asyncio.wait_for(barrier.entered.wait(), timeout=10)
+    first = await observe_pending_head(
+        database,
+        case.scope.namespace_id,
+        opened.approval_id,
+        world.provider,
+        world.context(),
+        case.clock.now,
+        case.identifiers,
+    )
+    barrier.release.set()
+
+    second = await task
+    async with database.read_transaction() as reader:
+        raw_obs = await reader.scalar(
+            select(wait.c.observation).where(wait.c.id == opened.wait_id)
+        )
+
+    assert first.status == "retry_backoff"
+    assert first.backoff_until == START + timedelta(seconds=5)
+    assert second.status == "backoff_active"
+    assert second.backoff_until == first.backoff_until
+    parsed = PendingHeadObservation.model_validate(raw_obs)
+    assert parsed.backoff.failures == 1
+
+
+@pytest.mark.asyncio
+async def test_observe_pending_head_caps_retry_backoff_delay(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(
+        database, case, make_spec(case, world, repo=GONE_REPO)
+    )
+    seeded = opened.observation.model_copy(
+        update={
+            "backoff": ObservationBackoff(
+                failures=20,
+                next_attempt_at=START - timedelta(seconds=1),
+                last_error_code="vcs_remote_unreachable",
+            )
+        }
+    ).model_dump(mode="json")
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(wait).where(wait.c.id == opened.wait_id).values(observation=seeded)
+        )
+
+    outcome = await observe_pending_head(
+        database,
+        case.scope.namespace_id,
+        opened.approval_id,
+        world.provider,
+        world.context(),
+        case.clock.now,
+        case.identifiers,
+    )
+    async with database.read_transaction() as reader:
+        raw_obs = await reader.scalar(
+            select(wait.c.observation).where(wait.c.id == opened.wait_id)
+        )
+
+    assert outcome.status == "retry_backoff"
+    assert outcome.backoff_until == START + timedelta(seconds=MAX_BACKOFF_SECONDS)
+    parsed = PendingHeadObservation.model_validate(raw_obs)
+    assert parsed.backoff.failures == 21
+
+
+@pytest.mark.asyncio
+async def test_observe_pending_head_near_limit_observation_round_trips(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    paths = [f"pkg/sub/file_{index:04d}_abcdefghijkl.py" for index in range(1700)]
+    large_ref = VcsRef.model_validate(
+        {
+            "repo": REPO,
+            "branch": BRANCH,
+            "commit": world.base,
+            "base_commit": world.base,
+            "changed_paths": paths,
+            "diff_stat": "1800 files changed",
+            "pushed_by": world.provider.remotes[REPO].principal.model_dump(),
+        }
+    )
+    spec = BoundApprovalSpec(
+        node_id=case.node_id,
+        node_path=case.node_path,
+        context_artifact_version_id=case.artifact_id,
+        bound_commit_sha=world.base,
+        gate_digests={"checks": GATE_DIGEST_A},
+        target_ref=large_ref,
+        form=JsonObjectField({"version": 2, "question": "Approve large patch?"}),
+        wake_at=case.wake_at,
+    )
+    opened = await open_case_approval(database, case, spec)
+    raw_size = len(opened.observation.model_dump_json().encode("utf-8"))
+    assert 60_000 < raw_size <= MAX_OBSERVATION_BYTES
+
+    outcome = await observe_pending_head(
+        database,
+        case.scope.namespace_id,
+        opened.approval_id,
+        world.provider,
+        world.context(),
+        case.clock.now,
+        case.identifiers,
+    )
+
+    assert outcome.status == "unchanged"
+    assert outcome.observed_head_sha == world.base
+
+
+@pytest.mark.asyncio
+async def test_observe_pending_head_reports_contended_when_lock_not_acquired(
+    database: Database,
+    tmp_path: Path,
+    kora_capture: Capture,
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_run_lock() -> None:
+        async with database.transaction() as holder:
+            locks = TransitionLocks(holder)
+            await locks.acquire_run(case.run_id)
+            held.set()
+            await release.wait()
+
+    if database.dialect is Dialect.POSTGRESQL:
+        holder_task = asyncio.create_task(hold_run_lock())
+        await asyncio.wait_for(held.wait(), timeout=10)
+        try:
+            outcome = await observe_pending_head(
+                database,
+                case.scope.namespace_id,
+                opened.approval_id,
+                world.provider,
+                world.context(),
+                case.clock.now,
+                case.identifiers,
+                wait_for_lock=False,
+            )
+        finally:
+            release.set()
+            await asyncio.wait_for(holder_task, timeout=10)
+    else:
+        outcome = await observe_pending_head(
+            database,
+            case.scope.namespace_id,
+            opened.approval_id,
+            world.provider,
+            world.context(),
+            case.clock.now,
+            case.identifiers,
+            wait_for_lock=False,
+        )
+
+    assert outcome.status == (
+        "contended" if database.dialect is Dialect.POSTGRESQL else "unchanged"
+    )
+    assert outcome.approval_status == "pending"
+    assert outcome.node_status == "waiting"
 
 
 @pytest.mark.asyncio
