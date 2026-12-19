@@ -15,7 +15,13 @@ from kora.conformance.storage_support import content_address, digest
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.plugins.storage.s3_objects import MAX_LIST_LIMIT, S3Objects
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.storage_models import ContentAddress, ContentRef, StorageIdentity
+from kora.protocols.storage_models import (
+    MAX_STORAGE_METADATA,
+    ContentAddress,
+    ContentRef,
+    StorageIdentity,
+    StoragePage,
+)
 from tests.client.support import Reader, Writer, peer, read_request, reply
 
 DATA = b"example" * 12000
@@ -70,6 +76,12 @@ def list_xml(entries: Sequence[tuple[str, int]]) -> bytes:
         b"<MaxKeys>1000</MaxKeys>"
         b"<IsTruncated>false</IsTruncated>" + items + b"</ListBucketResult>"
     )
+
+
+def cursor_key(page: StoragePage) -> str:
+    if page.next_cursor is None:
+        raise ValueError("expected a next_cursor")
+    return page.next_cursor.last_key
 
 
 def request_target(request: bytes) -> str:
@@ -337,6 +349,7 @@ async def test_copy_refuses_missing_pinned_version(kora_capture: Capture) -> Non
 
     assert failure.value.code == "storage_unavailable"
     assert failure.value.retryable is False
+    assert failure.value.__context__ is None
     assert query_version(server.requests[1]) == "v1"
 
 
@@ -353,6 +366,7 @@ async def test_copy_refuses_when_versioned_get_is_unsupported(
 
     assert failure.value.code == "storage_unavailable"
     assert failure.value.retryable is False
+    assert failure.value.__context__ is None
     assert fake.get_calls == 1
 
 
@@ -451,6 +465,7 @@ async def test_read_missing_object_returns_storage_unavailable(
 
     assert failure.value.code == "storage_unavailable"
     assert failure.value.retryable is False
+    assert failure.value.__context__ is None
 
 
 @pytest.mark.asyncio
@@ -556,9 +571,7 @@ async def test_list_objects_is_bounded_ordered_and_scoped(
         )
 
         page_one = await client.list_objects(ctx, limit=2)
-        page_two = await client.list_objects(
-            ctx, offset=server.list_entries[1][0], limit=2
-        )
+        page_two = await client.list_objects(ctx, offset=cursor_key(page_one), limit=2)
 
     assert len(page_one.entries) == 2
     assert page_one.entries[0].key == server.list_entries[0][0]
@@ -569,6 +582,43 @@ async def test_list_objects_is_bounded_ordered_and_scoped(
     assert page_two.entries[0].key == server.list_entries[2][0]
     assert page_two.next_cursor is None
     assert "list-type=2" in request_target(server.requests[0])
+
+
+@pytest.mark.asyncio
+async def test_list_objects_splits_pages_within_storage_metadata_limit(
+    kora_capture: Capture,
+) -> None:
+    ctx = context_for(kora_capture)
+    server = ObjectPeer()
+    pages: list[StoragePage] = []
+
+    async with peer(server.serve) as endpoint:
+        client = objects(endpoint.url, ctx.namespace_id)
+        identity = client.identity()
+        digests = sorted(
+            digest(f"item-{index}".encode("ascii")) for index in range(100)
+        )
+        server.list_entries = tuple(
+            (content_key(identity, value), MAX_LOGICAL_BYTES - index)
+            for index, value in enumerate(digests)
+        )
+
+        offset: str | None = None
+        while True:
+            page = await client.list_objects(ctx, offset=offset, limit=MAX_LIST_LIMIT)
+            pages.append(page)
+            if page.next_cursor is None:
+                break
+            offset = page.next_cursor.last_key
+
+    collected = tuple(
+        (entry.key, entry.size) for page in pages for entry in page.entries
+    )
+    assert len(pages) >= 2
+    assert pages[-1].next_cursor is None
+    assert all(page.next_cursor is not None for page in pages[:-1])
+    assert all(len(page.canonical_bytes()) <= MAX_STORAGE_METADATA for page in pages)
+    assert collected == server.list_entries
 
 
 @pytest.mark.asyncio
@@ -608,7 +658,7 @@ async def test_list_objects_refuses_foreign_offset_before_io(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["foreign", "order", "size"])
+@pytest.mark.parametrize("fault", ["foreign", "order", "duplicate", "shard", "size"])
 async def test_list_objects_refuses_corrupt_entries(
     kora_capture: Capture, fault: str
 ) -> None:
@@ -625,6 +675,12 @@ async def test_list_objects_refuses_corrupt_entries(
             server.list_entries = (("other/sha256/aa/aa/" + "a" * 64, 1),)
         elif fault == "order":
             server.list_entries = ((ordered[1], 1), (ordered[0], 1))
+        elif fault == "duplicate":
+            server.list_entries = ((ordered[0], 1), (ordered[0], 1))
+        elif fault == "shard":
+            wrong_hex = "f" * 64
+            prefix = identity.metadata_digest()[7:]
+            server.list_entries = ((f"{prefix}/sha256/00/00/{wrong_hex}", 1),)
         else:
             server.list_entries = ((ordered[0], MAX_LOGICAL_BYTES + 1),)
 
@@ -632,6 +688,30 @@ async def test_list_objects_refuses_corrupt_entries(
             await client.list_objects(ctx, limit=10)
 
     assert len(server.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_list_objects_redacts_provider_errors(kora_capture: Capture) -> None:
+    ctx = context_for(kora_capture)
+
+    async def deny(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(
+            writer,
+            b"private-list-secret",
+            b"HTTP/1.1 403 Forbidden",
+            headers=CLOSE,
+        )
+
+    async with peer(deny) as endpoint:
+        client = objects(endpoint.url, ctx.namespace_id)
+
+        with pytest.raises(KoraProtocolError) as failure:
+            await client.list_objects(ctx, limit=2)
+
+    assert failure.value.code == "storage_io"
+    assert failure.value.__context__ is None
+    assert "private" not in str(failure.value)
 
 
 def test_identity_is_stable_and_namespace_scoped() -> None:

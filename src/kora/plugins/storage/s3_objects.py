@@ -285,6 +285,8 @@ class S3Objects:
         ):
             refuse("storage_path")
         entries: list[StorageScanEntry] = []
+        next_cursor: StorageScanCursor | None = None
+        has_more = False
         previous = offset
         error_code: str | None = None
         try:
@@ -292,6 +294,7 @@ class S3Objects:
                 prefix, offset=offset, chunk_size=limit + 1
             )
             async for chunk in stream:
+                require_deadline(ctx)
                 for item in chunk:
                     path = item.get("path")
                     size = _require_size(item.get("size"))
@@ -302,36 +305,48 @@ class S3Objects:
                     ):
                         refuse("storage_integrity")
                     if len(entries) == limit:
-                        return StoragePage(
+                        has_more = True
+                        break
+                    entry = StorageScanEntry(
+                        version=1, key=path, state="content", size=size
+                    )
+                    candidate_cursor = StorageScanCursor(
+                        version=1,
+                        storage_identity=identity,
+                        kind="content",
+                        last_key=entry.key,
+                    )
+                    try:
+                        StoragePage(
                             version=1,
                             storage_identity=identity,
                             kind="content",
-                            entries=tuple(entries),
-                            next_cursor=StorageScanCursor(
-                                version=1,
-                                storage_identity=identity,
-                                kind="content",
-                                last_key=entries[-1].key,
-                            ),
+                            entries=(*entries, entry),
+                            next_cursor=candidate_cursor,
                         )
-                    entries.append(
-                        StorageScanEntry(
-                            version=1, key=path, state="content", size=size
-                        )
-                    )
+                    except ValueError:
+                        if not entries:
+                            refuse("storage_integrity")
+                        has_more = True
+                        break
+                    entries.append(entry)
+                    next_cursor = candidate_cursor
                     previous = path
-            return StoragePage(
-                version=1,
-                storage_identity=identity,
-                kind="content",
-                entries=tuple(entries),
-                next_cursor=None,
-            )
+                if has_more:
+                    break
         except (NotSupportedError, FileNotFoundError):
             error_code = "storage_unavailable"
         except (BaseError, OSError, ValueError):
             error_code = "storage_io"
-        refuse(error_code)
+        if error_code is not None:
+            refuse(error_code)
+        return StoragePage(
+            version=1,
+            storage_identity=identity,
+            kind="content",
+            entries=tuple(entries),
+            next_cursor=next_cursor if has_more else None,
+        )
 
     async def _read(
         self,
