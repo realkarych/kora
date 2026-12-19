@@ -361,7 +361,7 @@ export async function graphLaunchChecks(output: string) {
     assert.deepEqual(diagnostics.events.map(event => event.kind),
       [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)
-    await inboxFocusChecks(page, diagnostics, origin, account, waiting, review)
+    await inboxFocusChecks(page, diagnostics, origin, account, waiting, { item, revision, result: saved, cost })
     assert.equal(answers.length, 2)
     await context.close()
   } finally {

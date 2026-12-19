@@ -4,7 +4,7 @@ import type { Page, Route } from 'playwright'
 import type { Diagnostics } from './page.ts'
 import type { events } from './run-result.ts'
 
-type Review = { item: { id: string; run_id: string; question: string }; result: object; revision: string }
+type Review = { item: { id: string; run_id: string; question: string }; result: object; revision: string; cost: object }
 
 async function hold(page: Page, url: string, json: object, headers?: Record<string, string>) {
   const controller = new AbortController()
@@ -159,8 +159,23 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await hidden()
   await page.goto(origin + '/console/session')
   await page.getByRole('button', { name: 'Inbox' }).click()
+  const prepared = await hold(page, question, review)
+  const opening = page.waitForRequest(question)
   await page.getByText(item.question).click()
+  const first = await opening
+  await page.getByText('Checking Inbox…').waitFor()
+  const discarded = page.waitForEvent('requestfailed', { predicate: request => request === first })
+  const forbidden = { status: 403, json: { error: {
+    code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_synthetic', retryable: false,
+  } } }
 
+  await refresh(route => route.fulfill(forbidden))
+  prepared()
+  await page.getByText(/Inbox requires Viewer/u).waitFor()
+
+  assert.equal((await discarded).failure()?.errorText, 'net::ERR_ABORTED')
+  await hidden()
+  await refresh(route => route.fulfill({ json: review }))
   assert.equal(await feedback.inputValue(), '')
   await feedback.fill(draft)
   const release = await hold(page, question, review)
@@ -182,7 +197,27 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await page.getByText(/Sign in to view/u).waitFor()
 
   await hidden()
+  await page.goto(origin + '/console/runs/default/' + item.run_id)
+  await open.click()
+  await feedback.fill(draft)
+  const result = root + 'runs/' + item.run_id + '/result'
+  await page.route(result, route => route.fulfill(forbidden))
+
+  await page.getByRole('button', { name: 'Check for result' }).click()
+  await page.getByText('API005').waitFor()
+
+  await hidden()
+  assert.equal(await open.count(), 0)
+  assert.equal(await page.locator('.history-list').count(), 1)
+  await page.unroute(result)
+  await focus()
+  await open.click()
+
+  assert.equal(await feedback.inputValue(), '')
   const observed = diagnostics.events.slice(before)
-  assert.deepEqual(observed.map(event => event.kind), ['requestfailed', 'http', 'console', 'requestfailed', 'http', 'console'])
-  assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), ['403', '401'])
+  assert.deepEqual(observed.map(event => event.kind).sort(), [
+    'console', 'console', 'console', 'console', 'http', 'http', 'http', 'http',
+    'requestfailed', 'requestfailed', 'requestfailed',
+  ])
+  assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), ['403', '403', '401', '403'])
 }
