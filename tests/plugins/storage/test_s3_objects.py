@@ -21,7 +21,8 @@ SOURCE = ContentRef(
     object_incarnation="first",
     total_size=len(DATA),
 )
-ENTITY = (b'ETag: "example"', b"Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT")
+CLOSE = (b"Connection: close",)
+ENTITY = CLOSE + (b'ETag: "example"', b"Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT")
 
 
 def objects(endpoint: str, namespace: str) -> S3Objects:
@@ -51,7 +52,7 @@ class ObjectPeer:
         version = (b"x-amz-version-id: " + self.version,)
         if request.startswith(b"PUT "):
             if self.metadata:
-                reply(writer, b"", b"HTTP/1.1 412 Precondition Failed")
+                reply(writer, b"", b"HTTP/1.1 412 Precondition Failed", headers=CLOSE)
                 return
             headers = request.split(b"\r\n\r\n")[0]
             self.metadata = tuple(
@@ -159,7 +160,12 @@ async def test_denied_copy_does_not_expose_provider_errors(
 
     async def deny(reader: Reader, writer: Writer) -> None:
         await read_request(reader)
-        reply(writer, b"private-provider-content", b"HTTP/1.1 403 Forbidden")
+        reply(
+            writer,
+            b"private-provider-content",
+            b"HTTP/1.1 403 Forbidden",
+            headers=CLOSE,
+        )
 
     async with peer(deny) as endpoint:
         client = objects(endpoint.url, ctx.namespace_id)
