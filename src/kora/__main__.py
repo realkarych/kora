@@ -1256,7 +1256,10 @@ def compose_application(
 
         compile_command(diagnostics, path, output_format)
 
-    @app.command(name="deploy", help="Deploy a compiled graph without command files.")
+    @app.command(
+        name="deploy",
+        help="Deploy a compiled graph in JSON or YAML without command files.",
+    )
     def deploy(
         path: Path,
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),

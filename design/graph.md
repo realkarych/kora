@@ -6,7 +6,7 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
-The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The control plane validates an incoming YAML or JSON document independently and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
+The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The compiler emits JSON. The [deployment clients](interfaces.md#publish-a-graph-from-git) also read compiled YAML locally. The control plane independently validates the JSON it receives and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
 
 The [feedback example](../examples/feedback/graph.py) uses a single named Codex agent. Bind `data` to `$params` for the complete JSON object supplied at trigger time. Declare the response schema in `output_schema`. The compiler emits a `StructuredOutput` named `summary` and an `AgentSession` named `session`. The local runtime retains its Git provider selection, but this step needs no checkout, revision, Git result or approval.
 

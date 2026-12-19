@@ -118,6 +118,18 @@ The test uses the existing offline OIDC exchange, scheduler, private worker API 
 
 Exercise the [signed delivery](interfaces.md#receive-a-local-webhook) with synthetic keys and a local server. Use both metadata databases for the [migration](../tests/db/test_webhook_binding_migration.py), [HTTP and key checks](../tests/api/test_webhooks.py), [team HTTPS clients](../tests/team_authorization/test_webhooks.py) and [start and replay checks](../tests/engine/test_webhook_start.py). The [personal scenario](../tests/api/test_webhook_scenario.py) uses a recorded response, closes the SQLite service and reads the saved output after reopening it. It also checks that the delivery signature cannot read the output. No external webhook service, provider credential or subscription is required.
 
+### Docker supervisor restart on Linux
+
+Run this [opt-in probe](../tests/plugins/runtime/docker/lifecycle.py) on the Linux host of an empty, disposable Docker Engine with a private Unix socket, Engine API 1.45, pidfds and a visible cgroup v2 hierarchy. Use the default Docker or systemd cgroup layout. Preload the Python 3.11.18 Bookworm image from the [team build](../deploy/team/Dockerfile) into the containerd image store. Its image ID must match the pinned index digest. The probe never pulls an image. Pass the local socket path explicitly.
+
+```sh
+python3 -I tests/plugins/runtime/docker/lifecycle.py /run/docker.sock
+```
+
+Expect `Docker lifecycle verified`. The test kills its first supervisor once the candidate has a child in another session. A fresh process checks the full container ID, labels, image and unchanged start state. It refuses a different attempt, domain or container and stops the original job. The host verifies both process exits with pidfds, cgroup removal and continuity of a second disposable job. Both candidates ignore SIGTERM and have no external network or control mounts. Only the Engine and host supply evidence. Cleanup checks that each owned container and its anonymous workspace volume are gone.
+
+This covers [process recovery and cancellation](architecture.md#deployment-choices) with test-only host state. Worker recovery, sealed transfer, publication, secret isolation, runtime conformance and team acceptance remain open.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.
