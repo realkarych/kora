@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
+from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
 from kora.ir.config import AgentConfig, NodeLimits, Retry
 from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
@@ -56,6 +57,7 @@ class FirstSliceConfigurationResult:
 class ConfigurationChecks:
     def __init__(self) -> None:
         self.branch: str | None = None
+        self.candidate_selection: bool = False
         self.collector = DiagnosticCollector()
         self.ordering_checked: int = 0
         self.ordering_unresolved: int = 0
@@ -166,6 +168,10 @@ class ConfigurationChecks:
         if report_join(graph) is not None:
             self.ordering_checked = len(graph.nodes)
             return
+        if candidate_selection_graph(graph) is not None:
+            self.candidate_selection = True
+            self.ordering_checked = len(graph.nodes)
+            return
         names = {node.kind: name for name, node in graph.nodes.items()}
         review = inbox_graph(graph.nodes)
         sequence = ("agent", "human_input") if review else KINDS[: len(graph.nodes)]
@@ -250,6 +256,12 @@ def validate_first_slice_configuration(
     checks = ConfigurationChecks()
     graph = document.graph
     checks.topology(graph)
+    if checks.candidate_selection and not draft_vcs_channel(document.runtime):
+        checks.refuse(
+            "Candidate selection graphs require a draft VCS approval channel.",
+            ("runtime", "approval_channels", "vcs", "draft"),
+            graph.source,
+        )
     triggers = () if graph.triggers is MISSING else graph.triggers
     for index, trigger in enumerate(triggers):
         if trigger.kind != "manual":
