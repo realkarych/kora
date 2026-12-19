@@ -73,7 +73,7 @@ class TeamService:
         self,
         database: Database,
         namespace_id: str,
-        artifacts: Path,
+        artifacts: Path | AgentArtifacts,
         clock: Clock,
         diagnostics: ProcessDiagnostics,
     ) -> None:
@@ -87,7 +87,11 @@ class TeamService:
         self.diagnostics = diagnostics
         self.identifiers = IdentifierGenerator(clock.now)
         self.records = AgentRecords(
-            database, AgentArtifacts(artifacts), clock, self.identifiers, namespace_id
+            database,
+            AgentArtifacts(artifacts) if isinstance(artifacts, Path) else artifacts,
+            clock,
+            self.identifiers,
+            namespace_id,
         )
         self.capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
         self.selection = replace(
