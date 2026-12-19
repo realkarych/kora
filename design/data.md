@@ -51,6 +51,12 @@ In the [weekly report](../examples/weekly-report/graph.py), the report and comma
 
 Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
 
+### Versioned S3 object checks
+
+The optional `s3` extra pins the async client selected by ADR-0013. The internal [object adapter](../src/kora/plugins/storage/s3_objects.py) copies an already verified local object for isolated testing. The trusted caller supplies a dedicated versioned bucket, stable installation identity, namespace, source reference and bytes. Use a distinct installation identity for each physical store. The object key includes a namespace-specific prefix and the payload digest. A single conditional write includes the destination address and source reference digests. Reopen a copy only after checking its metadata, version, size and SHA-256. The returned `ContentRef` binds the source and observed object version. A replacement at the same key invalidates the reference even if the bytes match. The check accepts only nonempty payloads within the 4 MiB agent session limit.
+
+The adapter has no provider entry point, retention authority or delete operation. Cancellation, timeout and response loss leave the remote outcome unknown. After a conditional conflict the copy call can verify the current version and issue a new reference. This does not establish the outcome or closure of a prior write. Keep S3 selection closed until the provider passes [storage verification](verification.md#component-checklist), including durable creator attribution, bounded staging and reconciliation of late writes and deletes across restarts.
+
 ### Ordering and migration
 
 A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
