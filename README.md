@@ -112,6 +112,8 @@ The MVP requires support for Claude Code, Codex and Pi. Choose a harness for eac
 
 Count failed attempts and discarded branches. Separate fresh input, cached input and output tokens. Show price estimates only when rates are known. Keep subscription usage separate and mark unavailable figures as unknown.
 
+Run `kora cost run_ID` or choose **Show cost by attempt** on the run page. Both use the [saved usage records](design/data.md#cost-of-one-useful-result) even when the run has no successful output. Use `--json` for the same breakdown as the operating MCP tool `kora_cost`.
+
 ### 3. Start runs and inspect attempts
 
 Start runs on demand, on a schedule or by webhook. Find a run in the web console and trace its inputs, agent sessions, logs, checks and artifacts. See why a branch stopped. Saved results follow the [retention policy](design/data.md#artifact-handling) after workspace cleanup.
