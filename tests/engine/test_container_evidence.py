@@ -503,21 +503,19 @@ async def test_agent_completion_accepts_docker_container_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("runtime_name", "scope", "digest", "personal_codex"),
+    ("runtime_name", "scope", "personal_codex"),
     [
-        ("docker", EvidenceScope.LEADER_GROUP, REQUEST, False),
-        ("docker", EvidenceScope.LEADER_GROUP_ENV_SWEEP, REQUEST, False),
-        ("docker", EvidenceScope.CONTAINER_CGROUP_V2, "sha256:" + "0" * 64, False),
-        ("docker", EvidenceScope.CONTAINER_CGROUP_V2, REQUEST, True),
-        ("local", EvidenceScope.CONTAINER_CGROUP_V2, REQUEST, False),
+        ("docker", EvidenceScope.LEADER_GROUP, False),
+        ("docker", EvidenceScope.LEADER_GROUP_ENV_SWEEP, False),
+        ("docker", EvidenceScope.CONTAINER_CGROUP_V2, True),
+        ("local", EvidenceScope.CONTAINER_CGROUP_V2, False),
     ],
 )
-async def test_agent_completion_refuses_mismatched_docker_runtime_and_scope(
+async def test_heartbeat_attempt_refuses_mismatched_docker_runtime_and_scope(
     database: Database,
     evaluator: Evaluator,
     runtime_name: str,
     scope: EvidenceScope,
-    digest: str,
     personal_codex: bool,
 ) -> None:
     case = await claim_case(database, evaluator)
@@ -528,11 +526,7 @@ async def test_agent_completion_refuses_mismatched_docker_runtime_and_scope(
     now = case.clock.now()
     principal = case.principal.model_copy(update={"runtime": runtime_name})
     container = (
-        make_container(
-            grant.attempt_id,
-            grant.execution_domain_id,
-            request_digest=digest,
-        )
+        make_container(grant.attempt_id, grant.execution_domain_id)
         if scope == EvidenceScope.CONTAINER_CGROUP_V2
         else None
     )
@@ -588,30 +582,122 @@ async def test_agent_completion_refuses_mismatched_docker_runtime_and_scope(
         )
         await authority.locks.acquire_scopes(authority.capacity_scopes(runtime_name))
 
-        async def apply() -> None:
-            try:
-                await heartbeat_attempt(
-                    authority,
-                    grant.attempt_id,
-                    body,
-                    principal,
-                    HEARTBEAT_LIMITS,
-                    WORKER_BYTES,
-                    personal_codex=personal_codex,
-                )
-            except HeartbeatEvidenceRejected:
-                raise AgentCompletionRefused() from None
-            current = await heartbeat_context(
-                connection,
+        with pytest.raises(HeartbeatEvidenceRejected) as refusal:
+            await heartbeat_attempt(
+                authority,
                 grant.attempt_id,
                 body,
                 principal,
-                case.clock.now,
                 HEARTBEAT_LIMITS,
                 WORKER_BYTES,
-                run_id=authority.run_id,
+                personal_codex=personal_codex,
             )
-            await publish(authority, current)
+
+    rows = await state(database)
+    assert refusal.value.details.item == "runtime"
+    assert refusal.value.details.reason == "evidence_unbound"
+    assert rows["attempt"][0]["execution_state"] == "unknown"
+    assert rows["attempt_dispatcher"][0]["closed_at"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("digest", "personal_codex"),
+    [
+        ("sha256:" + "0" * 64, False),
+        (REQUEST, True),
+    ],
+)
+async def test_finish_agent_refuses_mismatched_docker_digest_or_personal_codex(
+    database: Database,
+    evaluator: Evaluator,
+    digest: str,
+    personal_codex: bool,
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    decision = await case.claim(database)
+    assert decision.delivery is not None
+    grant = decision.delivery.system
+    now = case.clock.now()
+    principal = case.principal.model_copy(update={"runtime": "docker"})
+    runtime_item = NormalCompletionQuiescence(
+        kind="normal_completion",
+        attempt_id=grant.attempt_id,
+        execution_domain_id=grant.execution_domain_id,
+        record_ref="docker:inspect",
+        observed_at=now,
+        scope=EvidenceScope.CONTAINER_CGROUP_V2,
+        container=make_container(
+            grant.attempt_id,
+            grant.execution_domain_id,
+            request_digest=digest,
+        ),
+    )
+    closure = self_closure(grant).model_copy(
+        update={
+            "quiescence": self_closure(grant).quiescence.model_copy(
+                update={"closed_at": now}
+            )
+        }
+    )
+    body = heartbeat_body(grant).model_copy(
+        update={
+            "evidence": ClosureEvidence(
+                runtime=runtime_item,
+                dispatchers=(closure,),
+                publication=None,
+            ),
+            "grant_history_complete": grant.grant_history,
+        }
+    )
+    async with database.transaction() as connection:
+        await connection.execute(
+            update(node_instance)
+            .where(node_instance.c.id == case.binding.node_id)
+            .values(attempt_count=1)
+        )
+        await connection.execute(
+            update(api_token)
+            .where(api_token.c.id == case.principal.token_id)
+            .values(runtime="docker")
+        )
+        await connection.execute(
+            update(worker)
+            .where(worker.c.id == case.principal.owner)
+            .values(runtime="docker")
+        )
+        await connection.execute(
+            update(attempt)
+            .where(attempt.c.id == grant.attempt_id)
+            .values(runtime="docker", execution_request=sealed_request())
+        )
+        authority = replace(
+            await case.context(connection), attempt_bytes=HEARTBEAT_LIMITS.attempt_row
+        )
+        await authority.locks.acquire_scopes(authority.capacity_scopes("docker"))
+        await heartbeat_attempt(
+            authority,
+            grant.attempt_id,
+            body,
+            principal,
+            HEARTBEAT_LIMITS,
+            WORKER_BYTES,
+            personal_codex=False,
+        )
+        current = await heartbeat_context(
+            connection,
+            grant.attempt_id,
+            body,
+            principal,
+            case.clock.now,
+            HEARTBEAT_LIMITS,
+            WORKER_BYTES,
+            run_id=authority.run_id,
+        )
+        await publish(authority, current)
+
+        with pytest.raises(AgentCompletionRefused):
             await finish_agent(
                 authority,
                 current,
@@ -621,8 +707,9 @@ async def test_agent_completion_refuses_mismatched_docker_runtime_and_scope(
                 personal_codex=personal_codex,
             )
 
-        with pytest.raises(AgentCompletionRefused):
-            await apply()
+    rows = await state(database)
+    assert rows["attempt"][0]["status"] == "claimed"
+    assert rows["attempt"][0]["outcome"] is None
 
 
 @dataclass
@@ -941,32 +1028,45 @@ def make_team_worker(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("runtime_name", "scope", "digest", "accepted"),
+    ("runtime_name", "scope"),
     [
-        ("docker", EvidenceScope.CONTAINER_CGROUP_V2, None, True),
-        ("docker", EvidenceScope.CONTAINER_CGROUP_V2, "sha256:" + "0" * 64, False),
-        ("docker", EvidenceScope.LEADER_GROUP, None, False),
-        ("docker", EvidenceScope.LEADER_GROUP_ENV_SWEEP, None, False),
-        ("local", EvidenceScope.CONTAINER_CGROUP_V2, None, False),
-        ("local", EvidenceScope.LEADER_GROUP_ENV_SWEEP, None, True),
+        ("docker", EvidenceScope.CONTAINER_CGROUP_V2),
+        ("local", EvidenceScope.LEADER_GROUP_ENV_SWEEP),
     ],
 )
-async def test_team_worker_enforces_docker_container_scope(
+async def test_team_worker_accepts_matching_runtime_scope(
+    runtime_name: str,
+    scope: EvidenceScope,
+) -> None:
+    worker_instance, claim, client = make_team_worker(runtime_name, scope)
+
+    await worker_instance.execute(claim)
+
+    assert len(client.heartbeats) == 2
+    assert not worker_instance.stop.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("runtime_name", "scope", "digest"),
+    [
+        ("docker", EvidenceScope.CONTAINER_CGROUP_V2, "sha256:" + "0" * 64),
+        ("docker", EvidenceScope.LEADER_GROUP, None),
+        ("docker", EvidenceScope.LEADER_GROUP_ENV_SWEEP, None),
+        ("local", EvidenceScope.CONTAINER_CGROUP_V2, None),
+    ],
+)
+async def test_team_worker_refuses_mismatched_runtime_scope_or_digest(
     runtime_name: str,
     scope: EvidenceScope,
     digest: str | None,
-    accepted: bool,
 ) -> None:
     worker_instance, claim, client = make_team_worker(
         runtime_name, scope, request_digest=digest
     )
 
-    if accepted:
+    with pytest.raises(AgentExecutionRefused):
         await worker_instance.execute(claim)
-        assert len(client.heartbeats) == 2
-        assert not worker_instance.stop.is_set()
-    else:
-        with pytest.raises(AgentExecutionRefused):
-            await worker_instance.execute(claim)
-        assert len(client.heartbeats) == 1
-        assert worker_instance.stop.is_set()
+
+    assert len(client.heartbeats) == 1
+    assert worker_instance.stop.is_set()
