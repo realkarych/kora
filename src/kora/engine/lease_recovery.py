@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import and_, select, update
 from sqlalchemy.sql.elements import ColumnElement
 
+from kora.db.dependency_reads import BodyIteration
 from kora.db.grant_history_v1 import ACK_FIELDS, TIP_FIELDS
 from kora.db.tables import (
     attempt,
@@ -176,6 +177,7 @@ async def close_undispatched_attempt(
     *,
     refused_at: datetime | None = None,
     revoked_runtime: str | None = None,
+    body: BodyIteration | None = None,
 ) -> bool:
     async with expiry_transition(context, "undispatched_closure"):
         if not await admit_attempt_read(context, attempt_id):
@@ -186,13 +188,18 @@ async def close_undispatched_attempt(
             .exists()
         )
         owner = (
-            select(attempt.c.node_instance_id, attempt.c.runtime, attempt.c.number)
+            select(
+                attempt.c.node_instance_id,
+                attempt.c.runtime,
+                attempt.c.number,
+                node_instance.c.node_path,
+            )
             .join(node_instance, attempt.c.node_instance_id == node_instance.c.id)
             .where(
                 attempt.c.id == attempt_id,
                 node_instance.c.run_id == context.run_id,
                 attempt.c.status == "created",
-                node_instance.c.top_level.is_(True),
+                node_instance.c.top_level.is_(body is None),
                 attempt.c.desired_state == ("cancel" if refused_at is None else "run"),
                 attempt.c.execution_state == "not_started",
                 attempt.c.execution_domain_id.is_(None),
@@ -205,6 +212,24 @@ async def close_undispatched_attempt(
                 ~grants,
             )
         )
+        if body is not None:
+            if not body.valid() or revoked_runtime is not None:
+                return False
+            wrapper = node_instance.alias("wrapper").c
+            owner = owner.where(
+                node_instance.c.subgraph_attempt == body.number,
+                node_instance.c.current_attempt_id == attempt.c.id,
+                select(wrapper.id)
+                .where(
+                    wrapper.id == body.wrapper_id,
+                    wrapper.node_path == body.wrapper,
+                    wrapper.run_id == context.run_id,
+                    wrapper.kind == "subgraph",
+                    wrapper.top_level.is_(True),
+                    wrapper.subgraph_attempt == body.number,
+                )
+                .exists(),
+            )
         if refused_at is not None:
             owner = owner.where(
                 node_instance.c.current_attempt_id == attempt.c.id,
@@ -223,7 +248,7 @@ async def close_undispatched_attempt(
             )
         with await context.connection.execute(owner) as result:
             row = result.one_or_none()
-        if row is None:
+        if row is None or (body is not None and not body.owns(row.node_path)):
             return False
         context.require_capacity(str(row.runtime))
         now = normalise_timestamp(context.clock()) if refused_at is None else refused_at

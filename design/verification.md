@@ -256,6 +256,16 @@ The [installed scenario](../tests/team_authorization/installed_codex.py) runs a 
 
 Check refusal on a wrong challenge, missing credential acknowledgement and registry replacement. Check cancellation and graph account revocation before dispatch and during a turn. Inspect process exit, dispatcher evidence and retained capacity. A separate sandbox check denies access to a sibling file. These checks establish no live provider or hostile-workload qualification. Keep real starts [closed](trust.md#installed-team-execution).
 
+### Ordinary subgraph execution
+
+Run the [engine scenarios](../tests/engine/test_subgraphs.py) against SQLite and local PostgreSQL. They use local worker evidence and structured outputs without provider calls.
+
+```sh
+KORA_TEST_DATABASES=sqlite,postgresql uv run pytest tests/engine/test_subgraphs.py tests/db/test_branch_iterations.py tests/engine/test_graph_retry_policies.py tests/engine/test_claim_timing.py
+```
+
+Check the selected local path, immutable input versions and invariant lineage after reopening the database. Exercise competing schedulers, retry exhaustion, stale output bytes, the exact deadline, cancellation before and after dispatch, lease recovery and grant replay. Uncertain attempts still count against capacity. Verified closure releases that charge.
+
 ## Source checks and distributions
 
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
