@@ -36,6 +36,7 @@ from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.locks import ScopeDeadlineExpired
+from kora.engine.start_acceptance import StartReads
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.runs import AcceptedRun, SkippedRun
 from kora.models.webhooks import Action, WebhookCommand, WebhookResponse, WebhookTarget
@@ -52,9 +53,31 @@ class WebhookRoutes:
     authenticator: Authenticator
     keys: WebhookKey
     diagnostics: ProcessDiagnostics
+    deliveries: StartReads = field(default_factory=StartReads)
     pending: WeakValueDictionary[str, asyncio.Lock] = field(
         default_factory=WeakValueDictionary[str, asyncio.Lock]
     )
+
+    async def deliver(
+        self, request: Request, target: WebhookTarget
+    ) -> Response | ApiErrorEnvelope:
+        capacity = min(4, self.services.database.snapshot_capacity)
+        with self.deliveries.reserve(capacity) as admitted:
+            if not admitted:
+                return dependency_unavailable(
+                    DependencyRetryContext.PROVEN_PRE_EFFECT,
+                    request_id=current_exchange().request_id,
+                )
+            return await receive(
+                request,
+                target,
+                self.services,
+                self.clock,
+                self.team,
+                self.keys,
+                self.diagnostics,
+                self.pending,
+            )
 
     async def manage(
         self, request: Request, command: WebhookCommand
@@ -130,16 +153,7 @@ class WebhookRoutes:
                 except ValidationError:
                     raise BodyRejected(RequestRejection.SELECTORS) from None
                 if action is None:
-                    result = await receive(
-                        request,
-                        target,
-                        self.services,
-                        self.clock,
-                        self.team,
-                        self.keys,
-                        self.diagnostics,
-                        self.pending,
-                    )
+                    result = await self.deliver(request, target)
                 else:
                     result = await self.manage(
                         request, WebhookCommand(**target.model_dump(), action=action)

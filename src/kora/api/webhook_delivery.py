@@ -16,6 +16,7 @@ from kora.api.run_trigger_limits import START_READ_SECONDS
 from kora.api.run_trigger_route import manual_start_preparation, start_response
 from kora.api.webhook_auth import InvalidDelivery, SignedDelivery, WebhookKey
 from kora.api.webhook_bindings import Binding, WebhookSpec, read_binding
+from kora.db.completion import complete
 from kora.db.transactions import writer_transaction
 from kora.engine.cron import current_operator
 from kora.engine.graph_accounts import GraphAccountRejected
@@ -110,7 +111,7 @@ async def receive(
             for key, _ in request.headers.raw
         ):
             raise BodyRejected(RequestRejection.SELECTORS)
-        start = await asyncio.to_thread(start_request, spec, payload)
+        start = await complete(asyncio.to_thread(start_request, spec, payload))
     del payload
     key = webhook_key(binding_id, delivery.delivery_id)
     gate = pending.setdefault(key, asyncio.Lock())

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from starlette.requests import Request
 
+from kora.db.completion import complete
 from kora.observability import ProcessDiagnostics, SecretAdmissionError
 from kora.protocols.secret_value import SecretScope, SecretValue
 from kora.protocols.time import Clock
@@ -92,8 +93,8 @@ class SignedDelivery:
         resolve: WebhookKey,
         diagnostics: ProcessDiagnostics,
     ) -> None:
-        if not await asyncio.to_thread(
-            self.valid, binding_id, payload, resolve, diagnostics
+        if not await complete(
+            asyncio.to_thread(self.valid, binding_id, payload, resolve, diagnostics)
         ):
             raise InvalidDelivery()
         self.require_fresh(clock)

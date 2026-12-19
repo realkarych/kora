@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import hmac
+import threading
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -16,12 +18,14 @@ from kora.api.console_assets import ConsoleAssets
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.serving import ServingFailure
+from kora.api.webhook_auth import WebhookKey
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import api_token, namespace
 from kora.db.tokens import revoke_token
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.protocols.secret_value import SecretScope, SecretValue
 from kora.standalone.console import InstalledConsole
 from kora.standalone.webhook_keys import webhook_keys
 from tests.api.deployment_cases import HARNESS, preparer
@@ -80,7 +84,9 @@ class Hooks:
     viewer_id: str
     version: str
 
-    def app(self, *, enabled: bool = True) -> ApiExchange:
+    def app(
+        self, *, enabled: bool = True, keys: WebhookKey | None = None
+    ) -> ApiExchange:
         auth = StaticTokenAuthenticator({}, self.database)
         console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
         return create_application(
@@ -90,7 +96,7 @@ class Hooks:
             RequestIds(),
             deployment_services(self.database, self.preparer, HARNESS),
             console=console.routes(self.database, self.clock, auth),
-            webhook_keys=webhook_keys(self.directory) if enabled else None,
+            webhook_keys=(keys or webhook_keys(self.directory)) if enabled else None,
         )
 
     def open(
@@ -511,3 +517,128 @@ async def test_rebinding_keeps_delivery_identity_and_uses_the_new_authority(
     assert another.status_code == 201
     assert another.json()["run_id"] != first.json()["run_id"]
     assert len(records["receipt"]) == len(records["run"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_parallel_webhook_bodies_are_bounded_before_reading(hooks: Hooks) -> None:
+    capacity = min(4, hooks.database.snapshot_capacity)
+    entered = asyncio.Barrier(capacity + 1)
+    release = asyncio.Event()
+    read_extra = False
+
+    async def stalled() -> AsyncIterator[bytes]:
+        yield b"{"
+        await entered.wait()
+        await release.wait()
+        yield b"}"
+
+    async def extra() -> AsyncIterator[bytes]:
+        nonlocal read_extra
+        read_extra = True
+        yield BODY
+
+    headers = signed(hooks.clock)
+    async with hooks.open() as http:
+        await hooks.configure(http)
+        tasks = [
+            asyncio.create_task(http.post(HOOK, content=stalled(), headers=headers))
+            for _ in range(capacity)
+        ]
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            overflow = await http.post(HOOK, content=extra(), headers=headers)
+            tasks[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[0]
+            restored = await http.post(HOOK, content=BODY, headers=headers)
+        finally:
+            release.set()
+            pending = await asyncio.gather(*tasks[1:])
+        replay = await http.post(HOOK, content=BODY, headers=headers)
+
+    assert overflow.status_code == 503
+    assert overflow.json()["error"]["retryable"] is True
+    assert not read_extra
+    assert restored.status_code == 201
+    assert all(response.status_code == 401 for response in pending)
+    assert replay.status_code == 200
+    assert replay.json() == restored.json()
+    assert hooks.database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_delivery_keeps_its_slot_until_key_read_finishes(
+    hooks: Hooks,
+) -> None:
+    capacity = min(4, hooks.database.snapshot_capacity)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Queue[bool]()
+    release = threading.Event()
+    keys = webhook_keys(hooks.directory)
+    assert keys is not None
+
+    def held(binding_id: str, scope: SecretScope) -> SecretValue | None:
+        loop.call_soon_threadsafe(entered.put_nowait, True)
+        if not release.wait(20):
+            raise AssertionError("The test did not release the key read.")
+        return keys(binding_id, scope)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=hooks.app(keys=held)),
+        base_url=ORIGIN,
+        trust_env=False,
+    ) as http:
+        await hooks.configure(http)
+        headers = signed(hooks.clock)
+        tasks = [
+            asyncio.create_task(http.post(HOOK, content=BODY, headers=headers))
+            for _ in range(capacity)
+        ]
+        try:
+            for _ in tasks:
+                await asyncio.wait_for(entered.get(), 10)
+            for task in tasks:
+                task.cancel()
+            observed = asyncio.Event()
+            loop.call_soon(observed.set)
+            await observed.wait()
+            blocked = await http.post(HOOK, content=BODY, headers=headers)
+        finally:
+            release.set()
+            cancelled = await asyncio.gather(*tasks, return_exceptions=True)
+        before = await start_rows(hooks.database)
+        fresh = await http.post(HOOK, content=BODY, headers=headers)
+
+    assert blocked.status_code == 503
+    assert all(isinstance(result, asyncio.CancelledError) for result in cancelled)
+    assert not any(before.values())
+    assert fresh.status_code == 201
+    assert hooks.database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_expired_uploads_release_delivery_capacity(hooks: Hooks) -> None:
+    capacity = min(4, hooks.database.snapshot_capacity)
+    release = asyncio.Event()
+
+    async def incomplete() -> AsyncIterator[bytes]:
+        yield b"{"
+        await release.wait()
+
+    headers = signed(hooks.clock)
+    async with hooks.open() as http:
+        await hooks.configure(http)
+
+        expired = await asyncio.gather(
+            *(
+                http.post(HOOK, content=incomplete(), headers=headers)
+                for _ in range(capacity)
+            )
+        )
+        accepted = await http.post(HOOK, content=BODY, headers=headers)
+        saved = await start_rows(hooks.database)
+
+    assert all(response.status_code == 503 for response in expired)
+    assert accepted.status_code == 201
+    assert len(saved["receipt"]) == len(saved["run"]) == 1
+    assert hooks.database.units_in_flight() == 0
