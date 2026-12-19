@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import type { Browser, BrowserContext, CDPSession, Locator, Page, Request, Response } from 'playwright'
 import { ArtifactLimit } from './artifacts.ts'
+import { checkChoices, checkSessionEditor, checkShortName, chooseRun } from './session-run.ts'
 import { checkCleanup, childEnvironment, closeOwners, Ownership } from './ownership.ts'
 
 type Document = Record<string, unknown>
@@ -104,6 +105,9 @@ const knownEventPaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/api/v1/namespaces/${ns}/runs/${run}/events`))
 const knownTimelinePaths = new Set(knownScopes.map(([ns, run]) =>
   `/console/runs/${ns}/${run}`))
+
+const absentRun = 'run_00000000000000000000000000'
+if (accessOnly) knownEventPaths.add(`/console/api/v1/namespaces/account_1/runs/${absentRun}/events`)
 
 if (scheduled || retryOnly) {
   const target = scheduled ? string(pageItems(object(bootstrap.other_page))[0]?.run_id) : string(bootstrap.empty_run)
@@ -242,8 +246,8 @@ async function checkSecondAuthority(page: Page, owner: Ownership): Promise<void>
   }
 }
 
-const expectedRefusals = attemptHistory ? ['attempt-denied:event:403'] : retryOnly || navigating ? [] : accessOnly ? ['stale-grants:access:422'] : scheduled ? [
-  'grant-focus:event:403', 'grant-recheck:event:403', 'grant-reload:event:403',
+const expectedRefusals = attemptHistory ? ['attempt-denied:event:403'] : retryOnly || navigating ? [] : accessOnly ? ['account-missing:event:404', 'stale-grants:access:422'] : scheduled ? [
+  'grant-focus:event:403', 'grant-recheck:event:403', 'grant-reload:event:403', 'grant-session:event:403',
 ] : [
   'native-sign-in:signIn:401',
   'native-sign-in:canonical:401',
@@ -257,7 +261,7 @@ const offlineReads = attemptHistory ? ['offline:event'] : navigating ? [] : acce
   : scheduled ? ['offline:event', 'offline-grant:event'] : retryOnly ? [
     'offline:event', 'offline-editor:event', 'offline-editor:access', 'offline-opener:event', 'offline-opener:access',
   ] : []
-const expectedAborts = [...offlineReads, ...(attemptHistory ? ['attempt-cancel:event', 'attempt-refocus:event', 'attempt-superseded:event'] : retryOnly ? ['paged-navigation:event'] : navigating ? [] : accessOnly ? ['no-run-sign-out:access']
+const expectedAborts = [...offlineReads, ...(attemptHistory ? ['attempt-cancel:event', 'attempt-refocus:event', 'attempt-superseded:event'] : retryOnly ? ['paged-navigation:event'] : navigating ? [] : accessOnly ? ['account-next:access', 'no-run-sign-out:access']
   : scheduled ? ['grant-focus:event'] : ['obsolete-read:event', 'sign-out:event'])].sort()
 const httpRefusals = new Set<string>()
 const consoleRefusals = new Set<string>()
@@ -401,9 +405,9 @@ function checkDiagnostics(): void {
   assert.deepEqual([...unexpected.values()], [])
   assert.equal(pendingAccess.size, 0)
   assert.equal(evidence.sessionReads.started, evidence.sessionReads.settled)
-  const failedAccess = retryOnly ? ['offline-editor:access', 'offline-opener:access'] : []
+  const failedAccess = accessOnly ? ['account-next:access', 'no-run-sign-out:access', 'offline:access'] : retryOnly ? ['offline-editor:access', 'offline-opener:access'] : []
   for (const receipt of failedAccess) assert(requestAborts.has(receipt))
-  assert.equal(evidence.sessionReads.confirmed + (accessOnly ? 2 : 0) + failedAccess.length, evidence.sessionReads.started)
+  assert.equal(evidence.sessionReads.confirmed + failedAccess.length, evidence.sessionReads.started)
   assert.deepEqual([...httpRefusals].sort(), expectedRefusals)
   assert.deepEqual([...consoleRefusals].sort(), [...offlineReads, ...expectedRefusals].sort())
   assert.deepEqual([...requestAborts].sort(), expectedAborts)
@@ -1136,11 +1140,13 @@ async function checkObsoleteRead(page: Page, context: BrowserContext): Promise<v
   }, 'obsolete')
 }
 
-async function checkRefusal(page: Page, ns: string, runId: string, status: number, message: string): Promise<void> {
+async function checkRefusal(
+  page: Page, ns: string, runId: string, status: number, message: string,
+  open: () => Promise<unknown> = () => page.goto(`${origin}/console/runs/${ns}/${runId}`, { waitUntil: 'domcontentloaded' }),
+): Promise<void> {
   const path = `/console/api/v1/namespaces/${ns}/runs/${runId}/events`
   const response = waitEventPage(page, path)
   void response.catch(() => undefined)
-  const open = () => page.goto(`${origin}/console/runs/${ns}/${runId}`, { waitUntil: 'domcontentloaded' })
   if (status === 403) {
     await withHeldRead(page, page.context(), open, 'denied', async release => {
       await checkBar(page)
@@ -1259,7 +1265,7 @@ async function signInWithoutRun(context: BrowserContext, url: string, approve = 
   await page.getByRole('rowheader', { name: 'default' }).waitFor()
   assert.equal(await page.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
   assert.deepEqual(await page.locator('dd').allTextContents(), [approve ? 'Yes' : 'No', 'Yes'])
-  assert.equal(await page.locator('tbody td').textContent(), 'Yes')
+  assert.equal(await page.locator('tbody td:nth-child(2)').textContent(), 'Yes')
   assert.equal(response.request(), accessReads.get(page))
   await confirmAccess(page)
   await page.evaluate(async () => { await document.fonts.ready })
@@ -1359,7 +1365,7 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
     await observer.send('Tracing.end')
     assert(await Promise.race([complete, once(AbortSignal.timeout(browserTimeoutMs), 'abort').then(() => false)]))
     counters.remaining = active.size
-    assert.equal(counters.deadlines, navigating ? 6 : retryOnly || attemptHistory ? 3 : 9)
+    assert.equal(counters.deadlines, navigating ? 6 : retryOnly || attemptHistory ? 3 : 14)
     assert.equal(counters.removed, counters.deadlines)
     if (retryOnly || navigating || attemptHistory) {
       assert.equal(counters.loading, 3)
@@ -1373,10 +1379,39 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
   }
 }
 
+async function accountBack(page: Page, context: BrowserContext) {
+  stage('account-missing')
+  await chooseRun(page, 'account_1', absentRun)
+  assert.equal(evidence.routes.event, undefined)
+
+  await checkRefusal(page, 'account_1', absentRun, 404, 'Run not found.', () => page.keyboard.press('Enter'))
+  await page.getByRole('button', { name: 'Account and access' }).press('Enter')
+  const account = page.getByRole('dialog', { name: 'Account and access' })
+  const next = account.getByRole('button', { name: 'Next page' })
+  const started = page.waitForRequest(request => isPageRead(request, accessPath))
+  void started.catch(() => undefined)
+  stage('account-next')
+  await returnToSession(page, () => withHeldRead(page, context, () => next.press('Enter'), 'account-next', async () => {
+    const request = await started
+    assert(new URL(request.url()).searchParams.has('cursor'))
+    expectedRequests.set(request, 'account-next:access')
+    const aborted = page.waitForEvent('requestfailed', { predicate: pending => pending === request })
+    void aborted.catch(() => undefined)
+    await page.evaluate(() => { history.back() })
+    await aborted
+  }, undefined, accessPath), 100)
+
+  assert.equal(await page.getByRole('button', { name: 'First page' }).count(), 0)
+  assert.equal(await page.getByRole('rowheader').first().textContent(), 'account_101')
+  assert.equal(pendingReads.get(page)?.size, 0)
+}
+
 async function accessChanges(page: Page, context: BrowserContext): Promise<void> {
   stage('offline')
+  await chooseRun(page, 'default', 'draft')
   await context.setOffline(true)
   await revalidate(page)
+  assert.equal(await page.locator('textarea').count(), 0)
   await page.getByRole('status').filter({ hasText: 'CLT001' }).waitFor()
   await page.getByText('Delivery unknown.').waitFor()
   assert.equal(await page.locator('[data-personal]').count(), 0)
@@ -1395,21 +1430,31 @@ async function accessChanges(page: Page, context: BrowserContext): Promise<void>
     Array.from({ length: 100 }, (_, index) => `account_${String(101 - index)}`))
   assert.deepEqual(await page.locator('dd').allTextContents(), ['No', 'Yes'])
   await confirmAccess(page)
+  await checkChoices(page)
   await next.press('Enter')
   const first = page.getByRole('button', { name: 'First page' })
   await first.waitFor()
-  assert.deepEqual(await page.getByRole('rowheader').allTextContents(), ['account_1', 'account_0'])
-  assert.deepEqual(await page.locator('tbody td').allTextContents(), ['Yes', 'No'])
+  assert.deepEqual(await page.getByRole('rowheader').allTextContents(), ['account_1', 'a'])
+  assert.deepEqual(await page.locator('tbody td:nth-child(2)').allTextContents(), ['Yes', 'No'])
   assert(await page.getByRole('heading', { name: 'Namespaces' }).evaluate(el => el === document.activeElement))
   await confirmAccess(page, true)
+  await checkShortName(page)
+  await accountBack(page, context)
+  await next.press('Enter')
+  await first.waitFor()
+  await confirmAccess(page, true)
+  await checkShortName(page)
   await first.click()
   await next.waitFor()
   await confirmAccess(page)
+  assert.equal(await page.locator('textarea').count(), 0)
+  await chooseRun(page, 'account_101', 'draft')
   send({ type: 'empty' })
   assert.equal((await receive()).changed, 'empty')
   stage('stale-grants')
   await next.click()
   await page.getByText('The list has changed.', { exact: false }).waitFor()
+  assert.equal(await page.locator('textarea').count(), 0)
   assert.equal(await page.locator('[data-personal]').count(), 0)
   await page.getByRole('status').filter({ hasText: 'API003' }).waitFor()
   const stale = await accessReads.get(page)?.response()
@@ -1420,6 +1465,7 @@ async function accessChanges(page: Page, context: BrowserContext): Promise<void>
   await page.getByText('No namespaces available.').waitFor()
   await confirmAccess(page)
   assert.equal(await page.getByRole('rowheader').count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Open run by ID' }).count(), 0)
   stage('no-run-sign-out')
   const readyPositions = await controlPositions(page)
   const started = page.waitForRequest(request => isPageRead(request, accessPath))
@@ -1439,7 +1485,7 @@ async function accessChanges(page: Page, context: BrowserContext): Promise<void>
     await page.getByText('Sign in to view your account.').waitFor()
   }, undefined, accessPath)
   assert.equal(await page.locator('[data-personal]').count(), 0)
-  assert.equal(evidence.routes.event, undefined)
+  assert.deepEqual(evidence.routes.event, [404])
   assert.deepEqual(evidence.routes.signOut, [204])
 }
 
@@ -1464,6 +1510,7 @@ async function accessJourney(): Promise<void> {
           assert(await radio.isChecked())
           assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).colorScheme), theme)
           await captureHistory(page, theme, width, true)
+          await checkSessionEditor(page)
         }
       }
       await page.getByRole('radio', { name: 'System' }).check()
@@ -1484,6 +1531,72 @@ async function accessJourney(): Promise<void> {
   }
 }
 
+async function returnToSession(page: Page, action: () => Promise<unknown>, grants = 1) {
+  const before = evidence.routes.event?.length
+  const next = waitEventPage(page, accessPath)
+  void next.catch(() => undefined)
+
+  await action()
+  const response = await next
+  assert.equal(response.status(), 200)
+  await page.locator('.access-list[aria-busy=false]').waitFor()
+  await confirmAccess(page)
+
+  assert.equal(page.url(), origin + '/console/session')
+  assert.equal(await page.getByRole('rowheader').count(), grants)
+  assert.equal(await page.locator('.history-list, dialog, textarea').count(), 0)
+  assert.equal(await page.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
+  assert(await page.getByRole('heading', { name: 'Your session' }).evaluate(el => el === document.activeElement))
+  assert.equal(evidence.routes.event?.length, before)
+  assert(await page.evaluate(() => {
+    const state: unknown = history.state
+    return typeof state === 'string' && /^[0-9a-f-]{36}$/u.test(state)
+      && sessionStorage.length === 0 && localStorage.length === 0
+  }))
+}
+
+async function sessionToRun(page: Page) {
+  stage('open-from-session')
+  const prior = evidence.routes.event?.length
+  const queued = canonicalRows.find(item => item.kind === 'node.queued')
+  assert(queued && queued.attempt_id)
+  await page.setViewportSize({ width: 375, height: 900 })
+  await page.getByRole('radio', { name: 'Dark' }).check()
+  await chooseRun(page, string(namespace), string(run))
+  assert.equal(evidence.routes.event?.length, prior)
+
+  await navigationRead(page, () => page.keyboard.press('Enter'), string(run), canonicalRows)
+
+  assert(await page.locator('h1').evaluate(el => el === document.activeElement))
+  assert.equal(await page.locator('main').getAttribute('data-theme'), 'dark')
+  assert(await page.locator('.run-brand').evaluate(el => el.scrollWidth <= el.clientWidth
+    && [...el.querySelectorAll('strong, code')].every(value =>
+      value.clientHeight <= parseFloat(getComputedStyle(value).lineHeight))))
+  await page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` }).press('Enter')
+  await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+  const selected = page.getByRole('dialog', { name: 'Attempt', exact: true })
+  await selected.waitFor()
+  assert.equal(await selected.locator('.inspected-id').textContent(), queued.attempt_id)
+  await page.keyboard.press('Escape')
+  stage('back-to-session')
+  await returnToSession(page, () => page.getByRole('button', { name: 'Your session' }).press('Enter'))
+  assert(await page.getByRole('radio', { name: 'Dark' }).isChecked())
+  await chooseRun(page, string(namespace), 'draft')
+  await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalRows)
+  await page.getByRole('button', { name: 'Account and access' }).press('Enter')
+  await page.getByRole('dialog', { name: 'Account and access' }).waitFor()
+  assert.equal(await page.locator('dialog .run-choice').count(), 0)
+  stage('forward-to-session')
+  await returnToSession(page, () => page.evaluate(() => { history.forward() }))
+  const reads = evidence.routes.event?.length
+  await revalidate(page)
+  await page.getByRole('rowheader', { name: 'default' }).waitFor()
+  await confirmAccess(page)
+  assert.equal(await page.locator('.history-list, dialog, textarea').count(), 0)
+  assert.equal(evidence.routes.event?.length, reads)
+  assert.equal(pendingReads.get(page)?.size, 0)
+}
+
 async function bookmarkJourney(browser: Browser): Promise<void> {
   stage('session-bookmark')
   const context = await historyContext(browser, 'UTC')
@@ -1492,6 +1605,9 @@ async function bookmarkJourney(browser: Browser): Promise<void> {
     const page = await signInWithoutRun(context, string(bootstrap.entry))
     assert.equal(evidence.routes.event?.length, previous)
     const signedIn = evidence.routes.signIn?.length
+    await sessionToRun(page)
+    stage('session-bookmark-open')
+    await page.setViewportSize({ width: 1280, height: 900 })
     await openCurrentRun(page)
     const account = page.getByRole('button', { name: 'Account and access' })
     assert(await page.getByRole('button', { name: `Account and access, ${string(bootstrap.owner)}` }).isVisible())
@@ -1530,9 +1646,18 @@ async function bookmarkJourney(browser: Browser): Promise<void> {
     await page.getByText('Sign in to view this run’s events.').waitFor()
     assert.equal(await rows(page).count(), 0)
     assert.equal(await page.locator('[data-personal]').count(), 0)
+    stage('session-signed-out-return')
+    const reads = evidence.routes.event?.length
+    await page.goBack()
+    await page.getByText('Sign in to view your account.').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+    assert.equal(await page.locator('textarea, [data-personal], dialog, .history-list').count(), 0)
+    stage('session-signed-out-bookmark')
     await page.goto(origin + timeline)
     await page.getByText('Sign in to view this run’s events.').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
     assert.equal(await rows(page).count(), 0)
+    assert.equal(evidence.routes.event?.length, reads)
     assert.equal(evidence.routes.signIn?.length, signedIn)
     assert.equal(page.url(), origin + timeline)
     evidence.checks.push('session-bookmark-cleared')
@@ -1560,8 +1685,11 @@ async function assertGrantRevoked(page: Page, observed: Promise<Response>, focus
   await confirmAccess(page)
 }
 
-async function changeGrants(context: BrowserContext, peer: Page): Promise<void> {
+async function changeGrants(context: BrowserContext, stale: Page): Promise<void> {
   stage('grant-setup')
+  await chooseRun(stale, string(namespace), string(run))
+  const peer = await context.newPage()
+  watchSafeDiagnostics(peer)
   const manual = await context.newPage()
   watchSafeDiagnostics(manual)
   await openCurrentRun(manual)
@@ -1605,6 +1733,19 @@ async function changeGrants(context: BrowserContext, peer: Page): Promise<void> 
   await assertGrantRevoked(manual, repeated, exit)
   evidence.checks.push('grant-refusal-focus-preserved')
   await manual.close()
+  stage('grant-session')
+  const rejected = waitEventPage(stale)
+  void rejected.catch(() => undefined)
+  await withHeldRead(stale, context, () => stale.keyboard.press('Enter'), 'grant-session', async release => {
+    await checkBar(stale)
+    await release()
+  }, undefined, eventPath, 403)
+  await stale.getByRole('status').getByText('API005', { exact: true }).waitFor()
+  await assertGrantRevoked(stale, rejected)
+  await stale.keyboard.press('Escape')
+  await returnToSession(stale, () => stale.getByRole('button', { name: 'Your session' }).press('Enter'), 0)
+  await stale.getByText('No namespaces available.').waitFor()
+  await stale.close()
   stage('revoked-grant-sign-out')
   const panel = peer.getByRole('dialog', { name: 'Account and access' })
   await panel.getByRole('button', { name: 'Sign out' }).click()
@@ -1725,7 +1866,13 @@ async function scheduledJourney(): Promise<void> {
       await navigationRead(page, () => page.evaluate(() => { history.back() }), string(run), canonicalRows)
       assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
       await followAttempt(page, attempt, canonicalRows, true, false)
-      await bookmarkJourney(browser)
+      stage('session-draft')
+      const draft = await context.newPage()
+      watchSafeDiagnostics(draft)
+      await draft.goto(origin + '/console/session')
+      await draft.getByRole('rowheader', { name: 'default' }).waitFor()
+      await confirmAccess(draft)
+      await chooseRun(draft, string(namespace), string(run))
       stage('session-replacement')
       const pending = waitEventPage(page, accessPath)
       void pending.catch(() => undefined)
@@ -1749,6 +1896,11 @@ async function scheduledJourney(): Promise<void> {
         await confirmAccess(page)
         evidence.checks.push('same-owner-late-page-cleared')
         const reads = evidence.routes.event?.length
+        await draft.keyboard.press('Enter')
+        await draft.getByText('Sign in to view your account.').waitFor()
+        assert.equal(draft.url(), origin + '/console/session')
+        assert.equal(await draft.locator('textarea, [data-personal], dialog').count(), 0)
+        await draft.close()
         await page.evaluate(() => { history.forward() })
         await page.waitForURL(`${origin}/console/runs/${string(namespace)}/${other}`)
         await page.getByText('Sign in to view this run’s events.').waitFor()
@@ -2346,6 +2498,9 @@ async function navigationJourney(): Promise<void> {
     } finally {
       await context.close()
     }
+    await bookmarkJourney(browser)
+    assert.deepEqual(evidence.routes.signIn, [303, 303])
+    assert.deepEqual(evidence.routes.signOut, [204, 204])
     checkDiagnostics()
   } finally {
     checkCleanup(await owner.close())

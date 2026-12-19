@@ -10,12 +10,14 @@ type Scope = { namespace: string; run: string }
 type Phase = 'active' | 'signing-out' | 'signed-out' | 'graph-session-ended' | 'failed'
 type Theme = 'system' | 'light' | 'dark'
 
-type Props = { generation: number; navigation: RunNavigation } & (
-  | { scope: Scope; visit: (run: string, offset: number) => boolean }
-  | { scope?: undefined; visit?: undefined }
-)
+type Props = {
+  scope?: Scope
+  generation: number
+  navigation: RunNavigation
+  navigate: (move: () => boolean) => boolean
+}
 
-export default function RunPage({ scope, generation, navigation, visit }: Props) {
+export default function RunPage({ scope, generation, navigation, navigate }: Props) {
   const [currentVisit, setCurrentVisit] = useState(generation)
   const [marker] = useState(csrfToken)
   const [phase, setPhase] = useState<Phase>(marker ? 'active' : 'signed-out')
@@ -25,6 +27,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   const [graphs, setGraphs] = useState<string | null>(null)
   const [inbox, setInbox] = useState(false)
   const [theme, setTheme] = useState<Theme>('system')
+  const initialRead = useRef<number | undefined>(undefined)
   const read = useRef<AbortController | null>(null)
   const logout = useRef<AbortController | null>(null)
   const account = useRef<HTMLButtonElement>(null)
@@ -38,11 +41,16 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
     denyTranscripts(false)
   }
 
-  const discard = useCallback(() => {
+  const cancelRead = useCallback(() => {
+    window.clearTimeout(initialRead.current)
+    initialRead.current = undefined
     read.current?.abort()
     read.current = null
-    setAccess(null)
   }, [])
+  const discard = useCallback(() => {
+    cancelRead()
+    setAccess(null)
+  }, [cancelRead])
   const clear = useCallback((next: Phase) => {
     navigation.clear()
     discard()
@@ -82,7 +90,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   }, [scope])
 
   useLayoutEffect(() => {
-    if (generation > 0 && scope) {
+    if (generation > 0 && !graphs) {
       window.scrollTo(0, 0)
       heading.current?.focus({ preventScroll: true })
     }
@@ -96,21 +104,18 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
       return
     }
     if (graphs) return
-    let current = true
     const focus = () => {
       if (marker !== csrfToken()) expire()
       else if (scope) discard()
       else refresh()
     }
-    queueMicrotask(() => { if (current) refresh() })
+    initialRead.current = window.setTimeout(refresh, 0)
     window.addEventListener('focus', focus)
     return () => {
-      current = false
       window.removeEventListener('focus', focus)
-      read.current?.abort()
-      read.current = null
+      cancelRead()
     }
-  }, [scope, phase, marker, discard, expire, refresh, graphs])
+  }, [scope, phase, marker, cancelRead, discard, expire, refresh, graphs, generation])
 
   useLayoutEffect(() => () => { logout.current?.abort(); logout.current = null }, [])
 
@@ -126,6 +131,12 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
     setPhase(ended ? 'signed-out' : 'failed')
   }
 
+  const openFromSession = (namespace: string, run: string) => {
+    if (marker !== csrfToken()) { expire(); return false }
+    if (scope || graphs || read.current || logout.current || access?.kind !== 'ready'
+      || !access.page.items.some(item => item.name === namespace)) return false
+    return navigate(() => navigation.fromSession(namespace, run))
+  }
   const close = () => {
     setOpen(false)
     queueMicrotask(() => {
@@ -134,6 +145,8 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   }
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null
+  const unlisted = access?.kind === 'ready' && !access.continued && access.page.next_cursor === null
+    && !access.page.items.some(item => item.name === scope?.namespace)
   const resultAccess = !access ? 'checking' : access.kind !== 'ready' ? 'unavailable'
     : transcriptsDenied ? 'denied' : access.inbox === scope?.namespace ? 'reviewer' : 'requestable'
 
@@ -148,6 +161,10 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
         <strong>kora</strong>
         {scope && <><span>Namespace</span><code>{scope.namespace}</code></>}
         {graphs && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}
+        {scope && enabled && <button type="button" className="session-return" onClick={() => {
+          if (marker !== csrfToken()) expire()
+          else navigate(() => navigation.session())
+        }}>Your session</button>}
         {scope && enabled && <button className="account" type="button" ref={account}
           aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}` : 'Account and access'}
           aria-expanded={open}
@@ -160,8 +177,8 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>
-      {scope && <RunTimeline key={generation} {...scope} access={resultAccess} marker={marker} suspended={open} expire={expire}
-        navigation={navigation} visit={visit}
+      {scope && <RunTimeline key={generation} {...scope} access={resultAccess} unlisted={unlisted} marker={marker} suspended={open} expire={expire}
+        navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
         refreshed={refresh} revokeReview={revokeReview} signOut={() => { void signOut() }} />}
       {graphs && inbox && <Inbox namespace={graphs} marker={marker} expire={expire}
         close={() => { setGraphs(null); heading.current?.focus() }} />}
@@ -174,6 +191,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
           setInbox(review)
           setGraphs(namespace)
         }}
+        key={`access-${String(generation)}`} openRun={openFromSession}
         signOut={() => { void signOut() }} load={position => { void load(position) }}
         theme={theme} chooseTheme={setTheme} />}
     </> : <div role="status">
