@@ -127,6 +127,10 @@ PI_LAUNCH_EXCEPTIONS = frozenset(
     }
 )
 PI_SUPERVISOR_TEST = "test_pi_ordinary_installed_supervisor_uses_qualified_kit"
+PI_SUPERVISOR_HTTP_AND_POLICY = frozenset(
+    f"{PI_NATIVE_LAUNCH_MODULE}::{PI_SUPERVISOR_TEST}[{case}]"
+    for case in ("http-401", "http-429", "http-500", "error", "timeout", "invalid")
+)
 PI_SUBSTITUTION_TEST = "test_ordinary_installed_doctor_refuses_substituted_members"
 SELECTION_FILE = "selection.txt"
 SELECTION_ARGUMENT = f"@{SELECTION_FILE}"
@@ -522,14 +526,20 @@ def local_runtime_partition(
         PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else first,
     }
     pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, extra_lane)
-    shared_tools: set[str] = set()
+    first_lane_cases: set[str] = set()
     if macos:
-        pi_launch_lanes[PI_SUPERVISOR_TEST] = MACOS_PI_SEQUENCE_LANE
-        pi_launch_lanes[PI_SUBSTITUTION_TEST] = second
+        pi_launch_lanes.update(
+            {
+                "test_pi_sdk_rechecks_installation_before_activation": extra_lane,
+                "test_pi_sdk_rechecks_staged_authority_before_key": extra_lane,
+                PI_SUPERVISOR_TEST: MACOS_PI_SEQUENCE_LANE,
+                PI_SUBSTITUTION_TEST: second,
+            }
+        )
         tools = sorted(
             node for node in launch_nodes if module_of(node) == PI_NATIVE_TOOLS_MODULE
         )
-        shared_tools.update(tools[4::5])
+        first_lane_cases.update(PI_SUPERVISOR_HTTP_AND_POLICY, tools[4::5])
     missing = set(PI_LAUNCH_EXCEPTIONS)
     assigned: dict[str, list[str]] = {
         lane: [] for lane in local_runtime_launch_lanes(operating_system)
@@ -538,11 +548,11 @@ def local_runtime_partition(
         module = module_of(node)
         name = selection_test_name(node, LOCAL_RUNTIME_LAUNCH_MODULES)
         lane = module_lanes[module]
-        if module == PI_NATIVE_LAUNCH_MODULE and name in pi_launch_lanes:
+        if node in first_lane_cases:
+            lane = first
+        elif module == PI_NATIVE_LAUNCH_MODULE and name in pi_launch_lanes:
             lane = pi_launch_lanes[name]
             missing.discard(name)
-        elif node in shared_tools:
-            lane = first
         assigned[lane].append(node)
     if missing:
         raise EvidenceFailure("launcher collection lacks a required native Pi test")
