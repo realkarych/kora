@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from sqlalchemy import update
@@ -339,11 +339,12 @@ def _draft_fact(
     base: str,
     *,
     draft: bool = True,
+    state: Literal["open", "closed", "merged"] = "open",
     number: int = NUMBER,
 ) -> ChangeRequestFact:
     return ChangeRequestFact(
         identity=ChangeRequestIdentity(repository_id, number),
-        state="open",
+        state=state,
         head=head,
         base=base,
         opener=PrincipalRef(
@@ -545,10 +546,107 @@ async def test_dispatch_refuses_preexisting_non_draft_without_post(
 
         assert outcome.status == "refused"
         assert outcome.error_class is ErrorClass.ARTIFACT_INVALID
-        assert outcome.reason == "preexisting_not_draft"
+        assert outcome.reason == "change_request_not_open"
         assert outcome.identity == harness.case.expected.identity
         assert harness.server.posts == 0
         assert harness.server.cases[scenario].counts() == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_refuses_preexisting_open_non_draft_without_post(
+    database: Database, tmp_path: Path
+) -> None:
+    scenario = ChangeRequestCase.CREATE
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        existing = harness.server.initial_state(scenario)
+        existing.records.append(
+            PullRequest(
+                NUMBER,
+                harness.published.head,
+                harness.published.base,
+                "open",
+                different_opener=True,
+                draft=False,
+            )
+        )
+        harness.server.cases[scenario] = existing
+        dispatch = _dispatch_for(harness.case, harness.published)
+        precreate = _search_for(harness.precreate_search, harness.published)
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            harness.provider,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            precreate_search=precreate,
+            precreate_context=harness.precreate_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.error_class is ErrorClass.ARTIFACT_INVALID
+        assert outcome.reason == "preexisting_not_draft"
+        assert harness.server.posts == 0
+        assert harness.server.cases[scenario].counts() == (0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pr_state", ["closed", "merged"])
+@pytest.mark.parametrize("phase", ["precreate", "recovery"])
+async def test_dispatch_refuses_closed_or_merged_draft_pr(
+    database: Database,
+    tmp_path: Path,
+    pr_state: Literal["closed", "merged"],
+    phase: Literal["precreate", "recovery"],
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        precreate = _search_for(harness.precreate_search, harness.published)
+        recovery = _search_for(harness.recovery_search, harness.published)
+        non_open_fact = _draft_fact(
+            dispatch.call.intent.repository_id,
+            harness.published.head,
+            harness.published.base,
+            draft=True,
+            state=pr_state,
+        )
+        fake_reader = FakeHeadReader(head=harness.published.head)
+        fake_crs = FakeChangeRequests(
+            create_result=ChangeRequestResult("unresolved"),
+            lookup_result=ChangeRequestResult(
+                "observed", (non_open_fact.identity,), non_open_fact
+            ),
+        )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            fake_reader,
+            fake_crs,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            precreate_search=precreate if phase == "precreate" else None,
+            precreate_context=(
+                harness.precreate_context if phase == "precreate" else None
+            ),
+            recovery_search=recovery if phase == "recovery" else None,
+            recovery_context=(
+                harness.recovery_context if phase == "recovery" else None
+            ),
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.error_class is ErrorClass.ARTIFACT_INVALID
+        assert outcome.reason == "change_request_not_open"
+        assert outcome.identity == non_open_fact.identity
+        assert len(fake_crs.create_calls) == (0 if phase == "precreate" else 1)
 
 
 @pytest.mark.asyncio
@@ -1104,3 +1202,346 @@ async def test_dispatch_supports_cleared_observation_current_target(
         assert outcome.fact is not None
         assert outcome.fact.draft is True
         assert harness.server.cases[ChangeRequestCase.CREATE].posted_drafts == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_approver", [{}, [], "", False, None])
+async def test_dispatch_refuses_degenerate_approver(
+    database: Database, tmp_path: Path, bad_approver: object
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(approval_request)
+                .where(approval_request.c.id == seeded.approval_id)
+                .values(approver=bad_approver)
+            )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            harness.provider,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.reason == "approval_response_invalid"
+        assert harness.server.posts == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("evaluation_error", "response", "expected_reason"),
+    [
+        (
+            {"error_class": "artifact_invalid"},
+            APPROVED_RESPONSE,
+            "approval_evaluation_error",
+        ),
+        (None, {"version": 1, "decision": "reject"}, "approval_response_invalid"),
+        (None, {}, "approval_response_invalid"),
+        (None, "approve", "approval_response_invalid"),
+        (None, None, "approval_response_invalid"),
+    ],
+)
+async def test_dispatch_refuses_evaluation_error_and_invalid_response(
+    database: Database,
+    tmp_path: Path,
+    evaluation_error: object,
+    response: object,
+    expected_reason: str,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(approval_request)
+                .where(approval_request.c.id == seeded.approval_id)
+                .values(evaluation_error=evaluation_error, response=response)
+            )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            harness.provider,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.reason == expected_reason
+        assert harness.server.posts == 0
+
+
+@pytest.mark.asyncio
+async def test_dispatch_refuses_expired_run_deadline(
+    database: Database, tmp_path: Path
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run)
+                .where(run.c.id == seeded.run_id)
+                .values(deadline_expired_at=START)
+            )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            harness.provider,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.reason == "run_not_active"
+        assert harness.server.posts == 0
+
+
+@pytest.mark.asyncio
+async def test_dispatch_refuses_published_commit_mismatch(
+    database: Database, tmp_path: Path
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        base_dispatch = _dispatch_for(harness.case, harness.published)
+        mismatched_ref = base_dispatch.call.intent.published.model_copy(
+            update={"commit": harness.published.alternate}
+        )
+        mismatched_intent = replace(base_dispatch.call.intent, published=mismatched_ref)
+        dispatch = replace(
+            base_dispatch,
+            call=replace(base_dispatch.call, intent=mismatched_intent),
+        )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            harness.provider,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.error_class is ErrorClass.ARTIFACT_INVALID
+        assert outcome.reason == "dispatch_commit_mismatch"
+        assert harness.server.posts == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("acknowledged", "identity_number", "expected_reason"),
+    [
+        (False, NUMBER, "create_not_acknowledged"),
+        (True, NUMBER + 1, "identity_mismatch"),
+    ],
+)
+async def test_dispatch_refuses_unacknowledged_and_mismatched_identity(
+    database: Database,
+    tmp_path: Path,
+    acknowledged: bool,
+    identity_number: int,
+    expected_reason: str,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        fact = _draft_fact(
+            dispatch.call.intent.repository_id,
+            harness.published.head,
+            harness.published.base,
+        )
+        wrong_identity = ChangeRequestIdentity(
+            dispatch.call.intent.repository_id, identity_number
+        )
+        fake_reader = FakeHeadReader(head=harness.published.head)
+        fake_crs = FakeChangeRequests(
+            create_result=ChangeRequestResult(
+                "created", (wrong_identity,), fact, acknowledged
+            )
+        )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            fake_reader,
+            fake_crs,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.error_class is ErrorClass.ARTIFACT_INVALID
+        assert outcome.reason == expected_reason
+        assert len(fake_crs.create_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field_name", "expected_reason", "expected_class"),
+    [
+        ("head", "candidate_moved", ErrorClass.CANDIDATE_MOVED),
+        ("base", "created_base_mismatch", ErrorClass.ARTIFACT_INVALID),
+        ("repo", "created_repository_mismatch", ErrorClass.ARTIFACT_INVALID),
+    ],
+)
+async def test_dispatch_refuses_created_fact_mismatches(
+    database: Database,
+    tmp_path: Path,
+    field_name: str,
+    expected_reason: str,
+    expected_class: ErrorClass,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        repo_id = (
+            "999999" if field_name == "repo" else dispatch.call.intent.repository_id
+        )
+        head = (
+            harness.published.alternate
+            if field_name == "head"
+            else harness.published.head
+        )
+        base = (
+            harness.published.alternate
+            if field_name == "base"
+            else harness.published.base
+        )
+        fact = _draft_fact(repo_id, head, base)
+        fake_reader = FakeHeadReader(head=harness.published.head)
+        fake_crs = FakeChangeRequests(
+            create_result=ChangeRequestResult("created", (fact.identity,), fact, True)
+        )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            fake_reader,
+            fake_crs,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+
+        assert outcome.status == "refused"
+        assert outcome.error_class is expected_class
+        assert outcome.reason == expected_reason
+        assert len(fake_crs.create_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lookup_result", "lookup_error", "expected_status", "expected_reason"),
+    [
+        (ChangeRequestResult("conflict"), None, "refused", "precreate_conflict"),
+        (ChangeRequestResult("unresolved"), None, "unknown", "precreate_unresolved"),
+        (None, TimeoutError("timeout"), "unknown", "precreate_timeout"),
+    ],
+)
+async def test_dispatch_handles_precreate_conflict_and_errors(
+    database: Database,
+    tmp_path: Path,
+    lookup_result: ChangeRequestResult | None,
+    lookup_error: Exception | None,
+    expected_status: str,
+    expected_reason: str,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        precreate = _search_for(harness.precreate_search, harness.published)
+        fake_reader = FakeHeadReader(head=harness.published.head)
+        fake_crs = FakeChangeRequests(
+            lookup_result=lookup_result, lookup_error=lookup_error
+        )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            fake_reader,
+            fake_crs,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            precreate_search=precreate,
+            precreate_context=harness.precreate_context,
+        )
+
+        assert outcome.status == expected_status
+        assert outcome.reason == expected_reason
+        assert fake_crs.create_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lookup_result", "lookup_error", "expected_status", "expected_reason"),
+    [
+        (ChangeRequestResult("conflict"), None, "refused", "reconcile_conflict"),
+        (None, TimeoutError("timeout"), "unknown", "create_timeout"),
+        (
+            None,
+            KoraProtocolError("vcs_remote_unreachable", "down", True, {}),
+            "unknown",
+            "create_timeout",
+        ),
+    ],
+)
+async def test_dispatch_handles_recovery_conflict_and_errors(
+    database: Database,
+    tmp_path: Path,
+    lookup_result: ChangeRequestResult | None,
+    lookup_error: Exception | None,
+    expected_status: str,
+    expected_reason: str,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        recovery = _search_for(harness.recovery_search, harness.published)
+        fake_reader = FakeHeadReader(head=harness.published.head)
+        fake_crs = FakeChangeRequests(
+            create_error=TimeoutError("timeout"),
+            lookup_result=lookup_result,
+            lookup_error=lookup_error,
+        )
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            fake_reader,
+            fake_crs,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            recovery_search=recovery,
+            recovery_context=harness.recovery_context,
+        )
+
+        assert outcome.status == expected_status
+        assert outcome.reason == expected_reason
+        assert len(fake_crs.create_calls) == 1
+        assert len(fake_crs.lookup_calls) == 1

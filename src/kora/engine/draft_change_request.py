@@ -1,7 +1,7 @@
 import asyncio
 import re
 from dataclasses import dataclass
-from typing import Final, Literal, cast
+from typing import Final, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -11,7 +11,7 @@ from kora.db.connection import Database
 from kora.db.cost_reads import payload_projection
 from kora.db.identifiers import is_identifier
 from kora.db.tables import approval_request, node_instance, run, wait
-from kora.db.types import parse_json
+from kora.db.types import canonical_json, parse_json
 from kora.engine.bound_approval import (
     APPROVAL_STATUS_INVALIDATED,
     APPROVAL_STATUS_PENDING,
@@ -27,6 +27,7 @@ from kora.engine.bound_approval import (
     is_commit_sha,
     verify_approved_head,
 )
+from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref import VcsRef
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
@@ -62,6 +63,8 @@ APPROVAL_STATUS_REJECTED: Final[str] = "rejected"
 APPROVAL_STATUS_EXPIRED: Final[str] = "expired"
 WAIT_STATUS_RESOLVED: Final[str] = "resolved"
 WAIT_STATUS_EXPIRED: Final[str] = "expired"
+MAX_RESPONSE_BYTES: Final[int] = 16_384
+MAX_APPROVER_BYTES: Final[int] = 4_096
 SAFE_ERROR_PATTERN: Final[re.Pattern[str]] = re.compile(ERROR_CODE_PATTERN)
 
 DraftChangeRequestStatus = Literal["created", "observed", "refused", "unknown"]
@@ -121,7 +124,7 @@ class _LoadedApproval:
     run_finished: bool
     run_deadline_expired: bool
     bound_commit_sha: str | None
-    evaluation_error: object
+    has_evaluation_error: bool
     response: object
     approver: object
     raw_observation: object
@@ -144,14 +147,32 @@ def _safe_error_code(raw: str) -> str:
     return "vcs_error"
 
 
+def _parse_bounded_json_object(raw: object, max_bytes: int) -> JsonObject | None:
+    if raw is None:
+        return None
+    try:
+        payload: object = parse_json(raw) if isinstance(raw, str) else raw
+        validated = parse_json_object(payload, max_bytes=max_bytes)
+        size = len(canonical_json(validated).encode("utf-8"))
+    except (TypeError, ValueError, RecursionError, UnicodeError):
+        return None
+    if size > max_bytes:
+        return None
+    return validated
+
+
 def _read_observation(raw: object) -> PendingHeadObservation | None:
     if raw is None:
         return None
     try:
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
-        return PendingHeadObservation.model_validate(payload)
-    except (ValidationError, ValueError):
+        parsed = PendingHeadObservation.model_validate(payload)
+        encoded = canonical_json(parsed.model_dump(mode="json")).encode("utf-8")
+    except (ValidationError, TypeError, ValueError, RecursionError, UnicodeError):
         return None
+    if len(encoded) > MAX_OBSERVATION_BYTES:
+        return None
+    return parsed
 
 
 def _single_identity(
@@ -175,7 +196,8 @@ def _refused(
     acknowledged_create: bool = False,
     reconciled: bool = False,
 ) -> DraftChangeRequestOutcome:
-    _emit("refused", reason, False)
+    safe_reason = _safe_error_code(reason)
+    _emit("refused", safe_reason, False)
     return DraftChangeRequestOutcome(
         status="refused",
         approval_id=approval_id,
@@ -187,7 +209,7 @@ def _refused(
         identity=identity,
         fact=fact,
         error_class=error_class,
-        reason=reason,
+        reason=safe_reason,
         acknowledged_create=acknowledged_create,
         reconciled=reconciled,
     )
@@ -270,6 +292,8 @@ async def _load_dispatch_row(
     observation_text, _ = payload_projection(
         connection, timer.observation, MAX_OBSERVATION_BYTES
     )
+    response_text, _ = payload_projection(connection, req.response, MAX_RESPONSE_BYTES)
+    approver_text, _ = payload_projection(connection, req.approver, MAX_APPROVER_BYTES)
     statement = (
         select(
             req.id,
@@ -283,9 +307,9 @@ async def _load_dispatch_row(
             parent.finished_at,
             parent.deadline_expired_at,
             req.bound_commit_sha,
-            req.evaluation_error,
-            req.response,
-            req.approver,
+            req.evaluation_error.is_not(None),
+            response_text,
+            approver_text,
             observation_text,
         )
         .select_from(
@@ -315,7 +339,7 @@ async def _load_dispatch_row(
         run_finished=row[8] is not None,
         run_deadline_expired=row[9] is not None,
         bound_commit_sha=None if row[10] is None else str(row[10]),
-        evaluation_error=row[11],
+        has_evaluation_error=bool(row[11]),
         response=row[12],
         approver=row[13],
         raw_observation=row[14],
@@ -353,12 +377,13 @@ def _approval_refusal_reason(loaded: _LoadedApproval) -> str | None:
         return "run_not_active"
     if loaded.run_finished or loaded.run_deadline_expired:
         return "run_not_active"
-    if loaded.evaluation_error is not None:
+    if loaded.has_evaluation_error:
         return "approval_evaluation_error"
-    if loaded.approver is None or not isinstance(loaded.response, dict):
+    approver = _parse_bounded_json_object(loaded.approver, MAX_APPROVER_BYTES)
+    if approver is None or not approver:
         return "approval_response_invalid"
-    decision = cast(dict[object, object], loaded.response).get("decision")
-    if decision != "approve":
+    response = _parse_bounded_json_object(loaded.response, MAX_RESPONSE_BYTES)
+    if response is None or response.get("decision") != "approve":
         return "approval_response_invalid"
     return None
 
@@ -457,6 +482,7 @@ def _validate_fact(
     snapshot: _DispatchSnapshot,
     dispatch: ChangeRequestDispatch,
     fact: ChangeRequestFact,
+    identities: tuple[ChangeRequestIdentity, ...],
     *,
     status: Literal["created", "observed"],
     verified_head: str,
@@ -468,6 +494,34 @@ def _validate_fact(
     reconciled: bool,
 ) -> DraftChangeRequestOutcome:
     intent = dispatch.call.intent
+    if identities and fact.identity not in identities:
+        return _refused(
+            snapshot.approval_id,
+            snapshot.wait_id,
+            snapshot.node_id,
+            snapshot.run_id,
+            "identity_mismatch",
+            error_class=ErrorClass.ARTIFACT_INVALID,
+            bound_commit_sha=snapshot.bound_commit_sha,
+            observed_head_sha=verified_head,
+            identity=fact.identity,
+            acknowledged_create=acknowledged_create,
+            reconciled=reconciled,
+        )
+    if fact.state != "open":
+        return _refused(
+            snapshot.approval_id,
+            snapshot.wait_id,
+            snapshot.node_id,
+            snapshot.run_id,
+            "change_request_not_open",
+            error_class=ErrorClass.ARTIFACT_INVALID,
+            bound_commit_sha=snapshot.bound_commit_sha,
+            observed_head_sha=verified_head,
+            identity=fact.identity,
+            acknowledged_create=acknowledged_create,
+            reconciled=reconciled,
+        )
     if type(fact.draft) is not bool or fact.draft is not True:
         return _refused(
             snapshot.approval_id,
@@ -584,6 +638,7 @@ async def _reconcile_after_unknown(
             snapshot,
             dispatch,
             recovered.fact,
+            recovered.identities,
             status="observed",
             verified_head=verified_head,
             reason="reconciled_after_unknown",
@@ -629,6 +684,7 @@ def _handle_precreate_result(
             snapshot,
             dispatch,
             precreate.fact,
+            precreate.identities,
             status="observed",
             verified_head=verified_head,
             reason="preexisting_draft",
@@ -787,7 +843,7 @@ async def dispatch_draft_change_request(
             False,
         )
     if created.outcome == "created":
-        if created.fact is None or not created.acknowledged_create:
+        if created.fact is None:
             return _refused(
                 snapshot.approval_id,
                 snapshot.wait_id,
@@ -800,10 +856,24 @@ async def dispatch_draft_change_request(
                 identity=_single_identity(created.identities),
                 acknowledged_create=created.acknowledged_create,
             )
+        if not created.acknowledged_create:
+            return _refused(
+                snapshot.approval_id,
+                snapshot.wait_id,
+                snapshot.node_id,
+                snapshot.run_id,
+                "create_not_acknowledged",
+                error_class=ErrorClass.ARTIFACT_INVALID,
+                bound_commit_sha=snapshot.bound_commit_sha,
+                observed_head_sha=verified_head,
+                identity=created.fact.identity,
+                acknowledged_create=False,
+            )
         return _validate_fact(
             snapshot,
             dispatch,
             created.fact,
+            created.identities,
             status="created",
             verified_head=verified_head,
             reason="draft_created",
@@ -818,6 +888,7 @@ async def dispatch_draft_change_request(
             snapshot,
             dispatch,
             created.fact,
+            created.identities,
             status="observed",
             verified_head=verified_head,
             reason="draft_observed",
