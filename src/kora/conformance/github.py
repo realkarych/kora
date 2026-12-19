@@ -17,6 +17,7 @@ from kora.protocols.vcs import (
 
 class ChangeRequestCase(StrEnum):
     CREATE = "create"
+    CREATE_READY = "create_ready"
     PREEXISTING = "preexisting"
     RESPONSE_LOSS = "response_loss"
 
@@ -87,10 +88,24 @@ async def check_change_request(
         )
         case.check_counts(0, 0)
 
+        if scenario is ChangeRequestCase.CREATE_READY:
+            check(
+                not case.dispatch.draft and not fact.draft,
+                "explicit ready create requests and expects a non-draft",
+            )
+        else:
+            check(
+                case.dispatch.draft and fact.draft,
+                "default create requests and expects a draft",
+            )
+
         creation = await provider.create_change_request(
             case.dispatch, call_context(ctx, case.dispatch.call)
         )
-        confirmed = scenario is ChangeRequestCase.CREATE
+        confirmed = scenario in {
+            ChangeRequestCase.CREATE,
+            ChangeRequestCase.CREATE_READY,
+        }
         dispatch = (
             replace(observed, outcome="created", acknowledged_create=True)
             if confirmed

@@ -163,7 +163,13 @@ def verify_fact(
     actor = opener(item.get("user"), config)
     link = f"{WEB_ORIGIN}/{config.owner}/{config.repository}/pull/{identity.number}"
     state = item.get("state")
-    if actor is None or item.get("html_url") != link or state not in ("open", "closed"):
+    draft = item.get("draft")
+    if (
+        actor is None
+        or item.get("html_url") != link
+        or state not in ("open", "closed")
+        or not isinstance(draft, bool)
+    ):
         return None
     observed_state: Literal["open", "closed", "merged"] = (
         "open" if state == "open" else "closed"
@@ -187,7 +193,7 @@ def verify_fact(
     if contains_registered(scope, values):
         return None
     return ChangeRequestFact(
-        identity, observed_state, ref.commit, ref.base_commit, actor, link
+        identity, observed_state, ref.commit, ref.base_commit, actor, link, draft
     )
 
 

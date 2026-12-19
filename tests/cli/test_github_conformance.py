@@ -90,9 +90,10 @@ def test_installed_git_provider_runs_required_change_request_conformance(
     assert report.expected == 14
     assert report.completed == (0 if omit_exercises else report.expected)
     assert_closed(report)
-    assert state.posts == (0 if omit_exercises else 2)
+    assert state.posts == (0 if omit_exercises else 3)
     expected_counts = {
         ChangeRequestCase.CREATE: (1, 1),
+        ChangeRequestCase.CREATE_READY: (1, 1),
         ChangeRequestCase.PREEXISTING: (0, 1),
         ChangeRequestCase.RESPONSE_LOSS: (1, 1),
     }

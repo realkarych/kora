@@ -369,6 +369,7 @@ def test_github_app_roles_issue_and_drive_exact_pr_creation_and_recovery(
     assert fact is not None
     assert fact.identity == ChangeRequestIdentity(str(REPOSITORY_ID), NUMBER)
     assert (fact.head, fact.base) == (git.head, git.base)
+    assert fact.draft is True
     assert fact.opener == principal_for(fixture.configured(host).destination)
     if publication is ChangeRequestCase.CREATE:
         assert observations.created == ChangeRequestResult(
