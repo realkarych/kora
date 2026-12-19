@@ -57,6 +57,12 @@ class RouteName(StrEnum):
     USAGE = "/api/v1/attempts/{att}/usage"
     AGENT = "/api/v1/attempts/{att}/agent"
     HEARTBEAT = "/api/v1/attempts/{att}/heartbeat"
+    ADMIN_MEMBERSHIPS = "/api/v1/namespaces/{ns}/memberships"
+    ADMIN_MEMBERSHIP = "/api/v1/namespaces/{ns}/memberships/{owner_id}"
+    ADMIN_GRAPH_ACCOUNT = "/api/v1/namespaces/{ns}/graphs/{graph}/account"
+    ADMIN_IDENTITIES = "/api/v1/admin/identities"
+    ADMIN_IDENTITY = "/api/v1/admin/identities/{owner_id}"
+    ADMIN_CREDENTIAL = "/api/v1/admin/tokens/{token_id}"
 
 
 CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
@@ -105,6 +111,12 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.USAGE: frozenset({"POST"}),
     RouteName.AGENT: frozenset({"POST"}),
     RouteName.HEARTBEAT: frozenset({"POST"}),
+    RouteName.ADMIN_MEMBERSHIPS: frozenset({"GET"}),
+    RouteName.ADMIN_MEMBERSHIP: frozenset({"PUT", "DELETE"}),
+    RouteName.ADMIN_GRAPH_ACCOUNT: frozenset({"GET", "PUT"}),
+    RouteName.ADMIN_IDENTITIES: frozenset({"POST"}),
+    RouteName.ADMIN_IDENTITY: frozenset({"PATCH"}),
+    RouteName.ADMIN_CREDENTIAL: frozenset({"DELETE"}),
     **CONSOLE_ROUTES,
 }
 REQUIRED_ROUTES: frozenset[RouteName] = frozenset({RouteName.HEALTH, RouteName.SCHEMA})
@@ -133,6 +145,12 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.USAGE,
         RouteName.HEARTBEAT,
         RouteName.AGENT,
+        RouteName.ADMIN_MEMBERSHIPS,
+        RouteName.ADMIN_MEMBERSHIP,
+        RouteName.ADMIN_GRAPH_ACCOUNT,
+        RouteName.ADMIN_IDENTITIES,
+        RouteName.ADMIN_IDENTITY,
+        RouteName.ADMIN_CREDENTIAL,
     }
 )
 

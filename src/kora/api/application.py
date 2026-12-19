@@ -39,6 +39,7 @@ from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
 from kora.api.schedule_routes import ScheduleRoutes
+from kora.api.team_admin_routes import TeamAdminRoutes
 from kora.api.team_routes import TeamRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
@@ -164,6 +165,12 @@ class ApiDispatch:
                 RouteName.PAUSE_WEEKLY,
                 RouteName.RESUME_WEEKLY,
                 RouteName.LAUNCHABLE_GRAPH,
+                RouteName.ADMIN_MEMBERSHIPS,
+                RouteName.ADMIN_MEMBERSHIP,
+                RouteName.ADMIN_GRAPH_ACCOUNT,
+                RouteName.ADMIN_IDENTITIES,
+                RouteName.ADMIN_IDENTITY,
+                RouteName.ADMIN_CREDENTIAL,
             ):
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
         method = method_of(scope)
@@ -215,6 +222,12 @@ class ApiDispatch:
                     RouteName.ANSWER,
                     RouteName.RUN_RESULT,
                     RouteName.LOGIN_LINKS,
+                    RouteName.ADMIN_MEMBERSHIPS,
+                    RouteName.ADMIN_MEMBERSHIP,
+                    RouteName.ADMIN_GRAPH_ACCOUNT,
+                    RouteName.ADMIN_IDENTITIES,
+                    RouteName.ADMIN_IDENTITY,
+                    RouteName.ADMIN_CREDENTIAL,
                 ),
             )
             if isinstance(authority, ApiErrorEnvelope):
@@ -314,9 +327,16 @@ def create_application(
     console: ConsoleRoutes | None = None,
     team: TeamRoutes | None = None,
     inbox: InboxRoutes | None = None,
+    team_admin: TeamAdminRoutes | None = None,
 ) -> ApiExchange:
     if inbox is not None and (team is None or inbox.console is not team.console):
         raise ValueError("Inbox requires the team console.")
+    if team_admin is not None and (
+        team is None
+        or team_admin.database is not team.console.database
+        or team_admin.clock is not clock
+    ):
+        raise ValueError("Team admin routes require the team console.")
     if team is not None:
         if (
             console is not None
@@ -654,6 +674,8 @@ def create_application(
         team.register(framework)
     if inbox is not None:
         inbox.register(framework)
+    if team_admin is not None:
+        team_admin.register(framework)
     framework.add_exception_handler(HTTPException, framework_error)
     framework.add_exception_handler(RequestValidationError, validation_error)
     framework.add_exception_handler(Exception, unexpected_error)

@@ -8,6 +8,7 @@ from pydantic import StrictInt, StrictStr, ValidationError
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.transport import (
     IDEMPOTENCY_KEY,
+    AdminResult,
     GraphDetails,
     GraphListing,
     InboxResult,
@@ -22,10 +23,20 @@ from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_er
 from kora.models.errors import WireRecord
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
+from kora.models.team_admin import (
+    AdminAccountCommand,
+    AdminIdentitiesCommand,
+    AdminMembersCommand,
+    AdminTokensCommand,
+)
 from kora.observability import ProcessDiagnostics
 from kora.protocols.inbox import InboxAnswer, Key
 
 SCHEDULE_TOOL = "kora_schedule"
+ADMIN_MEMBERS_TOOL = "kora_admin_members"
+ADMIN_ACCOUNT_TOOL = "kora_admin_account"
+ADMIN_IDENTITIES_TOOL = "kora_admin_identities"
+ADMIN_TOKENS_TOOL = "kora_admin_tokens"
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
 COST_TOOL = "kora_cost"
@@ -157,6 +168,26 @@ class OperatingTools:
                     "using the exact reviewed revision.",
                     input_schema=AnswerArguments.model_json_schema(),
                 ),
+                types.Tool(
+                    name=ADMIN_MEMBERS_TOOL,
+                    description="List, set, or remove namespace memberships.",
+                    input_schema=AdminMembersCommand.model_json_schema(),
+                ),
+                types.Tool(
+                    name=ADMIN_ACCOUNT_TOOL,
+                    description="Inspect or toggle a graph account.",
+                    input_schema=AdminAccountCommand.model_json_schema(),
+                ),
+                types.Tool(
+                    name=ADMIN_IDENTITIES_TOOL,
+                    description="Create or enable/disable a team identity.",
+                    input_schema=AdminIdentitiesCommand.model_json_schema(),
+                ),
+                types.Tool(
+                    name=ADMIN_TOKENS_TOOL,
+                    description="Revoke a team token as an instance admin.",
+                    input_schema=AdminTokensCommand.model_json_schema(),
+                ),
             ]
         )
 
@@ -172,6 +203,38 @@ class OperatingTools:
             except ValidationError:
                 return usage_error("Invalid weekly schedule arguments.")
             return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
+        if params.name == ADMIN_MEMBERS_TOOL:
+            try:
+                members_cmd = AdminMembersCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid admin members arguments.")
+            return await self.invoke(
+                ADMIN_MEMBERS_TOOL, self.client.admin_members(members_cmd)
+            )
+        if params.name == ADMIN_ACCOUNT_TOOL:
+            try:
+                account_cmd = AdminAccountCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid admin account arguments.")
+            return await self.invoke(
+                ADMIN_ACCOUNT_TOOL, self.client.admin_account(account_cmd)
+            )
+        if params.name == ADMIN_IDENTITIES_TOOL:
+            try:
+                identities_cmd = AdminIdentitiesCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid admin identities arguments.")
+            return await self.invoke(
+                ADMIN_IDENTITIES_TOOL, self.client.admin_identities(identities_cmd)
+            )
+        if params.name == ADMIN_TOKENS_TOOL:
+            try:
+                tokens_cmd = AdminTokensCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid admin tokens arguments.")
+            return await self.invoke(
+                ADMIN_TOKENS_TOOL, self.client.admin_tokens(tokens_cmd)
+            )
         if params.name == "kora_inbox":
             try:
                 page = InboxArguments.model_validate(arguments)
@@ -292,6 +355,7 @@ class OperatingTools:
             | GraphListing
             | GraphDetails
             | ScheduleResult
+            | AdminResult
         ],
     ) -> types.CallToolResult:
         try:

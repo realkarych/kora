@@ -15,6 +15,16 @@ BOOTSTRAP_COMPLETED: EventSpec = CATALOG.register(
     )
 )
 
+TEAM_BOOTSTRAP_COMPLETED: EventSpec = CATALOG.register(
+    EventSpec(
+        name="db.team_bootstrap.completed",
+        component=DB_COMPONENT,
+        level=Level.INFO,
+        message="team bootstrap completed",
+        fields={"outcome": FieldKind.STRING},
+    )
+)
+
 MIGRATION_STARTED: EventSpec = CATALOG.register(
     EventSpec(
         name="db.migration.started",
@@ -143,5 +153,6 @@ __all__ = [
     "MIGRATION_FINISHED",
     "MIGRATION_STARTED",
     "RUN_INPUT_PARENT_CHECKED",
+    "TEAM_BOOTSTRAP_COMPLETED",
     "TRANSACTION_FAILED",
 ]

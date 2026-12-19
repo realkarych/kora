@@ -200,6 +200,107 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
         report = asyncio.run(upgrade_database(settings))
         typer.echo(report.to_revision)
 
+    @database_app.command(
+        name="bootstrap-team",
+        help="Initialize the first team namespace and admin identity.",
+    )
+    def bootstrap_team_command(
+        namespace: str = typer.Option(..., "--namespace"),
+        issuer: str = typer.Option(..., "--issuer"),
+        subject: str = typer.Option(..., "--subject"),
+    ) -> None:
+        from kora.db.connection import (
+            Database,
+            DatabaseConfigurationError,
+            read_database_settings,
+        )
+        from kora.db.team_bootstrap import (
+            TeamBootstrapInputError,
+            TeamBootstrapOutcome,
+            bootstrap_team,
+        )
+
+        try:
+            settings = read_database_settings(environment)
+        except DatabaseConfigurationError as error:
+            write_stderr(
+                f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
+            )
+            raise typer.Exit(EXIT_CONFIGURATION) from None
+
+        async def run() -> TeamBootstrapOutcome:
+            database = Database(settings)
+            try:
+                return await bootstrap_team(
+                    database, namespace, issuer, subject, utc_now
+                )
+            finally:
+                await database.close()
+
+        try:
+            outcome = asyncio.run(run())
+        except TeamBootstrapInputError:
+            write_stderr("kora: invalid team bootstrap arguments\n")
+            raise typer.Exit(EXIT_USAGE) from None
+        if outcome is TeamBootstrapOutcome.REFUSED:
+            write_stderr("kora: team bootstrap was refused\n")
+            raise typer.Exit(EXIT_FAILURE)
+        typer.echo(outcome.value)
+
+    @database_app.command(
+        name="issue-worker-token",
+        help="Issue or rotate a single namespace-scoped worker token.",
+    )
+    def issue_worker_token_command(
+        worker_id: str = typer.Option(..., "--worker-id"),
+        namespace: str = typer.Option(..., "--namespace"),
+        runtime: str = typer.Option(..., "--runtime"),
+        rotate: bool = typer.Option(False, "--rotate"),
+    ) -> None:
+        from kora.db.connection import (
+            Database,
+            DatabaseConfigurationError,
+            read_database_settings,
+        )
+        from kora.db.team_bootstrap import (
+            TeamBootstrapInputError,
+            WorkerTokenIssuance,
+            WorkerTokenRefused,
+            issue_worker_token,
+        )
+
+        try:
+            settings = read_database_settings(environment)
+        except DatabaseConfigurationError as error:
+            write_stderr(
+                f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
+            )
+            raise typer.Exit(EXIT_CONFIGURATION) from None
+
+        async def run() -> WorkerTokenIssuance:
+            database = Database(settings)
+            try:
+                return await issue_worker_token(
+                    database,
+                    worker_id,
+                    namespace,
+                    runtime,
+                    utc_now,
+                    rotate=rotate,
+                )
+            finally:
+                await database.close()
+
+        try:
+            issuance = asyncio.run(run())
+        except TeamBootstrapInputError:
+            write_stderr("kora: invalid worker token arguments\n")
+            raise typer.Exit(EXIT_USAGE) from None
+        except WorkerTokenRefused:
+            write_stderr("kora: worker token issuance was refused\n")
+            raise typer.Exit(EXIT_FAILURE) from None
+        typer.echo(issuance.token)
+
     return database_app
 
 
@@ -1227,8 +1328,11 @@ def compose_application(
     diagnostics: ProcessDiagnostics,
     doctor_settings: DoctorSettings | None = None,
 ) -> typer.Typer:
+    from kora.cli.admin import build_admin_app
+
     app = build_app()
     app.add_typer(build_database_app(environment), name=DATABASE_GROUP)
+    app.add_typer(build_admin_app(environment, diagnostics), name="admin")
     app.add_typer(
         build_plugins_app(InstalledPluginDiscovery(diagnostics)), name="plugins"
     )
