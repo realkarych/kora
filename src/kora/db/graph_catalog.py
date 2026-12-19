@@ -5,6 +5,7 @@ from sqlalchemy import String, case, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
+from kora.db.graph_defaults import default_number
 from kora.db.graph_deployment_reads import StoredGraphVersion
 from kora.db.identifiers import is_identifier
 from kora.db.tables import graph, graph_version, graph_version_read_admission
@@ -35,6 +36,7 @@ async def read_graph_entries(
     *,
     after: str | None = None,
     name: str | None = None,
+    version_id: str | None = None,
     limit: int,
 ) -> tuple[GraphEntry, ...]:
     if not 1 <= limit <= 101:
@@ -54,9 +56,11 @@ async def read_graph_entries(
         select(version.id)
         .where(
             version.graph_id == graph.c.id,
+            version.number == default_number(graph.c.id)
+            if version_id is None
+            else version.id == version_id,
             version.status == literal_column("'active'", String()),
         )
-        .order_by(version.number.desc())
         .limit(1)
         .correlate(graph)
         .scalar_subquery()

@@ -3,6 +3,7 @@ from sqlalchemy import insert, select, update
 
 from kora.db.connection import Database, Dialect
 from kora.db.graph_catalog import GraphEntry, InvalidGraphEntry, read_graph_entries
+from kora.db.graph_defaults import save_graph_default
 from kora.db.graph_deployment_reads import StoredGraphVersion
 from kora.db.tables import graph_version
 from tests.db.seed import Seeder
@@ -11,7 +12,7 @@ from tests.db.test_graph_read_admission import executed_queries, insert_admissio
 
 
 @pytest.mark.asyncio
-async def test_graph_choices_follow_active_ordinal_within_namespace(
+async def test_graph_choices_follow_the_default_within_namespace(
     database: Database,
 ) -> None:
     async with database.transaction() as writer:
@@ -31,6 +32,7 @@ async def test_graph_choices_follow_active_ordinal_within_namespace(
             .values(status="retired")
         )
         earlier = await seed.graph(ns, "empty")
+        await save_graph_default(writer, report, 2, seed.stamps()["updated_at"])
 
     async with database.transaction() as reader:
         first = await read_graph_entries(reader, ns, limit=1)
@@ -94,6 +96,7 @@ async def test_graph_choices_seek_active_index_past_retired_documents(
                 for number in range(2, 1002)
             ],
         )
+        await save_graph_default(writer, graph_id, 1, seed.stamps()["updated_at"])
         await writer.exec_driver_sql("ANALYZE graph_version")
         if postgres:
             await writer.exec_driver_sql(
@@ -106,7 +109,16 @@ async def test_graph_choices_seek_active_index_past_retired_documents(
 
     assert entries == (GraphEntry("pipeline", graph_id, StoredGraphVersion(active, 1)),)
     assert len(queries) == 1
-    assert "ix_graph_version_active_caps" in " ".join(plans[0])
+    plan = " ".join(plans[0])
+    if postgres:
+        assert "ix_graph_version_active_caps" in plan
+    else:
+        assert (
+            "SEARCH graph_version USING INDEX sqlite_autoindex_graph_version_2 "
+            "(graph_id=? AND number=?)"
+        ) in plan
+        assert "SEARCH graph_default USING INDEX" in plan
+        assert "SCAN graph_version" not in plan
     assert "graph_version.ir" not in queries[0][0]
     assert "execution_contract" not in queries[0][0]
     assert database.units_in_flight() == 0

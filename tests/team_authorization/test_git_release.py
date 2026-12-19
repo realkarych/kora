@@ -26,6 +26,7 @@ from kora.engine.team_execution import TeamExecution
 from kora.ir.json import JsonObject, JsonValue
 from kora.models.graphs import DeployResponse, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
+from kora.models.schedules import ScheduleCommand
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
 from tests.api.deployment_cases import preparer
@@ -283,6 +284,70 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         "default",
         GRAPH,
         TriggerRequest(params=OpaqueObject({"ticket": "Double charge"})),
+        "second",
+    )
+    newer = current.response.graph_version_id
+    weekly = ScheduleCommand(
+        namespace="default",
+        graph=GRAPH,
+        action="set",
+        graph_version=newer,
+        day="fri",
+        time="09:00",
+        timezone="Europe/Moscow",
+        params=OpaqueObject({"ticket": "Scheduled"}),
+    )
+    scheduled = await team.reader.schedule(weekly)
+    rollback = [
+        "set-default",
+        GRAPH,
+        "--graph-version",
+        version,
+        "--expected-graph-version",
+        newer,
+        "--json",
+    ]
+    denied = await kora(rollback, team.operator)
+    selected = await kora(rollback, team.editor)
+    stale = await operate(
+        team.authoring,
+        "set_default",
+        graph_version=version,
+        expected_graph_version=newer,
+    )
+    forward = await operate(
+        team.authoring,
+        "set_default",
+        graph_version=newer,
+        expected_graph_version=version,
+    )
+    restored = await operate(
+        team.authoring,
+        "set_default",
+        graph_version=version,
+        expected_graph_version=newer,
+    )
+    reused = await team.authoring.call(next_file)
+    after = await team.reader.list_launchable_graphs("default")
+    details = await team.reader.get_launchable_graph("default", GRAPH)
+    replayed = await operate(
+        team.operating,
+        "trigger",
+        params={"ticket": "Double charge"},
+        idempotency_key="second",
+    )
+    fresh = await operate(
+        team.operating, "trigger", params={"message": "Refund"}, idempotency_key="third"
+    )
+    explicit = await operate(
+        team.operating,
+        "trigger",
+        graph_version=newer,
+        params={"ticket": "Missing parcel"},
+        idempotency_key="fourth",
+    )
+    shown = await team.reader.schedule(
+        ScheduleCommand(namespace="default", graph=GRAPH, action="show")
     )
     documents = await saved_documents(database)
     async with database.read_transaction() as connection:
@@ -332,7 +397,30 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     assert initial.graph_version_id == version
     assert isinstance(default.response, AcceptedRun)
     assert default.response.graph_version_id == deployed["graph_version_id"]
+    assert denied.code == 1
+    assert json.loads(denied.stdout)["error"]["code"] == "API005"
+    assert selected.code == 0
+    assert (
+        restored
+        == json.loads(selected.stdout)
+        == {"graph": GRAPH, "number": 1, "graph_version_id": version}
+    )
+    assert child(stale, "error")["code"] == "API002"
+    assert listing.document["items"] == [forward]
+    assert child(reused, "structuredContent")["reused"] is True
+    assert after.document["items"] == [restored]
+    assert details.document == card
+    assert replayed == default.document
+    assert fresh["graph_version_id"] == version
+    assert explicit["graph_version_id"] == newer
+    assert scheduled.response == shown.response
+    assert shown.response.items[0].graph_version == newer
     assert runs == {
         item.run_id.removeprefix("run_"): item.graph_version_id.removeprefix("gv_")
-        for item in (initial, default.response)
+        for item in (
+            initial,
+            default.response,
+            AcceptedRun.model_validate(fresh),
+            AcceptedRun.model_validate(explicit),
+        )
     }

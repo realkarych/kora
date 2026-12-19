@@ -16,10 +16,10 @@ from kora.client.errors import Failure, Outcome
 from kora.db.bootstrap import default_credential
 from kora.db.connection import Database
 from kora.db.first_claim_basis import FirstClaimBasis, read_first_claim_basis
+from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.identifiers import encode
 from kora.db.migrations import current_revision
 from kora.db.tables import first_claim_catalog_tables
-from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
 from kora.models.graphs import DeployResponse
 from kora.models.run_events import RunEventPage
 from kora.models.runs import AcceptedRun
@@ -276,7 +276,7 @@ async def ordinary_claim_state(directory: Path, dispatcher_id: str) -> dict[str,
     finally:
         await database.close_sqlite_serving()
 
-    assert revision == TEAM_AUTHORIZATION_REVISION
+    assert revision == GRAPH_DEFAULT_REVISION
     [source] = rows["attempt_claim_read_admission"]
     [stored] = rows["attempt_first_claim_basis"]
     assert stored["dispatcher_id"] == dispatcher_id
