@@ -510,5 +510,5 @@ async def test_preview_sizes_cte_executes_on_live_dialect(
     ]
     assert len(preview_queries) == 2
     if database.dialect is Dialect.POSTGRESQL:
-        assert all("octet_length(" in sql for sql in preview_queries)
-        assert all("::text" in sql for sql in preview_queries)
+        assert all("OCTET_LENGTH(CAST(" in sql.upper() for sql in preview_queries)
+        assert all("AS TEXT)" in sql.upper() for sql in preview_queries)

@@ -1,4 +1,5 @@
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
@@ -8,6 +9,7 @@ import typer
 from mcp import types
 from mcp.server import ServerRequestContext
 from sqlalchemy import insert
+from starlette.types import Receive, Scope, Send
 
 from kora.api.application import create_application
 from kora.api.artifact_routes import (
@@ -269,6 +271,42 @@ async def test_client_rejects_invalid_target_and_redacts_without_transcripts(
     assert detail.response.preview_redacted is True
     assert detail.response.preview is None
     assert invalid_target.value.reason is Failure.DESTINATION_POLICY
+
+
+@pytest.mark.asyncio
+async def test_client_rejects_substituted_run_id_in_artifact_page(
+    database: Database, api_capture: Capture
+) -> None:
+    seeded = await _seed(database)
+    await token(database, seeded.namespace_id, transcripts=True)
+    app = _app(database, api_capture)
+    async with KoraClient(
+        "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
+    ) as source:
+        original = await source.list_run_artifacts("default", f"run_{seeded.run_id}")
+    payload = json.dumps(original.document).encode("utf-8")
+    other_run_id = "run_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+    async def substituted_app(scope: Scope, receive: Receive, send: Send) -> None:
+        del scope, receive
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json")],
+            }
+        )
+        await send({"type": "http.response.body", "body": payload, "more_body": False})
+
+    typed_app: Callable[[Scope, Receive, Send], Awaitable[None]] = substituted_app
+    async with KoraClient(
+        "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=typed_app
+    ) as client:
+        with pytest.raises(ClientError) as refused:
+            await client.list_run_artifacts("default", other_run_id)
+
+    assert refused.value.reason is Failure.SCHEMA
+    assert refused.value.code == "CLT003"
 
 
 def test_cli_artifact_wrappers_render_json_output(

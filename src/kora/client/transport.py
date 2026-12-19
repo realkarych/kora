@@ -256,10 +256,6 @@ class ListedArtifacts:
     document: JsonObject
 
 
-def listed_artifacts(value: JsonObject) -> ListedArtifacts:
-    return ListedArtifacts(ArtifactPage.model_validate(value), value)
-
-
 @dataclass(frozen=True, slots=True)
 class SavedArtifactDetail:
     response: ArtifactDetail
@@ -845,12 +841,19 @@ class KoraClient:
         """Read one keyset-paginated page of published artifact metadata for a run."""
         validate_run_target(namespace, run_id)
         values = (("limit", limit), ("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedArtifacts:
+            response = ArtifactPage.model_validate(value)
+            if any(item.run_id != run_id for item in response.items):
+                raise ValueError("the response identifies a different run")
+            return ListedArtifacts(response, value)
+
         return await self._request_json(
             "GET",
             RUN_ARTIFACTS_PATH.format(
                 ns=quote(namespace, safe=""), run=quote(run_id, safe="")
             ),
-            listed_artifacts,
+            decode,
             response_limit=ARTIFACT_PAGE_BYTES,
             query=tuple((name, value) for name, value in values if value is not None),
         )
