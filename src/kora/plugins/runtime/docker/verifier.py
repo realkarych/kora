@@ -1,4 +1,5 @@
 import os
+import re
 import stat
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -27,6 +28,30 @@ from kora.plugins.runtime.docker.spec import (
 )
 
 DEFAULT_CGROUP_ROOT = Path("/sys/fs/cgroup")
+_RFC3339_NANOS = re.compile(
+    r"^(?P<head>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"
+    r"(?:\.(?P<frac>\d{1,9}))?(?P<tz>Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def parse_rfc3339(value: str, *, code: str = "invalid_timestamp") -> datetime:
+    """Parse a strict RFC3339 timestamp with up to 9 fractional digits into UTC."""
+    match = _RFC3339_NANOS.fullmatch(value)
+    if match is None:
+        raise VerificationError(code)
+    head = match.group("head")
+    frac = match.group("frac")
+    tz = match.group("tz")
+    normalized_tz = "+00:00" if tz == "Z" else tz
+    if frac is None:
+        normalized = f"{head}{normalized_tz}"
+    else:
+        micros = frac[:6].ljust(6, "0")
+        normalized = f"{head}.{micros}{normalized_tz}"
+    try:
+        return datetime.fromisoformat(normalized).astimezone(UTC)
+    except (ValueError, OverflowError) as error:
+        raise VerificationError(code) from error
 
 
 class VerificationError(RuntimeError):
@@ -278,6 +303,7 @@ def verify_termination(
     started_at = state.get("StartedAt")
     if not isinstance(started_at, str) or started_at != record.started_at:
         raise VerificationError("started_at_changed")
+    parse_rfc3339(started_at, code="invalid_started_at")
     if state.get("Status") != "exited":
         raise VerificationError("container_not_exited")
     pid = state.get("Pid")
@@ -296,6 +322,7 @@ def verify_termination(
         or finished_at == "0001-01-01T00:00:00Z"
     ):
         raise VerificationError("invalid_finished_at")
+    parse_rfc3339(finished_at, code="invalid_finished_at")
     if not cgroup_v2_absent(container_id, cgroup_root):
         raise VerificationError("cgroup_still_present")
     timestamp = (
@@ -303,6 +330,7 @@ def verify_termination(
         if verified_at is not None
         else datetime.now(UTC).isoformat().replace("+00:00", "Z")
     )
+    parse_rfc3339(timestamp, code="invalid_verified_at")
     return TerminationEvidence(
         container_id=container_id,
         started_at=started_at,

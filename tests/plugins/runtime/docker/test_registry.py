@@ -284,3 +284,37 @@ def test_find_by_attempt_filters_and_refuses_tampered_records(tmp_path: Path) ->
         registry.find_by_attempt(
             attempt_id="attempt-target", execution_domain_id="domain-1"
         )
+    renamed_path.unlink()
+
+    outside = tmp_path / "outside-record.json"
+    outside.write_text("{}", encoding="utf-8")
+    symlink_path = root / f"{'e' * 64}.json"
+    os.symlink(outside, symlink_path)
+    with pytest.raises(BindingCorruptError, match="symlink_refused"):
+        registry.find_by_attempt(
+            attempt_id="attempt-target", execution_domain_id="domain-1"
+        )
+
+
+def test_reserve_enforce_unique_attempt_refuses_conflicting_key(tmp_path: Path) -> None:
+    registry = BindingRegistry(tmp_path / "bindings")
+    first = _make_key(incarnation_id="inc-1", lease_epoch=1)
+    second = _make_key(incarnation_id="inc-2", lease_epoch=2)
+    registry.reserve(
+        first,
+        image_digest=DIGEST_IMAGE,
+        volume_id=first.volume_name(),
+        labels_digest=LABELS_DIGEST,
+        nonce=NONCE,
+        enforce_unique_attempt=True,
+    )
+
+    with pytest.raises(BindingMismatchError, match="binding_mismatch"):
+        registry.reserve(
+            second,
+            image_digest=DIGEST_IMAGE,
+            volume_id=second.volume_name(),
+            labels_digest=LABELS_DIGEST,
+            nonce=NONCE,
+            enforce_unique_attempt=True,
+        )

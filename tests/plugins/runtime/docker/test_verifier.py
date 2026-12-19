@@ -515,3 +515,49 @@ def test_verify_termination_rejects_zero_finished_at(tmp_path: Path) -> None:
 
     with pytest.raises(VerificationError, match="invalid_finished_at"):
         verify_termination(inspected, record, spec.labels, cgroup_root=cgroup_root)
+
+
+@pytest.mark.parametrize(
+    "bad_timestamp",
+    [
+        "2026-12-19T21:00:00",
+        "2026-13-45T00:00:00Z",
+        "0001-01-01T00:00:00+05:00",
+        "9999-12-31T23:59:59-05:00",
+        "2026-12-19T21:00:00.1234567890Z",
+    ],
+)
+def test_verify_termination_rejects_invalid_and_overflow_timestamps(
+    tmp_path: Path, bad_timestamp: str
+) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    cgroup_root = tmp_path / "cgroup"
+    cgroup_root.mkdir()
+    registry.record_created(key, container_id=CONTAINER_ID)
+    record = registry.record_running(
+        key, container_id=CONTAINER_ID, started_at=bad_timestamp
+    )
+    bad_started = _make_inspected(spec, started_at=bad_timestamp)
+    bad_finished = _make_inspected(spec, finished_at=bad_timestamp)
+
+    with pytest.raises(VerificationError, match="invalid_started_at"):
+        verify_termination(bad_started, record, spec.labels, cgroup_root=cgroup_root)
+
+    valid_registry, valid_key, valid_spec = _setup_binding(tmp_path / "valid")
+    valid_registry.record_created(valid_key, container_id=CONTAINER_ID)
+    valid_record = valid_registry.record_running(
+        valid_key, container_id=CONTAINER_ID, started_at="2026-12-19T21:00:00Z"
+    )
+    with pytest.raises(VerificationError, match="invalid_finished_at"):
+        verify_termination(
+            bad_finished, valid_record, valid_spec.labels, cgroup_root=cgroup_root
+        )
+    valid_inspected = _make_inspected(valid_spec)
+    with pytest.raises(VerificationError, match="invalid_verified_at"):
+        verify_termination(
+            valid_inspected,
+            valid_record,
+            valid_spec.labels,
+            cgroup_root=cgroup_root,
+            verified_at=bad_timestamp,
+        )

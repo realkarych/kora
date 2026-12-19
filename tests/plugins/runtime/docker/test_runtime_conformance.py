@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from kora.conformance.common import Exercise
 from kora.conformance.runtime import (
     kora_capture,
     kora_exercise,
@@ -59,7 +60,7 @@ def kora_runtime_provider(tmp_path: Path) -> Runtime:
 
 
 @pytest.fixture
-def kora_runtime_exercise(tmp_path: Path) -> object:
+def kora_runtime_exercise(tmp_path: Path) -> Exercise:
     runtime = _make_runtime(tmp_path)
 
     async def exercise(ctx: ProtocolContext, marker: str) -> object:

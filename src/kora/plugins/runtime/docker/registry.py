@@ -471,6 +471,16 @@ def _read_file(dir_fd: int, name: str) -> bytes | None:
         os.close(descriptor)
 
 
+def _attempt_lock_name(execution_domain_id: str, attempt_id: str) -> str:
+    canonical = json.dumps(
+        {"attempt_id": attempt_id, "execution_domain_id": execution_domain_id},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    return f"attempt-{hashlib.sha256(canonical).hexdigest()}.lock"
+
+
 class BindingRegistry:
     """Durable fsync'd host-side registry for Docker worker container bindings."""
 
@@ -480,32 +490,56 @@ class BindingRegistry:
         os.close(fd)
 
     @contextmanager
-    def _locked_digest(self, digest: str) -> Generator[tuple[int, str], None, None]:
-        dir_fd = _open_directory(self.root)
+    def _open_flock(self, dir_fd: int, lock_name: str) -> Generator[None, None, None]:
         lock_fd: int | None = None
+        lock_flags = (
+            os.O_RDWR
+            | os.O_CREAT
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
-            lock_name = f"{digest}.lock"
-            record_name = f"{digest}.json"
-            lock_flags = (
-                os.O_RDWR
-                | os.O_CREAT
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_NONBLOCK", 0)
-            )
-            try:
-                lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
-            except OSError as error:
-                if error.errno == errno.ELOOP:
-                    raise BindingCorruptError("symlink_refused") from None
-                raise
+            for attempt in range(4):
+                try:
+                    lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
+                    break
+                except FileNotFoundError:
+                    if attempt == 3:
+                        raise
+                except OSError as error:
+                    if error.errno == errno.ELOOP:
+                        raise BindingCorruptError("symlink_refused") from None
+                    raise
+            if lock_fd is None:
+                raise BindingCorruptError("invalid_lock")
             info = os.fstat(lock_fd)
             if not stat.S_ISREG(info.st_mode):
                 raise BindingCorruptError("non_regular_lock")
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            yield dir_fd, record_name
+            yield
         finally:
             if lock_fd is not None:
                 os.close(lock_fd)
+
+    @contextmanager
+    def _locked_attempt(
+        self, execution_domain_id: str, attempt_id: str
+    ) -> Generator[None, None, None]:
+        dir_fd = _open_directory(self.root)
+        try:
+            lock_name = _attempt_lock_name(execution_domain_id, attempt_id)
+            with self._open_flock(dir_fd, lock_name):
+                yield
+        finally:
+            os.close(dir_fd)
+
+    @contextmanager
+    def _locked_digest(self, digest: str) -> Generator[tuple[int, str], None, None]:
+        dir_fd = _open_directory(self.root)
+        try:
+            with self._open_flock(dir_fd, f"{digest}.lock"):
+                yield dir_fd, f"{digest}.json"
+        finally:
             os.close(dir_fd)
 
     @contextmanager
@@ -588,34 +622,49 @@ class BindingRegistry:
         labels_digest: str,
         nonce: str,
         role: str = "candidate",
+        enforce_unique_attempt: bool = False,
     ) -> BindingRecord:
-        with self._locked_binding(key) as (dir_fd, record_name):
-            existing = self._read_locked(dir_fd, record_name, key)
-            if existing is not None:
-                if (
-                    existing.image_digest != image_digest
-                    or existing.volume_id != volume_id
-                    or existing.labels_digest != labels_digest
-                    or existing.nonce != nonce
-                    or existing.role != role
-                ):
-                    raise BindingMismatchError("existing_binding_differs")
-                return existing
-            record = BindingRecord(
-                key=key,
-                container_id=None,
-                container_name=key.container_name(),
-                image_digest=image_digest,
-                volume_id=volume_id,
-                started_at=None,
-                labels_digest=labels_digest,
-                nonce=nonce,
-                role=role,
-                state=BindingState.CREATING,
-                termination=None,
-            )
-            self._write_locked(dir_fd, record_name, record)
-            return record
+        def _reserve_locked() -> BindingRecord:
+            if enforce_unique_attempt:
+                existing_matches = self.find_by_attempt(
+                    attempt_id=key.attempt_id,
+                    execution_domain_id=key.execution_domain_id,
+                )
+                for match in existing_matches:
+                    if match.key != key:
+                        raise BindingMismatchError("binding_mismatch")
+            with self._locked_binding(key) as (dir_fd, record_name):
+                existing = self._read_locked(dir_fd, record_name, key)
+                if existing is not None:
+                    if (
+                        existing.image_digest != image_digest
+                        or existing.volume_id != volume_id
+                        or existing.labels_digest != labels_digest
+                        or existing.nonce != nonce
+                        or existing.role != role
+                    ):
+                        raise BindingMismatchError("existing_binding_differs")
+                    return existing
+                record = BindingRecord(
+                    key=key,
+                    container_id=None,
+                    container_name=key.container_name(),
+                    image_digest=image_digest,
+                    volume_id=volume_id,
+                    started_at=None,
+                    labels_digest=labels_digest,
+                    nonce=nonce,
+                    role=role,
+                    state=BindingState.CREATING,
+                    termination=None,
+                )
+                self._write_locked(dir_fd, record_name, record)
+                return record
+
+        if enforce_unique_attempt:
+            with self._locked_attempt(key.execution_domain_id, key.attempt_id):
+                return _reserve_locked()
+        return _reserve_locked()
 
     def record_created(
         self,

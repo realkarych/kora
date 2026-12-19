@@ -12,7 +12,6 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
-    model_validator,
 )
 
 from kora.ir import VcsRef
@@ -50,6 +49,7 @@ from kora.plugins.runtime.docker.verifier import (
     DEFAULT_CGROUP_ROOT,
     VerificationError,
     cleanup_verified_container,
+    parse_rfc3339,
     resolve_ambiguous_create,
     verify_container_identity,
     verify_hardened_config,
@@ -94,9 +94,10 @@ from kora.protocols.vcs import WorkspaceTarget, printable_path
 
 RUNTIME_NAME: Final[str] = "docker"
 MAX_PATH_LENGTH: Final[int] = 4052
-MAX_HANDLE_BYTES: Final[int] = 16_384
 ZERO_TIMESTAMP: Final[str] = "0001-01-01T00:00:00Z"
-_CONTAINER_LABEL_VALUE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_CONTAINER_LABEL_VALUE: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+)
 
 COMPONENT: Final[str] = CATALOG.register_component("runtime.docker")
 
@@ -185,11 +186,6 @@ class DockerRuntimeConfiguration(BoundaryModel):
     ] = DEFAULT_TIMEOUT_SECONDS
     max_response_bytes: Annotated[StrictInt, Field(gt=0)] = DEFAULT_MAX_RESPONSE_BYTES
 
-    @model_validator(mode="after")
-    def verify_digest_pinned_image(self) -> "DockerRuntimeConfiguration":
-        validate_image_ref(self.image)
-        return self
-
     def capabilities(self) -> RuntimeCapabilities:
         """Return immutable capabilities advertised by the Docker runtime."""
         return RuntimeCapabilities(
@@ -210,33 +206,8 @@ CONFIG_SCHEMA: Final[JsonObject] = parse_json_object(
 )
 
 
-_RFC3339_NANOS: Final[re.Pattern[str]] = re.compile(
-    r"^(?P<head>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"
-    r"(?:\.(?P<frac>\d+))?(?P<tz>Z|[+-]\d{2}:\d{2})$"
-)
-
-
 def _utc_rfc3339(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
-def _parse_rfc3339(value: str) -> datetime:
-    match = _RFC3339_NANOS.fullmatch(value)
-    if match is None:
-        raise VerificationError("invalid_timestamp")
-    head = match.group("head")
-    frac = match.group("frac")
-    tz = match.group("tz")
-    normalized_tz = "+00:00" if tz == "Z" else tz
-    if frac is None:
-        normalized = f"{head}{normalized_tz}"
-    else:
-        micros = frac[:6].ljust(6, "0")
-        normalized = f"{head}.{micros}{normalized_tz}"
-    try:
-        return datetime.fromisoformat(normalized).astimezone(UTC)
-    except ValueError as error:
-        raise VerificationError("invalid_timestamp") from error
 
 
 def _labels_for_record(record: BindingRecord) -> dict[str, str]:
@@ -306,8 +277,10 @@ def _container_evidence_for(
         ),
         image_digest=evidence.image_digest,
         restart_count=evidence.restart_count,
-        started_at=_parse_rfc3339(evidence.started_at),
-        confirmed_started_at=_parse_rfc3339(evidence.started_at),
+        started_at=parse_rfc3339(evidence.started_at, code="invalid_started_at"),
+        confirmed_started_at=parse_rfc3339(
+            evidence.started_at, code="invalid_started_at"
+        ),
         status="exited",
         pid=0,
         cgroup_absent=evidence.cgroup_absent,
@@ -394,7 +367,9 @@ class DockerRuntime:
         retryable: bool = False,
     ) -> Never:
         ctx.logger.emit(OPERATION_REFUSED, operation=operation, code=code)
-        raise KoraProtocolError(code, message, retryable, {"operation": operation})
+        raise KoraProtocolError(
+            code, message, retryable, {"operation": operation}
+        ) from None
 
     def _refuse_from_error(
         self,
@@ -693,6 +668,7 @@ class DockerRuntime:
             if record.started_at is not None and started_at != record.started_at:
                 raise VerificationError("started_at_changed")
             if record.started_at is None and started_at is not None:
+                parse_rfc3339(started_at, code="invalid_started_at")
                 record = self.registry.record_running(
                     record.key,
                     container_id=container_id,
@@ -802,6 +778,7 @@ class DockerRuntime:
                 labels_digest=spec.labels_digest,
                 nonce=spec.nonce,
                 role=spec.role,
+                enforce_unique_attempt=True,
             )
         except RegistryError as error:
             self._refuse_from_error(ctx, "submit", error)
@@ -886,6 +863,7 @@ class DockerRuntime:
             started_at = _valid_started_at(_extract_state(after))
             if started_at is None:
                 raise VerificationError("missing_started_at")
+            parse_rfc3339(started_at, code="invalid_started_at")
             self.registry.record_running(
                 record.key,
                 container_id=record.container_id,
@@ -1043,7 +1021,9 @@ class DockerRuntime:
         )
         try:
             container_evidence = _container_evidence_for(terminated, evidence)
-            observed_at = _parse_rfc3339(evidence.verified_at)
+            observed_at = parse_rfc3339(
+                evidence.verified_at, code="invalid_verified_at"
+            )
         except VerificationError as error:
             self._refuse_from_error(ctx, "quiescence", error)
         self._emit_lifecycle(ctx, "quiescence", "verified")
@@ -1079,7 +1059,7 @@ class DockerRuntime:
         )
         try:
             container_evidence = _container_evidence_for(terminated, evidence)
-            stopped_at = _parse_rfc3339(evidence.finished_at)
+            stopped_at = parse_rfc3339(evidence.finished_at, code="invalid_finished_at")
         except VerificationError as error:
             self._refuse_from_error(ctx, "retire", error)
         try:

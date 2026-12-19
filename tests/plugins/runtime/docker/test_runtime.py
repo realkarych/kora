@@ -1,10 +1,13 @@
+import asyncio
 import json
 import os
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
 import pytest
+from pydantic import ValidationError
 
 from kora.conformance.capture import Capture, captured
 from kora.ir.json import JsonObjectField
@@ -454,6 +457,13 @@ async def test_submit_refuses_missing_image_foreign_domain_secrets_and_drift(
             await good_runtime.submit(
                 _make_workload(secret_refs={"API_KEY": "secret://env/API_KEY"}), ctx
             )
+        with pytest.raises(KoraProtocolError) as has_creds:
+            await good_runtime.submit(
+                _make_workload(
+                    harness_credentials={"TOKEN": "secret://env/HARNESS_TOKEN"}
+                ),
+                ctx,
+            )
         await good_runtime.submit(_make_workload(attempt_id="attempt-1"), ctx)
         with pytest.raises(KoraProtocolError) as foreign_binding:
             await good_runtime.submit(
@@ -469,6 +479,7 @@ async def test_submit_refuses_missing_image_foreign_domain_secrets_and_drift(
     assert bad_domain.value.code == "domain_mismatch"
     assert bad_attempt.value.code == "attempt_invalid"
     assert has_secret.value.code == "unsupported"
+    assert has_creds.value.code == "unsupported"
     assert foreign_binding.value.code == "binding_mismatch"
 
 
@@ -642,12 +653,6 @@ async def test_retire_refuses_invalid_exit_states_without_deleting(
                 record["RestartCount"] = 1
             elif mutation == "started_at":
                 st["StartedAt"] = "2026-12-19T22:00:00Z"
-            elif mutation == "pid":
-                st["Status"] = "exited"
-                st["Pid"] = 42
-                st["FinishedAt"] = "2026-12-19T21:00:05Z"
-            elif mutation == "oom_killed":
-                st["OOMKilled"] = "false"
 
         if mutation == "pid":
             record = engine.containers[CONTAINER_ID]
@@ -670,3 +675,114 @@ async def test_retire_refuses_invalid_exit_states_without_deleting(
     assert err.value.code == expected_code
     assert not any(call[0] == "remove_container_and_volume" for call in engine.calls)
     assert CONTAINER_ID in engine.containers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_timestamp",
+    [
+        "2026-12-19T21:00:00",
+        "2026-13-45T00:00:00Z",
+        "0001-01-01T00:00:00+05:00",
+        "9999-12-31T23:59:59-05:00",
+        "2026-12-19T21:00:00.1234567890Z",
+    ],
+)
+async def test_start_refuses_invalid_timestamp_before_persisting_running(
+    tmp_path: Path, bad_timestamp: str
+) -> None:
+    config = _make_config(tmp_path)
+    engine = InMemoryDockerEngine(
+        images={IMAGE_REF: {"Id": IMAGE_DIGEST}},
+        next_container_id=CONTAINER_ID,
+        started_at_value=bad_timestamp,
+    )
+    registry = BindingRegistry(Path(config.state_root))
+    runtime = DockerRuntime(config, engine=engine, registry=registry)
+    workload = _make_workload()
+    key = _binding_key(config, workload)
+
+    with captured(TEST_COMPONENT, LoggingSettings(), "inst", _utc_now) as diag:
+        ctx = _make_context(diag)
+        handle = await runtime.submit(workload, ctx)
+        with pytest.raises(KoraProtocolError) as start_err:
+            await runtime.start(handle, ctx)
+        with pytest.raises(KoraProtocolError) as cancel_err:
+            await runtime.cancel(handle, timedelta(seconds=1), ctx)
+
+    assert start_err.value.code == "invalid_started_at"
+    assert cancel_err.value.code == "invalid_started_at"
+    record = registry.get(key)
+    assert record is not None
+    assert record.state == BindingState.CREATED
+    assert record.started_at is None
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("image", "python:3.11"),
+        ("user", "0:0"),
+        ("timeout_seconds", float("nan")),
+        ("timeout_seconds", float("inf")),
+        ("timeout_seconds", -1.0),
+    ],
+)
+def test_configuration_rejects_unsafe_values(
+    tmp_path: Path, field_name: str, value: object
+) -> None:
+    base: dict[str, object] = {
+        "socket_path": str(tmp_path / "docker.sock"),
+        "state_root": str(tmp_path / "bindings"),
+        "execution_domain_id": "domain-1",
+        "worker_id": "worker-1",
+        "incarnation_id": "inc-1",
+        "lease_epoch": 1,
+        "image": IMAGE_REF,
+        "user": "65534:65534",
+        "entrypoint": ("/usr/local/bin/python3", "-I"),
+        "pids_limit": 16,
+        "memory_bytes": 64 * 1024 * 1024,
+        "cgroup_root": str(tmp_path / "cgroup"),
+    }
+    base[field_name] = value
+
+    with pytest.raises(ValidationError):
+        DockerRuntimeConfiguration.model_validate(base)
+
+
+def test_concurrent_submit_enforces_single_binding_per_attempt(tmp_path: Path) -> None:
+    cfg_one = _make_config(tmp_path, incarnation_id="inc-1", lease_epoch=1)
+    cfg_two = _make_config(tmp_path, incarnation_id="inc-2", lease_epoch=2)
+    registry = BindingRegistry(Path(cfg_one.state_root))
+    engine = InMemoryDockerEngine(images={IMAGE_REF: {"Id": IMAGE_DIGEST}})
+    rt_one = DockerRuntime(cfg_one, engine=engine, registry=registry)
+    rt_two = DockerRuntime(cfg_two, engine=engine, registry=registry)
+    wl_one = _make_workload(request_digest=REQUEST_DIGEST)
+    wl_two = _make_workload(request_digest=OTHER_REQUEST_DIGEST)
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+    outcome_lock = threading.Lock()
+
+    def run_submit(rt: DockerRuntime, wl: Workload) -> None:
+        with captured(TEST_COMPONENT, LoggingSettings(), "inst", _utc_now) as diag:
+            ctx = _make_context(diag)
+            barrier.wait(timeout=5)
+            try:
+                asyncio.run(rt.submit(wl, ctx))
+                result = "ok"
+            except KoraProtocolError as error:
+                result = error.code
+        with outcome_lock:
+            outcomes.append(result)
+
+    t1 = threading.Thread(target=run_submit, args=(rt_one, wl_one))
+    t2 = threading.Thread(target=run_submit, args=(rt_two, wl_two))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert sorted(outcomes) == ["binding_mismatch", "ok"]
+    assert len(engine.containers) == 1
+    assert len(engine.create_payloads) == 1
