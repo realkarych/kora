@@ -617,8 +617,14 @@ class KoraClient:
 
         def decode(value: JsonObject) -> WebhookResult:
             response = WebhookResponse.model_validate(value)
-            if response.items and response.items[0].name != command.trigger_name:
-                raise ValueError("The response identifies a different webhook.")
+            if response.items:
+                item = response.items[0]
+                if item.name != command.trigger_name:
+                    raise ValueError("The response identifies a different webhook.")
+                if command.action in ("pause", "resume") and item.paused != (
+                    command.action == "pause"
+                ):
+                    raise ValueError("The webhook state contradicts the action.")
             return WebhookResult(response, value)
 
         path = WEBHOOK_PATH.format(

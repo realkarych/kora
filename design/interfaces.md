@@ -154,7 +154,7 @@ The operating MCP tool `kora_webhook` takes `namespace`, `graph`, `trigger_name`
 | `pause` | `POST /pause` | Refuse deliveries and retries. Accepted work continues. |
 | `resume` | `POST /resume` | Use the saved initiating identity again. |
 
-A successful response has status 200 and an `items` array with at most one entry containing `name`, `binding_id` and `paused`. An Operator without Viewer receives an empty array on mutation. Provision the [private signing key](trust.md#webhook-permissions) using the returned binding ID. The binding cannot accept deliveries without it.
+A successful response has status 200 and an `items` array with at most one entry containing `name`, `binding_id` and `paused`. An Operator without Viewer receives an empty array on mutation. If a returned name or pause state contradicts the command, the clients report an unknown outcome (`CLT003`). Check the binding with Viewer access before retrying. Provision the [private signing key](trust.md#webhook-permissions) using the returned binding ID. The binding cannot accept deliveries without it.
 
 Send `POST /api/v1/hooks/default/feedback/orders` with the graph parameters as the JSON body, up to 4 MiB before graph-specific limits. The [receiver](../src/kora/api/webhook_delivery.py) verifies the original bytes before parsing them. The sender supplies three [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md#symmetric-signature-scheme-hmac-sha256) headers, each exactly once.
 

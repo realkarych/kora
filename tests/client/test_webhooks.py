@@ -61,11 +61,14 @@ async def invoke(
     ("action", "method", "suffix", "paused"),
     [
         ("set", "PUT", "", False),
+        ("set", "PUT", "", True),
         ("show", "GET", "/status", True),
         ("pause", "POST", "/pause", True),
         ("resume", "POST", "/resume", False),
         ("show", "GET", "/status", None),
         ("set", "PUT", "", None),
+        ("pause", "POST", "/pause", None),
+        ("resume", "POST", "/resume", None),
     ],
 )
 async def test_webhook_clients_manage_a_binding_without_a_body(
@@ -93,16 +96,28 @@ async def test_webhook_clients_manage_a_binding_without_a_body(
 
 
 @pytest.mark.asyncio
-async def test_webhook_clients_refuse_another_trigger() -> None:
-    document: JsonObject = {"items": [{**VIEW, "name": "other_hook"}]}
+@pytest.mark.parametrize(
+    ("action", "item"),
+    [
+        ("show", {**VIEW, "name": "other_hook"}),
+        ("pause", VIEW),
+        ("resume", {**VIEW, "paused": True}),
+    ],
+)
+async def test_webhook_clients_refuse_a_contradictory_receipt(
+    action: str, item: JsonObject
+) -> None:
+    document: JsonObject = {"items": [item]}
 
-    requests, cli, result = await invoke("show", document)
+    requests, cli, result = await invoke(action, document)
 
     assert len(requests) == 2
     assert cli.code == 1
     assert result["isError"] is True
     assert result["structuredContent"] == json.loads(cli.stdout)
-    assert child(result, "structuredContent", "error")["code"] == "CLT003"
+    error = child(result, "structuredContent", "error")
+    assert error["code"] == "CLT003"
+    assert child(error, "details")["outcome"] == "unknown"
 
 
 @pytest.mark.asyncio
