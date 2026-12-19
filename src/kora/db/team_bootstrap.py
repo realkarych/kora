@@ -7,7 +7,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 from sqlalchemy import insert, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db import DB_COMPONENT, DB_LOGGER_NAME, TEAM_BOOTSTRAP_COMPLETED
@@ -18,6 +18,7 @@ from kora.db.bootstrap import (
     digest_of,
     take_credential,
 )
+from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, Dialect
 from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.db.native_values import NAMESPACE_POLICY_NATIVE_LIMIT, native_value_bound
@@ -31,6 +32,7 @@ from kora.db.tables import (
     worker,
 )
 from kora.db.team_authorization_schema import team_authorization_available
+from kora.db.token_statements import REVOKED
 from kora.db.types import normalise_timestamp
 from kora.observability import current_diagnostics
 
@@ -89,12 +91,13 @@ def validate_issuer(value: str) -> str:
         raise TeamBootstrapInputError("invalid issuer")
     try:
         parsed = urlsplit(value)
+        port = parsed.port
     except ValueError:
         raise TeamBootstrapInputError("invalid issuer") from None
     if (
         not parsed.hostname
         or parsed.username is not None
-        or parsed.port == 0
+        or port == 0
         or parsed.netloc.endswith(":")
     ):
         raise TeamBootstrapInputError("invalid issuer")
@@ -163,6 +166,8 @@ async def _persist_team_bootstrap(
     clock: Clock,
     randomness: Randomness,
 ) -> TeamBootstrapOutcome:
+    if not await team_authorization_available(connection):
+        raise TeamBootstrapRefused()
     await _lock_team_registry(connection, dialect)
     if not await team_authorization_available(connection):
         raise TeamBootstrapRefused()
@@ -281,7 +286,13 @@ async def bootstrap_team(
                 connection, database.dialect, ns, iss, sub, clock, randomness
             )
         )
-    except (TeamBootstrapRefused, IntegrityError):
+    except (
+        TeamBootstrapRefused,
+        ClaimSourcesRejected,
+        IntegrityError,
+        OperationalError,
+        ProgrammingError,
+    ):
         return _emit_bootstrap(TeamBootstrapOutcome.REFUSED)
     return _emit_bootstrap(outcome)
 
@@ -316,6 +327,8 @@ async def _persist_worker_token(
     clock: Clock,
     randomness: Randomness,
 ) -> tuple[str, bool]:
+    if not await team_authorization_available(connection):
+        raise WorkerTokenRefused()
     await _lock_worker_registry(connection, dialect)
     if not await team_authorization_available(connection):
         raise WorkerTokenRefused()
@@ -375,9 +388,21 @@ async def _persist_worker_token(
         .where(api_token.c.id == existing_ids[0])
         .with_for_update(),
     )
-    if row is None or not _matches_worker_token(row, worker_id, namespace_id, runtime):
+    if (
+        row is None
+        or not _matches_worker_token(row, worker_id, namespace_id, runtime)
+        or row.expires_at == REVOKED
+        or (row.expires_at is not None and now >= row.expires_at)
+    ):
         raise WorkerTokenRefused()
     if row.digest == digest:
+        raise WorkerTokenRefused()
+    other_worker = await connection.scalar(
+        select(worker.c.id)
+        .where(worker.c.token_id == row.id, worker.c.id != worker_id)
+        .limit(1)
+    )
+    if other_worker is not None:
         raise WorkerTokenRefused()
     if worker_row is not None and (worker_row[0] != row.id or worker_row[1] != runtime):
         raise WorkerTokenRefused()
@@ -429,7 +454,12 @@ async def issue_worker_token(
                 randomness,
             )
         )
-    except IntegrityError:
+    except (
+        ClaimSourcesRejected,
+        IntegrityError,
+        OperationalError,
+        ProgrammingError,
+    ):
         raise WorkerTokenRefused() from None
     return WorkerTokenIssuance(
         token_id=token_id,

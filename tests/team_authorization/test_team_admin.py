@@ -6,12 +6,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
-from unittest.mock import AsyncMock, create_autospec
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from httpx import AsyncClient
+from pydantic import ValidationError
 from sqlalchemy import insert, select
 
 from kora.api.application import create_application
@@ -25,6 +25,13 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import event, team_identity, team_membership
 from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import JsonObject
+from kora.models.team_admin import (
+    AdminIdentitiesCommand,
+    AdminMembersCommand,
+    AdminTokensCommand,
+    IdentityRecord,
+    MemberRecord,
+)
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
 from tests.api.deployment_cases import HARNESS, preparer
@@ -134,14 +141,14 @@ async def seed_team(database: Database, clock: AuthorityClock) -> SeededTeam:
 
 async def issue_token(
     browser: AsyncClient,
-    transport: AsyncMock,
+    responses: list[httpx.Response],
     signer: RSAPrivateKey,
     subject: str,
     purpose: str = "cli",
 ) -> TokenReceipt:
     query = sign_in_query(await browser.get(LOGIN))
-    transport.send.return_value = httpx.Response(
-        200, json=issued(signer, query["nonce"], {"sub": subject})
+    responses.append(
+        httpx.Response(200, json=issued(signer, query["nonce"], {"sub": subject}))
     )
     signed_in = await browser.get(
         CALLBACK, params={"state": query["state"], "code": CODE}
@@ -164,8 +171,12 @@ async def admin_app(
     allowlist_raw: str | None = INSTANCE_ADMIN_RAW,
     origin: str = ORIGIN,
     max_memberships: int = 10_000,
-) -> AsyncGenerator[tuple[AsyncClient, AsyncMock]]:
-    transport = create_autospec(AsyncClient, instance=True)
+) -> AsyncGenerator[tuple[AsyncClient, list[httpx.Response]]]:
+    responses: list[httpx.Response] = []
+    transport = AsyncClient(
+        transport=httpx.MockTransport(lambda _request: responses.pop(0)),
+        trust_env=False,
+    )
     team = team_routes(
         origin,
         ConsoleAssets(b"doc", {}),
@@ -191,6 +202,7 @@ async def admin_app(
         team_admin=routes,
     )
     async with (
+        transport,
         lifespan(app),
         AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -198,7 +210,7 @@ async def admin_app(
             trust_env=False,
         ) as browser,
     ):
-        yield browser, transport
+        yield browser, responses
 
 
 def test_parse_instance_admins_validation() -> None:
@@ -212,6 +224,8 @@ def test_parse_instance_admins_validation() -> None:
     for bad in (
         "not-json",
         '[{"issuer":"http://idp.example.test","subject":"a"}]',
+        '[{"issuer":"https://idp.example.test:99999","subject":"a"}]',
+        '[{"issuer":"https://idp.example.test:abc","subject":"a"}]',
         '[{"issuer":"https://idp.example.test","subject":"a","extra":true}]',
         '{"issuer":"https://idp.example.test","subject":"a"}',
     ):
@@ -588,7 +602,11 @@ async def test_admin_cli_and_mcp_parity_over_https(
 ) -> None:
     clock = AuthorityClock()
     seeded = await seed_team(database, clock)
-    transport = create_autospec(AsyncClient, instance=True)
+    responses: list[httpx.Response] = []
+    transport = AsyncClient(
+        transport=httpx.MockTransport(lambda _request: responses.pop(0)),
+        trust_env=False,
+    )
     tls = write_tls_material(tmp_path)
     trust = ssl.create_default_context(cafile=str(tls.authority))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -618,6 +636,7 @@ async def test_admin_cli_and_mcp_parity_over_https(
             team_admin=routes,
         )
         async with (
+            transport,
             serve(app, listener, tls),
             AsyncClient(
                 base_url=origin,
@@ -626,8 +645,8 @@ async def test_admin_cli_and_mcp_parity_over_https(
                 headers={"Connection": "close"},
             ) as browser,
         ):
-            cli_tok = await issue_token(browser, transport, signer, SUBJECT, "cli")
-            mcp_tok = await issue_token(browser, transport, signer, SUBJECT, "mcp")
+            cli_tok = await issue_token(browser, responses, signer, SUBJECT, "cli")
+            mcp_tok = await issue_token(browser, responses, signer, SUBJECT, "mcp")
             common = {"KORA_URL": origin, "KORA_CA_BUNDLE": str(tls.authority)}
             env = common | {"KORA_NAMESPACE": NAMESPACE, "KORA_TOKEN": cli_tok.token}
             session = await start(
@@ -828,3 +847,120 @@ async def test_disabled_admin_does_not_satisfy_last_admin_guard(
     assert bad_query.headers["cache-control"] == "no-store"
     assert bad_owner.status_code == 422
     assert bad_owner.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_zero_membership_instance_admin_and_auth_before_validation(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    preparer: DeploymentPreparer,
+) -> None:
+    clock = AuthorityClock()
+    seeded = await seed_team(database, clock)
+    break_glass_sub = "break-glass-sub"
+    async with database.transaction() as writer:
+        break_glass_id = Seeder(writer).new_id()
+        await writer.execute(
+            insert(team_identity).values(
+                id=break_glass_id,
+                issuer=ISSUER,
+                subject=break_glass_sub,
+                enabled=True,
+                created_at=clock.now(),
+                updated_at=clock.now(),
+            )
+        )
+    allowlist = json.dumps([{"issuer": ISSUER, "subject": break_glass_sub}])
+    async with admin_app(
+        database, api_capture, client, clock, preparer, allowlist_raw=allowlist
+    ) as (browser, transport):
+        bg = await issue_token(browser, transport, signer, break_glass_sub)
+        viewer = await issue_token(browser, transport, signer, "viewer-sub")
+        bg_h = {"authorization": "Bearer " + bg.token}
+        viewer_h = {"authorization": "Bearer " + viewer.token}
+        missing_token = IdentifierGenerator(clock.now).new()
+
+        ns_denied = await browser.get(
+            f"/api/v1/namespaces/{NAMESPACE}/memberships", headers=bg_h
+        )
+        created = await browser.post(
+            "/api/v1/admin/identities",
+            headers=bg_h,
+            json={"issuer": ISSUER, "subject": "created-by-bg"},
+        )
+        updated = await browser.patch(
+            f"/api/v1/admin/identities/{seeded.viewer_owner}",
+            headers=bg_h,
+            json={"enabled": True},
+        )
+        revoked = await browser.delete(
+            f"/api/v1/admin/tokens/{missing_token}", headers=bg_h
+        )
+        unpriv_bad_body = await browser.post(
+            "/api/v1/admin/identities",
+            headers=viewer_h | {"content-type": "application/json"},
+            content=b"{bad",
+        )
+        bg_bad_body = await browser.post(
+            "/api/v1/admin/identities",
+            headers=bg_h | {"content-type": "application/json"},
+            content=b"{bad",
+        )
+    diagnostics = json.dumps(api_capture.finish())
+
+    assert ns_denied.status_code == 403
+    assert created.status_code == 201
+    assert updated.status_code == 200
+    assert revoked.status_code == 204
+    assert unpriv_bad_body.status_code == 403
+    assert bg_bad_body.status_code == 422
+    assert "validation_error" in diagnostics
+    assert break_glass_sub not in diagnostics
+    assert "created-by-bg" not in diagnostics
+
+
+@pytest.mark.parametrize("bad_id", ["abc", "01arminvalid00000000000000", "0" * 27])
+def test_team_admin_models_require_ulid_ids(bad_id: str) -> None:
+    member_error: ValidationError | None = None
+    identity_error: ValidationError | None = None
+    members_cmd_error: ValidationError | None = None
+    identities_cmd_error: ValidationError | None = None
+    tokens_cmd_error: ValidationError | None = None
+
+    try:
+        MemberRecord(
+            owner_id=bad_id,
+            enabled=True,
+            viewer=True,
+            operator=False,
+            editor=False,
+            admin=False,
+            transcripts=False,
+            approve=False,
+        )
+    except ValidationError as caught:
+        member_error = caught
+    try:
+        IdentityRecord(owner_id=bad_id, enabled=True)
+    except ValidationError as caught:
+        identity_error = caught
+    try:
+        AdminMembersCommand(action="remove", namespace=NAMESPACE, owner_id=bad_id)
+    except ValidationError as caught:
+        members_cmd_error = caught
+    try:
+        AdminIdentitiesCommand(action="set", owner_id=bad_id, enabled=False)
+    except ValidationError as caught:
+        identities_cmd_error = caught
+    try:
+        AdminTokensCommand(action="revoke", token_id=bad_id)
+    except ValidationError as caught:
+        tokens_cmd_error = caught
+
+    assert member_error is not None
+    assert identity_error is not None
+    assert members_cmd_error is not None
+    assert identities_cmd_error is not None
+    assert tokens_cmd_error is not None

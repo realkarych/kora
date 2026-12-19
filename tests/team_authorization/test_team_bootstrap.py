@@ -24,8 +24,10 @@ from kora.db.team_bootstrap import (
     bootstrap_team,
     issue_worker_token,
 )
+from kora.db.token_statements import REVOKED
 from tests.api.support import api_capture
 from tests.db.seed import Seeder
+from tests.support.databases import sqlite_settings
 
 __all__ = ["api_capture"]
 
@@ -141,6 +143,8 @@ async def test_bootstrap_team_refuses_user_api_token(database: Database) -> None
         (NAMESPACE, "https://idp.example.test?a=1", SUBJECT),
         (NAMESPACE, "https://idp.example.test#frag", SUBJECT),
         (NAMESPACE, "https://user@idp.example.test", SUBJECT),
+        (NAMESPACE, "https://idp.example.test:99999", SUBJECT),
+        (NAMESPACE, "https://idp.example.test:abc", SUBJECT),
         (NAMESPACE, ISSUER, ""),
         (NAMESPACE, ISSUER, "bad\x00sub"),
         (NAMESPACE, ISSUER, "ü"),
@@ -230,14 +234,25 @@ async def test_issue_and_rotate_worker_token(database: Database) -> None:
 
 
 @pytest.mark.asyncio
-async def test_issue_worker_token_refuses_personal_authority_and_missing_namespace(
+async def test_issue_worker_token_refuses_missing_namespace(
     database: Database,
 ) -> None:
     await bootstrap_team(database, NAMESPACE, ISSUER, SUBJECT, clock)
 
-    with pytest.raises(WorkerTokenRefused):
+    error: WorkerTokenRefused | None = None
+    try:
         await issue_worker_token(database, "worker-1", "unknown_ns", "local", clock)
+    except WorkerTokenRefused as caught:
+        error = caught
 
+    assert error is not None
+
+
+@pytest.mark.asyncio
+async def test_issue_worker_token_refuses_personal_authority(
+    database: Database,
+) -> None:
+    await bootstrap_team(database, NAMESPACE, ISSUER, SUBJECT, clock)
     async with database.transaction() as writer:
         seed = Seeder(writer)
         ns_id = await writer.scalar(
@@ -258,8 +273,114 @@ async def test_issue_worker_token_refuses_personal_authority_and_missing_namespa
             )
         )
 
-    with pytest.raises(WorkerTokenRefused):
+    error: WorkerTokenRefused | None = None
+    try:
         await issue_worker_token(database, "worker-1", NAMESPACE, "local", clock)
+    except WorkerTokenRefused as caught:
+        error = caught
+
+    assert error is not None
+
+
+@pytest.mark.asyncio
+async def test_issue_worker_token_refuses_rotation_when_revoked_or_shared(
+    database: Database,
+) -> None:
+    await bootstrap_team(database, NAMESPACE, ISSUER, SUBJECT, clock)
+    first = await issue_worker_token(database, "worker-1", NAMESPACE, "local", clock)
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        await writer.execute(
+            insert(worker).values(
+                id="other-worker",
+                incarnation_id=seed.new_id(),
+                execution_domain_id=seed.new_id(),
+                runtime="local",
+                version="1",
+                capacity=1,
+                last_seen_at=NOW,
+                token_id=first.token_id,
+                created_at=NOW,
+                updated_at=NOW,
+            )
+        )
+
+    shared_error: WorkerTokenRefused | None = None
+    try:
+        await issue_worker_token(
+            database, "worker-1", NAMESPACE, "local", clock, rotate=True
+        )
+    except WorkerTokenRefused as caught:
+        shared_error = caught
+    async with database.transaction() as writer:
+        await writer.execute(worker.delete())
+        await writer.execute(
+            api_token.update()
+            .where(api_token.c.id == first.token_id)
+            .values(expires_at=REVOKED)
+        )
+    revoked_error: WorkerTokenRefused | None = None
+    try:
+        await issue_worker_token(
+            database, "worker-1", NAMESPACE, "local", clock, rotate=True
+        )
+    except WorkerTokenRefused as caught:
+        revoked_error = caught
+
+    assert shared_error is not None
+    assert revoked_error is not None
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_and_worker_token_refuse_unmigrated_database(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    database = Database(sqlite_settings(tmp_path / "empty.sqlite3"))
+    try:
+        outcome = await bootstrap_team(database, NAMESPACE, ISSUER, SUBJECT, clock)
+        token_error: WorkerTokenRefused | None = None
+        try:
+            await issue_worker_token(database, "worker-1", NAMESPACE, "local", clock)
+        except WorkerTokenRefused as caught:
+            token_error = caught
+    finally:
+        await database.close()
+    events = json.dumps(api_capture.finish())
+
+    assert outcome is TeamBootstrapOutcome.REFUSED
+    assert token_error is not None
+    assert "db.team_bootstrap.completed" in events
+    assert "refused" in events
+    assert ISSUER not in events
+    assert SUBJECT not in events
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_and_worker_token_refuse_pre_0036_database(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
+    from tests.db.test_ordinary_sqlite_upgrade import prepare_revision
+
+    db_path = tmp_path / "pre0036.sqlite3"
+    settings = sqlite_settings(db_path)
+    await prepare_revision(settings, FIRST_CLAIM_CATALOG_REVISION)
+    database = Database(settings)
+    try:
+        outcome = await bootstrap_team(database, NAMESPACE, ISSUER, SUBJECT, clock)
+        token_error: WorkerTokenRefused | None = None
+        try:
+            await issue_worker_token(database, "worker-1", NAMESPACE, "local", clock)
+        except WorkerTokenRefused as caught:
+            token_error = caught
+    finally:
+        await database.close()
+    events = json.dumps(api_capture.finish())
+
+    assert outcome is TeamBootstrapOutcome.REFUSED
+    assert token_error is not None
+    assert "db.team_bootstrap.completed" in events
+    assert "refused" in events
 
 
 def test_db_cli_bootstrap_and_worker_token(

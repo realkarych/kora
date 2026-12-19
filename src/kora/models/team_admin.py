@@ -5,6 +5,7 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
+    StrictStr,
     StringConstraints,
     field_validator,
 )
@@ -12,7 +13,9 @@ from pydantic_core import PydanticCustomError
 
 from kora.models.errors import WireRecord
 from kora.models.launchable_graphs import GraphName
-from kora.protocols.identity_records import Identifier
+from kora.models.run_events import ULID_PATTERN
+
+UlidId = Annotated[StrictStr, Field(pattern=f"^{ULID_PATTERN}$")]
 
 SubjectText = Annotated[
     str,
@@ -33,12 +36,13 @@ def _validate_issuer(value: str) -> str:
         raise PydanticCustomError("invalid_issuer", "Issuer URL is invalid.")
     try:
         parsed = urlsplit(value)
+        port = parsed.port
     except ValueError:
         raise PydanticCustomError("invalid_issuer", "Issuer URL is invalid.") from None
     if (
         not parsed.hostname
         or parsed.username is not None
-        or parsed.port == 0
+        or port == 0
         or parsed.netloc.endswith(":")
     ):
         raise PydanticCustomError("invalid_issuer", "Issuer URL is invalid.")
@@ -55,7 +59,7 @@ class MembershipFlags(WireRecord):
 
 
 class MemberRecord(MembershipFlags):
-    owner_id: Identifier
+    owner_id: UlidId
     enabled: StrictBool
 
 
@@ -65,7 +69,7 @@ class MemberList(WireRecord):
 
 class MembershipRemoved(WireRecord):
     namespace: GraphName
-    owner_id: Identifier
+    owner_id: UlidId
     removed: Literal[True]
 
 
@@ -99,7 +103,7 @@ class IdentityUpdate(WireRecord):
 
 
 class IdentityRecord(WireRecord):
-    owner_id: Identifier
+    owner_id: UlidId
     enabled: StrictBool
 
 
@@ -110,7 +114,7 @@ class TokenRevoked(WireRecord):
 class AdminMembersCommand(WireRecord):
     action: Literal["list", "set", "remove"]
     namespace: GraphName
-    owner_id: Identifier | None = None
+    owner_id: UlidId | None = None
     viewer: StrictBool | None = None
     operator: StrictBool | None = None
     editor: StrictBool | None = None
@@ -128,7 +132,7 @@ class AdminAccountCommand(WireRecord):
 
 class AdminIdentitiesCommand(WireRecord):
     action: Literal["create", "set"]
-    owner_id: Identifier | None = None
+    owner_id: UlidId | None = None
     issuer: IssuerUrl | None = Field(default=None, repr=False)
     subject: SubjectText | None = Field(default=None, repr=False)
     enabled: StrictBool | None = None
@@ -141,4 +145,4 @@ class AdminIdentitiesCommand(WireRecord):
 
 class AdminTokensCommand(WireRecord):
     action: Literal["revoke"]
-    token_id: Identifier
+    token_id: UlidId
