@@ -53,6 +53,11 @@ from kora.ir.json import (
     JsonShapeError,
     parse_json_object,
 )
+from kora.ir.structured_output import (
+    StructuredOutputValidationError,
+    parse_structured_output,
+    structured_output_digest,
+)
 from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
@@ -213,10 +218,6 @@ class GraphDetails:
 class ListedRunEvents:
     response: RunEventPage
     document: JsonObject
-
-
-def listed_run_events(value: JsonObject) -> ListedRunEvents:
-    return ListedRunEvents(RunEventPage.model_validate(value), value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,11 +540,21 @@ class KoraClient:
                 return InboxResult(InboxPage.model_validate(value), value)
             if answer is None:
                 review = InboxReview.model_validate(value)
+                try:
+                    output = parse_structured_output(dict(review.result.output))
+                    digest = structured_output_digest(output)
+                except StructuredOutputValidationError:
+                    raise ValueError("invalid review output") from None
                 if (
                     review.item.id != item
                     or review.item.revision() != review.revision
                     or review.result.run_id != review.item.run_id
                     or review.result.graph_version_id != review.item.graph_version_id
+                    or review.result.attempt_id != review.item.attempt_id
+                    or review.result.node_path != review.item.agent
+                    or digest != review.item.result_digest
+                    or sha256(review.cost.model_dump_json().encode()).hexdigest()
+                    != review.item.cost_digest
                 ):
                     raise ValueError("mismatched review")
                 return InboxResult(review, value)
@@ -762,6 +773,13 @@ class KoraClient:
         follow: bool = False,
     ) -> ListedRunEvents:
         validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> ListedRunEvents:
+            page = RunEventPage.model_validate(value)
+            if any(event.run_id != run_id for event in page.items):
+                raise ValueError("the response identifies a different run")
+            return ListedRunEvents(page, value)
+
         values = (
             ("limit", limit),
             ("cursor", cursor),
@@ -772,7 +790,7 @@ class KoraClient:
             RUN_EVENTS_PATH.format(
                 ns=quote(namespace, safe=""), run=quote(run_id, safe="")
             ),
-            listed_run_events,
+            decode,
             response_limit=PAGE_BYTES,
             query=tuple((name, value) for name, value in values if value is not None),
         )
