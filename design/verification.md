@@ -61,7 +61,7 @@ To run the [weekly report check](../tests/plugins/harness/codex/live_report.py),
 
 The [offline report test](../tests/api/test_report_scenario.py) uses a recorded agent and the real Python command. It covers an invented ID, changed inputs, lost content and an invalid topic. Use `$base/weekly` in place of `$base/feedback` below for this graph.
 
-For the [request matcher](graph.md#choose-a-report-from-a-typed-answer), run `uv run --no-sync pytest tests/cli/test_compile_branch.py tests/api/test_report_scenario.py tests/engine/test_branch_selection.py`. The offline service test uses recorded replies and the real installed command. It checks both routes, refusal of incompatible replies, saved usage after reopening the database and refusal of a changed selection. The engine tests exercise selection and error handling on SQLite and PostgreSQL.
+For the [request matcher](graph.md#choose-a-report-from-a-typed-answer), run `uv run --no-sync pytest tests/cli/test_compile_branch.py tests/api/test_report_scenario.py tests/engine/test_branch_selection.py`. The offline service test uses recorded replies and the real installed command. It checks both routes and rejects incompatible replies. After reopening the database, it compares the cost API's attempt IDs and token totals with the saved run and verifies that a changed selection blocks result reads. The engine tests exercise selection and error handling on SQLite and PostgreSQL.
 
 The check leaves the service stopped. Keep the private `credentials` file and `.kora-data` together. To resume, run the following in a foreground terminal. The opt-in applies to every eligible graph submitted to this instance.
 

@@ -505,6 +505,27 @@ async def test_typed_branch_runs_only_the_selected_check_and_preserves_usage(
                 assert len(costs) == 1
                 assert costs[0].usd_estimate is None
                 assert costs[0].billing_class == "subscription"
+                saved = (await operator.get_run_cost("default", run_id)).response
+                attempted = (
+                    {"find"} if index == 3 else {"find", commands[index].node_path}
+                )
+                assert [
+                    (step.node_path, item.attempt_id)
+                    for step in saved.nodes
+                    for item in step.attempts
+                ] == [
+                    (path, "att_" + nodes[path].current_attempt_id)
+                    for path in sorted(attempted)
+                ]
+                assert saved.cost.usd_estimate is None
+                (model,) = saved.cost.models
+                assert model.billing_classes == ("subscription",)
+                totals = saved.token_totals
+                assert (
+                    totals.input_tokens,
+                    totals.cached_input_tokens,
+                    totals.output_tokens,
+                ) == (50, 20, 10)
                 owner = nodes["decide"]
                 assert owner.attempt_count == 0
                 if index == 3:
