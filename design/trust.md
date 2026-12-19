@@ -2,7 +2,7 @@
 
 ## Who can act on a result?
 
-Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent gets read access to the exported messages. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
+Give each step access to the resources it needs. In the [weekly report](../examples/weekly-report/graph.py), the agent gets read access to the exported messages. In the [migration workflow](../README.md#what-a-graph-looks-like), publication requires separate access to the repository.
 
 ### Namespace roles
 
