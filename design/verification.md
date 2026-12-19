@@ -61,6 +61,8 @@ To run the [weekly report check](../tests/plugins/harness/codex/live_report.py),
 
 The [offline report test](../tests/api/test_report_scenario.py) uses a recorded agent and the real Python command. It covers an invented ID, changed inputs, lost content and an invalid topic. Use `$base/weekly` in place of `$base/feedback` below for this graph.
 
+For the [request matcher](graph.md#choose-a-report-from-a-typed-answer), run `uv run --no-sync pytest tests/cli/test_compile_branch.py tests/api/test_report_scenario.py tests/engine/test_branch_selection.py`. The offline service test uses recorded replies and the real installed command. It checks both routes and rejects incompatible replies. After reopening the database, it compares the cost API's attempt IDs and token totals with the saved run and verifies that a changed selection blocks result reads. The engine tests exercise selection and error handling on SQLite and PostgreSQL.
+
 The check leaves the service stopped. Keep the private `credentials` file and `.kora-data` together. To resume, run the following in a foreground terminal. The opt-in applies to every eligible graph submitted to this instance.
 
 ```sh
@@ -174,7 +176,9 @@ gitleaks git --redact
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) selects the checks. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+
+For pull requests, `change-scope` checks out the full history and runs the [classifier](../scripts/ci/editorial_scope.py) from the base revision. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. On pushes to master, scheduled runs and manual runs, the same step selects full verification without checking out the repository.
 
 Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
 
