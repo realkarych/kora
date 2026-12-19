@@ -94,6 +94,13 @@ export function validResult(value: unknown, run: string): value is RunResult {
     && value.usage.every(usage) && coverage(value.usage_coverage) && validJsonUnicode(value)
 }
 
+function withinOutputDepth(value: unknown, depth = 1): boolean {
+  if (value === null || typeof value !== 'object') return true
+  if (depth > 16) return false
+  const children: unknown[] = Array.isArray(value) ? value : Object.values(value)
+  return children.every(child => withinOutputDepth(child, depth + 1))
+}
+
 export type ResultRead = ReadFailure | { kind: 'ready'; result: RunResult; json: string; full: boolean }
 
 export async function readRunResult(namespace: string, run: string, signal: AbortSignal): Promise<ResultRead> {
@@ -121,7 +128,7 @@ export async function readRunResult(namespace: string, run: string, signal: Abor
       budget.check()
       return failure
     }
-    if (!validResult(value, run)) throw new RunEventsFailure('schema')
+    if (!validResult(value, run) || !withinOutputDepth(value.output)) throw new RunEventsFailure('schema')
     const json = full ? text : JSON.stringify(value.output, null, 2)
     budget.check()
     return { kind: 'ready', result: value, json, full }
