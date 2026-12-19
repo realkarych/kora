@@ -1228,10 +1228,6 @@ def candidate_graph(
             function.lineno,
         )
     count = (len(body) - 2) // 2
-    if count < 2:
-        raise SourceRefusal(
-            "Declare at least two parallel candidate agents.", function.lineno
-        )
     used_bindings = set(reserved_names)
     used_node_ids: set[str] = set()
     agents: dict[str, CandidateAgent] = {}
@@ -1279,8 +1275,15 @@ def candidate_graph(
     )
 
 
+def _artifact_names(*, commit_reference: bool, candidate_mode: bool) -> frozenset[str]:
+    if candidate_mode:
+        return frozenset({"StructuredOutput", "VcsRef"})
+    return frozenset({"VcsRef" if commit_reference else "StructuredOutput"})
+
+
 def graph_function(
     module: ast.Module,
+    overflow_line: int | None = None,
 ) -> tuple[ast.FunctionDef, bool, bool, bool, dict[str, ModelSpec], frozenset[str]]:
     import_statements: list[ast.ImportFrom] = []
     index = 0
@@ -1349,10 +1352,12 @@ def graph_function(
                     commit_reference = True
                 continue
             if (
-                not parameterized
+                not candidate_mode
+                and not parameterized
                 and not branching
                 and module_name == "kora.artifacts"
                 and len(statement.names) == 2
+                and all(alias.asname is None for alias in statement.names)
                 and imported == {"StructuredOutput", "VcsRef"}
             ):
                 candidate_mode = True
@@ -1373,6 +1378,8 @@ def graph_function(
         raise SourceRefusal(
             "Use only the supported unaliased Python DSL imports.", statement.lineno
         )
+    if not candidate_mode and overflow_line is not None:
+        raise SourceRefusal("Python source exceeds the 256-token limit.", overflow_line)
     if required:
         raise SourceRefusal("Declare one graph function after the imports.")
     if not isinstance(trailing, ast.FunctionDef):
@@ -1390,10 +1397,8 @@ def graph_function(
         )
     extra_reserved = frozenset(pydantic_names | typing_names)
     branch_names: frozenset[str] = frozenset({"branch"}) if branching else frozenset()
-    artifact_names: frozenset[str] = (
-        frozenset({"StructuredOutput", "VcsRef"})
-        if candidate_mode
-        else frozenset({"VcsRef" if commit_reference else "StructuredOutput"})
+    artifact_names = _artifact_names(
+        commit_reference=commit_reference, candidate_mode=candidate_mode
     )
     reserved_names: frozenset[str] = (
         RESERVED_NAMES | artifact_names | branch_names | extra_reserved
@@ -1431,13 +1436,9 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph | CandidateGraph:
         candidate_mode,
         models,
         extra_reserved,
-    ) = graph_function(module)
-    if not candidate_mode and overflow_line is not None:
-        raise SourceRefusal("Python source exceeds the 256-token limit.", overflow_line)
-    artifact_names: frozenset[str] = (
-        frozenset({"StructuredOutput", "VcsRef"})
-        if candidate_mode
-        else frozenset({"VcsRef" if commit_reference else "StructuredOutput"})
+    ) = graph_function(module, overflow_line)
+    artifact_names = _artifact_names(
+        commit_reference=commit_reference, candidate_mode=candidate_mode
     )
     reserved_names = (
         RESERVED_NAMES | artifact_names | extra_reserved | frozenset(models)

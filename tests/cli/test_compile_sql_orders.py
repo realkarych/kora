@@ -26,11 +26,11 @@ def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas() -> None:
     compiled = compile_graph(EXAMPLE)
     assert isinstance(compiled, CompiledGraph)
     document = compiled.document
-    jsonschema.validate(document, schema)
     graph = child(document, "graph")
     nodes = child(graph, "nodes")
     runtime = child(document, "runtime")
 
+    jsonschema.validate(document, schema)
     assert graph["params"] == {
         "additionalProperties": False,
         "properties": {
@@ -179,6 +179,17 @@ def test_deployment_profiles_still_refuse_bound_vcs_approval(
             'output_file=""',
             "DSL016",
         ),
+        (
+            "from kora.artifacts import StructuredOutput, VcsRef",
+            "from kora.artifacts import StructuredOutput as Out, VcsRef",
+            "DSL016",
+        ),
+        (
+            "from kora.artifacts import StructuredOutput, VcsRef",
+            "from kora.artifacts import StructuredOutput, VcsRef\n"
+            "from kora.artifacts import StructuredOutput, VcsRef",
+            "DSL016",
+        ),
     ],
 )
 def test_compile_sql_orders_refuses_invalid_variants(
@@ -235,6 +246,37 @@ def test_token_limits_keep_256_for_existing_forms_and_cap_candidates_at_1024(
             ("approve", "config", "binds"),
             {"vcs_ref": "inputs.winner.change", "gate_digests": ["inputs.gate"]},
         ),
+        ("nodes", ("cand_join",), {"trigger_rule": "all_done"}),
+        ("nodes", ("bench_join",), {"trigger_rule": "all_done"}),
+        ("nodes", ("select_winner",), {"trigger_rule": "all_done"}),
+        ("nodes", ("approve",), {"trigger_rule": "all_done"}),
+        ("nodes", ("bench_join", "config"), {"success_exit_codes": [0, 1]}),
+        ("nodes", ("select_winner", "config"), {"success_exit_codes": [0, 1]}),
+        ("nodes", ("bench_join", "config"), {"output_file": "   "}),
+        ("nodes", ("select_winner", "config"), {"output_file": ""}),
+        (
+            "nodes",
+            ("select_winner", "config"),
+            {"workspace": {"repo": "other-repo", "rev": "main"}},
+        ),
+        (
+            "nodes",
+            ("select_winner", "config"),
+            {"workspace": {"repo": "sql-orders"}},
+        ),
+        (
+            "nodes",
+            ("cand_join", "config"),
+            {"workspace": {"repo": "sql-orders"}},
+        ),
+        (
+            "nodes",
+            ("cand_join", "outputs"),
+            {
+                "session": {"type": "AgentSession"},
+                "change": {"type": "VcsRef"},
+            },
+        ),
     ],
 )
 def test_direct_ir_enforces_candidate_selection_invariants(
@@ -248,10 +290,12 @@ def test_direct_ir_enforces_candidate_selection_invariants(
         if section == "runtime"
         else child(raw, "graph", "nodes", *path)
     )
-    if not change and path == ("approval_channels",):
+    if (not change and path == ("approval_channels",)) or path[-1] in (
+        "workspace",
+        "outputs",
+    ):
         target.clear()
-    else:
-        target.update(change)
+    target.update(change)
     document = GraphDocument.model_validate(raw)
 
     checked = validate_first_slice_configuration(document)

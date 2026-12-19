@@ -332,6 +332,7 @@ def test_select_winner_rejects_inconsistent_baselines_and_conflicts() -> None:
         b"\xff",
         b'[{"a":1,"a":2}]',
         b"[NaN]",
+        b"[" * 10000 + b"]" * 10000,
         b"[" + b" " * MAX_SELECT_BYTES + b"]",
     ],
 )

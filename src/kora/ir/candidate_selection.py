@@ -15,6 +15,10 @@ class CandidateSelectionGraph:
     approval: str
 
 
+def _default_trigger_rule(node: AgentNode | CommandNode | HumanInputNode) -> bool:
+    return node.trigger_rule is MISSING or node.trigger_rule == "all_success"
+
+
 def _is_direct_input(ref: InputRef, type_name: str, source: str, output: str) -> bool:
     return (
         ref.type == type_name
@@ -27,9 +31,11 @@ def _is_direct_input(ref: InputRef, type_name: str, source: str, output: str) ->
 
 def _valid_candidate_agent(node: AgentNode) -> bool:
     if (
-        node.depends_on is not MISSING
+        not _default_trigger_rule(node)
+        or node.depends_on is not MISSING
         or node.config.trust_repo_config is not False
         or node.config.workspace.from_ref is not MISSING
+        or node.config.workspace.rev is MISSING
     ):
         return False
     outputs = {name: decl.type for name, decl in node.outputs.items()}
@@ -42,10 +48,13 @@ def _valid_candidate_agent(node: AgentNode) -> bool:
         },
     ):
         return False
-    if "summary" in outputs and (
-        node.config.output_schema is MISSING
-        or node.config.output_schema.get("type") != "object"
-    ):
+    if "summary" in outputs:
+        if (
+            node.config.output_schema is MISSING
+            or node.config.output_schema.get("type") != "object"
+        ):
+            return False
+    elif node.config.output_schema is not MISSING:
         return False
     if node.inputs is MISSING:
         return True
@@ -65,9 +74,12 @@ def _valid_benchmark_command(
     node: CommandNode, candidates: dict[str, AgentNode]
 ) -> str | None:
     if (
-        node.inputs is MISSING
+        not _default_trigger_rule(node)
+        or node.inputs is MISSING
         or set(node.inputs) != {"change"}
         or node.config.output_file is MISSING
+        or not node.config.output_file.strip()
+        or node.config.success_exit_codes is not MISSING
         or node.config.workspace.from_ref != "inputs.change"
     ):
         return None
@@ -95,10 +107,16 @@ def _valid_selector_command(
     node: CommandNode,
     candidates: set[str],
     benchmarks: set[str],
+    base_repo: str,
 ) -> bool:
     if (
-        node.inputs is MISSING
+        not _default_trigger_rule(node)
+        or node.inputs is MISSING
         or node.config.output_file is MISSING
+        or not node.config.output_file.strip()
+        or node.config.success_exit_codes is not MISSING
+        or node.config.workspace.repo != base_repo
+        or node.config.workspace.rev is MISSING
         or node.config.workspace.from_ref is not MISSING
     ):
         return False
@@ -154,7 +172,8 @@ def _valid_bound_approval(
 ) -> bool:
     config = node.config
     if (
-        node.inputs is MISSING
+        not _default_trigger_rule(node)
+        or node.inputs is MISSING
         or config.channel != "vcs"
         or config.on_expiry != "fail"
         or config.binds is MISSING
@@ -231,6 +250,10 @@ def candidate_selection_graph(graph: Graph) -> CandidateSelectionGraph | None:
         return None
     if not all(_valid_candidate_agent(node) for node in agents.values()):
         return None
+    repos = {agent.config.workspace.repo for agent in agents.values()}
+    if len(repos) != 1:
+        return None
+    base_repo = next(iter(repos))
     benchmark_for: dict[str, str] = {}
     selectors: list[str] = []
     for name, node in commands.items():
@@ -246,7 +269,9 @@ def candidate_selection_graph(graph: Graph) -> CandidateSelectionGraph | None:
     selector_id = selectors[0]
     candidate_ids = set(agents)
     benchmark_ids = set(benchmark_for.values())
-    if not _valid_selector_command(commands[selector_id], candidate_ids, benchmark_ids):
+    if not _valid_selector_command(
+        commands[selector_id], candidate_ids, benchmark_ids, base_repo
+    ):
         return None
     approval_id, approval_node = next(iter(approvals.items()))
     if not _valid_bound_approval(

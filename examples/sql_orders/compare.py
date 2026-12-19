@@ -394,7 +394,7 @@ def select_report(raw: bytes) -> int:
             parse_constant=_reject_constant,
         )
         candidates, winner = _validate_results(parsed)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         sys.stderr.write("Order winner selection failed.\n")
         return 2
     _write_json({"candidates": candidates, "winner": winner})
