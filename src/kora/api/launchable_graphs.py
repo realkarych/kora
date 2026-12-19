@@ -42,7 +42,7 @@ from kora.engine.graph_parameters import parameter_schema_text
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import AcquiredGraphSnapshot, acquire_graph_snapshot
 from kora.engine.graph_types import read_document
-from kora.engine.graph_version_identity import GraphVersionPin
+from kora.engine.graph_version_identity import GraphVersionDigests, GraphVersionPin
 from kora.engine.start_facts import declares_agent_secrets
 from kora.ir.contracts import permits_parameter_object
 from kora.ir.deployment_checks import (
@@ -147,6 +147,12 @@ def page_entries(
         longest = max(longest, clock() - started)
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class CheckedDetails:
+    content: bytes
+    digests: GraphVersionDigests
+
+
 async def describe(
     selection: DeploymentSelection,
     ns: str,
@@ -154,7 +160,7 @@ async def describe(
     scope: GraphResourceScope,
     snapshot: AcquiredGraphSnapshot,
     _: Evaluator,
-) -> bytes | ApiErrorCode:
+) -> CheckedDetails | ApiErrorCode:
     START_PREPARATION.admit()
     limits = START_PREPARATION.snapshot.graph
     graph = snapshot.graph
@@ -190,7 +196,12 @@ async def describe(
         content = details.model_dump_json().encode()
         if len(content) > GRAPH_RESPONSE_BYTES:
             return ApiErrorCode.CONFLICT
-        return content
+        digests = GraphVersionDigests(
+            graph.digests[0].decode(graph.encoding),
+            pin.execution_contract_digest,
+            graph.digests[2].decode(graph.encoding),
+        )
+        return CheckedDetails(content, digests)
     except GraphValueRejected as error:
         if error.reason is GraphValueFailure.BUDGET:
             return ApiErrorCode.CONFLICT
@@ -271,15 +282,17 @@ class LaunchableGraphsRoute:
                     scope = GraphResourceScope(
                         namespace, entry.graph_id, entry.version.version_id
                     )
-                    content = await self.checked_details(connection, ns, scope, row)
-                    if content is ApiErrorCode.NOT_FOUND:
+                    details = await self.checked_details(connection, ns, scope, row)
+                    if details is ApiErrorCode.NOT_FOUND:
                         continue
-                    if content is ApiErrorCode.CONFLICT:
-                        return refusal(content, READ_BUDGET), 0
-                    if isinstance(content, ApiErrorCode):
-                        return refusal(content), 0
+                    if details is ApiErrorCode.CONFLICT:
+                        return refusal(details, READ_BUDGET), 0
+                    if isinstance(details, ApiErrorCode):
+                        return refusal(details), 0
                     if name is not None:
-                        response = Response(content, media_type="application/json")
+                        response = Response(
+                            details.content, media_type="application/json"
+                        )
                         if current_exchange().authorize_run_read is not None:
                             response.headers["X-Kora-Start"] = (
                                 "request"
@@ -290,7 +303,7 @@ class LaunchableGraphsRoute:
                             )
                         return response, 1
                     items.append(row)
-                    del content
+                    del details
             if name is not None:
                 return refusal(ApiErrorCode.NOT_FOUND), 0
             cursor = None
@@ -319,7 +332,7 @@ class LaunchableGraphsRoute:
         ns: str,
         scope: GraphResourceScope,
         row: LaunchableGraph,
-    ) -> bytes | ApiErrorCode:
+    ) -> CheckedDetails | ApiErrorCode:
         async with self.services.preparer.reserve() as reservation:
             if reservation is None:
                 return ApiErrorCode.UNAVAILABLE

@@ -19,6 +19,7 @@ class RouteName(StrEnum):
     LAUNCHABLE_GRAPHS = "/api/v1/namespaces/{ns}/launchable-graphs"
     LAUNCHABLE_GRAPH = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
+    GRAPH_DEFAULT = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     TRIGGERS = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
     WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
@@ -86,6 +87,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.LAUNCHABLE_GRAPHS: frozenset({"GET"}),
     RouteName.LAUNCHABLE_GRAPH: frozenset({"GET"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
+    RouteName.GRAPH_DEFAULT: frozenset({"PUT"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
     RouteName.TRIGGERS: frozenset({"GET"}),
     RouteName.WEEKLY: frozenset({"PUT"}),
@@ -112,6 +114,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.LAUNCHABLE_GRAPHS,
         RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_VERSIONS,
+        RouteName.GRAPH_DEFAULT,
         RouteName.GRAPH_RUNS,
         RouteName.TRIGGERS,
         RouteName.WEEKLY,

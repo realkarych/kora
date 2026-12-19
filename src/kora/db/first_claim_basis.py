@@ -17,6 +17,7 @@ from kora.db.first_claim_basis_v1 import (
 from kora.db.first_claim_catalog import postgres_catalog_absent, sqlite_catalog_matches
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.grant_history import row_fits
+from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.run_event_page_v1 import (
     RUN_EVENT_REVISION,
     sqlite_run_event_page_available,
@@ -29,14 +30,20 @@ from kora.db.types import POSTGRESQL, SQLITE
 from kora.db.worker_claim_poll_v1 import CANDIDATE_INDEX, CANDIDATE_ROWS
 
 SQLITE_DDL: str = str(CreateTable(basis).compile(dialect=sqlite_dialect())).strip()
-CATALOG_REVISIONS = (FIRST_CLAIM_CATALOG_REVISION, TEAM_AUTHORIZATION_REVISION)
+CATALOG_REVISIONS = (
+    FIRST_CLAIM_CATALOG_REVISION,
+    TEAM_AUTHORIZATION_REVISION,
+    GRAPH_DEFAULT_REVISION,
+)
 MIGRATION_REVISION = {
     SQLITE: text("""
-        SELECT CASE WHEN version_num IN ('0032', '0033', :run_events, :catalog, :team)
+        SELECT CASE WHEN version_num IN
+                    ('0032', '0033', :run_events, :catalog, :team, :defaults)
                     THEN version_num END FROM main.alembic_version LIMIT 2
         """),
     POSTGRESQL: text("""
-        SELECT CASE WHEN version_num IN ('0032', '0033', :run_events, :catalog, :team)
+        SELECT CASE WHEN version_num IN
+                    ('0032', '0033', :run_events, :catalog, :team, :defaults)
                     THEN version_num END FROM alembic_version LIMIT 2
         """),
 }
@@ -265,6 +272,7 @@ async def claim_basis_revision(connection: AsyncConnection) -> str:
                 "run_events": RUN_EVENT_REVISION,
                 "catalog": FIRST_CLAIM_CATALOG_REVISION,
                 "team": TEAM_AUTHORIZATION_REVISION,
+                "defaults": GRAPH_DEFAULT_REVISION,
             },
         )
     ).all()

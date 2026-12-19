@@ -24,6 +24,7 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.transactions import writer_transaction
 from kora.engine.agent_completion import finish_agent
 from kora.engine.agent_records import AgentArtifact
+from kora.engine.branch_selection import BranchInputs
 from kora.engine.claim_context import ClaimTarget
 from kora.engine.claim_sources import (
     DecodedClaimSources,
@@ -367,8 +368,11 @@ class AgentExecution:
                         current.run.graph_version_id,
                         claim.execution_context.execution_contract_digest,
                     ),
-                    self.limits.snapshot.graph.identity,
+                    self.limits.snapshot.graph,
                 ),
+                inputs=BranchInputs(artifacts[0].summary_payload, dict(claim.params))
+                if artifacts is not None and artifacts[0].summary_payload is not None
+                else None,
             )
             if self.team is not None and error is None:
                 writer_transaction(authority.connection).before_commit(self._confirm)

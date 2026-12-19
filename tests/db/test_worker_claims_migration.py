@@ -77,8 +77,8 @@ async def test_worker_claim_migration_preserves_legacy_grants_and_recovers(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0030",
-            "team_authorization_0036",
-            6,
+            "graph_default_0037",
+            7,
         )
         assert repeated.steps == 0
         assert after_attempt == before_attempt

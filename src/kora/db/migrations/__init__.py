@@ -26,6 +26,8 @@ from kora.db.connection import (
     SqliteOrdinaryUpgradeRefused,
 )
 from kora.db.first_claim_catalog import sqlite_catalog_matches
+from kora.db.graph_default_schema import graph_default_available
+from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.migrations.environment import (
     MigrationReport,
     alembic_config,
@@ -36,7 +38,6 @@ from kora.db.migrations.environment import (
     upgrade_to_head,
 )
 from kora.db.team_authorization_schema import team_authorization_available
-from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
 from kora.observability import ComponentLogger, current_diagnostics
 
 BASE_REVISION: str = "base"
@@ -128,6 +129,8 @@ async def database_is_at_head(database: Database) -> bool:
                 return False
         except ClaimSourcesRejected:
             return False
+        if not await graph_default_available(connection):
+            return False
         return database.dialect is not Dialect.SQLITE or await sqlite_catalog_matches(
             connection, expected=True
         )
@@ -156,7 +159,7 @@ async def _upgrade(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == TEAM_AUTHORIZATION_REVISION
+            and head_revision(alembic_config()) == GRAPH_DEFAULT_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -171,7 +174,7 @@ async def _upgrade(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = TEAM_AUTHORIZATION_REVISION
+        revision = GRAPH_DEFAULT_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:

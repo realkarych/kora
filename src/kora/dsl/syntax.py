@@ -8,10 +8,10 @@ from pydantic import TypeAdapter, ValidationError
 
 from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
-from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE
+from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE, ReportBranch, ReportMode
 from kora.ir.inbox import InboxStep
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
-from kora.ir.scalars import Duration, HarnessName, NodeId
+from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.text import PLACEHOLDERS, utf8_length
 
 MAX_TOKENS = 256
@@ -22,6 +22,7 @@ RESERVED_NAMES = frozenset({"approval", "graph", "node", "__debug__"})
 CHANGE_OPERAND = "{input_root}/change.json"
 NODE_ID: TypeAdapter[NodeId] = TypeAdapter(NodeId)
 HARNESS_NAME: TypeAdapter[HarnessName] = TypeAdapter(HarnessName)
+EXPRESSION: TypeAdapter[Expression] = TypeAdapter(Expression)
 DURATION: TypeAdapter[Duration] = TypeAdapter(Duration)
 
 
@@ -63,6 +64,8 @@ class GraphSyntax:
 
 @dataclass(frozen=True, slots=True)
 class Report:
+    binding: str
+    mode: ReportMode
     name: str
     line: int
 
@@ -75,7 +78,9 @@ class ParameterGraph:
     output_schema: JsonObject
     params: JsonObject
     line: int
-    report: Report | None
+    reports: tuple[Report, ...]
+    branch: ReportBranch | None
+    branch_line: int
     review: InboxStep | None
 
 
@@ -311,7 +316,7 @@ def literal_schema(schema: ast.expr) -> JsonObject:
 def feedback_report(
     statement: ast.stmt, reserved_names: frozenset[str], binding: str, producer: Agent
 ) -> Report:
-    _, source = assignment(statement, reserved_names | {binding})
+    target, source = assignment(statement, reserved_names | {binding})
     call = node_call(source, "command", statement.lineno)
     name = ir_literal(call.args[0], NODE_ID)
     if name == producer.name:
@@ -333,17 +338,74 @@ def feedback_report(
             literal(key, inputs.lineno): item
             for key, item in zip(inputs.keys, inputs.values, strict=True)
         }
-        groups = refs.get("groups")
+        mode = next((mode for mode in ReportMode if mode.value in refs), None)
+        if mode is None:
+            raise SourceRefusal("Name the report input.", inputs.lineno, "DSL003")
+        summary = refs.get(mode.value)
         if (
             "data" in refs
             and literal(refs["data"], inputs.lineno) == "$params"
-            and isinstance(groups, ast.Attribute)
-            and is_name(groups.value, binding)
-            and groups.attr == "summary"
+            and isinstance(summary, ast.Attribute)
+            and is_name(summary.value, binding)
+            and summary.attr == "summary"
         ):
-            return Report(name, call.lineno)
+            return Report(target, mode, name, call.lineno)
     raise SourceRefusal(
-        "Bind data to $params and groups to the agent summary.", inputs.lineno, "DSL003"
+        "Bind data to $params and the report input to the agent summary.",
+        inputs.lineno,
+        "DSL003",
+    )
+
+
+def branch_statement(
+    statement: ast.stmt, reports: tuple[Report, ...], binding: str, producer: Agent
+) -> ReportBranch:
+    if not (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Call)
+        and is_name(statement.value.func.func, "branch")
+        and len(statement.value.func.args) == 2
+        and len(statement.value.keywords) == 1
+    ):
+        raise SourceRefusal(
+            "Declare a branch with one named input.", statement.lineno, "DSL003"
+        )
+    bound = statement.value
+    call = statement.value.func
+    targets = fields(call, {"then", "else_"})
+    name = ir_literal(call.args[0], NODE_ID)
+    if name in {producer.name, *(report.name for report in reports)}:
+        raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL002")
+    key = bound.keywords[0].arg
+    if key is None:
+        raise SourceRefusal("Name the branch input.", bound.lineno, "DSL003")
+    value = bound_fields(bound, {key})[key]
+    if not (
+        isinstance(value, ast.Attribute)
+        and is_name(value.value, binding)
+        and value.attr == "summary"
+    ):
+        raise SourceRefusal(
+            "Bind the branch to the agent summary.", value.lineno, "DSL003"
+        )
+    paths = {report.binding: report.name for report in reports}
+    then, otherwise = targets["then"], targets["else_"]
+    if not (
+        isinstance(then, ast.Name)
+        and isinstance(otherwise, ast.Name)
+        and {then.id, otherwise.id} == set(paths)
+    ):
+        raise SourceRefusal(
+            "Choose between the two declared commands.", call.lineno, "DSL003"
+        )
+    return ReportBranch(
+        producer.name,
+        name,
+        ir_value(key, NODE_ID, bound.lineno),
+        ir_literal(call.args[1], EXPRESSION),
+        paths[then.id],
+        paths[otherwise.id],
     )
 
 
@@ -374,29 +436,42 @@ def parameter_graph(
         )
     output_schema.setdefault("$schema", SCHEMA_DIALECT)
     producer = agent(call, config, commit_reference=False)
-    report = None
+    reports: tuple[Report, ...] = ()
+    branch = None
     review = None
-    if len(function.body) == 2:
-        last = function.body[1]
-        if isinstance(last, ast.Expr) and is_node_call(last.value, "human_input"):
-            step = last.value
-            args = fields(step, {"result", "question"})
-            name = ir_literal(step.args[0], NODE_ID)
-            question = literal(args["question"], step.lineno)
-            if (
-                name == producer.name
-                or not is_name(args["result"], binding)
-                or not question.strip()
-                or len(question) > 512
-                or not question.isprintable()
-            ):
-                raise SourceRefusal(
-                    "Use a distinct review step and a short question.",
-                    step.lineno,
-                )
-            review = InboxStep(producer.name, name, question)
-        else:
-            report = feedback_report(last, reserved_names, binding, producer)
+    last = function.body[-1]
+    if (
+        len(function.body) == 2
+        and isinstance(last, ast.Expr)
+        and is_node_call(last.value, "human_input")
+    ):
+        step = last.value
+        args = fields(step, {"result", "question"})
+        name = ir_literal(step.args[0], NODE_ID)
+        question = literal(args["question"], step.lineno)
+        if (
+            name == producer.name
+            or not is_name(args["result"], binding)
+            or not question.strip()
+            or len(question) > 512
+            or not question.isprintable()
+        ):
+            raise SourceRefusal(
+                "Use a distinct review step and a short question.",
+                step.lineno,
+            )
+        review = InboxStep(producer.name, name, question)
+    elif len(function.body) >= 2:
+        first = feedback_report(function.body[1], reserved_names, binding, producer)
+        reports = (first,)
+        if len(function.body) == 4:
+            second = feedback_report(
+                function.body[2], reserved_names | {first.binding}, binding, producer
+            )
+            if second.name == first.name:
+                raise SourceRefusal("Node IDs must be distinct.", second.line, "DSL002")
+            reports = (*reports, second)
+            branch = branch_statement(function.body[3], reports, binding, producer)
     return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
@@ -404,7 +479,9 @@ def parameter_graph(
         output_schema,
         params,
         function.lineno,
-        report,
+        reports,
+        branch,
+        function.body[-1].lineno,
         review,
     )
 
@@ -565,7 +642,18 @@ def fixed_value(value: ast.expr, expected: str) -> None:
         )
 
 
-def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
+def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool, bool]:
+    branching = (
+        len(module.body) == 3
+        and isinstance(module.body[2], ast.FunctionDef)
+        and len(module.body[2].body) == 4
+        and any(
+            isinstance(item, ast.ImportFrom)
+            and item.module == "kora"
+            and any(alias.name == "branch" for alias in item.names)
+            for item in module.body[:2]
+        )
+    )
     parameterized = (
         len(module.body) == 3
         and isinstance(module.body[2], ast.FunctionDef)
@@ -575,6 +663,8 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
         "kora": {"graph", "node"} if parameterized else {"approval", "graph", "node"},
         "kora.artifacts": {"StructuredOutput"},
     }
+    if branching:
+        allowed["kora"] = {"branch", "graph", "node"}
     commit_reference = False
     for statement in module.body[:2]:
         if isinstance(statement, ast.ImportFrom) and statement.level == 0:
@@ -587,6 +677,7 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
                     imported == names
                     or (
                         not parameterized
+                        and not branching
                         and statement.module == "kora.artifacts"
                         and imported == {"VcsRef"}
                     )
@@ -609,7 +700,7 @@ def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool]:
             "Declare exactly one graph function after the imports.",
             module.body[3].lineno,
         )
-    return function, commit_reference
+    return function, commit_reference, branching
 
 
 def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
@@ -622,10 +713,12 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
         raise SourceRefusal(
             "Python source exceeds the parser's structural limit."
         ) from None
-    function, commit_reference = graph_function(module)
+    function, commit_reference, branching = graph_function(module)
     reserved_names = RESERVED_NAMES | {
         "VcsRef" if commit_reference else "StructuredOutput"
     }
+    if branching:
+        reserved_names = reserved_names | {"branch"}
     args = function.args
     type_params: object = getattr(function, "type_params", ())
     if (
@@ -658,7 +751,7 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
         raise SourceRefusal(
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
-    if len(function.body) in (1, 2):
+    if branching or len(function.body) in (1, 2):
         return parameter_graph(function, decorator, reserved_names)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
     fixed_value(config["runtime"], "local")

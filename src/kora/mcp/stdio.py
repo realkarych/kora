@@ -8,6 +8,7 @@ from anyio.lowlevel import checkpoint_if_cancelled
 from mcp import MCPError, types
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
+from pydantic import ValidationError
 
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.documents import GraphDocumentError, read_graph_deployment
@@ -26,8 +27,10 @@ from kora.ir.diagnostic_collection import DiagnosticCollectionError
 from kora.ir.json import JsonObject
 from kora.mcp.operating import OperatingTools
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
+from kora.models.launchable_graphs import SetDefaultCommand
 from kora.observability import ProcessDiagnostics
 
+SET_DEFAULT_TOOL = "kora_set_default"
 DEPLOY_TOOL = "kora_deploy"
 DEPLOY_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -96,6 +99,12 @@ class AuthoringTools:
                     description=COMPILE_DESCRIPTION,
                     input_schema=COMPILE_SCHEMA,
                 ),
+                types.Tool(
+                    name=SET_DEFAULT_TOOL,
+                    description="Select an active version for future unpinned "
+                    "starts. Supply the current default as expected_graph_version.",
+                    input_schema=SetDefaultCommand.model_json_schema(),
+                ),
             ]
         )
 
@@ -107,6 +116,20 @@ class AuthoringTools:
         arguments = params.arguments or {}
         if params.name == COMPILE_TOOL:
             return await self.compile(arguments)
+        if params.name == SET_DEFAULT_TOOL:
+            try:
+                command = SetDefaultCommand.model_validate(arguments)
+                selected = await self.client.set_default(command)
+            except ValidationError:
+                return usage_error("Invalid graph default arguments.")
+            except ApiError as error:
+                self.finished(SET_DEFAULT_TOOL, "api_error", error.code)
+                return tool_result(error.body, is_error=True)
+            except ClientError as error:
+                self.finished(SET_DEFAULT_TOOL, "client_error", error.code)
+                return tool_result(cast("JsonObject", error.envelope()), is_error=True)
+            self.finished(SET_DEFAULT_TOOL, "ok", "none")
+            return tool_result(selected.document)
         path: object = arguments.get("path")
         if params.name != DEPLOY_TOOL or set(arguments) != {"path"}:
             return usage_error(f"Call {DEPLOY_TOOL} with exactly one path argument.")

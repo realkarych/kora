@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../README.md#from-
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), run events, costs, saved results and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), run events, costs, saved results and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -23,7 +23,8 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Probe the service | `/healthz` | Report service health without exposing protected data |
 | Inspect the schema | `/api/v1/openapi.json` | Respect the installation's access policy |
 | Register a graph version | `/api/v1/namespaces/{ns}/graphs/{graph}/versions` | Validate, freeze and identify the accepted version |
-| Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the highest active version of each compatible graph in name order |
+| Select a default | `PUT /api/v1/namespaces/{ns}/graphs/{graph}/default-version` | Check the expected current ID and switch future unpinned starts to an active release |
+| Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
 | Inspect inputs | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the current version, its number and its parameter schema |
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
@@ -72,9 +73,22 @@ For authoring MCP, call `kora_compile` with the extracted `path` and `format` se
 
 The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
 
-The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2. Changing the default for rollback remains pending.
+The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2.
 
-The catalog filters for active versions first. An unpinned manual start checks the highest stored version and can fail if that version is inactive. It never falls back to an older version.
+### Switch the default version
+
+Suppose release B replaced A and a teammate has already started B. To roll back, use the `graph_version_id` values from the two publication receipts. Replace `gv_A` with the desired version and `gv_B` with the expected current default. This requires the same [publication rights](trust.md#namespace-roles) as deploy.
+
+```sh
+kora set-default support_topic --namespace default \
+  --graph-version gv_A --expected-graph-version gv_B --json
+```
+
+In authoring MCP call `kora_set_default` with `namespace`, `graph`, `graph_version` and `expected_graph_version`. For HTTP, send the last two fields as a JSON object to `PUT /api/v1/namespaces/default/graphs/support_topic/default-version`. Success returns 200 with `graph`, `number` and `graph_version_id`. An active, compatible target from the same graph is required. An absent or inactive target returns 404. A stale expected ID returns 409 (`API002`), including on a repeated B-to-A request after A became the default. After a conflict or a lost response, check the catalog with Viewer access before deciding whether to switch again.
+
+Check that `kora launchable-graphs support_topic --namespace default --json` shows A and its input schema. Omitting `--graph-version` now starts A. An explicit request for active B still starts B. A [weekly schedule](#schedule-a-weekly-report) pinned to B keeps B. A retry of the original unpinned start with the same key and inputs returns its B receipt. The [offline worker test](../tests/team_authorization/test_team_worker.py) completes that run after rollback and reads the same B result after reopening the database.
+
+A new release C becomes the default. Reusing A or B leaves the default unchanged. Before the first switch, the highest stored number is the default. If the default becomes inactive, the catalog hides the graph and new unpinned starts fail. Use the inactive default's receipt as the expected ID to select an active release. Kora never switches to an older release automatically.
 
 ### Start a published graph
 
@@ -88,9 +102,9 @@ kora trigger weekly_report --graph-version gv_ID --json \
 kora open run_ID
 ```
 
-Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment can change the next lookup. Pinning the version preserves the schema you inspected.
+Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment or rollback can change the next lookup. Pinning the version preserves the schema you inspected.
 
-Both reads require current namespace read access (Viewer in team mode). They check the highest active version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
+Both reads require current namespace read access (Viewer in team mode). They check the active default version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
@@ -136,7 +150,7 @@ A request key identifies a delivery. A target key identifies the thing being wor
 
 Before starting work or returning a receipt, check the caller or configured trigger against the namespace and graph permissions. Resolve the [execution account](trust.md#graph-service-accounts) from the graph. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
 
-A new start [rechecks the prepared version](../tests/engine/test_start_acceptance.py) under the writer locks. The version must still belong to the graph, be active and match the execution contract digest used for preparation. PostgreSQL holds a shared row lock through commit. SQLite serializes writers. A matching authorized receipt is replayed before these checks, even if the version has since been retired.
+A new start [rechecks the prepared version](../tests/engine/test_start_acceptance.py) under the writer locks. An unpinned start must still select the same default. The version must still belong to the graph, be active and match the execution contract digest used for preparation. PostgreSQL holds a shared row lock through commit. SQLite serializes writers. A matching authorized receipt is replayed before these checks, even if the version has since been retired.
 
 Apply overlap and backlog limits to interactive submissions, schedules and webhooks. Each target has its own run.
 
