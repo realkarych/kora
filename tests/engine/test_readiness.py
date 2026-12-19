@@ -18,6 +18,7 @@ from kora.engine.graph_resource_references import (
 )
 from kora.engine.readiness import ReadinessRejected, prepare_readiness
 from kora.ir.graph_json import ObjectReader
+from kora.ir.json import JsonObject
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child, output_document
@@ -126,6 +127,12 @@ async def readiness_source(
     if rules is not None:
         for path, rule in rules.items():
             child(nodes, path)["trigger_rule"] = rule
+    return await save_readiness_source(database, scope, raw)
+
+
+async def save_readiness_source(
+    database: Database, scope: GraphResourceScope, raw: JsonObject
+) -> CheckedExecutionContract:
     text, saved = projection_inputs(raw)
     projection = build_graph_cel_projection_paths(text, saved, limits=LIMITS.projection)
     manifest = build_declared_command_manifests(text, limits=LIMITS.resources.logical)

@@ -39,6 +39,7 @@ from kora.ir.deployment_checks import (
 )
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.document import GraphDocument
+from kora.ir.feedback import report_branch
 from kora.ir.runtime import Retention
 from kora.ir.topology import Node
 from kora.observability.errors import raise_safe
@@ -225,13 +226,15 @@ def _facts(
         return InstallationRefusal(findings)
     if selection.personal_codex or selection.team_codex:
         parameters = request.parameter_bytes()
+        accepts = (
+            selection.accepts_selection_params
+            if report_branch(document.graph)
+            else selection.accepts_report_params
+        )
         if len(parameters) > 65536 or (
             selection.personal_codex
-            and len(document.graph.nodes) == 2
-            and (
-                selection.accepts_report_params is None
-                or not selection.accepts_report_params(parameters)
-            )
+            and len(document.graph.nodes) > 1
+            and (accepts is None or not accepts(parameters))
         ):
             return StartRefusal.PARAMETERS
     runtime_limits = document.runtime.limits
