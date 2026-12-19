@@ -57,6 +57,12 @@ The optional `s3` extra pins the async client selected by ADR-0013. The internal
 
 The adapter has no provider entry point, retention authority or delete operation. Cancellation, timeout and response loss leave the remote outcome unknown. After a conditional conflict the copy call can verify the current version and issue a new reference. This does not establish the outcome or closure of a prior write. Keep S3 selection closed until the provider passes [storage verification](verification.md#component-checklist), including durable creator attribution, bounded staging and reconciliation of late writes and deletes across restarts.
 
+### Installed PostgreSQL transactions
+
+The installed scheduler and team credentials enable the [shared migration lease](../src/kora/db/shared_migration.py) on their database handle. Each writer, reader and snapshot checks the primary backend for a pre-existing hold and tries the migrator’s single bigint key once in shared mode. A granted or queued exclusive request prevents entry. Check the revision, team tables and graph default under the lease. End setup before opening the application transaction. Keep the same session through commit or rollback and verify the unlock before returning it to the pool. Invalidate an uncertain session. Verify retirement on a fresh backend before releasing its capacity. If verification fails, refuse further work on that database handle. The exclusive Alembic path retains its five-second wait.
+
+Use direct connections to one authenticated primary. Every DDL participant must take the exclusive key through settlement, including autocommit work. Drain serving before uncoordinated maintenance, restore or cutover and verify the installation before resuming. The lease cannot detect arbitrary DDL or certify a restore. Raw database handles remain available for provisioning and inspection of old revisions. SQLite retains its existing file custody, transaction and upgrade checks.
+
 ### Ordering and migration
 
 A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
