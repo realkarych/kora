@@ -135,11 +135,18 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
         }
         if syntax.review is not None:
             nodes[syntax.review.name] = syntax.review.declaration()
-        if syntax.report is not None:
+        owner = None
+        if syntax.branch is not None:
+            owner = syntax.branch.owner
+            nodes[owner] = {
+                **syntax.branch.declaration(),
+                "source": location(syntax.branch_line),
+            }
+        for report in syntax.reports:
             types = BUILTIN_TYPES
-            nodes[syntax.report.name] = {
-                **feedback_node(agent.name),
-                "source": location(syntax.report.line),
+            nodes[report.name] = {
+                **feedback_node(agent.name, report.mode, owner),
+                "source": location(report.line),
             }
     else:
         types = (*BUILTIN_TYPES, "VcsRef") if syntax.commit_reference else BUILTIN_TYPES

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from kora.engine.attempt_inputs import BoundAttemptInput
+from kora.ir.feedback import ReportMode
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 
@@ -15,11 +16,14 @@ class ReportSource:
     version_id: str
     summary_digest: str
     params: JsonObject
+    mode: ReportMode = ReportMode.RANK
 
     def bindings(self) -> JsonObject:
         return {
             "data": {"source": "run_parameter", "run_id": self.run_id, "path": []},
-            "groups": BoundAttemptInput("groups", self.version_id, None).value(),
+            self.mode.value: BoundAttemptInput(
+                self.mode.value, self.version_id, None
+            ).value(),
         }
 
     def request(self, attempt_id: str, revision: str) -> bytes:

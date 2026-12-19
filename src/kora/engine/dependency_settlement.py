@@ -4,7 +4,7 @@ from enum import StrEnum
 from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.db.dependency_reads import read_dependency_node
+from kora.db.dependency_reads import read_dependency_node, selected_target
 from kora.db.identifiers import is_identifier
 from kora.db.tables import node_instance
 from kora.db.transactions import raise_private_metadata_error
@@ -92,6 +92,7 @@ async def _settle_dependencies(
     if current.status != "pending" or not current.unbound or not current.unexpired:
         return DependencySettlementState.REFUSED
     states: dict[str, str] = {}
+    excluded = False
     for path in target.predecessors:
         predecessor = nodes[path]
         saved = await read_dependency_node(
@@ -103,10 +104,20 @@ async def _settle_dependencies(
         )
         if saved is None:
             return DependencySettlementState.REFUSED
+        if target.path in predecessor.targets and saved.status == "succeeded":
+            choice = await selected_target(
+                context.connection, context.run_id, path, predecessor.targets
+            )
+            if choice is None:
+                return DependencySettlementState.REFUSED
+            excluded = choice != target.path
         states[path] = saved.status
     outcome = decide_dependencies(target.trigger_rule, tuple(states.values()))
     reason = "trigger_rule_unsatisfied"
-    if outcome is DependencyOutcome.SATISFIED:
+    if excluded:
+        outcome = DependencyOutcome.SKIPPED
+        reason = "branch_not_selected"
+    elif outcome is DependencyOutcome.SATISFIED:
         outcome = decide_dependencies(
             "all_success", tuple(states[path] for path in target.required_predecessors)
         )

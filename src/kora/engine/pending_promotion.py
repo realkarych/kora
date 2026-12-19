@@ -29,7 +29,7 @@ from kora.engine.run_promotion_read import (
     read_pending_promotion_scope,
 )
 
-MAX_PROMOTION_NODES = 3
+MAX_PROMOTION_NODES = 4
 
 
 @dataclass(frozen=True, slots=True)
