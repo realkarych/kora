@@ -12,7 +12,11 @@ from tests.api.support import api_capture, deployment_services
 from tests.api.worker_support import worker_application
 from tests.plugins.authentication.support import AuthorityClock
 from tests.support.ast_modules import write_module
-from tests.support.parity import schema_operations, uncovered_operations
+from tests.support.parity import (
+    client_operations,
+    schema_operations,
+    uncovered_operations,
+)
 
 __all__ = ["api_capture", "preparer"]
 
@@ -120,3 +124,152 @@ def test_frontend_auth_exclusion_keeps_deferred_post_visible(tmp_path: Path) -> 
         "mcp: POST /api/v1/auth/current-session",
         "mcp: POST /api/v1/auth/session",
     ]
+
+
+def test_client_operations_resolves_inbox_and_keeps_other_methods_honest() -> None:
+    expected_inbox = {
+        ("GET", "/api/v1/namespaces/{}/inbox"),
+        ("GET", "/api/v1/namespaces/{}/inbox/{}"),
+        ("POST", "/api/v1/namespaces/{}/inbox/{}/respond"),
+    }
+    expected_schedule = {
+        ("GET", "/api/v1/namespaces/{}/graphs/{}/triggers"),
+        ("PUT", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly"),
+        ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/pause"),
+        ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/resume"),
+    }
+
+    operations = client_operations(SOURCE_ROOT)
+
+    assert operations["inbox"] == expected_inbox
+    assert operations["schedule"] == expected_schedule
+    assert operations["deploy"] == {DEPLOY}
+    assert operations["claim_worker"] == {("POST", "/api/v1/workers/{}/claims")}
+    assert operations["issue_console_login_link"] == set()
+
+
+def _guarded_items_client(*, guarded: bool) -> str:
+    guard = (
+        """
+        if item is None and answer is not None:
+            raise ValueError("invalid")
+"""
+        if guarded
+        else ""
+    )
+    return f"""
+class KoraClient:
+    async def items(self, ns, item=None, *, answer=None):{guard}
+        path = f"/api/v1/namespaces/{{ns}}/items"
+        if item is not None:
+            path += "/" + item
+
+        def decode(value):
+            return value
+
+        return await self._request_json(
+            "GET" if answer is None else "POST",
+            path if answer is None else path + "/respond",
+            decode,
+        )
+"""
+
+
+@pytest.mark.parametrize(
+    ("cli", "mcp", "expected"),
+    [
+        (True, True, []),
+        (
+            False,
+            True,
+            [
+                "cli: GET /api/v1/namespaces/{}/items",
+                "cli: GET /api/v1/namespaces/{}/items/{}",
+                "cli: POST /api/v1/namespaces/{}/items/{}/respond",
+            ],
+        ),
+        (
+            True,
+            False,
+            [
+                "mcp: GET /api/v1/namespaces/{}/items",
+                "mcp: GET /api/v1/namespaces/{}/items/{}",
+                "mcp: POST /api/v1/namespaces/{}/items/{}/respond",
+            ],
+        ),
+    ],
+)
+def test_parity_reports_missing_dynamic_route_wiring_per_surface(
+    tmp_path: Path, cli: bool, mcp: bool, expected: list[str]
+) -> None:
+    caller = "async def items(client, ns):\n    return await client.items(ns)\n"
+    unrelated = "async def items(tools, ns):\n    return await tools.items(ns)\n"
+    paths: dict[str, object] = {
+        "/api/v1/namespaces/{ns}/items": {"get": {}},
+        "/api/v1/namespaces/{ns}/items/{item}": {"get": {}},
+        "/api/v1/namespaces/{ns}/items/{item}/respond": {"post": {}},
+    }
+    write_module(tmp_path, "kora.client.transport", _guarded_items_client(guarded=True))
+    write_module(tmp_path, "kora.__main__", "")
+    write_module(tmp_path, "kora.cli.items", caller if cli else unrelated)
+    write_module(tmp_path, "kora.mcp.items", caller if mcp else unrelated)
+
+    uncovered = uncovered_operations(paths, tmp_path)
+
+    assert uncovered == expected
+
+
+def test_dynamic_route_resolution_tracks_guard_honestly(tmp_path: Path) -> None:
+    write_module(
+        tmp_path, "kora.client.transport", _guarded_items_client(guarded=False)
+    )
+
+    operations = client_operations(tmp_path)
+
+    assert operations["items"] == {
+        ("GET", "/api/v1/namespaces/{}/items"),
+        ("GET", "/api/v1/namespaces/{}/items/{}"),
+        ("POST", "/api/v1/namespaces/{}/items/respond"),
+        ("POST", "/api/v1/namespaces/{}/items/{}/respond"),
+    }
+
+
+def test_dynamic_route_resolution_correlates_boolean_ternary(tmp_path: Path) -> None:
+    source = """
+class KoraClient:
+    async def item(self, *, write=False):
+        path = "/api/v1/items"
+        return await self._request_json(
+            "POST" if write else "GET",
+            path + "/update" if write else path,
+        )
+"""
+    write_module(tmp_path, "kora.client.transport", source)
+
+    operations = client_operations(tmp_path)
+
+    assert operations["item"] == {
+        ("GET", "/api/v1/items"),
+        ("POST", "/api/v1/items/update"),
+    }
+
+
+def test_dynamic_route_resolution_drops_reassigned_and_non_path_values(
+    tmp_path: Path,
+) -> None:
+    source = """
+class KoraClient:
+    async def rewritten(self):
+        path = "/api/v1/items"
+        path = rewrite(path)
+        return await self._request_json("GET", path)
+
+    async def relative(self, base):
+        return await self._request_json("POST", f"{base}/respond")
+"""
+    write_module(tmp_path, "kora.client.transport", source)
+
+    operations = client_operations(tmp_path)
+
+    assert operations["rewritten"] == set()
+    assert operations["relative"] == set()
