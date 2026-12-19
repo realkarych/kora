@@ -104,7 +104,18 @@ Configure a trusted local MCP client to launch the installed `kora` executable t
 1. Ask the external agent to write a [single Codex step](graph.md#author-compile-release) named `assign` in a graph called `route_issue` in `default`. Require a nonempty string `issue`. Route guide errors to `docs` and software defects to `engineering` in the output field `owner`. Review the source.
 2. Use `kora_compile` with the local path and `format=json`. Save the successful `structuredContent` as JSON without reordering keys. Pass its file path to `kora_deploy`. Call `kora_launchable_graphs` with `namespace=default` and `graph=route_issue`. Check the input schema and match the graph version ID to the deployment receipt.
 3. Use `kora_trigger` with that `graph_version`, namespace, graph, a fresh idempotency key and `params={"issue":"The setup guide links to a missing page."}`. Follow `kora_runs` with `mode=events`, namespace and run ID until `run.succeeded` or failure. Check that `kora_result` for that run reports the pinned version, step `assign` and output `{"owner":"docs"}`.
-4. Stop the service. In the same private directory restart the API with the same executable and port, redirecting stdout and stderr to fresh private files. Preserve `credentials` and `.kora-data`. Reconnect the operating client and compare the saved result, attempt ID and usage with the first read.
+4. Stop the service. In the operator terminal, restart it with the personal worker enabled again. Keep `credentials` and `.kora-data` intact.
+
+   ```sh
+   (
+     set -euC
+     umask 077
+     cd "$base/personal"
+     KORA_PERSONAL_CODEX="$codex" "$base/app/bin/kora" api --port 8000 >restart.out 2>restart.log
+   )
+   ```
+
+   Wait for `api.serving_bound` in `restart.log`. Reconnect the operating client with the original MCP credential. Compare the saved result, attempt ID and usage with the first read.
 
 The synthetic issue is a rehearsal. For [personal acceptance](../README.md#personal-use), choose a real task, write down how to check the result in advance and repeat this workflow on a clean Mac with a live agent.
 
