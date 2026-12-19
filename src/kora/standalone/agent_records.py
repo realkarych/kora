@@ -20,9 +20,12 @@ from kora.engine.agent_records import (
     read_report_records,
     report_source,
 )
+from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.report_inputs import ReportSource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.command_result import CommandResultValidationError
+from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.graph_json import GraphValueRejected
 from kora.ir.json import JsonObject, JsonShapeError
 from kora.ir.structured_output import same_descriptor
@@ -121,11 +124,25 @@ class AgentRecords:
         original = await self.storage.read_request(
             self._context(namespace_id, summary), saved.request()
         )
+        graph = original.get("graph")
         rendered = original.get("rendered")
         config = original.get("config")
         if (
             original.get("run_id") != summary.run_id
             or original.get("attempt_id") != summary.attempt_id
+            or original.get("node_path") != saved.target["node_path"]
+            or not isinstance(graph, dict)
+            or graph.get("version_id") != saved.target["graph_version_id"]
+            or graph.get("contract_digest") != saved.target["execution_contract_digest"]
+            or original.get("input_bindings")
+            != [
+                {
+                    "name": "data",
+                    "source": "run_parameter",
+                    "run_id": summary.run_id,
+                    "path": [],
+                }
+            ]
             or original.get("render_profile") != "kora.literal-json.v1"
             or not isinstance(config, dict)
             or not isinstance(prompt := config.get("prompt"), str)
@@ -136,6 +153,22 @@ class AgentRecords:
             + canonical_bytes(params).decode("utf-8")
         ):
             raise RunResultUnavailable()
+
+    async def _report_request(
+        self,
+        namespace_id: str,
+        records: tuple[SavedAgentRecords, ...],
+        source: ReportSource,
+    ) -> tuple[ReportRequest, tuple[UsageRow, ...]]:
+        usage: list[UsageRow] = []
+        summaries: dict[str, JsonObject] = {}
+        pairs = zip(source.inputs, records, strict=True)
+        for item, saved in sorted(pairs, key=lambda pair: pair[0].name):
+            await self._check_input(namespace_id, saved, source.params)
+            summary, session = saved.artifacts
+            usage.extend(saved.usage(await self._load(namespace_id, session)))
+            summaries[item.name] = await self._load(namespace_id, summary)
+        return ReportRequest(source, summaries), tuple(usage)
 
     async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
         if self.team_namespace is not None:
@@ -149,15 +182,11 @@ class AgentRecords:
                     self.rules,
                     running=True,
                 )
-                if saved is None:
-                    raise RunResultUnavailable()
                 source = await report_source(
                     connection, claim.namespace_id, claim.run_id, saved
                 )
-            await self._check_input(claim.namespace_id, saved, source.params)
-            summary, session = saved.artifacts
-            saved.usage(await self._load(claim.namespace_id, session))
-            return ReportRequest(source, await self._load(claim.namespace_id, summary))
+            request, _ = await self._report_request(claim.namespace_id, saved, source)
+            return request
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
 
@@ -174,20 +203,21 @@ class AgentRecords:
     ) -> RunResult | None:
         try:
             async with self.database.read_snapshot() as connection:
-                saved = await read_agent_records(
+                records = await read_agent_records(
                     connection,
                     namespace_id,
                     run_id,
                     self.rules,
                     running=reviewing is not None,
                 )
-                if saved is None:
+                if not records:
                     return None
+                saved = records[0]
                 if self.team_namespace is not None and saved.report_target is not None:
                     raise RunResultUnavailable()
                 report = (
                     await read_report_records(
-                        connection, namespace_id, run_id, saved, self.rules
+                        connection, namespace_id, run_id, records, self.rules
                     )
                     if saved.report_target is not None
                     else None
@@ -204,13 +234,15 @@ class AgentRecords:
                 != reviewing.source_digest
             ):
                 raise RunResultUnavailable()
-            usage = saved.usage(await self._load(namespace_id, session))
-            output = await self._load(namespace_id, summary)
-            node_path = required_text(saved.target["node_path"])
-            attempt_id = summary.attempt_id
-            if report is not None:
-                await self._check_input(namespace_id, saved, report.source.params)
-                request = ReportRequest(report.source, output)
+            if report is None:
+                usage = saved.usage(await self._load(namespace_id, session))
+                output = await self._load(namespace_id, summary)
+                node_path = required_text(saved.target["node_path"])
+                attempt_id = summary.attempt_id
+            else:
+                request, usage = await self._report_request(
+                    namespace_id, records, report.source
+                )
                 output = await self._load(namespace_id, report.report)
                 request.verify(output)
                 receipt = await self._load(namespace_id, report.receipt)
@@ -233,10 +265,30 @@ class AgentRecords:
                 status="succeeded",
                 output=OpaqueObject(output),
                 usage=usage,
-                usage_coverage=saved.coverage,
+                usage_coverage=_coverage(records, attempt_id),
             )
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
+
+
+def _coverage(records: tuple[SavedAgentRecords, ...], attempt_id: str) -> UsageCoverage:
+    left = records[0].coverage
+    if len(records) == 1:
+        return left
+    right = records[1].coverage
+    if left.observation_id is None and right.observation_id is None:
+        return left
+    return UsageCoverage(
+        version=1,
+        observation_id="report-" + attempt_id,
+        observation_sequence=0,
+        completeness=weakest(left.completeness, right.completeness),
+        observed_at=min(left.observed_at, right.observed_at)
+        if left.observed_at is not None and right.observed_at is not None
+        else None,
+        observation_gap=left.observation_gap or right.observation_gap,
+        attribution_gap=left.attribution_gap or right.attribution_gap,
+    )
 
 
 _READ_FAILURES = (

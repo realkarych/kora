@@ -26,7 +26,7 @@ from kora.runner.filesystem import (
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
 from kora.standalone.feedback_report import MAX_INPUT_BYTES
 
-_REVISION = "e34b1254f0f6388182b09362afbcc10601b02afc243bd77a0b9cf17ad08cfe97"
+_REVISION = "05a18bc939a205004cb9e4587d58fd2fdd7f648aaa747188eee762bbdb2f25df"
 _MODULE = Path(__file__).with_name("feedback_report.py")
 _MAX_SCRIPT_BYTES = 65536
 _MAX_REPORT_BYTES = 256 * 1024

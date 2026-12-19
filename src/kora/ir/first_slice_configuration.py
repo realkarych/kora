@@ -7,7 +7,7 @@ from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
-from kora.ir.feedback import report_branch, valid_feedback_node
+from kora.ir.feedback import report_branch, report_join, valid_feedback_node
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.inbox import inbox_graph
 from kora.ir.link_cycles import cyclic_vertices
@@ -163,6 +163,9 @@ class ConfigurationChecks:
             self.branch = route.owner
             self.ordering_checked = len(graph.nodes)
             return
+        if report_join(graph) is not None:
+            self.ordering_checked = len(graph.nodes)
+            return
         names = {node.kind: name for name, node in graph.nodes.items()}
         review = inbox_graph(graph.nodes)
         sequence = ("agent", "human_input") if review else KINDS[: len(graph.nodes)]
@@ -180,7 +183,8 @@ class ConfigurationChecks:
         ):
             self.refuse(
                 "Declare one agent, an agent with the feedback report command, "
-                "a checked report branch or an agent, command and human-input chain.",
+                "a checked report branch, a two-agent comparison or an agent, "
+                "command and human-input chain.",
                 ("graph", "nodes"),
                 graph.source,
             )

@@ -6,7 +6,7 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
-The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The control plane validates an incoming YAML or JSON document independently and never imports submitted Python. The three-step form requires `repo`, `rev`, local execution and Git.
+The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The control plane validates an incoming YAML or JSON document independently and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
 
 The [feedback example](../examples/feedback/graph.py) uses a single named Codex agent. Bind `data` to `$params` for the complete JSON object supplied at trigger time. Declare the response schema in `output_schema`. The compiler emits a `StructuredOutput` named `summary` and an `AgentSession` named `session`. The local runtime retains its Git provider selection, but this step needs no checkout, revision, Git result or approval.
 
@@ -63,6 +63,14 @@ With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link
 The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `config_error` and neither command runs.
 
 This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
+
+### Compare two independent answers
+
+The personal [ticket comparison](../examples/compare-matches/graph.py) uses the same request and candidate format as the request matcher. One agent looks for a shared cause. The other looks for a shared symptom. Both receive the complete `$params` object as `data`. Each must return an object with exactly one field, `ids`, an array of strings. An empty array is valid.
+
+Give the installed `python -m kora.standalone.feedback_report` command three required inputs. Bind `data` to `$params` and `left` and `right` to the whole `summary` outputs of two different agents. These names determine the meaning of the report even if the second agent finishes first. Use the default all-success rule and no extra edges. The comparison accepts no other steps, tools or commands.
+
+For candidates A, B and C, a left answer of B and A and a right answer of C and B produce `{"both":["B"],"left_only":["A"],"right_only":["C"]}`. Each list follows candidate order. Python rejects unknown IDs and duplicates within either answer. Agreement alone cannot prove that two tickets have the same cause.
 
 ### Check candidate measurements
 

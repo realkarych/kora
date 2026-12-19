@@ -54,11 +54,17 @@ def recorded_service(
     database: Database,
     clock: SystemClock,
     api_capture: Capture,
-    answers: list[str],
+    answers: list[str] | Callable[[str], tuple[str, tuple[str, int] | None]],
     turns: list[str],
     delivered: asyncio.Queue[WorkerClaim],
     after: Callable[[WorkerClaim], Awaitable[None]] | None = None,
+    *,
+    slots: int = 1,
+    interrupt: bool = False,
 ) -> PersonalService:
+    claimed = asyncio.Barrier(2)
+    first_turn = asyncio.Event()
+
     async def recorded_turn(
         *,
         executable: Path,
@@ -71,18 +77,23 @@ def recorded_service(
     ) -> ChatGPTTurn:
         index = len(turns)
         turns.append(prompt)
+        first_turn.set()
         root = storage_dir / f"turn-{index}"
         root.mkdir(mode=0o700)
         home, workspace = root / "home", root / "workspace"
         home.mkdir()
+        answer, barrier = (
+            answers(prompt) if callable(answers) else (answers[index], None)
+        )
         gate = server(
             root,
             home,
             workspace,
-            "complete",
+            "interrupt" if interrupt else "complete",
             prompt=prompt,
             schema=output_schema,
-            answer=answers[index],
+            answer=answer,
+            barrier=barrier,
         )
         return await run_gated_chatgpt_turn(
             gate,
@@ -97,9 +108,13 @@ def recorded_service(
         )
 
     class RecordedWorker(PersonalWorker):
+        capacity = slots
         turn = staticmethod(recorded_turn)
 
         async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            if slots == 2 and claim.execution_context.kind == "agent":
+                if await claimed.wait() == 1:
+                    await first_turn.wait()
             await super().execute(client, claim)
             if after is not None:
                 await after(claim)

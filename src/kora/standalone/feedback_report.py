@@ -98,22 +98,45 @@ def candidate_ids(data: object) -> list[str]:
     return list(seen)
 
 
-def selection_report(data: object, selection: object, mode: str) -> dict[str, object]:
-    candidates = candidate_ids(data)
+def _chosen(candidates: list[str], selection: object) -> set[str]:
     if not isinstance(selection, dict):
         raise FeedbackInvalid()
     ids = cast(dict[str, object], selection).get("ids")
     if type(ids) is not list or len(cast(list[object], ids)) > len(candidates):
         raise FeedbackInvalid()
     chosen = {_identifier(value) for value in cast(list[object], ids)}
-    ordered = [key for key in candidates if key in chosen]
-    if len(ordered) != len(cast(list[object], ids)):
+    if len(chosen) != len(cast(list[object], ids)) or not chosen.issubset(candidates):
         raise FeedbackInvalid()
+    return chosen
+
+
+def selection_report(data: object, selection: object, mode: str) -> dict[str, object]:
+    candidates = candidate_ids(data)
+    chosen = _chosen(candidates, selection)
+    ordered = [key for key in candidates if key in chosen]
     if mode == "matches":
         return {"selected": ordered}
     if mode == "suggestions":
         return {"review": candidates, "suggested": ordered}
     raise FeedbackInvalid()
+
+
+def checked_report(request: dict[str, object]) -> dict[str, object]:
+    if request.keys() == {"data", "groups"}:
+        return build_report(request["data"], request["groups"])
+    for mode in ("matches", "suggestions"):
+        if request.keys() == {"data", mode}:
+            return selection_report(request["data"], request[mode], mode)
+    if request.keys() != {"data", "left", "right"}:
+        raise FeedbackInvalid()
+    candidates = candidate_ids(request["data"])
+    left = _chosen(candidates, _object(request["left"], {"ids"}))
+    right = _chosen(candidates, _object(request["right"], {"ids"}))
+    return {
+        "both": [key for key in candidates if key in left and key in right],
+        "left_only": [key for key in candidates if key in left and key not in right],
+        "right_only": [key for key in candidates if key in right and key not in left],
+    }
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -132,16 +155,7 @@ def _main() -> int:
         if type(document) is not dict:
             raise FeedbackInvalid()
         request = cast(dict[str, object], document)
-        if request.keys() == {"data", "groups"}:
-            report = build_report(request["data"], request["groups"])
-        elif request.keys() == {"data", "matches"}:
-            report = selection_report(request["data"], request["matches"], "matches")
-        elif request.keys() == {"data", "suggestions"}:
-            report = selection_report(
-                request["data"], request["suggestions"], "suggestions"
-            )
-        else:
-            raise FeedbackInvalid()
+        report = checked_report(request)
         output = json.dumps(report, sort_keys=True, separators=(",", ":")).encode(
             "ascii"
         )
