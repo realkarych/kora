@@ -7,6 +7,10 @@ from starlette.routing import Match
 from starlette.types import Scope
 
 from kora.models.console import LOGIN_LINK_PATH, REDEEM_PATH
+from kora.models.team_http_worker import (
+    WORKER_AGENT_COMPLETE_PATH,
+    WORKER_AGENT_SEAL_PATH,
+)
 
 RECOGNIZED_METHODS: frozenset[str] = frozenset(
     {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
@@ -63,8 +67,13 @@ class RouteName(StrEnum):
     ADMIN_IDENTITIES = "/api/v1/admin/identities"
     ADMIN_IDENTITY = "/api/v1/admin/identities/{owner_id}"
     ADMIN_CREDENTIAL = "/api/v1/admin/tokens/{token_id}"
+    WORKER_AGENT_SEAL = WORKER_AGENT_SEAL_PATH
+    WORKER_AGENT_COMPLETE = WORKER_AGENT_COMPLETE_PATH
 
 
+WORKER_AGENT_ROUTES: frozenset[RouteName] = frozenset(
+    {RouteName.WORKER_AGENT_SEAL, RouteName.WORKER_AGENT_COMPLETE}
+)
 CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.OIDC_LOGIN: frozenset({"GET"}),
     RouteName.OIDC_CALLBACK: frozenset({"GET"}),
@@ -117,6 +126,8 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.ADMIN_IDENTITIES: frozenset({"POST"}),
     RouteName.ADMIN_IDENTITY: frozenset({"PATCH"}),
     RouteName.ADMIN_CREDENTIAL: frozenset({"DELETE"}),
+    RouteName.WORKER_AGENT_SEAL: frozenset({"POST"}),
+    RouteName.WORKER_AGENT_COMPLETE: frozenset({"POST"}),
     **CONSOLE_ROUTES,
 }
 REQUIRED_ROUTES: frozenset[RouteName] = frozenset({RouteName.HEALTH, RouteName.SCHEMA})
@@ -151,6 +162,8 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.ADMIN_IDENTITIES,
         RouteName.ADMIN_IDENTITY,
         RouteName.ADMIN_CREDENTIAL,
+        RouteName.WORKER_AGENT_SEAL,
+        RouteName.WORKER_AGENT_COMPLETE,
     }
 )
 

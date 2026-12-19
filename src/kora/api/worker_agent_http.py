@@ -6,7 +6,6 @@ from hashlib import sha256
 from typing import Protocol
 
 from fastapi import FastAPI
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -20,12 +19,7 @@ from kora.api.errors import (
 )
 from kora.api.exchange import ApiExchange, current_exchange
 from kora.api.graph_deployment_route import BodyRejected, read_json_body
-from kora.api.responses import (
-    error_response,
-    framework_error,
-    unexpected_error,
-    validation_error,
-)
+from kora.api.responses import error_response
 from kora.db.claim_snapshot_reads import AcquiredClaimPolicy
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.claim_sources import acquire_claim_sources
@@ -41,7 +35,7 @@ from kora.db.first_claim_basis import (
 )
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_reads import RunInputField, acquire_run_input_on_connection
-from kora.db.tables import attempt
+from kora.db.standalone_worker import read_attempt_status
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.claim_context import claim_target
 from kora.engine.claim_material import ClaimRuntimeSelection, SelectedClaimNode
@@ -308,8 +302,15 @@ class WorkerAgentHttpRoute:
         )
 
     async def _authenticate(self, request: Request) -> Principal | Response:
+        existing = current_exchange().principal
+        if existing is not None and existing.kind == "service":
+            return existing
         result = await authenticate_route(
-            request, self.authenticator, self.clock, "service"
+            request,
+            self.authenticator,
+            self.clock,
+            "service",
+            current_authority=True,
         )
         if isinstance(result, ApiErrorEnvelope):
             return error_response(result, method=request.method)
@@ -562,6 +563,8 @@ class WorkerAgentHttpRoute:
             digest = "sha256:" + body.request_digest
             if sha256(payload).hexdigest() != body.request_digest:
                 return self._conflict(request.method)
+            if self.team.confirmed() is not True:
+                raise AgentExecutionRefused()
             context = _protocol_context(
                 loaded.claim, digest, self.clock, self.diagnostics
             )
@@ -633,6 +636,8 @@ class WorkerAgentHttpRoute:
             elif body.error_class is not None:
                 error = ErrorClass(body.error_class)
             elif body.result is not None:
+                if self.team.confirmed() is not True:
+                    raise AgentExecutionRefused()
                 context = _protocol_context(
                     loaded.claim, digest, self.clock, self.diagnostics
                 )
@@ -661,9 +666,7 @@ class WorkerAgentHttpRoute:
             )
             deadline = asyncio.get_running_loop().time() + self.limits.read_seconds
             async with self.database.read_snapshot(deadline=deadline) as reader:
-                committed = await reader.scalar(
-                    select(attempt.c.status).where(attempt.c.id == attempt_id)
-                )
+                committed = await read_attempt_status(reader, attempt_id)
             if committed not in ("succeeded", "failed"):
                 return self._conflict(request.method)
             outcome: WorkerOutcome = (
@@ -699,9 +702,12 @@ def create_worker_agent_application(
     request_id: Callable[[], str],
 ) -> ApiExchange:
     """Build a minimal ASGI app exposing only the stateless worker agent endpoints."""
-    framework = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-    framework.add_exception_handler(ValueError, validation_error)
-    framework.add_exception_handler(LookupError, framework_error)
-    framework.add_exception_handler(RuntimeError, unexpected_error)
-    route.register(framework)
-    return ApiExchange(framework, route.diagnostics, request_id)
+    from kora.api.application import create_application
+
+    return create_application(
+        route.authenticator,
+        route.diagnostics,
+        route.clock,
+        request_id,
+        worker_agent=route,
+    )

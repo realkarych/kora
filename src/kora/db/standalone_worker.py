@@ -7,9 +7,16 @@ from sqlalchemy import exists, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.bootstrap import DEFAULT_NAMESPACE, marker_loaded
+from kora.db.connection import Dialect
 from kora.db.identifiers import RANDOM_BITS, decode, encode, is_identifier
 from kora.db.reads import TOKEN_COLUMNS, TokenRow, first_row
-from kora.db.tables import api_token, bootstrap_initialization, namespace, worker
+from kora.db.tables import (
+    api_token,
+    attempt,
+    bootstrap_initialization,
+    namespace,
+    worker,
+)
 from kora.db.token_statements import REVOKED
 
 
@@ -215,3 +222,85 @@ async def issue_worker_credential(
         require_service(row, authority, now)
         await replace_worker_digest(connection, authority, row.digest, digest, now)
     return WorkerIssuance(authority, row is None)
+
+
+async def read_attempt_status(
+    connection: AsyncConnection, attempt_id: str
+) -> str | None:
+    """Return the persisted status of an attempt, if it exists."""
+    status = await connection.scalar(
+        select(attempt.c.status).where(attempt.c.id == attempt_id)
+    )
+    return status if type(status) is str else None
+
+
+async def team_worker_authority_current(
+    connection: AsyncConnection,
+    dialect: Dialect,
+    worker_id: str,
+    namespace_id: str,
+    runtime: str,
+    incarnation_id: str,
+    execution_domain_id: str,
+    now: datetime,
+    *,
+    lock: bool,
+) -> bool:
+    """Verify the bound team worker's service token and optional registration row."""
+    rows = (
+        await connection.execute(
+            select(*TOKEN_COLUMNS)
+            .where(api_token.c.owner == worker_id, api_token.c.kind == "service")
+            .limit(2)
+        )
+    ).all()
+    if len(rows) != 1:
+        return False
+    row = TokenRow(*rows[0])
+    if lock and dialect is Dialect.POSTGRESQL:
+        if not await lock_postgresql_worker_token(connection, worker_id, row.id):
+            registered_token = await connection.scalar(
+                select(worker.c.token_id).where(worker.c.id == worker_id)
+            )
+            if registered_token is not None:
+                return False
+        refreshed = await first_row(
+            connection,
+            TokenRow,
+            select(*TOKEN_COLUMNS)
+            .where(api_token.c.id == row.id)
+            .with_for_update(read=True),
+        )
+        if refreshed is None:
+            return False
+        row = refreshed
+    grants = row.namespaces
+    if (
+        row.kind != "service"
+        or row.owner != worker_id
+        or row.runtime != runtime
+        or row.approve
+        or row.platform
+        or not isinstance(grants, list)
+        or len(grants) != 1
+        or not isinstance(grants[0], dict)
+        or grants[0].keys() != {"namespace_id", "transcripts"}
+        or grants[0]["namespace_id"] != namespace_id
+        or grants[0]["transcripts"] is not False
+        or row.expires_at == REVOKED
+        or (row.expires_at is not None and now >= row.expires_at)
+    ):
+        return False
+    registered = (
+        await connection.execute(
+            select(
+                worker.c.token_id,
+                worker.c.runtime,
+                worker.c.incarnation_id,
+                worker.c.execution_domain_id,
+            ).where(worker.c.id == worker_id)
+        )
+    ).one_or_none()
+    if registered is None:
+        return True
+    return tuple(registered) == (row.id, runtime, incarnation_id, execution_domain_id)

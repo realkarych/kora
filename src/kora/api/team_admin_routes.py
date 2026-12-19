@@ -7,7 +7,6 @@ from typing import Final
 
 from fastapi import FastAPI
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import and_, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import ClientDisconnect, Request
@@ -30,12 +29,21 @@ from kora.db.connection import (
 from kora.db.graph_catalog import GRAPH_NAME
 from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.db.identifiers import IdentifierGenerator, is_identifier
-from kora.db.tables import (
-    event,
-    graph_account_revision,
-    namespace,
-    team_identity,
-    team_membership,
+from kora.db.team_admin_queries import (
+    count_owner_memberships,
+    delete_membership,
+    find_team_identity_id,
+    has_other_enabled_admin,
+    insert_membership,
+    insert_team_audit_event,
+    insert_team_identity,
+    latest_graph_account_revision,
+    list_namespace_members,
+    lock_namespace,
+    lock_team_identities,
+    locked_membership_admin,
+    update_membership,
+    update_team_identity_enabled,
 )
 from kora.db.team_authentication import (
     MAX_MEMBERSHIPS,
@@ -152,58 +160,21 @@ async def _insert_audit_event(
     payload: JsonObject,
     now: datetime,
 ) -> None:
-    await writer.execute(
-        insert(event).values(
-            id=identifiers.new(),
-            namespace_id=namespace_id,
-            run_id=None,
-            node_instance_id=None,
-            attempt_id=None,
-            kind=kind,
-            actor=actor,
-            payload=payload,
-            at=now,
-            created_at=now,
-            updated_at=now,
-        )
+    await insert_team_audit_event(
+        writer, identifiers, namespace_id, kind, actor, payload, now
     )
 
 
 async def _lock_identities(
     writer: AsyncConnection, owner_ids: tuple[str, ...]
 ) -> dict[str, bool]:
-    ordered = sorted(set(owner_ids))
-    if not ordered:
-        return {}
-    rows = (
-        await writer.execute(
-            select(team_identity.c.id, team_identity.c.enabled)
-            .where(team_identity.c.id.in_(ordered))
-            .order_by(team_identity.c.id)
-            .with_for_update()
-        )
-    ).all()
-    return {str(row[0]): bool(row[1]) for row in rows}
+    return await lock_team_identities(writer, owner_ids)
 
 
 async def _has_other_enabled_admin(
     writer: AsyncConnection, namespace_id: str, excluded_owner_id: str
 ) -> bool:
-    person, grant = team_identity.c, team_membership.c
-    other = await writer.scalar(
-        select(grant.owner_id)
-        .select_from(team_membership.join(team_identity, grant.owner_id == person.id))
-        .where(
-            grant.namespace_id == namespace_id,
-            grant.admin.is_(True),
-            person.enabled.is_(True),
-            grant.owner_id != excluded_owner_id,
-        )
-        .order_by(grant.owner_id)
-        .limit(1)
-        .with_for_update(read=True, of=team_identity)
-    )
-    return other is not None
+    return await has_other_enabled_admin(writer, namespace_id, excluded_owner_id)
 
 
 def _valid_graph_name(value: str) -> bool:
@@ -371,40 +342,22 @@ class TeamAdminRoutes:
                 lock=False,
             ):
                 return _error(ApiErrorCode.FORBIDDEN, request.method)
-            person, grant = team_identity.c, team_membership.c
-            statement = (
-                select(
-                    grant.owner_id,
-                    person.enabled,
-                    grant.viewer,
-                    grant.operator,
-                    grant.editor,
-                    grant.admin,
-                    grant.transcripts,
-                    grant.approve,
-                )
-                .select_from(
-                    team_membership.join(team_identity, grant.owner_id == person.id)
-                )
-                .where(grant.namespace_id == namespace_id)
-                .order_by(grant.owner_id)
-                .limit(self.max_memberships + 1)
+            rows = await list_namespace_members(
+                reader, namespace_id, self.max_memberships + 1
             )
-            with await reader.execute(statement) as result:
-                rows = result.mappings().all()
         if len(rows) > self.max_memberships:
             return _error(ApiErrorCode.CONFLICT, request.method)
         listing = MemberList(
             members=tuple(
                 MemberRecord(
-                    owner_id=str(row["owner_id"]),
-                    enabled=bool(row["enabled"]),
-                    viewer=bool(row["viewer"]),
-                    operator=bool(row["operator"]),
-                    editor=bool(row["editor"]),
-                    admin=bool(row["admin"]),
-                    transcripts=bool(row["transcripts"]),
-                    approve=bool(row["approve"]),
+                    owner_id=row.owner_id,
+                    enabled=row.enabled,
+                    viewer=row.viewer,
+                    operator=row.operator,
+                    editor=row.editor,
+                    admin=row.admin,
+                    transcripts=row.transcripts,
+                    approve=row.approve,
                 )
                 for row in rows
             )
@@ -442,11 +395,7 @@ class TeamAdminRoutes:
         flags = await read_json_body(request, MembershipFlags, MAX_ADMIN_BODY_BYTES)
 
         async def unit(writer: AsyncConnection) -> Response:
-            await writer.scalar(
-                select(namespace.c.id)
-                .where(namespace.c.id == namespace_id)
-                .with_for_update()
-            )
+            await lock_namespace(writer, namespace_id)
             locked = await _lock_identities(writer, (principal.owner, owner_id))
             if not await self.directory.permits_mutation(
                 writer,
@@ -461,36 +410,24 @@ class TeamAdminRoutes:
             target_enabled = locked.get(owner_id)
             if target_enabled is None:
                 return _error(ApiErrorCode.NOT_FOUND, request.method)
-            existing_admin = await writer.scalar(
-                select(team_membership.c.admin)
-                .where(
-                    team_membership.c.owner_id == owner_id,
-                    team_membership.c.namespace_id == namespace_id,
-                )
-                .with_for_update()
+            existing_admin = await locked_membership_admin(
+                writer, owner_id, namespace_id
             )
             now = normalise_timestamp(self.clock.now())
+            flag_values = {
+                "viewer": flags.viewer,
+                "operator": flags.operator,
+                "editor": flags.editor,
+                "admin": flags.admin,
+                "transcripts": flags.transcripts,
+                "approve": flags.approve,
+            }
             if existing_admin is None:
-                count = await writer.scalar(
-                    select(func.count())
-                    .select_from(team_membership)
-                    .where(team_membership.c.owner_id == owner_id)
-                )
-                if type(count) is not int or count >= self.max_memberships:
+                count = await count_owner_memberships(writer, owner_id)
+                if count is None or count >= self.max_memberships:
                     return _error(ApiErrorCode.CONFLICT, request.method)
-                await writer.execute(
-                    insert(team_membership).values(
-                        owner_id=owner_id,
-                        namespace_id=namespace_id,
-                        viewer=flags.viewer,
-                        operator=flags.operator,
-                        editor=flags.editor,
-                        admin=flags.admin,
-                        transcripts=flags.transcripts,
-                        approve=flags.approve,
-                        created_at=now,
-                        updated_at=now,
-                    )
+                await insert_membership(
+                    writer, owner_id, namespace_id, flag_values, now
                 )
             else:
                 if (
@@ -502,23 +439,8 @@ class TeamAdminRoutes:
                     )
                 ):
                     return _error(ApiErrorCode.CONFLICT, request.method)
-                await writer.execute(
-                    update(team_membership)
-                    .where(
-                        and_(
-                            team_membership.c.owner_id == owner_id,
-                            team_membership.c.namespace_id == namespace_id,
-                        )
-                    )
-                    .values(
-                        viewer=flags.viewer,
-                        operator=flags.operator,
-                        editor=flags.editor,
-                        admin=flags.admin,
-                        transcripts=flags.transcripts,
-                        approve=flags.approve,
-                        updated_at=now,
-                    )
+                await update_membership(
+                    writer, owner_id, namespace_id, flag_values, now
                 )
             payload: JsonObject = {
                 "owner_id": owner_id,
@@ -571,11 +493,7 @@ class TeamAdminRoutes:
             return _error(ApiErrorCode.VALIDATION, request.method)
 
         async def unit(writer: AsyncConnection) -> Response:
-            await writer.scalar(
-                select(namespace.c.id)
-                .where(namespace.c.id == namespace_id)
-                .with_for_update()
-            )
+            await lock_namespace(writer, namespace_id)
             locked = await _lock_identities(writer, (principal.owner, owner_id))
             if not await self.directory.permits_mutation(
                 writer,
@@ -587,13 +505,8 @@ class TeamAdminRoutes:
                 lock=True,
             ):
                 return _error(ApiErrorCode.FORBIDDEN, request.method)
-            existing_admin = await writer.scalar(
-                select(team_membership.c.admin)
-                .where(
-                    team_membership.c.owner_id == owner_id,
-                    team_membership.c.namespace_id == namespace_id,
-                )
-                .with_for_update(of=team_membership)
+            existing_admin = await locked_membership_admin(
+                writer, owner_id, namespace_id, of_membership=True
             )
             if existing_admin is None:
                 return _empty(204)
@@ -605,12 +518,7 @@ class TeamAdminRoutes:
             ):
                 return _error(ApiErrorCode.CONFLICT, request.method)
             now = normalise_timestamp(self.clock.now())
-            await writer.execute(
-                delete(team_membership).where(
-                    team_membership.c.owner_id == owner_id,
-                    team_membership.c.namespace_id == namespace_id,
-                )
-            )
+            await delete_membership(writer, owner_id, namespace_id)
             await _insert_audit_event(
                 writer,
                 self.identifiers,
@@ -664,17 +572,7 @@ class TeamAdminRoutes:
             graph_id = await graph_id_by_name(reader, namespace_id, graph)
             if graph_id is None:
                 return _error(ApiErrorCode.NOT_FOUND, request.method)
-            row = (
-                await reader.execute(
-                    select(
-                        graph_account_revision.c.revision,
-                        graph_account_revision.c.enabled,
-                    )
-                    .where(graph_account_revision.c.graph_id == graph_id)
-                    .order_by(graph_account_revision.c.revision.desc())
-                    .limit(1)
-                )
-            ).one_or_none()
+            row = await latest_graph_account_revision(reader, graph_id)
         if row is None:
             state = GraphAccountState(
                 graph=graph, configured=False, enabled=None, revision=None
@@ -683,8 +581,8 @@ class TeamAdminRoutes:
             state = GraphAccountState(
                 graph=graph,
                 configured=True,
-                enabled=bool(row[1]),
-                revision=int(row[0]),
+                enabled=row.enabled,
+                revision=row.revision,
             )
         return _json(state.model_dump(mode="json"))
 
@@ -784,26 +682,14 @@ class TeamAdminRoutes:
             ):
                 _record_outcome("identity_create", "forbidden")
                 return _error(ApiErrorCode.FORBIDDEN, request.method)
-            existing = await writer.scalar(
-                select(team_identity.c.id).where(
-                    team_identity.c.issuer == body.issuer,
-                    team_identity.c.subject == body.subject,
-                )
-            )
+            existing = await find_team_identity_id(writer, body.issuer, body.subject)
             if existing is not None:
                 _record_outcome("identity_create", "conflict")
                 return _error(ApiErrorCode.CONFLICT, request.method)
             now = normalise_timestamp(self.clock.now())
             owner_id = self.identifiers.new()
-            await writer.execute(
-                insert(team_identity).values(
-                    id=owner_id,
-                    issuer=body.issuer,
-                    subject=body.subject,
-                    enabled=body.enabled,
-                    created_at=now,
-                    updated_at=now,
-                )
+            await insert_team_identity(
+                writer, owner_id, body.issuer, body.subject, body.enabled, now
             )
             _record_outcome("identity_create", "created")
             record = IdentityRecord(owner_id=owner_id, enabled=body.enabled)
@@ -852,11 +738,7 @@ class TeamAdminRoutes:
                 _record_outcome("identity_update", "not_found")
                 return _error(ApiErrorCode.NOT_FOUND, request.method)
             now = normalise_timestamp(self.clock.now())
-            await writer.execute(
-                update(team_identity)
-                .where(team_identity.c.id == owner_id)
-                .values(enabled=body.enabled, updated_at=now)
-            )
+            await update_team_identity_enabled(writer, owner_id, body.enabled, now)
             _record_outcome("identity_update", "updated")
             record = IdentityRecord(owner_id=owner_id, enabled=body.enabled)
             return _json(record.model_dump(mode="json"))

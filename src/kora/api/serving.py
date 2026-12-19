@@ -563,11 +563,11 @@ class _TlsListener:
         self._handshakes = {}
         self.failed = False
 
-    def bind(self, port: int, backlog: int) -> object:
+    def bind(self, port: int, backlog: int, host: str = LOOPBACK) -> object:
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener = listener
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((LOOPBACK, port))
+        listener.bind((host, port))
         listener.listen(backlog)
         listener.setblocking(False)
         self._loop.add_reader(listener.fileno(), self._accept, listener)
@@ -709,13 +709,14 @@ class ApiServer(Server):
         scheduler: ServingScheduler | None = None,
         tls_context: SSLContext | None = None,
         private_registration: PrivateRegistrationListener | None = None,
+        host: str = LOOPBACK,
     ) -> None:
         self.private_registration = private_registration
         config_type = _WorkerConfig if worker_startup else _ServingConfig
         self._drain_started = asyncio.Event()
         config = config_type(
             app,
-            host=LOOPBACK,
+            host=host,
             port=port,
             workers=1,
             reload=False,
@@ -822,8 +823,14 @@ class ApiServer(Server):
         if address is None:
             return
         match address:
-            case ("127.0.0.1", int(port)) if 1 <= port <= 65535:
-                if self._tls_listener is not None and port != self.config.port:
+            case (str(bound_host), int(port)) if (
+                bound_host == self.config.host and 1 <= port <= 65535
+            ):
+                if (
+                    self._tls_listener is not None
+                    and self.config.port != 0
+                    and port != self.config.port
+                ):
                     raise ServingFailure(ServingRefusal.BIND_FAILED)
                 self.log.emit(BOUND, port=port)
                 if self.private_registration is not None:
@@ -867,7 +874,9 @@ class ApiServer(Server):
             self._lifespan_shutdown = asyncio.create_task(self.lifespan.shutdown())
             return None
         try:
-            address = listener.bind(self.config.port, self.config.backlog)
+            address = listener.bind(
+                self.config.port, self.config.backlog, self.config.host
+            )
         except OSError:
             await listener.seal()
             await self.lifespan.shutdown()

@@ -1343,6 +1343,77 @@ def compose_application(
     ) -> None:
         raise typer.Exit(serve_api(environment, diagnostics, port))
 
+    @app.command(
+        name="serve-team",
+        help="Serve the TLS-protected team API and server-side storage.",
+    )
+    def serve_team_command(
+        host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
+        port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8443,
+        worker_port: Annotated[
+            int | None, typer.Option("--worker-port", min=0, max=65535)
+        ] = None,
+        namespace: Annotated[str | None, typer.Option("--namespace")] = None,
+    ) -> None:
+        if not installed_versions(
+            {"uvicorn": "0.57.0", "common-expression-language": "0.10.0"}
+        ):
+            raise typer.Exit(api_dependency_refusal())
+        from kora.api.serving import ServingFailure
+        from kora.standalone.team_server import serve_team
+
+        clock = SystemClock()
+        try:
+            preparer = serving_deployment_preparer(clock)
+        except ServingFailure as error:
+            write_stderr(f"kora: team server startup refused ({error.reason.value})\n")
+            raise typer.Exit(EXIT_CONFIGURATION) from None
+        raise typer.Exit(
+            serve_team(
+                environment,
+                clock,
+                diagnostics,
+                preparer,
+                write_stderr,
+                host=host,
+                port=port,
+                worker_port=worker_port,
+                namespace=namespace,
+            )
+        )
+
+    @app.command(
+        name="worker",
+        help="Run a decoupled HTTPS team worker without database or S3 access.",
+    )
+    def worker_command(
+        url: Annotated[str | None, typer.Option("--url")] = None,
+        worker_id: Annotated[str | None, typer.Option("--worker-id")] = None,
+        incarnation_id: Annotated[str | None, typer.Option("--incarnation-id")] = None,
+        execution_domain_id: Annotated[
+            str | None, typer.Option("--execution-domain-id")
+        ] = None,
+        runtime: Annotated[str | None, typer.Option("--runtime")] = None,
+        ca_bundle: Annotated[str | None, typer.Option("--ca-bundle")] = None,
+        once: Annotated[bool, typer.Option("--once")] = False,
+    ) -> None:
+        from kora.standalone.team_http_worker_loop import run_worker_command
+
+        raise typer.Exit(
+            run_worker_command(
+                environment,
+                diagnostics,
+                write_stderr,
+                url=url,
+                worker_id=worker_id,
+                incarnation_id=incarnation_id,
+                execution_domain_id=execution_domain_id,
+                runtime=runtime,
+                ca_bundle=ca_bundle,
+                once=once,
+            )
+        )
+
     @app.command(name="compile", help="Compile a local Python graph to JSON IR.")
     def compile_source(
         path: Annotated[

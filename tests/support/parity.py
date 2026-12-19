@@ -27,6 +27,8 @@ EXCLUDED_OPERATIONS: frozenset[tuple[str, str]] = FRONTEND_AUTH_OPERATIONS | fro
         ("GET", "/api/v1/attempts/{}/grants"),
         ("POST", "/api/v1/attempts/{}/usage"),
         ("POST", "/api/v1/attempts/{}/heartbeat"),
+        ("POST", "/api/v1/worker-agent/attempts/{}/seal"),
+        ("POST", "/api/v1/worker-agent/attempts/{}/complete"),
     }
 )
 

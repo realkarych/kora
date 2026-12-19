@@ -31,6 +31,7 @@ from kora.api.routes import (
     CONSOLE_ROUTES,
     PROTECTED_ROUTES,
     RECOGNIZED_METHODS,
+    WORKER_AGENT_ROUTES,
     ActiveCatalog,
     RouteName,
 )
@@ -41,6 +42,7 @@ from kora.api.run_trigger_route import trigger_handler
 from kora.api.schedule_routes import ScheduleRoutes
 from kora.api.team_admin_routes import TeamAdminRoutes
 from kora.api.team_routes import TeamRoutes
+from kora.api.worker_agent_http import WorkerAgentHttpRoute
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
@@ -118,6 +120,7 @@ class ApiDispatch:
         private_registration: PrivateRegistration | None = None,
         claim_slot: ClaimWorkSlot | None = None,
         console: ConsoleRoutes | None = None,
+        worker_agent: WorkerAgentHttpRoute | None = None,
     ) -> None:
         self.application = app
         self.catalog = catalog
@@ -127,6 +130,7 @@ class ApiDispatch:
         self.private_registration = private_registration
         self.claim_slot = claim_slot
         self.console = console
+        self.worker_agent = worker_agent
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -171,8 +175,10 @@ class ApiDispatch:
                 RouteName.ADMIN_IDENTITIES,
                 RouteName.ADMIN_IDENTITY,
                 RouteName.ADMIN_CREDENTIAL,
+                *WORKER_AGENT_ROUTES,
             ):
-                exchange.response_policy = ((b"cache-control", b"no-store"),)
+                if not exchange.response_policy:
+                    exchange.response_policy = ((b"cache-control", b"no-store"),)
         method = method_of(scope)
         private = PRIVATE_EXCHANGE.get()
         registration = (
@@ -187,12 +193,19 @@ class ApiDispatch:
             await refusal(scope, receive, send)
             return
         if matched is not None and matched.name in PROTECTED_ROUTES:
+            is_worker_agent = matched.name in WORKER_AGENT_ROUTES
+            route_authenticator = self.authenticator
+            if is_worker_agent:
+                if self.worker_agent is None:
+                    raise RuntimeError("The worker agent route is not configured.")
+                route_authenticator = self.worker_agent.authenticator
             authority = await authenticate_route(
                 Request(scope),
-                self.authenticator,
+                route_authenticator,
                 self.clock,
                 "service"
-                if matched.name
+                if is_worker_agent
+                or matched.name
                 in (
                     RouteName.WORKERS,
                     RouteName.WORKER_CLAIMS,
@@ -203,6 +216,7 @@ class ApiDispatch:
                 )
                 else "user",
                 current_authority=private is not None
+                or is_worker_agent
                 or matched.name
                 in (
                     RouteName.WORKER_CLAIMS,
@@ -328,6 +342,7 @@ def create_application(
     team: TeamRoutes | None = None,
     inbox: InboxRoutes | None = None,
     team_admin: TeamAdminRoutes | None = None,
+    worker_agent: WorkerAgentHttpRoute | None = None,
 ) -> ApiExchange:
     if inbox is not None and (team is None or inbox.console is not team.console):
         raise ValueError("Inbox requires the team console.")
@@ -337,6 +352,22 @@ def create_application(
         or team_admin.clock is not clock
     ):
         raise ValueError("Team admin routes require the team console.")
+    if worker_agent is not None:
+        if (
+            deployment is not None
+            and deployment.team_execution is not None
+            and worker_agent.team is not deployment.team_execution
+        ):
+            raise ValueError(
+                "Worker agent route must share the deployment team execution."
+            )
+        if team is not None and (
+            worker_agent.database is not team.console.database
+            or worker_agent.clock is not clock
+        ):
+            raise ValueError(
+                "Worker agent route must share the team database and clock."
+            )
     if team is not None:
         if (
             console is not None
@@ -382,6 +413,7 @@ def create_application(
             worker_heartbeat,
             admission_initialization,
             console,
+            worker_agent,
         )
     ):
         raise ValueError("private registration requires a separate application")
@@ -676,6 +708,8 @@ def create_application(
         inbox.register(framework)
     if team_admin is not None:
         team_admin.register(framework)
+    if worker_agent is not None:
+        worker_agent.register(framework)
     framework.add_exception_handler(HTTPException, framework_error)
     framework.add_exception_handler(RequestValidationError, validation_error)
     framework.add_exception_handler(Exception, unexpected_error)
@@ -688,6 +722,7 @@ def create_application(
         claim_slot=ClaimWorkSlot() if single_claim else None,
         private_registration=private,
         console=console,
+        worker_agent=worker_agent,
     )
     return ApiExchange(
         framework, diagnostics, request_id, redact_queries=team is not None
