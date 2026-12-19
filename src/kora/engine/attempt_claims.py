@@ -542,7 +542,10 @@ async def _claim(
     if prepared.snapshot.sources.binding != target.binding():
         raise ClaimSourcesRejected()
     if not await inputs_current(
-        connection, parent.id, prepared.snapshot.material.published_inputs
+        connection,
+        parent.id,
+        prepared.snapshot.material.published_inputs,
+        prepared.snapshot.material.gate,
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if not await recheck_claim_sources(
