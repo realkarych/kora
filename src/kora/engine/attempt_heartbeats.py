@@ -200,6 +200,7 @@ async def _apply_heartbeat(
             and saved.runtime == "local"
             and body.grant_history_complete == history
         ),
+        runtime=saved.runtime,
     )
     recovery, state, observation_changed = heartbeat_observation(
         context, body, recovery

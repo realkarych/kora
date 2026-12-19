@@ -141,9 +141,10 @@ def model_size(value: BaseModel, sections: frozenset[str]) -> int:
         {
             name: NULL_SIZE
             if f"{owner}.{name}" in sections
-            else encoded_size(getattr(value, name), sections)
-            for name in type(value).model_fields
-            if getattr(value, name) is not MISSING
+            else encoded_size(item, sections)
+            for name, field in type(value).model_fields.items()
+            if (item := getattr(value, name)) is not MISSING
+            and (field.exclude_if is None or not field.exclude_if(item))
         }
     )
 
