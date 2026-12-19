@@ -7,6 +7,9 @@
 !hatch_build.py
 !web/**
 !src/**
+**/*.key
+**/*.pem
+**/.env*
 **/__pycache__
 **/*.pyc
 **/node_modules

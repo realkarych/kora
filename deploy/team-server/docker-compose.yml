@@ -61,7 +61,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${KORA_TEAM_S3_SECRET_ACCESS_KEY:?}
       AWS_EC2_METADATA_DISABLED: "true"
       AWS_DEFAULT_REGION: ${KORA_TEAM_S3_REGION:-us-east-1}
-      AWS_ENDPOINT_URL: ${KORA_TEAM_S3_ENDPOINT:-http://objects:9000}
+      AWS_ENDPOINT_URL: http://objects:9000
       S3_BUCKET: ${KORA_TEAM_S3_BUCKET:-artifacts}
     entrypoint: ["/bin/sh", "-ec"]
     command:

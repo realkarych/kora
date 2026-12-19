@@ -52,6 +52,7 @@ DOCKERFILE = DEPLOY_DIR / "Dockerfile"
 DOCKERIGNORE = DEPLOY_DIR / "Dockerfile.dockerignore"
 COMPOSE_FILE = DEPLOY_DIR / "docker-compose.yml"
 ENV_EXAMPLE = DEPLOY_DIR / ".env.example"
+README_FILE = DEPLOY_DIR / "README.md"
 TEST_COMPOSE_FILE = REPO_ROOT / "deploy" / "team" / "compose.yaml"
 TEST_DOCKERFILE = REPO_ROOT / "deploy" / "team" / "Dockerfile"
 CONTAINED_PY = REPO_ROOT / "tests" / "plugins" / "harness" / "claude" / "contained.py"
@@ -194,6 +195,9 @@ def test_dockerfile_matches_linux_serving_barrier_and_repo_pins() -> None:
     assert f"ADD --checksum=sha256:{python_pin.group(1)}" in dockerfile
     assert "cpython-3.11.18%2B20261211-x86_64-unknown-linux-gnu" in dockerfile
     assert "sys.version_info == (3, 11, 18, 'final', 0)" in dockerfile
+    assert "gnu_get_libc_version" in dockerfile
+    assert "b'2.39'" in dockerfile
+    assert "build-essential patch" in dockerfile
     assert 'test "$(uname -m)" = "x86_64"' in dockerfile
     assert _extract_digest(dockerfile, "ghcr.io/astral-sh/uv:0.13.15") == (
         _extract_digest(test_dockerfile, "ghcr.io/astral-sh/uv:0.13.15")
@@ -228,6 +232,7 @@ def test_dockerfile_runtime_stages_are_non_root_lean_and_secret_free() -> None:
     )
     assert "--group build" not in server_deps
     assert "--extra" not in worker_deps
+    assert "--extra" not in worker_stage
     assert "obstore" not in worker_stage
     assert "asyncpg" not in worker_stage
     for forbidden in ("COPY .env", "server.key", "BEGIN PRIVATE KEY", "COPY tests"):
@@ -235,6 +240,9 @@ def test_dockerfile_runtime_stages_are_non_root_lean_and_secret_free() -> None:
     assert dockerignore[0] == "**"
     assert all("!.env" not in line for line in dockerignore)
     assert all("!tls" not in line for line in dockerignore)
+    src_index = dockerignore.index("!src/**")
+    for pattern in ("**/*.key", "**/*.pem", "**/.env*"):
+        assert dockerignore.index(pattern) > src_index
 
 
 def test_compose_network_isolation_and_image_pins() -> None:
@@ -278,6 +286,8 @@ def test_compose_network_isolation_and_image_pins() -> None:
         _as_mapping(services["bucket-init"])["image"]
         == (_as_mapping(test_services["bucket"])["image"])
     )
+    bucket_env = _as_mapping(_as_mapping(services["bucket-init"])["environment"])
+    assert bucket_env["AWS_ENDPOINT_URL"] == "http://objects:9000"
 
 
 def test_compose_security_defaults_mounts_and_health_dependencies() -> None:
@@ -400,3 +410,53 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
         WORKER_AUTH_VARIABLE,
     ):
         assert env_example[key].startswith("replace-with-")
+
+
+def test_readme_env_vars_and_cli_commands_match_source() -> None:
+    readme = README_FILE.read_text(encoding="utf-8")
+    compose = _load_compose(COMPOSE_FILE)
+    services = _as_mapping(compose["services"])
+    server_command = [
+        str(part) for part in _as_list(_as_mapping(services["serve-team"])["command"])
+    ]
+    worker_command = [
+        str(part) for part in _as_list(_as_mapping(services["worker"])["command"])
+    ]
+    known_env = (
+        EXPECTED_SERVER_ENV
+        | OPTIONAL_SERVER_GROUPS
+        | EXPECTED_WORKER_ENV
+        | FORBIDDEN_WORKER_ENV
+    )
+
+    documented_env = set(re.findall(r"\bKORA_[A-Z0-9_]+(?<![_*])\b", readme))
+    oidc_constants = {
+        TEAM_OIDC_ISSUER_ENV,
+        TEAM_OIDC_CLIENT_ID_ENV,
+        TEAM_OIDC_AUTH_ENDPOINT_ENV,
+        TEAM_OIDC_EXCHANGE_ENDPOINT_ENV,
+        TEAM_OIDC_PUBLIC_KEY_ENV,
+    }
+    server_flags = {item for item in server_command if item.startswith("--")}
+    worker_flags = {item for item in worker_command if item.startswith("--")}
+
+    assert documented_env
+    assert documented_env <= known_env
+    assert oidc_constants <= documented_env
+    assert TEAM_OIDC_EXCHANGE_ENDPOINT_ENV == "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
+    assert "kora database" not in readme
+    assert "--entrypoint kora" not in readme
+    assert "serve-team db upgrade" in readme
+    assert "serve-team db bootstrap-team" in readme
+    assert "serve-team db issue-worker-token" in readme
+    assert "kora db issue-worker-token" in readme
+    assert server_command[0] == "serve-team"
+    assert server_flags == {"--host", "--port", "--worker-port", "--namespace"}
+    assert worker_command[0] == "worker"
+    assert worker_flags == {
+        "--url",
+        "--worker-id",
+        "--execution-domain-id",
+        "--runtime",
+        "--ca-bundle",
+    }

@@ -20,7 +20,7 @@ ADD --checksum=sha256:b1b490d2bd4345cf064f50dbaca19ada9a98b226beb8f3c2a17d39196c
 RUN mkdir -p /opt/python && \
     tar -xzf /tmp/cpython.tar.gz --strip-components=1 -C /opt/python && \
     rm /tmp/cpython.tar.gz && \
-    /opt/python/bin/python3.11 -c "import sys; assert sys.implementation.name == 'cpython' and sys.version_info == (3, 11, 18, 'final', 0)" && \
+    /opt/python/bin/python3.11 -c "import ctypes, sys; assert sys.implementation.name == 'cpython' and sys.version_info == (3, 11, 18, 'final', 0); libc = ctypes.CDLL('/usr/lib/x86_64-linux-gnu/libc.so.6'); ver = libc.gnu_get_libc_version; ver.argtypes = []; ver.restype = ctypes.c_char_p; assert ver() == b'2.39'" && \
     groupadd --gid 10001 --system kora && \
     useradd --uid 10001 --gid 10001 --system --no-create-home --home-dir /tmp --shell /usr/sbin/nologin kora
 
@@ -33,7 +33,7 @@ ADD --checksum=sha256:a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8
     /tmp/pnpm.tgz
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends build-essential && \
+    apt-get install -y --no-install-recommends build-essential patch && \
     rm -rf /var/lib/apt/lists/* && \
     tar -xzf /tmp/pnpm.tgz -C /usr/local/bin pnpm && \
     rm /tmp/pnpm.tgz && \

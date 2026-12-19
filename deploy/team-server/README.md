@@ -30,14 +30,15 @@ The Compose stack enforces three networks:
    docker compose --env-file .env build
    ```
 
-4. Start PostgreSQL and RustFS, initialize the versioned bucket, apply migrations, bootstrap the team namespace and first admin identity, and issue a worker token before starting `serve-team`:
+4. Load `.env` into your shell (so `${KORA_TEAM_NAMESPACE:-default}`, `${KORA_WORKER_ID:-worker-1}`, and `${KORA_WORKER_RUNTIME:-local}` expand cleanly), start PostgreSQL and RustFS, initialize the versioned bucket, apply migrations, bootstrap the team namespace and first admin identity, and issue a worker token before starting `serve-team`:
 
    ```sh
+   set -a && . ./.env && set +a
    docker compose --env-file .env up -d --wait postgres objects
    docker compose --env-file .env run --rm bucket-init
-   docker compose --env-file .env run --rm --no-deps --entrypoint kora serve-team database upgrade
-   docker compose --env-file .env run --rm --no-deps --entrypoint kora serve-team database bootstrap-team --namespace "${KORA_TEAM_NAMESPACE:-default}" --issuer "<oidc-issuer>" --subject "<admin-subject>"
-   docker compose --env-file .env run --rm --no-deps --entrypoint kora serve-team database issue-worker-token --worker-id "${KORA_WORKER_ID:-worker-1}" --namespace "${KORA_TEAM_NAMESPACE:-default}" --runtime "${KORA_WORKER_RUNTIME:-local}"
+   docker compose --env-file .env run --rm --no-deps serve-team db upgrade
+   docker compose --env-file .env run --rm --no-deps serve-team db bootstrap-team --namespace "${KORA_TEAM_NAMESPACE:-default}" --issuer "<oidc-issuer>" --subject "<admin-subject>"
+   docker compose --env-file .env run --rm --no-deps serve-team db issue-worker-token --worker-id "${KORA_WORKER_ID:-worker-1}" --namespace "${KORA_TEAM_NAMESPACE:-default}" --runtime "${KORA_WORKER_RUNTIME:-local}"
    ```
 
 5. Start the team server:
@@ -46,12 +47,13 @@ The Compose stack enforces three networks:
    docker compose --env-file .env up -d --wait serve-team
    ```
 
-Protect the single-display token printed by `kora database issue-worker-token` and pass it to the worker via `KORA_WORKER_TOKEN` (use `--rotate` to rotate an existing token).
+Protect the single-display token printed by `kora db issue-worker-token` and pass it to the worker via `KORA_WORKER_TOKEN` (use `--rotate` to rotate an existing token).
 
 ## TLS and Object Storage Notes
 
 - `serve-team` requires TLS 1.2+ and refuses encrypted private keys, missing files, or plain HTTP origins.
-- For production deployments talking to an external TLS-terminated S3 service, set `KORA_TEAM_S3_ENDPOINT` to an `https://` URL and set `KORA_TEAM_S3_ALLOW_HTTP=0`.
+- By default, `docker-compose.yml` provisions the bundled internal RustFS `objects` service and pins `bucket-init` to `http://objects:9000` on the internal `data` network. To use an external TLS-terminated S3 service instead, add a Compose override file that removes `objects` and `bucket-init` from `serve-team.depends_on`, disables `objects` and `bucket-init` (for example with `profiles: ["local-s3"]`), sets `KORA_TEAM_S3_ENDPOINT` to your `https://` URL, sets `KORA_TEAM_S3_ALLOW_HTTP=0`, and ensures `serve-team` can reach the S3 endpoint over `edge`.
+- Both the `Dockerfile` default `HEALTHCHECK` (port `8443`) and the Compose healthcheck (ports `8443` and `8444`) are TCP-only listener probes. They verify that the sockets are bound and accepting connections, not that TLS handshakes or HTTP `GET /healthz` succeed, and each probe causes a periodic TLS disconnect/handshake-abort event in server logs. If you replace the probe with an HTTPS `GET /healthz` check against `127.0.0.1`, include `IP:127.0.0.1` in `server.crt`'s SANs, verify against `/etc/kora/tls/ca.crt`, and send a `Host` header matching `KORA_TEAM_HTTPS_ORIGIN` without `https://` when OIDC is enabled (`console.correct_host` enforces that header on browser-authenticated apps).
 - `/staging` is mounted as a persistent Docker volume (`staging_data`) rather than `tmpfs`, matching the ext4 staging requirement documented in [`design/verification.md`](../../design/verification.md#isolated-team-storage-on-linux).
 - Mount optional OIDC variables (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) as a complete group; omit them all when running without browser sign-in. Partial groups fail closed at startup.
 

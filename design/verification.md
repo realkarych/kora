@@ -114,7 +114,7 @@ The exit handler removes only this project's containers, network, volumes and lo
 
 The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
 
-Deployment container assets for the decoupled `kora serve-team` and `kora worker` stack live separately in [`deploy/team-server/`](../deploy/team-server/README.md). Offline structural checks run in `tests/team_authorization/test_team_compose.py`. Live Linux x86_64 Docker build, PostgreSQL/RustFS startup, `seccomp`/`prctl` serving-barrier enforcement, and capability-dropped container execution remain pending verification on a Linux Docker host.
+Deployment container assets for the decoupled `kora serve-team` and `kora worker` stack live separately in [`deploy/team-server/`](../deploy/team-server/README.md). Offline structural checks run in `tests/team_authorization/test_team_compose.py`. The bundled `serve-team` healthcheck is a TCP-only listener probe (port `8443` in `Dockerfile`, ports `8443` and `8444` in Compose); it does not verify TLS handshakes or HTTP `GET /healthz` and produces periodic TLS disconnect noise until replaced with a CA-verified probe. Live Linux x86_64 Docker build, PostgreSQL/RustFS startup, `seccomp`/`prctl` serving-barrier enforcement, and capability-dropped container execution remain pending verification on a Linux Docker host.
 
 ### Docker supervisor restart on Linux
 
