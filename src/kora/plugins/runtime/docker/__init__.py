@@ -2,6 +2,7 @@ from kora.plugins.runtime.docker.engine import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
     ENGINE_API_VERSION,
+    DockerEngine,
     EngineClient,
     EngineError,
     validate_container_id,
@@ -16,6 +17,14 @@ from kora.plugins.runtime.docker.registry import (
     CleanupRefusedError,
     RegistryError,
     TerminationEvidence,
+)
+from kora.plugins.runtime.docker.runtime import (
+    CONFIG_SCHEMA,
+    CONTAINER_LIFECYCLE,
+    OPERATION_REFUSED,
+    RUNTIME_NAME,
+    DockerRuntime,
+    DockerRuntimeConfiguration,
 )
 from kora.plugins.runtime.docker.spec import (
     LABEL_ATTEMPT,
@@ -42,6 +51,8 @@ from kora.plugins.runtime.docker.verifier import (
 )
 
 __all__ = [
+    "CONFIG_SCHEMA",
+    "CONTAINER_LIFECYCLE",
     "DEFAULT_CGROUP_ROOT",
     "DEFAULT_MAX_RESPONSE_BYTES",
     "DEFAULT_TIMEOUT_SECONDS",
@@ -51,6 +62,8 @@ __all__ = [
     "LABEL_NONCE",
     "LABEL_REQUEST_DIGEST",
     "LABEL_ROLE",
+    "OPERATION_REFUSED",
+    "RUNTIME_NAME",
     "BindingCorruptError",
     "BindingKey",
     "BindingMismatchError",
@@ -59,6 +72,9 @@ __all__ = [
     "BindingState",
     "CandidateSpec",
     "CleanupRefusedError",
+    "DockerEngine",
+    "DockerRuntime",
+    "DockerRuntimeConfiguration",
     "EngineClient",
     "EngineError",
     "RegistryError",

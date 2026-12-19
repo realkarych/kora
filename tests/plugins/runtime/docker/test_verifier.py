@@ -19,6 +19,7 @@ from kora.plugins.runtime.docker import (
 )
 from kora.plugins.runtime.docker.spec import JsonObject
 from tests.plugins.runtime.docker.fake_engine import FakeEngineState, run_fake_engine
+from tests.plugins.runtime.docker.memory_engine import InMemoryDockerEngine
 
 DIGEST_IMAGE = "sha256:" + "a" * 64
 DIGEST_REQUEST = "sha256:" + "b" * 64
@@ -399,27 +400,41 @@ def test_resolve_ambiguous_create_rejects_bad_labels_and_drifted_id(
 
 
 @pytest.mark.parametrize("field_name", ["CapAdd", "Binds"])
-def test_resolve_ambiguous_create_rejects_null_cap_add_and_binds(
+def test_resolve_ambiguous_create_accepts_null_and_rejects_omitted_cap_add_and_binds(
     tmp_path: Path, field_name: str
 ) -> None:
     registry, key, spec = _setup_binding(tmp_path)
     record = registry.get(key)
     assert record is not None
-    state = FakeEngineState(images={spec.image: {"Id": DIGEST_IMAGE}})
-    payload = spec.to_engine_payload()
-    cast(JsonObject, payload["HostConfig"])[field_name] = None
-    state.add_container_record(
-        CONTAINER_ID, spec.container_name, payload, image_id=DIGEST_IMAGE
+    null_engine = InMemoryDockerEngine(images={spec.image: {"Id": DIGEST_IMAGE}})
+    null_payload = spec.to_engine_payload()
+    cast(JsonObject, null_payload["HostConfig"])[field_name] = None
+    null_engine.add_container_record(
+        CONTAINER_ID, spec.container_name, null_payload, image_id=DIGEST_IMAGE
+    )
+    omitted_engine = InMemoryDockerEngine(images={spec.image: {"Id": DIGEST_IMAGE}})
+    omitted_payload = spec.to_engine_payload()
+    cast(JsonObject, omitted_payload["HostConfig"]).pop(field_name)
+    omitted_engine.add_container_record(
+        CONTAINER_ID, spec.container_name, omitted_payload, image_id=DIGEST_IMAGE
+    )
+    bad_engine = InMemoryDockerEngine(images={spec.image: {"Id": DIGEST_IMAGE}})
+    bad_payload = spec.to_engine_payload()
+    cast(JsonObject, bad_payload["HostConfig"])[field_name] = ["unexpected"]
+    bad_engine.add_container_record(
+        CONTAINER_ID, spec.container_name, bad_payload, image_id=DIGEST_IMAGE
     )
     expected = (
         "extra_capabilities" if field_name == "CapAdd" else "forbidden_bind_mount"
     )
 
-    with run_fake_engine(state) as server:
-        with pytest.raises(VerificationError, match=expected):
-            resolve_ambiguous_create(
-                EngineClient.from_path(server.socket_path), record, spec.labels
-            )
+    resolved = resolve_ambiguous_create(null_engine, record, spec.labels)
+
+    assert resolved == CONTAINER_ID
+    with pytest.raises(VerificationError, match=expected):
+        resolve_ambiguous_create(omitted_engine, record, spec.labels)
+    with pytest.raises(VerificationError, match=expected):
+        resolve_ambiguous_create(bad_engine, record, spec.labels)
 
 
 def test_verify_termination_fails_closed_for_missing_or_symlink_cgroup_root(
@@ -463,6 +478,29 @@ def test_verify_termination_rejects_missing_or_null_config_image(
 
     with pytest.raises(VerificationError, match="floating_image_ref"):
         verify_termination(inspected, record, spec.labels, cgroup_root=cgroup_root)
+
+
+def test_verify_termination_accepts_bare_digest_config_image(tmp_path: Path) -> None:
+    registry, key, spec = _setup_binding(tmp_path)
+    cgroup_root = tmp_path / "cgroup"
+    cgroup_root.mkdir()
+    registry.record_created(key, container_id=CONTAINER_ID)
+    record = registry.record_running(
+        key, container_id=CONTAINER_ID, started_at="2026-12-19T21:00:00Z"
+    )
+    inspected = _make_inspected(spec)
+    cast(JsonObject, inspected["Config"])["Image"] = DIGEST_IMAGE
+
+    evidence = verify_termination(
+        inspected,
+        record,
+        spec.labels,
+        cgroup_root=cgroup_root,
+        verified_at="2026-12-19T21:00:06Z",
+    )
+
+    assert evidence.image_digest == DIGEST_IMAGE
+    assert evidence.cgroup_absent is True
 
 
 def test_verify_termination_rejects_zero_finished_at(tmp_path: Path) -> None:

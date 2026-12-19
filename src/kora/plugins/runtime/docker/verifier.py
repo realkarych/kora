@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import cast
 
 from kora.plugins.runtime.docker.engine import (
-    EngineClient,
+    DockerEngine,
     EngineError,
     validate_container_id,
 )
@@ -121,8 +121,8 @@ def verify_container_identity(
     if not isinstance(config_image, str):
         raise VerificationError("floating_image_ref")
     try:
-        _, config_digest = validate_image_ref(config_image)
-    except SpecValidationError as error:
+        config_digest = _extract_image_digest(config_image)
+    except VerificationError as error:
         raise VerificationError("floating_image_ref") from error
     if config_digest != expected_image_digest:
         raise VerificationError("image_digest_mismatch")
@@ -157,7 +157,10 @@ def verify_hardened_config(
         raise VerificationError("privileged_container")
     if host.get("ReadonlyRootfs") is not True:
         raise VerificationError("writable_rootfs")
-    if host.get("CapAdd") != []:
+    if "CapAdd" not in host:
+        raise VerificationError("extra_capabilities")
+    cap_add = host["CapAdd"]
+    if cap_add is not None and cap_add != []:
         raise VerificationError("extra_capabilities")
     if host.get("CapDrop") != ["ALL"]:
         raise VerificationError("missing_cap_drop")
@@ -172,8 +175,10 @@ def verify_hardened_config(
     memory = host.get("Memory")
     if not _is_strict_int(memory) or cast(int, memory) <= 0:
         raise VerificationError("missing_memory_limit")
-    binds = host.get("Binds")
-    if binds != []:
+    if "Binds" not in host:
+        raise VerificationError("forbidden_bind_mount")
+    binds = host["Binds"]
+    if binds is not None and binds != []:
         raise VerificationError("forbidden_bind_mount")
     host_mounts = host.get("Mounts")
     if host_mounts is not None:
@@ -207,7 +212,7 @@ def verify_hardened_config(
 
 
 def resolve_ambiguous_create(
-    engine: EngineClient,
+    engine: DockerEngine,
     record: BindingRecord,
     expected_labels: Mapping[str, str],
 ) -> str | None:
@@ -313,7 +318,7 @@ def verify_termination(
 
 
 def cleanup_verified_container(
-    engine: EngineClient,
+    engine: DockerEngine,
     registry: BindingRegistry,
     key: BindingKey,
 ) -> BindingRecord:

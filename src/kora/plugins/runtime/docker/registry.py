@@ -25,6 +25,7 @@ from kora.plugins.runtime.docker.spec import (
 
 SCHEMA_VERSION = 1
 MAX_RECORD_BYTES = 65_536
+MAX_REGISTRY_ENTRIES = 4_096
 _F_FULLFSYNC = 51
 
 
@@ -479,13 +480,10 @@ class BindingRegistry:
         os.close(fd)
 
     @contextmanager
-    def _locked_binding(
-        self, key: BindingKey
-    ) -> Generator[tuple[int, str], None, None]:
+    def _locked_digest(self, digest: str) -> Generator[tuple[int, str], None, None]:
         dir_fd = _open_directory(self.root)
         lock_fd: int | None = None
         try:
-            digest = key.digest()
             lock_name = f"{digest}.lock"
             record_name = f"{digest}.json"
             lock_flags = (
@@ -509,6 +507,13 @@ class BindingRegistry:
             if lock_fd is not None:
                 os.close(lock_fd)
             os.close(dir_fd)
+
+    @contextmanager
+    def _locked_binding(
+        self, key: BindingKey
+    ) -> Generator[tuple[int, str], None, None]:
+        with self._locked_digest(key.digest()) as locked:
+            yield locked
 
     def _read_locked(
         self, dir_fd: int, record_name: str, key: BindingKey
@@ -537,6 +542,42 @@ class BindingRegistry:
     def get(self, key: BindingKey) -> BindingRecord | None:
         with self._locked_binding(key) as (dir_fd, record_name):
             return self._read_locked(dir_fd, record_name, key)
+
+    def find_by_attempt(
+        self, *, attempt_id: str, execution_domain_id: str
+    ) -> list[BindingRecord]:
+        """Return persisted bindings matching domain and attempt under file locks."""
+        _validate_non_empty_string(attempt_id, "attempt_id")
+        _validate_non_empty_string(execution_domain_id, "execution_domain_id")
+        dir_fd = _open_directory(self.root)
+        try:
+            entries = sorted(os.listdir(dir_fd))
+        finally:
+            os.close(dir_fd)
+        if len(entries) > MAX_REGISTRY_ENTRIES:
+            raise BindingCorruptError("registry_too_large")
+        matches: list[BindingRecord] = []
+        for entry in entries:
+            if not entry.endswith(".json"):
+                continue
+            stem = entry.removesuffix(".json")
+            try:
+                validate_hex_64(stem, "record_digest")
+            except SpecValidationError as error:
+                raise BindingCorruptError("invalid_record_name") from error
+            with self._locked_digest(stem) as (scan_fd, record_name):
+                payload = _read_file(scan_fd, record_name)
+                if payload is None:
+                    continue
+                record = _parse_record(payload)
+                if record.key.digest() != stem:
+                    raise BindingMismatchError("key_mismatch")
+                if (
+                    record.key.attempt_id == attempt_id
+                    and record.key.execution_domain_id == execution_domain_id
+                ):
+                    matches.append(record)
+        return matches
 
     def reserve(
         self,

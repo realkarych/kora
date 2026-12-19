@@ -243,3 +243,44 @@ def test_symlink_and_fifo_lock_files_are_refused(tmp_path: Path) -> None:
     os.mkfifo(lock_path)
     with pytest.raises(BindingCorruptError, match="non_regular_lock"):
         registry.get(key)
+
+
+def test_find_by_attempt_filters_and_refuses_tampered_records(tmp_path: Path) -> None:
+    root = tmp_path / "bindings"
+    registry = BindingRegistry(root)
+    target_key = _make_key(attempt_id="attempt-target", execution_domain_id="domain-1")
+    other_attempt = _make_key(
+        attempt_id="attempt-other", execution_domain_id="domain-1"
+    )
+    other_domain = _make_key(
+        attempt_id="attempt-target", execution_domain_id="domain-2"
+    )
+    for key in (target_key, other_attempt, other_domain):
+        registry.reserve(
+            key,
+            image_digest=DIGEST_IMAGE,
+            volume_id=key.volume_name(),
+            labels_digest=LABELS_DIGEST,
+            nonce=NONCE,
+        )
+
+    matches = registry.find_by_attempt(
+        attempt_id="attempt-target", execution_domain_id="domain-1"
+    )
+
+    assert [record.key for record in matches] == [target_key]
+
+    bogus_path = root / "not-a-digest.json"
+    bogus_path.write_text("{}", encoding="utf-8")
+    with pytest.raises(BindingCorruptError, match="invalid_record_name"):
+        registry.find_by_attempt(
+            attempt_id="attempt-target", execution_domain_id="domain-1"
+        )
+    bogus_path.unlink()
+
+    renamed_path = root / f"{'f' * 64}.json"
+    renamed_path.write_bytes((root / f"{target_key.digest()}.json").read_bytes())
+    with pytest.raises(BindingMismatchError, match="key_mismatch"):
+        registry.find_by_attempt(
+            attempt_id="attempt-target", execution_domain_id="domain-1"
+        )

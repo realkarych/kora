@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 from urllib.parse import quote, urlencode
 
 from kora.plugins.runtime.docker.spec import JsonObject
@@ -94,6 +94,38 @@ def _decode_json_array(
             )
         items.append(cast(JsonObject, entry))
     return items
+
+
+class DockerEngine(Protocol):
+    """Minimal Docker Engine 1.45 operations used by the runtime adapter."""
+
+    def info(self) -> JsonObject: ...
+
+    def inspect_image(self, image_ref: str) -> JsonObject | None: ...
+
+    def create_volume(self, name: str, labels: Mapping[str, str]) -> JsonObject: ...
+
+    def inspect_volume(self, name: str) -> JsonObject | None: ...
+
+    def remove_volume(self, name: str, *, force: bool = True) -> None: ...
+
+    def create_container(self, name: str, spec: Mapping[str, object]) -> JsonObject: ...
+
+    def inspect_container(self, container_id_or_name: str) -> JsonObject | None: ...
+
+    def list_containers_by_labels(
+        self, labels: Mapping[str, str], *, include_stopped: bool = True
+    ) -> list[JsonObject]: ...
+
+    def start_container(self, container_id: str) -> None: ...
+
+    def stop_container(
+        self, container_id: str, *, timeout_seconds: int = 10
+    ) -> None: ...
+
+    def remove_container_and_volume(
+        self, container_id: str, volume_name: str
+    ) -> None: ...
 
 
 @dataclass(frozen=True)
