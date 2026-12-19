@@ -263,6 +263,7 @@ export async function runStepChecks(directory: string) {
 
     await page.keyboard.press('Escape')
     await opener.waitFor()
+    await account.waitFor()
 
     assert(await opener.evaluate(button => button === document.activeElement))
 
