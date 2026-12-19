@@ -293,21 +293,25 @@ class PersonalService:
                 registration.execution_domain_id,
             )
             resources.push_async_callback(binding.aclose)
-            worker = self.worker_type(
-                self.executable,
-                self.root / "codex-registry",
-                installation,
-                registration,
-                channel,
-                clock,
-                self.stop_requested,
-            )
-            async with PersonalClient(
-                "http://127.0.0.1",
-                credential.token,
-                asgi_app=private,
-                diagnostics=diagnostics,
-            ) as client:
+            async with (
+                PersonalClient(
+                    "http://127.0.0.1",
+                    credential.token,
+                    asgi_app=private,
+                    diagnostics=diagnostics,
+                ) as client,
+                AsyncExitStack() as recovery,
+            ):
+                worker = self.worker_type(
+                    self.executable,
+                    self.root / "codex-registry",
+                    installation,
+                    registration,
+                    channel,
+                    clock,
+                    self.stop_requested,
+                    recovery,
+                )
                 await dispatch.serve(
                     client,
                     binding.client(private, credential.token, diagnostics=diagnostics),

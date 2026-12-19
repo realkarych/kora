@@ -200,7 +200,10 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await page.goto(origin + '/console/runs/default/' + item.run_id)
   await open.click()
   const result = root + 'runs/' + item.run_id + '/result'
-  for (const [reply, code] of [[forbidden, 'API005'], [{ status: 403, json: {} }, 'CLT003']] as const) {
+  const malformed = { status: 403, contentType: 'application/json', body: 'Forbidden' }
+  for (const [reply, code] of [
+    [forbidden, 'API005'], [{ status: 403, json: {} }, 'CLT003'], [malformed, 'CLT003'],
+  ] as const) {
     await feedback.fill(draft)
     await page.route(result, route => route.fulfill(reply))
 
@@ -224,8 +227,17 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
 
     assert.equal(await feedback.inputValue(), '')
   }
+  await feedback.fill(draft)
+  await page.route(result, route => route.fulfill({ status: 503, json: {} }))
+
+  await page.getByRole('button', { name: 'Check for result' }).click()
+  await page.getByText('CLT003').waitFor()
+
+  assert.equal(await feedback.inputValue(), draft)
+  assert(await page.getByRole('button', { name: 'Reject' }).isEnabled())
+  await page.unroute(result)
   const observed = diagnostics.events.slice(before)
-  const errors = ['403', '403', '401', '403', '403']
+  const errors = ['403', '403', '401', '403', '403', '403', '503']
   assert.deepEqual(observed.map(event => event.kind).sort(),
     [...errors.flatMap(() => ['http', 'console']), 'requestfailed', 'requestfailed', 'requestfailed'].sort())
   assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), errors)

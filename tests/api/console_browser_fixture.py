@@ -974,7 +974,9 @@ async def inspect_account(
                             seed = Seeder(writer)
                             keys = (
                                 [
-                                    await seed.namespace(f"account_{index}")
+                                    await seed.namespace(
+                                        f"account_{index}" if index else "a"
+                                    )
                                     for index in reversed(range(102))
                                 ]
                                 if action == "many"
@@ -1030,6 +1032,7 @@ async def inspect_navigation(
     channels: PrivateChannels,
     opener: NativeOpener,
     cli: str,
+    owner: str,
     original: RunEventPage,
     waiting: RunEventPage,
 ) -> None:
@@ -1058,6 +1061,8 @@ async def inspect_navigation(
         run_id = original.items[0].run_id
         url = await opener.open(python, root, environment, run_id, channels)
         assert url is not None
+        entry = await opener.open(python, root, environment, None, channels)
+        assert entry is not None
 
         async def exchange(
             process: asyncio.subprocess.Process, _descriptor: int | None
@@ -1068,6 +1073,8 @@ async def inspect_navigation(
                 process.stdin,
                 {
                     "journey": "navigation",
+                    "entry": entry,
+                    "owner": owner,
                     "origin": origin,
                     "url": url,
                     "authority": str(material.authority),
@@ -1079,8 +1086,13 @@ async def inspect_navigation(
                     "other_page": parse_json_object(waiting.model_dump(mode="json")),
                 },
             )
-            message = await process.stdout.readline()
-            accept_markers(parse_json_object(json.loads(message)), channels)
+            sessions: set[str] = set()
+            for _ in range(2):
+                message = await process.stdout.readline()
+                sessions.add(
+                    accept_markers(parse_json_object(json.loads(message)), channels)
+                )
+            assert len(sessions) == 2
             assert await process.stdout.readline() == b'{"type":"finish"}\n'
             assert await process.stdout.readline() == b""
 
@@ -1120,7 +1132,16 @@ async def inspect_scheduled_run(
         settings = sqlite_settings(root / MAIN)
         opener = NativeOpener.provision(root)
         await inspect_navigation(
-            python, node, root, material, channels, opener, cli, original, waiting
+            python,
+            node,
+            root,
+            material,
+            channels,
+            opener,
+            cli,
+            owner,
+            original,
+            waiting,
         )
         channels.stage = "reopen-example"
         async with installed_listener(python, root, settings, material, channels) as (
@@ -1146,8 +1167,6 @@ async def inspect_scheduled_run(
             environment["KORA_NAMESPACE"] = "default"
             url = await opener.open(python, root, environment, run_id, channels)
             assert url is not None
-            entry = await opener.open(python, root, environment, None, channels)
-            assert entry is not None
             channels.stage = "scheduled-chromium"
 
             async def exchange(
@@ -1163,7 +1182,6 @@ async def inspect_scheduled_run(
                             waiting.model_dump(mode="json")
                         ),
                         "owner": owner,
-                        "entry": entry,
                         "origin": origin,
                         "url": url,
                         "authority": str(material.authority),
@@ -1175,10 +1193,9 @@ async def inspect_scheduled_run(
                     },
                 )
                 async with asyncio.timeout(125):
-                    for _ in range(2):
-                        line = await process.stdout.readline()
-                        assert line
-                        accept_markers(parse_json_object(json.loads(line)), channels)
+                    line = await process.stdout.readline()
+                    assert line
+                    accept_markers(parse_json_object(json.loads(line)), channels)
                     assert json.loads(await process.stdout.readline()) == {
                         "type": "switch"
                     }

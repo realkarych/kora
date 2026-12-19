@@ -1,5 +1,6 @@
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import Inbox from './Inbox'
 import { csrfToken } from './api/currentSession'
 import type { RunEvent } from './api/generated/run-events'
@@ -201,14 +202,14 @@ function Result({ namespace, run, marker, expire, revokeReview, events, inspecti
     const request = new AbortController()
     async function load() {
       if (csrfToken() !== marker) { expire(); return }
-      const response = await readRunResult(namespace, run, request.signal)
+      const response = await readRunResult(namespace, run, request.signal, () => {
+        flushSync(csrfToken() === marker ? revokeReview : expire)
+      })
       if (request.signal.aborted) return
       if (csrfToken() !== marker || (response.kind === 'api-error' && response.status === 401)) {
         expire()
         return
       }
-      if ((response.kind === 'api-error' && response.status === 403)
-        || (response.kind === 'client-error' && response.reason === 'status_envelope')) revokeReview()
       if (response.kind === 'ready' && button.current === document.activeElement) {
         button.current?.closest('section')?.focus({ preventScroll: true })
       }

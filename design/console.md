@@ -16,7 +16,7 @@ The session response marks the eligible namespace on the current page with `X-Ko
 
 On **Your session**, choose **Inbox** beside the namespace, or choose **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
 
-A 403 on the saved result closes the review and clears the draft. Kora takes the same precaution if it cannot validate the response status and error envelope. The run history stays available, and the next session check can restore the option to review. A refusal from Inbox alone can reflect missing approval rights and does not sign the reviewer out.
+A 403 on the saved result closes the review and clears the draft as soon as the status arrives, even if the response body is unreadable. A malformed response alone does not revoke review access. The run history stays available, and the next session check can restore the option to review. A refusal from Inbox alone can reflect missing approval rights and does not sign the reviewer out.
 
 Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.
 
@@ -30,7 +30,11 @@ The [form](../web/src/GraphParameters.tsx) shows required keys, types and descri
 
 ### Reading a known run
 
-Open `/console/runs/{namespace}/{run_id}` or choose **Open run by ID** in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.
+After `kora open`, find the namespace on **Your session** and choose **Open run by ID** in its row. The namespace name still opens published graphs. Paste the exact run ID into the field for that namespace. Changing rows, changing pages or refreshing access discards the draft. Cancel or press Escape to return to the button.
+
+Choose **Your session** from a run to reload the first page of access, including after a refusal. Back and Forward also recheck the destination. The server authorizes each event read independently. If a refreshed, complete session list excludes the namespace, the console clears the displayed history and inspector even when you cancel an event read. A partial page alone cannot establish that access was removed. The Account dialog on a run only shows access and session controls.
+
+You can also open `/console/runs/{namespace}/{run_id}` directly or choose **Open run by ID** on another run in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.
 
 Choose **Inspect step** beside an instance ID to see its events and distinct attempts on this page. Select an attempt and choose **Follow this attempt** to look through earlier pages. **Return to selected event** rechecks the original page. Close the inspector to return focus to the step. If a newer node event replaces the selected row, select the step again.
 

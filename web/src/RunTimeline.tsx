@@ -19,6 +19,7 @@ type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attemp
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
   | { kind: 'ready'; displayed: DisplayedPage; missing?: string }
+  | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
 
 function Notice({ failure }: { failure: Failure }) {
@@ -77,6 +78,7 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
 
 type TimelineProps = Scope & {
   access: ResultAccess
+  unlisted: boolean
   navigation: RunNavigation
   visit: (run: string, offset: number) => boolean
   marker: string
@@ -88,7 +90,7 @@ type TimelineProps = Scope & {
 }
 
 export default function RunTimeline({
-  namespace, run, access, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
+  namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Inspection | null>(null)
@@ -106,7 +108,23 @@ export default function RunTimeline({
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
   const displayed = 'displayed' in view ? view.displayed : undefined
+  if (unlisted && displayed) {
+    select(null)
+    follow(null)
+    setView({ kind: 'unlisted', reload: false, retry: false })
+  }
+
   useLayoutEffect(() => {
+    if (view.kind === 'unlisted') {
+      navigation.clear()
+      owned.current?.abort()
+      owned.current = null
+      moving.current = null
+      returning.current = null
+      restoring.current = null
+      requested.current = null
+      restore.current = true
+    }
     if (!displayed) return
     navigation.display({ cursor: displayed.cursor, selection })
     const position = restoring.current
@@ -283,7 +301,8 @@ export default function RunTimeline({
       </div>}
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
-          : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
+          : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
+            : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
       </div>
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}

@@ -278,6 +278,9 @@ async def _contracts(
                 consumed={branch.input_name: summary_version}
                 if summary_version is not None
                 else None,
+                source=(branch.agent, "summary")
+                if summary_version is not None
+                else None,
             )
             if chosen is None or (
                 target["kind"] == "command" and chosen != target["node_path"]
