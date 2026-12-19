@@ -26,6 +26,7 @@ class RouteName(StrEnum):
     PAUSE_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
     RESUME_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
+    RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
     ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
@@ -45,6 +46,7 @@ class RouteName(StrEnum):
     CONSOLE_PAGE = "/console/runs/{ns}/{run}"
     CONSOLE_ASSET = "/assets/{asset}"
     CONSOLE_EVENTS = "/console/api/v1/namespaces/{ns}/runs/{run}/events"
+    CONSOLE_COST = "/console/api/v1/namespaces/{ns}/runs/{run}/cost"
     CONSOLE_RESULT = "/console/api/v1/namespaces/{ns}/runs/{run}/result"
     CONSOLE_GRAPHS = "/console/api/v1/namespaces/{ns}/launchable-graphs"
     CONSOLE_GRAPH = "/console/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
@@ -70,6 +72,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
+    RouteName.CONSOLE_COST: frozenset({"GET"}),
     RouteName.CONSOLE_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
@@ -91,6 +94,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.PAUSE_WEEKLY: frozenset({"POST"}),
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
+    RouteName.RUN_COST: frozenset({"GET"}),
     RouteName.INBOX: frozenset({"GET"}),
     RouteName.REVIEW: frozenset({"GET"}),
     RouteName.ANSWER: frozenset({"POST"}),
@@ -117,6 +121,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.PAUSE_WEEKLY,
         RouteName.RESUME_WEEKLY,
         RouteName.RUN_EVENTS,
+        RouteName.RUN_COST,
         RouteName.INBOX,
         RouteName.REVIEW,
         RouteName.ANSWER,
