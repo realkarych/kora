@@ -232,7 +232,8 @@ def _facts(
             else selection.accepts_report_params
         )
         if len(parameters) > 65536 or (
-            len(document.graph.nodes) > 1
+            selection.personal_codex
+            and len(document.graph.nodes) > 1
             and (accepts is None or not accepts(parameters))
         ):
             return StartRefusal.PARAMETERS

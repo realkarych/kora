@@ -40,6 +40,7 @@ from kora.plugins.storage.local import COMPONENT
 from kora.protocols.activity import NoActivity
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.inbox import InboxItem
 from kora.protocols.time import Clock
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
@@ -137,6 +138,8 @@ class AgentRecords:
             raise RunResultUnavailable()
 
     async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
+        if self.team_namespace is not None:
+            raise RunResultUnavailable()
         try:
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
@@ -159,10 +162,24 @@ class AgentRecords:
             raise_safe(RunResultUnavailable())
 
     async def read(self, namespace_id: str, run_id: str) -> RunResult | None:
+        return await self._read(namespace_id, run_id, None)
+
+    async def review(self, namespace_id: str, item: InboxItem) -> RunResult | None:
+        if self.team_namespace != namespace_id:
+            raise RunResultUnavailable()
+        return await self._read(namespace_id, item.run_id[4:], item)
+
+    async def _read(
+        self, namespace_id: str, run_id: str, reviewing: InboxItem | None
+    ) -> RunResult | None:
         try:
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
-                    connection, namespace_id, run_id, self.rules
+                    connection,
+                    namespace_id,
+                    run_id,
+                    self.rules,
+                    running=reviewing is not None,
                 )
                 if saved is None:
                     return None
@@ -176,6 +193,17 @@ class AgentRecords:
                     else None
                 )
             summary, session = saved.artifacts
+            if reviewing is not None and (
+                summary.version_id != reviewing.result_id
+                or session.version_id != reviewing.session_id
+                or summary.digest != reviewing.result_digest
+                or session.digest != reviewing.session_digest
+                or summary.attempt_id != reviewing.attempt_id
+                or summary.contract_digest != reviewing.schema_digest
+                or summary.validation_result.get("source_binding_digest")
+                != reviewing.source_digest
+            ):
+                raise RunResultUnavailable()
             usage = saved.usage(await self._load(namespace_id, session))
             output = await self._load(namespace_id, summary)
             node_path = required_text(saved.target["node_path"])

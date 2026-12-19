@@ -133,6 +133,8 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
                 },
             }
         }
+        if syntax.review is not None:
+            nodes[syntax.review.name] = syntax.review.declaration()
         owner = None
         if syntax.branch is not None:
             owner = syntax.branch.owner

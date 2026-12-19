@@ -52,6 +52,7 @@ from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.feedback import ReportMode, feedback_node, report_branch
 from kora.ir.graph_json import GraphValueRejected, TextBudget
+from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
@@ -203,7 +204,7 @@ async def _target(
         .limit(2)
     )
     if team_namespace is not None:
-        if namespace_id != team_namespace or kind != "agent" or running:
+        if namespace_id != team_namespace or kind != "agent":
             return None
         statement = statement.where(
             select(run_account.c.run_id)
@@ -254,9 +255,10 @@ async def _contracts(
         name for name, node in nodes.items() if _object(node).get("kind") == "command"
     ]
     command = None
+    review = inbox_step(nodes) is not None
     if (
         not isinstance(outputs, list)
-        or len(outputs) != (1 + len(commands)) * 2
+        or len(outputs) != (1 + len(commands)) * 2 + int(review)
         or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
     ):
         raise AgentRecordsRefused()
@@ -300,7 +302,7 @@ async def _contracts(
         ):
             raise AgentRecordsRefused()
         command = ReportTarget(path, ReportMode.RANK)
-    elif len(nodes) != 1 or commands:
+    elif not review and (len(nodes) != 1 or commands):
         raise AgentRecordsRefused()
     selected: list[JsonObject] = []
     for item in outputs:

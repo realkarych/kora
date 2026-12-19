@@ -9,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import FEEDBACK_COMMAND, REPORT_FILE, ReportBranch, ReportMode
+from kora.ir.inbox import InboxStep
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.text import PLACEHOLDERS, utf8_length
@@ -80,6 +81,7 @@ class ParameterGraph:
     reports: tuple[Report, ...]
     branch: ReportBranch | None
     branch_line: int
+    review: InboxStep | None
 
 
 def preflight(source: str) -> None:
@@ -436,7 +438,30 @@ def parameter_graph(
     producer = agent(call, config, commit_reference=False)
     reports: tuple[Report, ...] = ()
     branch = None
-    if len(function.body) >= 2:
+    review = None
+    last = function.body[-1]
+    if (
+        len(function.body) == 2
+        and isinstance(last, ast.Expr)
+        and is_node_call(last.value, "human_input")
+    ):
+        step = last.value
+        args = fields(step, {"result", "question"})
+        name = ir_literal(step.args[0], NODE_ID)
+        question = literal(args["question"], step.lineno)
+        if (
+            name == producer.name
+            or not is_name(args["result"], binding)
+            or not question.strip()
+            or len(question) > 512
+            or not question.isprintable()
+        ):
+            raise SourceRefusal(
+                "Use a distinct review step and a short question.",
+                step.lineno,
+            )
+        review = InboxStep(producer.name, name, question)
+    elif len(function.body) >= 2:
         first = feedback_report(function.body[1], reserved_names, binding, producer)
         reports = (first,)
         if len(function.body) == 4:
@@ -457,6 +482,7 @@ def parameter_graph(
         reports,
         branch,
         function.body[-1].lineno,
+        review,
     )
 
 

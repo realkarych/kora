@@ -9,6 +9,7 @@ from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import report_branch, valid_feedback_node
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
+from kora.ir.inbox import inbox_graph
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.topology import Graph, Node
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
@@ -163,13 +164,15 @@ class ConfigurationChecks:
             self.ordering_checked = len(graph.nodes)
             return
         names = {node.kind: name for name, node in graph.nodes.items()}
-        sequence = KINDS[: len(graph.nodes)]
+        review = inbox_graph(graph.nodes)
+        sequence = ("agent", "human_input") if review else KINDS[: len(graph.nodes)]
         if (
             not sequence
             or len(graph.nodes) != len(sequence)
             or set(names) != set(sequence)
             or (
                 len(sequence) == 2
+                and not review
                 and not valid_feedback_node(
                     graph.nodes[names["command"]], names["agent"]
                 )

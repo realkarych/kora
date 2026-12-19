@@ -13,6 +13,7 @@ from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
+from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
 from kora.api.run_event_route import RunEventRoute
@@ -127,6 +128,13 @@ class TeamService:
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),
             team=team,
+            inbox=InboxRoutes(
+                team.console,
+                self.namespace_id,
+                self.records.review,
+                self.identifiers,
+                self.profile.limits,
+            ),
         )
 
     @asynccontextmanager

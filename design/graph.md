@@ -10,6 +10,8 @@ The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into inte
 
 The [feedback example](../examples/feedback/graph.py) uses a single named Codex agent. Bind `data` to `$params` for the complete JSON object supplied at trigger time. Declare the response schema in `output_schema`. The compiler emits a `StructuredOutput` named `summary` and an `AgentSession` named `session`. The local runtime retains its Git provider selection, but this step needs no checkout, revision, Git result or approval.
 
+In the [team review example](../examples/review/graph.py), bind the agent call to a variable and end the function with `node.human_input("review", result=_classify, question="Accept the classifications for this report?")`. Give the step a distinct name and a nonblank, printable question of up to 512 characters. The compiler binds the question to the agent's summary. The team installation accepts this exact two-step form with an Inbox channel, one-hour timeout and failure on expiry. Personal execution and the command approval example have separate admission rules.
+
 The local Codex forms accept an optional literal JSON schema object in `@graph(params=...)`. An explicit root type must allow an object. Omitting it preserves the original open object schema. The [weekly report](../examples/weekly-report/graph.py) declares its required `messages` array and describes each entry. Readers can [inspect the saved input schema](interfaces.md#start-a-published-graph) before starting a run. Keep all schema text, examples and defaults safe for namespace readers. Supply private values at run time.
 
 For a manual start, Kora decodes the prepared request and [validates the original parameter values](../src/kora/engine/graph_parameter_evaluation.py) against the saved schema profile. The [parameter tests](../tests/engine/test_graph_parameter_evaluation.py) cover missing values, schema references and resource limits.
@@ -60,7 +62,7 @@ With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link
 
 The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `config_error` and neither command runs.
 
-This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile retains its single-step limit.
+This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
 
 ### Check candidate measurements
 
