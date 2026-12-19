@@ -22,7 +22,8 @@ type Props = StepProps & {
   run: string
   marker: string
   expire: () => void
-  access: ResultAccess
+  revokeReview: () => void
+  access: ResultAccess | 'refreshing'
 }
 
 function label(value: unknown): value is string {
@@ -190,7 +191,7 @@ function Summary({ events, inspectStep, inspecting, saved, children }: StepProps
   </section>
 }
 
-function Result({ namespace, run, marker, expire, events, inspecting, inspectStep }: Props) {
+function Result({ namespace, run, marker, expire, revokeReview, events, inspecting, inspectStep }: Props) {
   const [revision, check] = useState(() => runEvent(events)?.kind === 'run.succeeded' ? 1 : 0)
   const [read, setRead] = useState<ResultRead | null>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -206,6 +207,8 @@ function Result({ namespace, run, marker, expire, events, inspecting, inspectSte
         expire()
         return
       }
+      if ((response.kind === 'api-error' && response.status === 403)
+        || (response.kind === 'client-error' && response.reason === 'status_envelope')) revokeReview()
       if (response.kind === 'ready' && button.current === document.activeElement) {
         button.current?.closest('section')?.focus({ preventScroll: true })
       }
@@ -213,7 +216,7 @@ function Result({ namespace, run, marker, expire, events, inspecting, inspectSte
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [namespace, run, marker, expire, revision])
+  }, [namespace, run, marker, expire, revokeReview, revision])
 
   const loading = revision > 0 && !read
   return <Summary events={events} inspectStep={inspectStep} inspecting={inspecting}
@@ -231,21 +234,31 @@ function Result({ namespace, run, marker, expire, events, inspecting, inspectSte
   </Summary>
 }
 
+function RunStatus(props: Props) {
+  const { access } = props
+  if (access === 'refreshing') return null
+  if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
+  if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
+  if (access === 'denied') return <Summary {...props}>{denied}</Summary>
+  return <Result {...props} />
+}
+
+function RunReview({ namespace, run, marker, expire, access, id }: Props & { id: string }) {
+  const [review, open] = useState(false)
+  if (review) return <Inbox namespace={namespace} marker={marker} expire={expire}
+    initial={{ id, run }} checking={access !== 'reviewer'} close={() => { open(false) }} />
+  return access === 'reviewer' && <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>
+}
+
 export default function RunSummary(props: Props) {
   const { access, events } = props
-  const [review, open] = useState(false)
   const waiting = events.find(event => event.kind === 'node.waiting' && event.node_instance_id)
   const id = waiting?.node_instance_id
   const requested = id && events.some(event => event.kind === 'approval.requested' && event.node_instance_id === id)
     && events.find(event => event.node_instance_id === id && event.kind.startsWith('node.')) === waiting
-  if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
-  if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
-  if (access === 'denied') return <Summary {...props}>{denied}</Summary>
+  const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
   return <>
-    <Result {...props} />
-    {access === 'reviewer' && requested && !props.inspecting && (review
-      ? <Inbox key={id} namespace={props.namespace} marker={props.marker} expire={props.expire}
-        initial={id.slice(5)} close={() => { open(false) }} />
-      : <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>)}
+    <RunStatus {...props} />
+    {keepReview && requested && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
   </>
 }
