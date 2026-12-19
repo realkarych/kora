@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import type { Browser, Page } from 'playwright'
-import { checkCleanup, closeOwners, Ownership } from './ownership.ts'
+import { checkCleanup, childEnvironment, closeOwners, Ownership } from './ownership.ts'
 
 const input = createInterface({ input: process.stdin })
 const lines = input[Symbol.asyncIterator]()
@@ -35,8 +36,7 @@ async function receive() {
   return record(JSON.parse(line.value))
 }
 
-async function profile(authority: string) {
-  const home = text(process.env.HOME)
+async function profile(home: string, authority: string) {
   const database = join(home, '.local', 'share', 'pki', 'nssdb')
   await mkdir(database, { recursive: true, mode: 0o700 })
   const certutil = async (args: string[]) => {
@@ -76,16 +76,24 @@ async function signIn(page: Page, origin: string) {
   return redirect.href
 }
 
-async function launch(page: Page, origin: string, version: string, params: Record<string, unknown>) {
+async function openVersion(page: Page, number: 1 | 2, version: string) {
   stage = 'catalog'
   await page.getByRole('button', { name: 'default', exact: true }).press('Enter')
-  await page.getByRole('button', { name: 'feedback Version 1' }).press('Enter')
+  await page.getByRole('button', { name: 'feedback Version ' + String(number), exact: true }).press('Enter')
   assert.equal(await page.locator('.graph-version').textContent(), version)
+}
+
+async function launch(page: Page, origin: string, version: string, params: Record<string, unknown>) {
+  await openVersion(page, 2, version)
   const editor = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
   assert.equal(await editor.inputValue(), '')
   await editor.fill(JSON.stringify(params))
+  stage = 'rollback'
   send('selected')
-  assert.equal((await receive()).type, 'published')
+  assert.equal((await receive()).type, 'rolled-back')
+
+  assert.equal(await page.locator('.graph-version').textContent(), version)
+  assert.deepEqual(JSON.parse(await editor.inputValue()), params)
   stage = 'start'
   const [start] = await Promise.all([
     page.waitForResponse(origin + '/console/api/v1/namespaces/default/graphs/feedback/runs'),
@@ -108,7 +116,8 @@ async function launch(page: Page, origin: string, version: string, params: Recor
 }
 
 async function inspect(page: Page, origin: string, data: Record<string, unknown>) {
-  const version = text(data.version)
+  const version = text(data.selected)
+  if (data.run !== null) await openVersion(page, 1, text(data.restored))
   const run = data.run === null ? await launch(page, origin, version, record(data.input)) : text(data.run)
   const endpoint = origin + '/console/api/v1/namespaces/default/runs/' + run + '/result'
   stage = data.run === null ? 'reload' : 'reopen'
@@ -149,12 +158,17 @@ async function checkDenied(page: Page, origin: string, run: string) {
   stage = 'refusal'
   const refusal = await page.evaluate(async path => {
     const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
-    return { status: response.status, body: await response.text() }
+    return { status: response.status, id: response.headers.get('x-request-id'), body: await response.text() }
   }, path)
   assert.equal(refusal.status, 403)
-  const envelope = record(JSON.parse(refusal.body))
-  assert.equal(record(envelope.error).code, 'API005')
-  assert(!('output' in envelope))
+  stage = 'refusal-body'
+  assert.match(text(refusal.id), /^[0-9A-HJKMNP-TV-Z]{26}$/u)
+  assert.deepEqual(JSON.parse(refusal.body), {
+    error: {
+      code: 'API005', message: 'Operation is forbidden.', location: null,
+      retryable: false, details: {}, request_id: refusal.id,
+    },
+  })
   assert.equal(requests, 1)
   send('denied')
 }
@@ -192,12 +206,13 @@ async function visit(browser: Browser, origin: string, action: (page: Page) => P
   }
 }
 
-async function journey() {
-  const data = await receive()
+async function journey(home: string, data: Record<string, unknown>) {
   const origin = text(data.origin)
   stage = 'profile'
-  await profile(text(data.authority))
-  const owner = new Ownership()
+  await profile(home, text(data.authority))
+  const owner = new Ownership(undefined, {
+    browserEnvironment: { ...childEnvironment(), HOME: home, TMPDIR: home },
+  })
   owner.origin = origin
   try {
     stage = 'browser'
@@ -208,11 +223,17 @@ async function journey() {
   } finally {
     checkCleanup(await owner.close())
   }
-  send('closed')
 }
 
 try {
-  await journey()
+  const data = await receive()
+  const home = await mkdtemp(join(tmpdir(), 'kora-team-'))
+  try {
+    await journey(home, data)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+  send('closed')
 } catch (error) {
   if (error instanceof Error && /certificate/iu.test(error.message)) stage = 'certificate'
   send('failed', { stage })

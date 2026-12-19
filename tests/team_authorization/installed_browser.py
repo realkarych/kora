@@ -5,15 +5,17 @@ import shutil
 import socket
 import ssl
 import sys
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import httpx
 import pytest
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from kora.api import console_assets
@@ -23,12 +25,16 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import graph
 from kora.db.team_authentication import TeamDirectory
+from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.graphs import DeployResponse
+from kora.models.launchable_graphs import LaunchableGraph
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.protocols.history import GrantHistorySnapshot
+from kora.protocols.identity import GrantBinding
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_service import TeamService
-from kora.standalone.team_worker import TeamWorker
+from kora.standalone.team_worker import TeamTurn, TeamWorker
 from tests.api.console_browser_children import adopt_fixture_children, run_node
 from tests.api.console_browser_fixture import browser_environment, send_json
 from tests.api.test_console_sessions import LOGOUT
@@ -49,6 +55,7 @@ from tests.team_authorization.test_team_browser import (
 from tests.team_authorization.test_team_worker import (
     ANSWER,
     PARAMS,
+    RecordedSupervisor,
     TeamCase,
     api_capture,
     case,
@@ -60,6 +67,30 @@ from tests.team_authorization.test_team_worker import (
 
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
 DRIVER = EXAMPLES.parent / "web/tests/browser/team-release.ts"
+
+
+class PinnedSupervisor(RecordedSupervisor):
+    async def run(
+        self,
+        payload: bytes,
+        grant: GrantBinding,
+        history: GrantHistorySnapshot,
+        *,
+        deadline: float,
+        stop: asyncio.Event,
+        authorize: Callable[[], Awaitable[None]],
+    ) -> TeamTurn:
+        rendered = ObjectReader(payload.decode(), allow_whitespace=True).object()[
+            "rendered"
+        ]
+        prompt = rendered.get("prompt") if isinstance(rendered, dict) else None
+        if not isinstance(prompt, str) or not prompt.startswith(
+            "Review and classify each"
+        ):
+            pytest.fail("Worker did not receive the selected version", pytrace=False)
+        return await super().run(
+            payload, grant, history, deadline=deadline, stop=stop, authorize=authorize
+        )
 
 
 @dataclass(repr=False)
@@ -78,7 +109,17 @@ class IdentityProvider:
             (nonce, self.pending["id_token"], self.pending["access_token"])
         )
 
-    def exchange(self, request: httpx.Request) -> httpx.Response:
+    def exchange(
+        self,
+        request: httpx.Request,
+        *,
+        stream: bool,
+        auth: None,
+        follow_redirects: bool,
+    ) -> httpx.Response:
+        assert stream
+        assert auth is None
+        assert not follow_redirects
         assert request.method == "POST"
         assert request.url == self.client.token_endpoint
         reply, self.pending = self.pending, None
@@ -92,9 +133,17 @@ class Console:
     tls: TlsMaterial
     provider: IdentityProvider
 
+    def environment(self, token: str) -> dict[str, str]:
+        return {
+            "KORA_URL": self.origin,
+            "KORA_NAMESPACE": "default",
+            "KORA_CA_BUNDLE": str(self.tls.authority),
+            "KORA_TOKEN": token,
+        }
+
     async def editor(self) -> str:
         context = ssl.create_default_context(cafile=str(self.tls.authority))
-        async with httpx.AsyncClient(
+        async with AsyncClient(
             base_url=self.origin, verify=context, trust_env=False
         ) as browser:
             query = sign_in_query(await browser.get(LOGIN))
@@ -125,37 +174,36 @@ async def serving(
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(provider.exchange), trust_env=False
-        ) as transport:
-            routes = team_routes(
-                origin,
-                assets,
-                service.database,
-                service.clock,
-                replace(provider.client, redirect_uri=origin + CALLBACK),
-                transport,
+        transport = create_autospec(AsyncClient, instance=True)
+        transport.send.side_effect = provider.exchange
+        routes = team_routes(
+            origin,
+            assets,
+            service.database,
+            service.clock,
+            replace(provider.client, redirect_uri=origin + CALLBACK),
+            transport,
+        )
+        server = ReadyServer(
+            uvicorn.Config(
+                await service.application(preparer, routes),
+                log_config=None,
+                access_log=False,
+                interface="asgi3",
+                http="h11",
+                proxy_headers=False,
+                ssl_certfile=str(tls.certificate),
+                ssl_keyfile=str(tls.key),
             )
-            server = ReadyServer(
-                uvicorn.Config(
-                    await service.application(preparer, routes),
-                    log_config=None,
-                    access_log=False,
-                    interface="asgi3",
-                    http="h11",
-                    proxy_headers=False,
-                    ssl_certfile=str(tls.certificate),
-                    ssl_keyfile=str(tls.key),
-                )
-            )
-            task = asyncio.create_task(server.serve(sockets=[listener]))
-            try:
-                await asyncio.wait_for(server.ready.wait(), BOUND)
-                assert server.started
-                yield Console(origin, tls, provider)
-            finally:
-                server.should_exit = True
-                await asyncio.wait_for(task, BOUND)
+        )
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            await asyncio.wait_for(server.ready.wait(), BOUND)
+            assert server.started
+            yield Console(origin, tls, provider)
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, BOUND)
 
 
 async def publish(
@@ -172,22 +220,37 @@ async def publish(
     document.write_bytes(compiled.stdout)
     result = await kora(
         ["deploy", str(document), "--json"],
-        {
-            "KORA_URL": console.origin,
-            "KORA_NAMESPACE": "default",
-            "KORA_CA_BUNDLE": str(console.tls.authority),
-            "KORA_TOKEN": token,
-        },
+        console.environment(token),
     )
     assert result.code == 0
     return DeployResponse.model_validate_json(result.stdout)
 
 
+async def rollback(console: Console, token: str, selected: str, restored: str) -> None:
+    result = await kora(
+        [
+            "set-default",
+            "feedback",
+            "--namespace",
+            "default",
+            "--graph-version",
+            restored,
+            "--expected-graph-version",
+            selected,
+            "--json",
+        ],
+        console.environment(token),
+    )
+
+    assert result.code == 0
+    assert LaunchableGraph.model_validate_json(result.stdout) == LaunchableGraph(
+        graph="feedback", number=1, graph_version_id=restored
+    )
+
+
 @dataclass(frozen=True, repr=False)
 class Launch:
     worker: TeamWorker
-    repo: Path
-    next_source: bytes
     token: str
 
 
@@ -200,8 +263,10 @@ class Saved:
 async def visit(
     console: Console,
     root: Path,
-    version: str,
     action: Launch | Saved,
+    *,
+    selected: str,
+    restored: str,
 ) -> Saved:
     node = shutil.which("node")
     assert node is not None
@@ -242,7 +307,8 @@ async def visit(
             {
                 "origin": console.origin,
                 "authority": str(console.tls.authority),
-                "version": version,
+                "selected": selected,
+                "restored": restored,
                 "input": dict(PARAMS),
                 "answer": dict(ANSWER),
                 "run": action.run if isinstance(action, Saved) else None,
@@ -251,12 +317,8 @@ async def visit(
         await login("colleague")
         if isinstance(action, Launch):
             await receive("selected")
-            newer = await publish(
-                action.repo, action.next_source, console, action.token
-            )
-            assert newer.number == 2
-            assert newer.graph_version_id != version
-            await send_json(writer, {"type": "published"})
+            await rollback(console, action.token, selected, restored)
+            await send_json(writer, {"type": "rolled-back"})
             await receive("started")
             started.set()
             await completed.wait()
@@ -274,9 +336,10 @@ async def visit(
         await receive("closed")
         assert await reader.readline() == b""
 
+    environment = browser_environment(root) | {"TMPDIR": str(root)}
     async with asyncio.TaskGroup() as group:
         driver = group.create_task(
-            run_node(node, DRIVER, (), root, browser_environment(root), exchange)
+            run_node(node, DRIVER, (), root, environment, exchange)
         )
         if isinstance(action, Launch):
             await started.wait()
@@ -302,6 +365,7 @@ async def test_team_publishes_and_runs_in_chromium(
 ) -> None:
     adopt_fixture_children()
     service = case.service
+    runner = PinnedSupervisor(case.runner.worker, case.runner.installation, ANSWER)
     provider = IdentityProvider(client, signer)
     tls = write_tls_material(storage_dir)
     repo = storage_dir / "source"
@@ -318,13 +382,15 @@ async def test_team_publishes_and_runs_in_chromium(
 
     async with (
         service.worker(
-            case.credential, case.runner.installation, case.runner.worker, case.runner
+            case.credential, runner.installation, runner.worker, runner
         ) as worker,
         serving(service, preparer, tls, provider) as console,
     ):
         token = await console.editor()
         first = await publish(repo, original, console, token)
-        assert first.number == 1
+        second = await publish(repo, changed, console, token)
+        assert (first.number, second.number) == (1, 2)
+        assert first.graph_version_id != second.graph_version_id
         async with service.database.transaction() as writer:
             graph_id = await writer.scalar(select(graph.c.id))
             assert isinstance(graph_id, str)
@@ -332,8 +398,9 @@ async def test_team_publishes_and_runs_in_chromium(
         saved = await visit(
             console,
             storage_dir / "launch",
-            first.graph_version_id,
-            Launch(worker, repo, changed, token),
+            Launch(worker, token),
+            selected=second.graph_version_id,
+            restored=first.graph_version_id,
         )
     await service.database.close()
     database = Database(service.database.settings)
@@ -347,13 +414,17 @@ async def test_team_publishes_and_runs_in_chromium(
         )
         async with serving(restarted, preparer, tls, provider) as reopened:
             after = await visit(
-                reopened, storage_dir / "read", first.graph_version_id, saved
+                reopened,
+                storage_dir / "read",
+                saved,
+                selected=second.graph_version_id,
+                restored=first.graph_version_id,
             )
     finally:
         await database.close()
 
     assert after == saved
-    assert case.runner.turns == 1
+    assert runner.turns == 1
     assert not worker.execution.confirmed()
     api_capture.finish()
     diagnostics = api_capture.reader.data

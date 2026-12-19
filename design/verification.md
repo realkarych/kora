@@ -108,7 +108,7 @@ Run this offline check on Linux with a private workspace, ext4 for `/tmp`, Git, 
 )
 ```
 
-The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel’s console over loopback HTTPS. An editor publishes a Git commit with the CLI. A colleague opens that version in [Chromium](../web/tests/browser/team-release.ts) and enters four messages. The editor publishes a second version before the colleague starts the run. Expect one turn on the selected version, the same saved response after restarting the service and signing in again, and a 403 when the editor tries to read the result without transcript access.
+The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel’s console over loopback HTTPS. An editor publishes versions A and B from Git with the CLI. A colleague opens B in [Chromium](../web/tests/browser/team-release.ts) and enters four messages. The editor runs `kora set-default` to restore A, expecting B as the current version. The colleague submits the open form. Expect one turn with B’s prompt and the four messages. After a service restart and a fresh sign-in, the catalog should offer A and the saved result for B should match the original response byte for byte. The editor lacks transcript access and should receive a 403 with empty error details.
 
 The test supplies signed OIDC replies and uses the [recorded supervisor](../tests/team_authorization/test_team_worker.py). It spends no model quota and makes no claim about live provider access or native isolation. The browser sends only a login nonce, run ID, result digest and fixed stage names through a private pipe. The check writes no screenshots or traces.
 
