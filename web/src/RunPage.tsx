@@ -76,6 +76,10 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
   }, [scope, marker, discard, expire, navigation])
 
   const refresh = useCallback(() => { void load() }, [load])
+  const revokeReview = useCallback(() => {
+    setAccess(previous => previous?.kind === 'ready' && previous.inbox === scope?.namespace
+      ? { ...previous, inbox: null } : previous)
+  }, [scope])
 
   useLayoutEffect(() => {
     if (generation > 0 && scope) {
@@ -158,7 +162,7 @@ export default function RunPage({ scope, generation, navigation, visit }: Props)
     {enabled ? <>
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} marker={marker} suspended={open} expire={expire}
         navigation={navigation} visit={visit}
-        refreshed={refresh} signOut={() => { void signOut() }} />}
+        refreshed={refresh} revokeReview={revokeReview} signOut={() => { void signOut() }} />}
       {graphs && inbox && <Inbox namespace={graphs} marker={marker} expire={expire}
         close={() => { setGraphs(null); heading.current?.focus() }} />}
       {graphs && !inbox && <GraphCatalog namespace={graphs} marker={marker} expire={endGraphSession}

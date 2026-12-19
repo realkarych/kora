@@ -1,9 +1,15 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import { request, type Action, type Review, type View } from './api/inbox'
 import Usage from './Usage'
 
-type Props = { namespace: string; marker: string; expire: () => void; close: () => void; initial?: string }
+type Question = { id: string; run: string }
+type Selection = Extract<Action, { kind: 'list' }> | ({ kind: 'read' } & Question)
+type Decision = Extract<Action, { kind: 'submit' }>
+type Props = {
+  namespace: string; marker: string; expire: () => void; close: () => void; initial?: Question; checking?: boolean
+}
 
 function Deadline({ deadline, now }: { deadline: string; now: number }) {
   const minutes = Math.ceil((Date.parse(deadline) - now) / 60000)
@@ -12,10 +18,12 @@ function Deadline({ deadline, now }: { deadline: string; now: number }) {
 }
 
 function Evidence({ review, now, send, comments, write }: {
-  review: Review; now: number; send: (action: Action) => void; comments: string; write: (value: string) => void
+  review: Review; now: number; send: (action: Decision) => void; comments: string; write: (value: string) => void
 }) {
   const { item, result, cost, json, revision } = review
-  const answer = (decision: 'approve' | 'reject') => { send({ kind: 'submit', id: item.id, revision, decision, comments }) }
+  const answer = (decision: 'approve' | 'reject') => {
+    if (Date.now() < Date.parse(item.deadline)) send({ kind: 'submit', id: item.id, revision, decision, comments })
+  }
   return <article>
     <div className="review-heading">
       <span className="waiting-label">Waiting for review</span>
@@ -47,59 +55,85 @@ function Evidence({ review, now, send, comments, write }: {
         <label>Feedback (optional)
           <textarea rows={4} maxLength={2048} value={comments} onChange={event => { write(event.target.value) }} />
         </label>
-        {Date.parse(item.deadline) <= now ? <p role="alert">The deadline has passed.</p>
-          : <div className="graph-pages">
-            <button className="approve-review" type="button" onClick={() => { answer('approve') }}>Approve and finish</button>
-            <button type="button" onClick={() => { answer('reject') }}>Reject</button>
-          </div>}
+        <div className="graph-pages">
+          <button className="approve-review" type="button" onClick={() => { answer('approve') }}>Approve and finish</button>
+          <button type="button" onClick={() => { answer('reject') }}>Reject</button>
+        </div>
       </div>
     </div>
   </article>
 }
 
-export default function Inbox({ namespace, marker, initial, expire, close }: Props) {
+export default function Inbox({ namespace, marker, initial, checking, expire, close }: Props) {
   const [view, show] = useState<View | null>(null)
   const [draft, save] = useState<{ revision: string; comments: string } | null>(null)
   const [now, tick] = useState(Date.now)
   const current = useRef<AbortController | null>(null)
-  const selected = useRef<Action | null>(null)
-  const send = useCallback((action: Action) => {
-    if (current.current) return
+  const selected = useRef<Selection | null>(initial ? { kind: 'read', ...initial } : { kind: 'list' })
+  const abort = useCallback(() => {
+    current.current?.abort()
+    current.current = null
+  }, [])
+  const send = useCallback((action: Selection | Decision) => {
+    if (checking || current.current) return
     if (marker !== csrfToken()) { expire(); return }
     const controller = new AbortController()
     current.current = controller
     selected.current = action.kind === 'submit' ? null : action
+    if (action.kind !== 'read') save(null)
     show(null)
     void request(namespace, action, marker, controller.signal).then(result => {
       if (controller !== current.current) return
       current.current = null
       if (result.kind === 'expired' || marker !== csrfToken()) { expire(); return }
       tick(Date.now())
+      if (result.kind === 'review' && (action.kind !== 'read' || action.run !== result.item.run_id)) {
+        save(null)
+        show({ kind: 'error', message: 'The question no longer matches this run.' })
+        return
+      }
       save(previous => result.kind === 'review' && previous?.revision === result.revision ? previous : null)
       show(result)
     })
-  }, [namespace, marker, expire])
+  }, [namespace, marker, expire, checking])
+  const standalone = !initial
   useLayoutEffect(() => {
+    if (checking) return
     let active = true
-    queueMicrotask(() => { if (active) send(initial ? { kind: 'read', id: initial } : { kind: 'list' }) })
+    const focus = () => {
+      if (marker !== csrfToken()) { flushSync(expire); return }
+      if (!selected.current) return
+      abort()
+      flushSync(() => { show(null) })
+      if (standalone) send(selected.current)
+    }
+    queueMicrotask(() => { if (active && selected.current) send(selected.current) })
+    window.addEventListener('focus', focus)
+    return () => {
+      active = false
+      window.removeEventListener('focus', focus)
+      if (selected.current) abort()
+    }
+  }, [checking, standalone, send, abort, marker, expire])
+  useLayoutEffect(() => {
     const check = () => {
       if (marker !== csrfToken()) expire()
       else tick(Date.now())
     }
     const timer = window.setInterval(check, 1000)
-    const focus = () => {
-      check()
-      if (selected.current && marker === csrfToken()) send(selected.current)
-    }
-    window.addEventListener('focus', focus)
     return () => {
-      active = false
       window.clearInterval(timer)
-      window.removeEventListener('focus', focus)
-      current.current?.abort()
-      current.current = null
+      abort()
     }
-  }, [initial, send, marker, expire])
+  }, [marker, expire, abort])
+  if (checking) {
+    if (view?.kind === 'review' || view?.kind === 'page') show(null)
+    return null
+  }
+  if (view?.kind === 'review' && Date.parse(view.item.deadline) <= now) {
+    save(null)
+    show({ kind: 'error', message: 'The deadline has passed.' })
+  }
   return <section className="graph-catalog inbox" data-personal="" aria-label="Inbox" aria-busy={!view}>
     <div className="graph-toolbar">
       <button type="button" onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
@@ -115,7 +149,7 @@ export default function Inbox({ namespace, marker, initial, expire, close }: Pro
       <h2>Waiting for review</h2>
       {!view.items.length && <p role="status">No pending questions on this page.</p>}
       <ul>{view.items.map(entry => <li key={entry.id}>
-        <button type="button" onClick={() => { send({ kind: 'read', id: entry.id }) }}>
+        <button type="button" onClick={() => { send({ kind: 'read', id: entry.id, run: entry.run_id }) }}>
           <strong><bdi>{entry.question}</bdi></strong>
           <Deadline deadline={entry.deadline} now={now} />
           <code>{entry.graph} / {entry.step} · {entry.run_id}</code>

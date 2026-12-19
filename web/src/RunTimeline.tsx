@@ -17,7 +17,7 @@ type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Inspection = Selection & { stepId?: string }
 type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
-  | { kind: 'loading'; displayed?: DisplayedPage; label?: string; reload?: boolean; retry?: boolean }
+  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
   | { kind: 'ready'; displayed: DisplayedPage; missing?: string }
   | Failure
 
@@ -84,10 +84,11 @@ type TimelineProps = Scope & {
   signOut: () => void
   expire: () => void
   refreshed: () => void
+  revokeReview: () => void
 }
 
 export default function RunTimeline({
-  namespace, run, access, marker, suspended, signOut, expire, refreshed, navigation, visit,
+  namespace, run, access, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Inspection | null>(null)
@@ -139,7 +140,7 @@ export default function RunTimeline({
     if (!revalidate) select(null)
     const request = new AbortController()
     owned.current = request
-    setView(previous => ({ kind: 'loading', displayed: 'displayed' in previous ? previous.displayed : undefined,
+    setView(previous => ({ kind: 'loading', revalidating: revalidate, displayed: 'displayed' in previous ? previous.displayed : undefined,
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
     const timer = window.setTimeout(() => {
@@ -207,6 +208,7 @@ export default function RunTimeline({
 
   const busy = view.kind === 'loading'
   const page = displayed?.page
+  const keepSummary = view.kind === 'ready' || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
   const inspectingStep = selection?.stepId ?? origin?.selection.stepId
   const cursor = page?.next_cursor
@@ -256,12 +258,12 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {!source && !origin && destination}
-    {view.kind === 'ready' && <RunSummary namespace={namespace} run={run} events={view.displayed.page.items}
+    {page && keepSummary && <RunSummary namespace={namespace} run={run} events={page.items} revokeReview={revokeReview}
       inspectStep={(event, stepId) => {
         if (marker !== csrfToken()) { expire(); return }
         select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
       }}
-      access={access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
+      access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
     {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
       namespace={namespace} run={run} marker={marker} expire={expire}
       denied={failure => {
