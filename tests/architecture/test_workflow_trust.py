@@ -883,21 +883,23 @@ def git(repository: Path, *arguments: str) -> str:
     return result.stdout.decode().strip()
 
 
-def commit_classifier(repository: Path, origin: str) -> str:
+def commit_classifier(repository: Path, source: str) -> str:
     program = repository / "scripts/ci/editorial_scope.py"
     program.parent.mkdir(parents=True, exist_ok=True)
-    program.write_text(CLASSIFIER_PROGRAM.format(origin=origin))
+    program.write_text(source)
     git(repository, "add", "scripts/ci/editorial_scope.py")
-    git(repository, "commit", "-q", "-m", origin)
+    git(repository, "commit", "-q", "-m", "classifier")
     return git(repository, "rev-parse", "HEAD")
 
 
-def classifier_repository(workspace: Path) -> tuple[Path, dict[str, str]]:
+def classifier_repository(
+    workspace: Path, base_program: str = CLASSIFIER_PROGRAM.format(origin="base")
+) -> tuple[Path, dict[str, str]]:
     repository = workspace / "repository"
     repository.mkdir()
     git(repository, "init", "-q")
-    base = commit_classifier(repository, "base")
-    head = commit_classifier(repository, "head")
+    base = commit_classifier(repository, base_program)
+    head = commit_classifier(repository, CLASSIFIER_PROGRAM.format(origin="head"))
     return repository, {
         "github.event.pull_request.base.sha": base,
         "github.event.pull_request.head.sha": head,
@@ -910,8 +912,10 @@ def classifier_step(workflows: Workflows) -> dict[str, object]:
     return next(step for step in step_list(job) if step.get("id") == "scope")
 
 
-def classification(workflows: Workflows, workspace: Path) -> str:
-    repository, context = classifier_repository(workspace)
+def classification(
+    workflows: Workflows, directory: Path, context: dict[str, str]
+) -> tuple[int, str]:
+    workspace = directory.parent
     step = classifier_step(workflows)
     output = workspace / "classification"
     declared = {
@@ -920,12 +924,13 @@ def classification(workflows: Workflows, workspace: Path) -> str:
         )
         for name, value in table(step.get("env", {})).items()
     }
-    subprocess.run(
+    result = subprocess.run(
         ["/bin/bash", "-e", "-c", str(step.get("run", ""))],
-        cwd=repository,
+        cwd=directory,
         env={
             **git_environment(workspace),
             **declared,
+            "GIT_TRACE2_EVENT": str(workspace / "git-trace"),
             "GITHUB_OUTPUT": str(output),
             "TMPDIR": str(workspace),
         },
@@ -933,12 +938,13 @@ def classification(workflows: Workflows, workspace: Path) -> str:
         check=False,
         timeout=10,
     )
-    return recorded(output)
+    return result.returncode, recorded(output)
 
 
 def classifier_violations(workflows: Workflows, workspace: Path) -> list[str]:
     job = job_of(workflows, "ci.yml", "change-scope")
-    output = classification(workflows, workspace)
+    repository, context = classifier_repository(workspace)
+    output = classification(workflows, repository, context)
     return [
         *(
             [f"ci.yml:change-scope: outputs {job.get('outputs')}"]
@@ -953,7 +959,7 @@ def classifier_violations(workflows: Workflows, workspace: Path) -> list[str]:
         ),
         *(
             [f"ci.yml:change-scope: classified {output!r}"]
-            if output != CLASSIFIED_FROM_BASE
+            if output != (0, CLASSIFIED_FROM_BASE)
             else []
         ),
     ]
@@ -2385,12 +2391,59 @@ def test_focused_pr_keeps_static_and_component_checks() -> None:
     assert all((ROOT / path).is_file() for path in selected)
 
 
+def test_change_scope_checks_out_full_history_only_for_pull_requests() -> None:
+    workflows = repository_workflows()
+    job = job_of(workflows, "ci.yml", "change-scope")
+
+    steps = step_list(job)
+
+    assert steps == [
+        {
+            "uses": f"actions/checkout@{REVIEWED_ACTION_COMMITS['actions/checkout']}",
+            "if": "${{ github.event_name == 'pull_request' }}",
+            "with": {"persist-credentials": False, "fetch-depth": 0},
+        },
+        classifier_step(workflows),
+    ]
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_change_scope_verifies_full_ci_without_git(tmp_path: Path, event: str) -> None:
+    workflows = repository_workflows()
+    directory = tmp_path / "empty"
+    directory.mkdir()
+
+    result = classification(workflows, directory, {"github.event_name": event})
+
+    assert result == (0, "full=true\nverified=true\n")
+    assert not (tmp_path / "git-trace").exists()
+
+
 def test_change_scope_runs_the_classifier_of_the_base_revision(tmp_path: Path) -> None:
     workflows = repository_workflows()
 
     violations = classifier_violations(workflows, tmp_path)
 
     assert violations == []
+
+
+def test_change_scope_requires_full_ci_when_the_base_is_missing(tmp_path: Path) -> None:
+    workflows = repository_workflows()
+    repository, context = classifier_repository(tmp_path)
+    context["github.event.pull_request.base.sha"] = "f" * 40
+
+    result = classification(workflows, repository, context)
+
+    assert result == (0, "full=true\nverified=true\n")
+
+
+def test_change_scope_does_not_verify_a_failed_classifier(tmp_path: Path) -> None:
+    workflows = repository_workflows()
+    repository, context = classifier_repository(tmp_path, "raise SystemExit(42)\n")
+
+    result = classification(workflows, repository, context)
+
+    assert result == (42, "")
 
 
 def recovery_violations(workflows: Workflows) -> list[str]:
