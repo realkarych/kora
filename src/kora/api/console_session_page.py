@@ -142,9 +142,15 @@ def grant_window(
 
 
 async def project_session(
-    database: Database, clock: Clock, access: SessionAccess, raw: bytes, deadline: float
-) -> CurrentSessionPage:
+    database: Database,
+    clock: Clock,
+    access: SessionAccess,
+    raw: bytes,
+    deadline: float,
+    inbox: str | None,
+) -> tuple[CurrentSessionPage, str | None]:
     session, principal = access
+    visible_inbox = None
     grants = principal.namespaces
     if principal.team_grants:
         if len(principal.team_grants) > WORK_LIMIT:
@@ -193,6 +199,15 @@ async def project_session(
                     ).encode()
                     break
                 items.append(item)
+                if (
+                    grant.namespace_id == inbox
+                    and grant.transcripts
+                    and any(
+                        entry.namespace_id == inbox and entry.approve
+                        for entry in principal.team_grants
+                    )
+                ):
+                    visible_inbox = name
                 last = grant.namespace_id
     return CurrentSessionPage(
         owner=principal.owner,
@@ -201,7 +216,7 @@ async def project_session(
         items=tuple(items),
         next_cursor=cursor,
         observed_at=observed_at,
-    )
+    ), visible_inbox
 
 
 async def watch_body(request: Request, empty: asyncio.Future[bool]) -> None:
@@ -220,6 +235,7 @@ async def read_session_page(
     authorize: AuthorizeSession,
     database: Database,
     clock: Clock,
+    inbox: str | None = None,
 ) -> Response:
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -239,12 +255,13 @@ async def read_session_page(
         if not empty.result() or exchange.session_query is None:
             return refusal(ApiErrorCode.VALIDATION), 0
         try:
-            page = await project_session(
+            page, visible_inbox = await project_session(
                 database,
                 clock,
                 access,
                 exchange.session_query,
                 deadline,
+                inbox,
             )
         except (InvalidNamespaceName, ValidationError):
             return refusal(ApiErrorCode.INTERNAL), 0
@@ -259,7 +276,10 @@ async def read_session_page(
         content = page.model_dump_json().encode()
         if loop.time() >= deadline:
             return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
-        return Response(content, media_type="application/json"), len(page.items)
+        response = Response(content, media_type="application/json")
+        if visible_inbox is not None:
+            response.headers["X-Kora-Inbox"] = visible_inbox
+        return response, len(page.items)
 
     page_task = asyncio.create_task(read())
     ingress = asyncio.create_task(watch_body(request, empty))

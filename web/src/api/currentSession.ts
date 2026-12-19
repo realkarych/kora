@@ -6,7 +6,7 @@ import {
 import { RunEventsFailure } from './runEventsBody'
 
 export type SessionResult =
-  | { kind: 'ready'; page: CurrentSessionPage; continued: boolean; requestId: string | null }
+  | { kind: 'ready'; page: CurrentSessionPage; inbox: string | null; continued: boolean; requestId: string | null }
   | ReadFailure
 
 const fields = ['owner', 'approve', 'platform', 'items', 'next_cursor', 'observed_at'] satisfies (keyof CurrentSessionPage)[]
@@ -35,6 +35,7 @@ export async function sessionPage(position: string | null, signal: AbortSignal):
   const budget = runBudget(signal)
   const exchange = { requestId: null, errorText: null }
   try {
+    let inbox: string | null = null
     const result = await readCurrentSession({
       baseUrl: origin, query: { limit: 100, cursor: position ?? undefined },
       headers: { Accept: 'application/json' },
@@ -47,7 +48,11 @@ export async function sessionPage(position: string | null, signal: AbortSignal):
           throw new RunEventsFailure('destination_policy')
         }
         budget.check()
-        return readResponse(() => window.fetch(request), budget.check, exchange)
+        return readResponse(async () => {
+          const wire = await window.fetch(request)
+          inbox = wire.headers.get('X-Kora-Inbox')
+          return wire
+        }, budget.check, exchange)
       },
     })
     budget.check()
@@ -61,7 +66,7 @@ export async function sessionPage(position: string | null, signal: AbortSignal):
     if (result.error !== undefined) throw new RunEventsFailure('json')
     if (!validSession(result.data)) throw new RunEventsFailure('schema')
     budget.check()
-    return { kind: 'ready', page: result.data, continued: position !== null, requestId: exchange.requestId }
+    return { kind: 'ready', page: result.data, inbox, continued: position !== null, requestId: exchange.requestId }
   } catch (error) {
     try {
       budget.check()
