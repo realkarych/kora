@@ -12,7 +12,7 @@ Explain what changed, why and how you verified it. Link relevant evidence and st
 
 GitHub requires the status checks on the final revision. The person or agent merging the PR checks whether it needs a newer base. GitHub's branch setting applies to every PR and cannot enforce the distinction below. Never push directly to `master` or bypass checks.
 
-Before merging or enabling auto-merge, run the [base check](../scripts/ci/merge_base.py) from a clean, trusted checkout of the current `master`. Set `PR` to the PR number and `HEAD_SHA` to the full commit ID from the review. Stop on any failed command or mismatch with GitHub.
+Before merging or enabling auto-merge, run the [base check](../scripts/ci/merge_base.py) from a clean, trusted checkout of the current `master`. Set `PR` to the PR number and `HEAD_SHA` to the full commit ID from the review. Stop on any failed command or mismatch with GitHub. Read the live target of the base branch because the PR's `baseRefOid` can still point to an earlier commit.
 
 ```sh
 (
@@ -21,8 +21,16 @@ Before merging or enabling auto-merge, run the [base check](../scripts/ci/merge_
   fetched=$(git rev-parse FETCH_HEAD)
   test "$fetched" = "$HEAD_SHA"
   base=$(git rev-parse HEAD)
-  live=$(gh pr view "$PR" --repo realkarych/kora --json state,isDraft,baseRefName,baseRefOid,headRefOid \
-    --jq 'select(.state=="OPEN" and .isDraft==false and .baseRefName=="master") | .baseRefOid + " " + .headRefOid')
+  live=$(gh api graphql -F number="$PR" -f query='
+    query($number: Int!) {
+      repository(owner: "realkarych", name: "kora") {
+        pullRequest(number: $number) {
+          state isDraft headRefOid baseRef { name target { oid } }
+        }
+      }
+    }' --jq '.data.repository.pullRequest |
+      select(.state=="OPEN" and .isDraft==false and .baseRef.name=="master") |
+      .baseRef.target.oid + " " + .headRefOid')
   test "$live" = "$base $HEAD_SHA"
   changes=$(git status --porcelain)
   test -z "$changes"
