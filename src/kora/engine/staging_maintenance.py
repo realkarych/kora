@@ -74,7 +74,41 @@ async def admit_staging_inventory(
     ids = select(inventory.c.id)
     attempts = select(1).where(attempt.c.node_instance_id.in_(ids))
     permitted = ~attempts.limit(1).offset(1).exists()
+    waits = (
+        select(
+            case(
+                (func.octet_length(wait.c.id) <= 4 * IDENTIFIER_LENGTH, wait.c.id)
+            ).label("id"),
+            (wait.c.kind == "admission").label("admitted"),
+            wait.c.node_instance_id,
+        )
+        .where(wait.c.node_instance_id.in_(ids), wait.c.status == "open")
+        .limit(3 if personal_codex else 2)
+        .cte()
+    )
+    open_waits = select(1).select_from(waits)
+    permitted_waits = ~open_waits.offset(1).exists()
     if personal_codex:
+        comparison = and_(
+            ~ids.offset(3).exists(),
+            select(1).where(node.id.in_(ids), node.kind == "command").exists(),
+        )
+        waiting_agents = select(1).where(
+            node.id.in_(select(waits.c.node_instance_id)),
+            node.kind == "agent",
+            node.status == "waiting",
+            node.current_attempt_id.is_(None),
+            node.attempt_count == 0,
+        )
+        permitted_waits = or_(
+            permitted_waits,
+            and_(
+                comparison,
+                ~attempts.exists(),
+                ~open_waits.offset(2).exists(),
+                waiting_agents.offset(1).exists(),
+            ),
+        )
         current = (
             select(1)
             .select_from(
@@ -86,29 +120,31 @@ async def admit_staging_inventory(
                 attempt.c.number == 1,
             )
         )
+        agents = current.where(node.kind == "agent")
+        successful = agents.where(
+            node.status == "succeeded", attempt.c.status == "succeeded"
+        )
+        command = current.where(node.kind == "command")
         permitted = or_(
             permitted,
             and_(
                 ~attempts.limit(1).offset(2).exists(),
-                current.where(
-                    node.kind == "agent",
-                    node.status == "succeeded",
-                    attempt.c.status == "succeeded",
-                ).exists(),
-                current.where(node.kind == "command").exists(),
+                successful.exists(),
+                command.exists(),
+            ),
+            and_(
+                comparison,
+                agents.limit(1).offset(1).exists(),
+                or_(
+                    ~attempts.limit(1).offset(2).exists(),
+                    and_(
+                        ~attempts.limit(1).offset(3).exists(),
+                        successful.limit(1).offset(1).exists(),
+                        command.exists(),
+                    ),
+                ),
             ),
         )
-    waits = (
-        select(
-            case(
-                (func.octet_length(wait.c.id) <= 4 * IDENTIFIER_LENGTH, wait.c.id)
-            ).label("id"),
-            (wait.c.kind == "admission").label("admitted"),
-        )
-        .where(wait.c.node_instance_id.in_(ids), wait.c.status == "open")
-        .limit(2)
-        .cte()
-    )
     approvals = select(1).where(approval_request.c.wait_id == waits.c.id).exists()
     unsupported_wait = select(1).where(
         or_(waits.c.id.is_(None), waits.c.admitted.is_not(True), approvals)
@@ -126,7 +162,7 @@ async def admit_staging_inventory(
         ~ids.where(inventory.c.branch.is_(True)).offset(1).exists(),
         ~ids.where(inventory.c.staged.is_not(True)).exists(),
         permitted,
-        ~select(1).select_from(waits).offset(1).exists(),
+        permitted_waits,
         ~unsupported_wait.exists(),
     )
     return await connection.scalar(admitted) is not None

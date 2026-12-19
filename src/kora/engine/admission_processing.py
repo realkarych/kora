@@ -108,12 +108,17 @@ class AdmissionProcessor:
             raise ClaimWireRejected()
         inputs = [entry for entry in node.inputs if entry.producer != "$params"]
         if self.installation.personal_codex and node.kind == "command":
+            agents = {
+                item.path for item in source.readiness.nodes if item.kind == "agent"
+            }
             if (
-                len(inputs) != 1
-                or inputs[0].optional
-                or not any(
-                    producer.path == inputs[0].producer and producer.kind == "agent"
-                    for producer in source.readiness.nodes
+                len(inputs) not in (1, 2)
+                or len(inputs) != len(agents)
+                or {item.producer for item in inputs} != agents
+                or any(item.optional or item.output != "summary" for item in inputs)
+                or (
+                    len(inputs) == 2
+                    and {item.name for item in inputs} != {"left", "right"}
                 )
             ):
                 raise ClaimWireRejected()
@@ -127,7 +132,10 @@ class AdmissionProcessor:
             )
 
     async def _source_ready(
-        self, context: ExpiryContext, prepared: PreparedAttemptAdmission
+        self,
+        context: ExpiryContext,
+        prepared: PreparedAttemptAdmission,
+        source: PreparedAdmissionSnapshot,
     ) -> bool:
         run = prepared.binding.run
         if not await verify_run_input_parent(
@@ -137,7 +145,13 @@ class AdmissionProcessor:
             run.version_id,
             run.run_id,
             max_parent_bytes=self.limits.preparation.snapshot.inputs.parent,
-        ) or not await admit_staging_inventory(context.connection, run.run_id):
+        ) or not await admit_staging_inventory(
+            context.connection,
+            run.run_id,
+            personal_codex=self.installation.personal_codex
+            and tuple(item.kind for item in source.readiness.nodes)
+            == ("agent", "agent", "command"),
+        ):
             return False
         saved = await read_expiry_run(context)
         if saved is None or saved.started_at is None:
@@ -240,7 +254,7 @@ class AdmissionProcessor:
                         limits.sources.attempt_row,
                     )
                     if self.installed and not await self._source_ready(
-                        context, prepared
+                        context, prepared, source
                     ):
                         return AttemptAdmissionState.REFUSED
                     outcome = await admit_attempt(
