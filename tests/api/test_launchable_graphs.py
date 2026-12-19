@@ -219,7 +219,7 @@ async def test_graph_pages_recheck_authority_and_bind_namespace_and_limit(
     async with KoraClient(
         "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
     ) as author:
-        active = await publish(author)
+        await publish(author)
         retired = await publish(author, revision=2)
     async with database.transaction() as writer:
         await writer.execute(
@@ -269,11 +269,8 @@ async def test_graph_pages_recheck_authority_and_bind_namespace_and_limit(
         revoked = await client.get(PATH, params=query, headers=authorization())
 
     assert first.json()["items"] == []
-    assert following.json() == {
-        "items": [{"graph": "report", "graph_version_id": active, "number": 1}],
-        "next_cursor": None,
-    }
-    assert details.json()["graph_version_id"] == active
+    assert following.json() == {"items": [], "next_cursor": None}
+    assert details.status_code == 404
     assert all(r.status_code == 422 for r in [foreign, body, *refused])
     assert anonymous.status_code == revoked.status_code == 401
     assert worker.status_code == wrong.status_code == denied.status_code == 403

@@ -4,6 +4,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.cost_reads import bounded_text
+from kora.db.dependency_reads import selected_target
 from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.db.types import DIGEST_LENGTH
@@ -77,9 +78,31 @@ async def published_input(
     return PublishedInput(producer, producer_kind, output, type_name, version, digest)
 
 
+@dataclass(frozen=True, slots=True)
+class BranchGate:
+    owner: str
+    target: str
+    input_name: str
+
+
 async def inputs_current(
-    connection: AsyncConnection, run_id: str, inputs: tuple[PublishedInput, ...]
+    connection: AsyncConnection,
+    run_id: str,
+    inputs: tuple[PublishedInput, ...],
+    gate: BranchGate | None = None,
 ) -> bool:
+    if gate is not None and (
+        len(inputs) != 1
+        or await selected_target(
+            connection,
+            run_id,
+            gate.owner,
+            (gate.target,),
+            consumed={gate.input_name: inputs[0].version_id},
+        )
+        != gate.target
+    ):
+        return False
     for item in inputs:
         if (
             await published_input(

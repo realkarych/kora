@@ -6,7 +6,7 @@ from typing import cast
 
 from kora.db.first_claim_basis import FirstClaimBasis
 from kora.db.run_input_reads import RunInputBinding, RunInputField
-from kora.engine.attempt_publication import PublishedInput
+from kora.engine.attempt_publication import BranchGate, PublishedInput
 from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.locks import COMPONENT
@@ -71,6 +71,7 @@ class PreparedClaimMaterial:
     run_timeout: str | None
     configured_stall_us: int | None
     published_inputs: tuple[PublishedInput, ...]
+    gate: BranchGate | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -84,6 +85,7 @@ class SelectedClaimNode:
     resources: list[JsonValue]
     secret_aliases: JsonObject
     published_inputs: tuple[PublishedInput, ...]
+    gate: BranchGate | None = None
 
 
 RuntimeSelector = (
@@ -192,6 +194,16 @@ def select_claim_node(
         },
     }
     declared_inputs = cast(JsonObject, selected.get("inputs", {}))
+    gate = None
+    for dependency in cast(list[str], selected.get("depends_on", [])):
+        owner = nodes.get(dependency)
+        if not isinstance(owner, dict):
+            raise ClaimWireRejected()
+        if owner.get("kind") == "branch":
+            inputs = owner.get("inputs")
+            if gate is not None or not isinstance(inputs, dict) or len(inputs) != 1:
+                raise ClaimWireRejected()
+            gate = BranchGate(dependency, node_name, next(iter(inputs)))
     return SelectedClaimNode(
         context,
         config,
@@ -202,6 +214,7 @@ def select_claim_node(
         resources,
         cast(JsonObject, cast(JsonObject, raw.get("secrets", {})).get("aliases", {})),
         _published_inputs(declared_inputs, bindings, nodes, all_outputs),
+        gate,
     )
 
 
@@ -338,6 +351,7 @@ def _prepare(
         ),
         configured_stall_us,
         node.published_inputs,
+        node.gate,
     )
 
 

@@ -61,6 +61,8 @@ To run the [weekly report check](../tests/plugins/harness/codex/live_report.py),
 
 The [offline report test](../tests/api/test_report_scenario.py) uses a recorded agent and the real Python command. It covers an invented ID, changed inputs, lost content and an invalid topic. Use `$base/weekly` in place of `$base/feedback` below for this graph.
 
+For the [request matcher](graph.md#choose-a-report-from-a-typed-answer), run `uv run --no-sync pytest tests/cli/test_compile_branch.py tests/api/test_report_scenario.py tests/engine/test_branch_selection.py`. The offline service test uses recorded replies and the real installed command. It checks both routes and rejects incompatible replies. After reopening the database, it compares the cost API's attempt IDs and token totals with the saved run and verifies that a changed selection blocks result reads. The engine tests exercise selection and error handling on SQLite and PostgreSQL.
+
 The check leaves the service stopped. Keep the private `credentials` file and `.kora-data` together. To resume, run the following in a foreground terminal. The opt-in applies to every eligible graph submitted to this instance.
 
 ```sh
@@ -86,6 +88,31 @@ Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQ
 The [scenario](../tests/team_authorization/test_team_worker.py) compiles the feedback graph and exercises OIDC with a local signing key, the scheduler, authenticated private worker requests, artifact storage and authorized result reads after reopening the database. The recorded supervisor uses an in-memory Codex exchange and supplies process evidence. The test covers revocation, cancellation and refusal of personal billing and weaker closure evidence. It spends no model quota and establishes neither native isolation nor real provider access.
 
 At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
+
+### Team release in Chromium
+
+Run this offline check on Linux with a private workspace, ext4 for `/tmp`, Git, `/usr/bin/certutil` from `libnss3-tools` and the browser dependencies from the [CI workflow](../.github/workflows/ci.yml). Run from a trusted checkout with the pinned tools. For both databases use Docker and set `KORA_TEST_DATABASES=sqlite,postgresql` on the pytest command.
+
+```sh
+(
+  set -eu
+  base=$(mktemp -d)
+  trap 'rm -rf -- "$base"' EXIT
+  export UV_LINK_MODE=copy
+  app="$base/app"
+  UV_PROJECT_ENVIRONMENT="$app" uv sync --locked --all-extras --group build --no-install-project
+  pnpm --dir web install --frozen-lockfile
+  pnpm --dir web exec playwright install --only-shell chromium
+  uv build --out-dir "$base/dist"
+  uv pip install --python "$app/bin/python" --no-deps "$base"/dist/kora-*.whl
+  PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite \
+    "$app/bin/python" -I -m pytest tests/team_authorization/installed_browser.py
+)
+```
+
+The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel’s console over loopback HTTPS. An editor publishes versions A and B from Git with the CLI. A colleague opens B in [Chromium](../web/tests/browser/team-release.ts) and enters four messages. The editor runs `kora set-default` to restore A, expecting B as the current version. The colleague submits the open form. Expect one turn with B’s prompt and the four messages. After a service restart and a fresh sign-in, the catalog should offer A and the saved result for B should match the original response byte for byte. The editor lacks transcript access and should receive a 403 with empty error details.
+
+The test supplies signed OIDC replies and uses the [recorded supervisor](../tests/team_authorization/test_team_worker.py). It spends no model quota and makes no claim about live provider access or native isolation. The browser sends only a login nonce, run ID, result digest and fixed stage names through a private pipe. The check writes no screenshots or traces.
 
 ### Installed team Codex with local responses
 
@@ -149,7 +176,9 @@ gitleaks git --redact
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py). The [base classifier](../scripts/ci/editorial_scope.py) selects the checks. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. Master always uses the full workflow.
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+
+For pull requests, `change-scope` checks out the full history and runs the [classifier](../scripts/ci/editorial_scope.py) from the base revision. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. On pushes to master, scheduled runs and manual runs, the same step selects full verification without checking out the repository.
 
 Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
 

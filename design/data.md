@@ -61,7 +61,9 @@ The adapter has no provider entry point, retention authority or delete operation
 
 A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
 
-The [ordinary migration chain](../src/kora/db/migrations/versions/) goes from `first_claim_catalog_0035` to `team_authorization_0036` on SQLite and PostgreSQL. It adds five empty tables. Existing identities, API tokens, graph versions, run receipts, outputs and events stay in place. A legacy run has no execution account binding. Never derive historical permissions from current membership.
+The [ordinary migration chain](../src/kora/db/migrations/versions/) goes from `first_claim_catalog_0035` to `team_authorization_0036` on SQLite and PostgreSQL. That step adds five empty tables. Existing identities, API tokens, graph versions, run receipts, outputs and events stay in place. A legacy run has no execution account binding. Never derive historical permissions from current membership.
+
+The next ordinary revision [`graph_default_0037`](../src/kora/db/migrations/versions/0037_graph_default.py) adds one empty table on both databases. A row in `graph_default` selects a version by graph ID and number. Its primary key allows one choice per graph and its composite foreign key requires the version to belong to that graph. With no row, the highest stored number wins, including for graphs created before the upgrade. A new publication clears the choice in the transaction that saves the version. Reusing a release leaves it untouched. Selection never rewrites a version, a schedule or a run. Capacity calculations retain their existing version rule.
 
 On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Keep the original state directory, artifact root and file permissions in place. Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly.
 
@@ -70,7 +72,7 @@ test -f .kora-data/kora.db &&
     KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" /path/to/new/app/bin/kora db upgrade
 ```
 
-After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a saved result and its usage. A cancelled upgrade from 0035 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
+After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a saved result and its usage. A cancelled upgrade from 0035 or 0036 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
 
 The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
 

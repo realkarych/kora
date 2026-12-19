@@ -6,6 +6,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
+from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.tables import metadata
 from kora.db.team_authorization_v1 import (
     TABLES,
@@ -185,7 +186,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         exact = row == (len(_SQLITE_DDL), len(_SQLITE_DDL), 0)
     else:
         absent, exact = (await connection.execute(_POSTGRES_SHAPE)).one()
-    current = revision == TEAM_AUTHORIZATION_REVISION
+    current = revision in (TEAM_AUTHORIZATION_REVISION, GRAPH_DEFAULT_REVISION)
     if not current:
         await first_claim_basis_available(connection)
     if (

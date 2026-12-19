@@ -4,11 +4,12 @@ import hmac
 from dataclasses import dataclass
 from typing import Never, Self
 
-from sqlalchemy import Executable, and_, case, func, select
+from sqlalchemy import Executable, and_, case, func, literal, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
+from kora.db.graph_defaults import default_number
 from kora.db.identifiers import is_identifier
 from kora.db.maintenance import native_snapshot_read_failure
 from kora.db.tables import graph, graph_version, inbound_event
@@ -340,7 +341,9 @@ def _candidate_statement(
     statement = select(case((valid, fields.id))).where(fields.graph_id == scoped_graph)
     if version_id is not None:
         return statement.where(fields.id == version_id).limit(1)
-    return statement.order_by(fields.number.desc()).limit(1)
+    return statement.where(
+        fields.number == default_number(literal(identity.graph_id))
+    ).limit(1)
 
 
 async def _read_candidate_version(

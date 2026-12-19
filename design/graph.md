@@ -42,6 +42,30 @@ Declare the producing node and type of each input. Reject unknown references, cy
 
 The [weekly report](../examples/weekly-report/graph.py) binds the command's `data` to `$params` and its `groups` to the agent's `summary`. Submit a `messages` array of objects with unique message `id`, `customer_id` and nonempty `text`. The example covers delivery and billing. The agent returns one group per observed topic. Python rejects unknown, repeated and missing IDs, looks up customers in the original messages and sorts by distinct customers descending, then by topic. Each count includes the matching IDs in input order. A valid ID proves membership in the batch. Checking the chosen topic still requires an independent reference.
 
+### Choose a report from a typed answer
+
+The [request matcher](../examples/match-request/graph.py) asks an agent to identify possible duplicate tickets. Supply a request and 1 to 1,000 candidate objects with unique IDs. The example uses the following input.
+
+```json
+{
+  "request": "My parcel has not arrived",
+  "items": [
+    {"id": "A", "text": "Missing order"},
+    {"id": "B", "text": "Missing receipt"}
+  ]
+}
+```
+
+The author chooses the prompt, schema, node names and CEL predicate. The summary must require an `ids` array of strings. Bind the complete summary by keyword after `branch(...)`. The compiler adds a direct control dependency on the branch to both named commands. A separate data edge supplies each command with the exact same summary. The [IR check](../src/kora/ir/feedback.py) verifies both edges on submitted documents, including the unselected path.
+
+With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link`. Its `matches` input yields `{"selected":["A"]}`. With two suggestions the other command takes `suggestions` and returns all candidate IDs for review alongside the suggested subset. Both forms run the same installed report module with its fixed command line. They reject unknown and duplicate IDs and preserve candidate order. IDs follow the same syntax as weekly report message IDs. The result records a recommendation. It neither modifies tickets nor opens an Inbox request.
+
+The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `config_error` and neither command runs.
+
+This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
+
+### Check candidate measurements
+
 For the SQL example preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
 
 Run `uv run --no-sync python -I examples/sql_orders/compare.py` from a trusted checkout to try the [nightly orders check](../examples/sql_orders/compare.py). Three fixed SQLite queries share an in-memory index. Each call to `read_units` counts the line items it reads from the same immutable snapshot, one byte per quantity. This measures payload bytes only. The original reads 100 bytes. The inner join reads 54 but drops 13 orders without customer IDs. Filtering by day first reads 72 and keeps all 67 rows, including duplicates.

@@ -134,7 +134,7 @@ export default function GraphCatalog({ namespace, marker, expire, close }: Props
       Check with an operator before starting again to avoid a duplicate.</p>}
     {!view && <p role="status">Loading {selected ? 'parameters' : 'graphs'}…</p>}
     {view?.kind === 'page' && <>
-      <p>Choose a graph to inspect its latest active version.</p>
+      <p>Choose a graph to inspect its default version.</p>
       {view.page.items.length === 0 && <p role="status">{view.page.next_cursor || position
         ? 'No compatible graphs on this page.' : 'No compatible graphs are published here.'}</p>}
       <ul>{view.page.items.map(item => <li key={item.graph}>
@@ -148,7 +148,7 @@ export default function GraphCatalog({ namespace, marker, expire, close }: Props
       </div>
     </>}
     {view?.kind === 'changed' && <>
-      <p role="alert">The active version changed. Reload the list to choose the new release.</p>
+      <p role="alert">The default version changed. Reload the list to check the selected release.</p>
       <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
     </>}
     {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'refused') && <>
