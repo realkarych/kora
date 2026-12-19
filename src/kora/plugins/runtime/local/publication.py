@@ -1,4 +1,6 @@
 import asyncio
+import os
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,7 +21,7 @@ from kora.executor.entry import (
     RevisionSink,
 )
 from kora.executor.failures import ExecutorError, Phase
-from kora.executor.files import remove_private_directory
+from kora.executor.files import opened, remove_private_directory
 from kora.executor.launcher import StepLauncher
 from kora.executor.scan import InspectionSources
 from kora.executor.steps import Areas
@@ -190,8 +192,6 @@ class LocalPublication:
         self._state = PublicationState.PREPARING
         self._publication_root = areas.publication
         tracked: list[Path] = []
-        if persisted is not None:
-            tracked.append(Path(persisted.location))
         try:
             exported = await self._executor.export(plan, workspace, areas, ctx)
             sealed = await self._executor.seal(exported, workspace, areas, ctx)
@@ -209,7 +209,8 @@ class LocalPublication:
                 ctx,
                 persisted=persisted,
             )
-            self._prepared_path = Path(result.revision.location)
+            if tracked:
+                self._prepared_path = tracked[-1]
             self._prepared = result
             self._state = PublicationState.PREPARED
             self._emit(Phase.INSPECT, "prepared", started)
@@ -238,6 +239,7 @@ class LocalPublication:
                     self._prepared_path = tracked[-1]
                 self._state = PublicationState.FAILED
                 self._remove_tracked()
+                self._emit(Phase.INSPECT, "failed", started)
 
     async def publish(
         self,
@@ -247,20 +249,16 @@ class LocalPublication:
         grant: GrantBinding | None,
         permit: PublishPermit | None,
         ctx: ProtocolContext,
-        *,
-        recorded: PublishOutcome | None = None,
     ) -> PublishOutcome:
         """Publish an inspected revision with matching post-inspection authorization."""
         started = self._clock.monotonic_ns()
-        if self._state is PublicationState.PREPARING or (
-            self._state is PublicationState.PUBLISHING
-        ):
+        if self._state in (PublicationState.PREPARING, PublicationState.PUBLISHING):
             self._emit(Phase.PUBLISH, "refused", started)
             raise PublicationRefused("publication_busy")
-        if self._state in (PublicationState.FAILED, PublicationState.CANCELLED):
+        if self._state is not PublicationState.PREPARED:
             self._emit(Phase.PUBLISH, "refused", started)
             raise PublicationRefused("publication_not_prepared")
-        if self._prepared is not None and prepared != self._prepared:
+        if self._prepared is None or prepared != self._prepared:
             self._emit(Phase.PUBLISH, "refused", started)
             raise PublicationRefused("workload_conflict")
         if authorization is None or grant is None or permit is None:
@@ -279,8 +277,20 @@ class LocalPublication:
                 grant,
                 permit,
                 ctx,
-                recorded=recorded,
             )
+            if outcome.state in ("pushed", "equal") and outcome.ref is None:
+                self._state = PublicationState.UNKNOWN
+                self._emit(Phase.PUBLISH, "unknown", started)
+                raise PublicationRefused("publication_ref_missing")
+            self._outcome = outcome
+            if outcome.state in ("pushed", "equal"):
+                self._state = PublicationState.PUBLISHED
+            elif outcome.state == "conflict":
+                self._state = PublicationState.CONFLICT
+            else:
+                self._state = PublicationState.UNKNOWN
+            self._emit(Phase.PUBLISH, outcome.state, started)
+            return outcome
         except asyncio.CancelledError:
             self._state = PublicationState.UNKNOWN
             self._emit(Phase.PUBLISH, "unknown", started)
@@ -289,29 +299,27 @@ class LocalPublication:
             self._state = previous
             self._emit(Phase.PUBLISH, "refused", started)
             raise
-        if outcome.state in ("pushed", "equal") and outcome.ref is None:
-            self._state = PublicationState.UNKNOWN
-            self._emit(Phase.PUBLISH, "unknown", started)
-            raise PublicationRefused("publication_ref_missing")
-        self._outcome = outcome
-        if outcome.state in ("pushed", "equal"):
-            self._state = PublicationState.PUBLISHED
-        elif outcome.state == "conflict":
-            self._state = PublicationState.CONFLICT
-        else:
-            self._state = PublicationState.UNKNOWN
-        self._emit(Phase.PUBLISH, outcome.state, started)
-        return outcome
+        finally:
+            if self._state is PublicationState.PUBLISHING:
+                self._state = PublicationState.UNKNOWN
+                self._emit(Phase.PUBLISH, "unknown", started)
 
     async def reconcile(
         self, prepared: PreparedResult, ctx: ProtocolContext
     ) -> RemoteState:
         """Query the remote head to settle an unknown publication outcome."""
         started = self._clock.monotonic_ns()
+        if self._state in (PublicationState.PREPARING, PublicationState.PUBLISHING):
+            self._emit(Phase.RECONCILE, "refused", started)
+            raise PublicationRefused("publication_busy")
         if self._prepared is not None and prepared != self._prepared:
             self._emit(Phase.RECONCILE, "refused", started)
             raise PublicationRefused("workload_conflict")
-        state = await self._executor.reconcile(prepared, ctx)
+        try:
+            state = await self._executor.reconcile(prepared, ctx)
+        except ExecutorError:
+            self._emit(Phase.RECONCILE, "refused", started)
+            raise
         self._reconciled = state
         if state is RemoteState.UNREACHABLE:
             self._state = PublicationState.UNKNOWN
@@ -322,41 +330,59 @@ class LocalPublication:
 
     async def cleanup(self, *, discard_unknown: bool = False) -> bool:
         """Release transient prepared and sealed directories in deterministic order."""
+        if self._state in (PublicationState.PREPARING, PublicationState.PUBLISHING):
+            self._emit("cleanup", "refused", self._clock.monotonic_ns())
+            raise PublicationRefused("publication_busy")
         if self._state is PublicationState.UNKNOWN and not discard_unknown:
             return False
-        await asyncio.to_thread(self._remove_tracked)
-        return True
+        return await asyncio.to_thread(self._remove_tracked)
 
-    def _remove_tracked(self) -> None:
+    def _remove_tracked(self) -> bool:
         root = self._publication_root
         if root is None:
-            return
+            return True
+        removed = True
         if self._prepared_path is not None:
-            self._remove_child(root, self._prepared_path)
+            prepared = self._prepared_path
             self._prepared_path = None
+            removed = self._remove_child(root, prepared) and removed
         if self._sealed_path is not None:
-            self._remove_child(root, self._sealed_path)
+            sealed = self._sealed_path
             self._sealed_path = None
+            removed = self._remove_child(root, sealed) and removed
+        return removed
 
-    @staticmethod
-    def _remove_child(root: Path, path: Path) -> None:
-        if path.parent == root and path.name not in ("", ".", ".."):
-            try:
-                remove_private_directory(path)
-            except FileNotFoundError:
-                pass
+    def _remove_child(self, root: Path, path: Path) -> bool:
+        started = self._clock.monotonic_ns()
+        if path.parent != root or path.name in ("", ".", ".."):
+            self._emit("cleanup", "refused", started)
+            return False
+        try:
+            with opened(root) as directory:
+                entry = os.lstat(path.name, dir_fd=directory)
+                if not stat.S_ISDIR(entry.st_mode):
+                    self._emit("cleanup", "refused", started)
+                    return False
+            remove_private_directory(path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            self._emit("cleanup", "failed", started)
+            return False
+        return True
 
-    def _emit(self, phase: Phase, outcome: str, started: int) -> None:
+    def _emit(self, phase: Phase | str, outcome: str, started: int) -> None:
         waited = max(0, (self._clock.monotonic_ns() - started) // 1_000_000)
         level = (
             Level.INFO
             if outcome in ("prepared", "pushed", "equal", "absent", "different")
             else Level.WARNING
         )
+        phase_name = phase.value if isinstance(phase, Phase) else phase
         self._log.emit_at(
             level,
             PUBLICATION,
-            phase=phase.value,
+            phase=phase_name,
             outcome=outcome,
             waited_ms=waited,
         )
