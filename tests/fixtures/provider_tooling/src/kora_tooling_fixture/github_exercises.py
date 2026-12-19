@@ -131,6 +131,7 @@ def exercise_for(
         state = "merged"
     elif case == "preexisting":
         state = "closed"
+    draft = case not in {"create_ready", "preexisting", "merged"}
     web = f"https://github.com/{config.owner}/{config.repository}"
     expected = ChangeRequestFact(
         identity=ChangeRequestIdentity(intent.repository_id, NUMBER),
@@ -139,13 +140,16 @@ def exercise_for(
         base=base,
         opener=opener(config, existing=state != "open"),
         url=f"{web}/pull/{NUMBER}",
+        draft=draft,
+    )
+    dispatch_call = call_for(context, intent, app, case, "dispatch", new_scope())
+    dispatch = (
+        ChangeRequestDispatch(dispatch_call, REQUEST_TITLE, REQUEST_BODY)
+        if draft
+        else ChangeRequestDispatch(dispatch_call, REQUEST_TITLE, REQUEST_BODY, False)
     )
     return ChangeRequestExercise(
-        dispatch=ChangeRequestDispatch(
-            call_for(context, intent, app, case, "dispatch", new_scope()),
-            REQUEST_TITLE,
-            REQUEST_BODY,
-        ),
+        dispatch=dispatch,
         precreate=call_for(context, intent, app, case, "precreate", new_scope()),
         recovery=call_for(context, intent, app, case, "recovery", new_scope()),
         expected=expected,

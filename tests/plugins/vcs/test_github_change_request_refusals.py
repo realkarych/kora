@@ -2,8 +2,9 @@ import asyncio
 import json
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -18,6 +19,7 @@ from kora.observability import Level, LoggingSettings
 from kora.plugins.vcs.git import GitVcs, create_provider
 from kora.plugins.vcs.git.github_model import GitHubConfiguration
 from kora.protocols.common import ProtocolContext
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.secret_value import SecretScope
 from kora.protocols.vcs import (
     ChangeRequestIdentity,
@@ -188,6 +190,8 @@ async def test_github_merged_request_keeps_original_opener(tmp_path: Path) -> No
         ChangeRequestCase.MOVED_BASE,
         ChangeRequestCase.OTHER_OPENER,
         ChangeRequestCase.ECHO,
+        ChangeRequestCase.DRAFT_IGNORED,
+        ChangeRequestCase.DRAFT_MISSING,
     ],
 )
 async def test_github_create_preserves_effect_when_enrichment_is_refused(
@@ -262,3 +266,95 @@ async def test_github_same_app_competing_effect_carries_observation_only(
         )
         assert test.case.counts() == ChangeRequestCounts(1, 1)
         assert test.server.posts == test.server.competing_posts == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "expected_draft"),
+    [
+        (ChangeRequestCase.CREATE, True),
+        (ChangeRequestCase.CREATE_READY, False),
+    ],
+)
+async def test_github_create_sends_and_verifies_draft_flag(
+    tmp_path: Path, scenario: ChangeRequestCase, expected_draft: bool
+) -> None:
+    with exercise(tmp_path, scenario) as test:
+        assert await test.lookup() == ChangeRequestResult("absent")
+        assert test.case.dispatch.draft is expected_draft
+
+        created = await test.dispatch()
+        recovered = await test.lookup(historical=True)
+
+        expected = test.case.expected
+        assert expected.draft is expected_draft
+        assert created == ChangeRequestResult(
+            "created", (expected.identity,), expected, acknowledged_create=True
+        )
+        assert recovered == ChangeRequestResult(
+            "observed", (expected.identity,), expected
+        )
+        assert test.server.cases[scenario].posted_drafts == [expected_draft]
+        assert test.server.cases[scenario].records[0].draft is expected_draft
+
+
+@pytest.mark.asyncio
+async def test_github_create_ready_rejects_host_returning_draft(
+    tmp_path: Path,
+) -> None:
+    scenario = ChangeRequestCase.DRAFT_IGNORED
+    with exercise(tmp_path, scenario) as test:
+        ready_request = replace(test.case.dispatch, draft=False)
+        assert await test.lookup() == ChangeRequestResult("absent")
+
+        observed = await test.provider.create_change_request(
+            ready_request, call_context(test.context, ready_request.call)
+        )
+
+        assert observed == ChangeRequestResult(
+            "conflict", (test.case.expected.identity,), acknowledged_create=True
+        )
+        assert test.server.cases[scenario].posted_drafts == [False]
+        assert test.server.cases[scenario].records[0].draft is True
+
+
+@pytest.mark.asyncio
+async def test_github_response_loss_recovery_preserves_draft_state(
+    tmp_path: Path,
+) -> None:
+    scenario = ChangeRequestCase.RESPONSE_LOSS
+    with exercise(tmp_path, scenario) as test:
+        assert await test.lookup() == ChangeRequestResult("absent")
+        assert test.case.dispatch.draft is True
+
+        lost = await test.dispatch()
+        recovered = await test.lookup(historical=True)
+
+        expected = test.case.expected
+        assert expected.draft is True
+        assert lost == ChangeRequestResult("unresolved")
+        assert recovered == ChangeRequestResult(
+            "observed", (expected.identity,), expected
+        )
+        assert recovered.fact is not None
+        assert recovered.fact.draft is True
+        assert test.server.cases[scenario].posted_drafts == [True]
+        assert test.case.counts() == ChangeRequestCounts(1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_draft", [1, 0, "true", None])
+async def test_github_create_refuses_non_bool_draft_before_network(
+    tmp_path: Path, bad_draft: object
+) -> None:
+    with exercise(tmp_path, ChangeRequestCase.CREATE) as test:
+        invalid = replace(test.case.dispatch, draft=cast("bool", bad_draft))
+
+        with pytest.raises(KoraProtocolError) as raised:
+            await test.provider.create_change_request(
+                invalid, call_context(test.context, invalid.call)
+            )
+
+        assert raised.value.code == "vcs_request_invalid"
+        assert test.server.posts == 0
+        assert ChangeRequestCase.CREATE not in test.server.cases
