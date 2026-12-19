@@ -26,7 +26,7 @@ Before merging or enabling auto-merge, run the [base check](../scripts/ci/merge_
   test "$live" = "$base $HEAD_SHA"
   changes=$(git status --porcelain)
   test -z "$changes"
-  python3 -m scripts.ci.merge_base "$base" "$HEAD_SHA"
+  uv run --no-sync python -m scripts.ci.merge_base "$base" "$HEAD_SHA"
 )
 ```
 

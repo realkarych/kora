@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import re
 import subprocess
 import sys
@@ -31,7 +33,7 @@ def permits_review(path: str) -> bool:
     return independent_candidate(path) or path.startswith(("src/kora/", "examples/"))
 
 
-def changed_paths(repository: Path, start: str, end: str) -> set[str]:
+def changed_paths(repository: Path, start: str, end: str) -> set[str] | None:
     raw = git(
         repository,
         "diff",
@@ -52,7 +54,7 @@ def changed_paths(repository: Path, start: str, end: str) -> set[str]:
         if not header.startswith(
             (":100644 100644 ", ":000000 100644 ", ":100644 000000 ")
         ):
-            raise ValueError("unexpected file mode")
+            return None
     return set(changes[1::2])
 
 
@@ -76,6 +78,8 @@ def check_base(repository: Path, base: str, head: str) -> str:
         return "current"
     proposed = changed_paths(repository, common, head)
     landed = changed_paths(repository, common, base)
+    if proposed is None or landed is None:
+        return "update"
     if not all(independent_candidate(path) for path in proposed):
         return "update"
     if not all(permits_review(path) for path in landed):
@@ -87,7 +91,7 @@ def check_base(repository: Path, base: str, head: str) -> str:
 
 def main() -> None:
     if len(sys.argv) != 3:
-        sys.exit("Usage: python3 -m scripts.ci.merge_base MASTER_SHA REVIEWED_HEAD_SHA")
+        sys.exit("Usage: python -m scripts.ci.merge_base MASTER_SHA REVIEWED_HEAD_SHA")
     try:
         decision = check_base(Path.cwd(), sys.argv[1], sys.argv[2])
     except (OSError, ValueError, subprocess.SubprocessError):

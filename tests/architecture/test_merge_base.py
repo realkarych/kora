@@ -83,6 +83,23 @@ def test_rename_retains_old_path_for_overlap(tmp_path: Path, original: str) -> N
     assert result == "update"
 
 
+def test_new_executable_on_master_requires_refresh(
+    tmp_path: Path, original: str
+) -> None:
+    head = commit(tmp_path, VIEW, "proposed")
+    git(tmp_path, "checkout", "--detach", original)
+    git(tmp_path, "config", "core.filemode", "true")
+    command = tmp_path / "examples" / "check.sh"
+    command.parent.mkdir()
+    command.touch(mode=0o755)
+    current = commit(tmp_path, "examples/check.sh", "exit 0")
+    git(tmp_path, "update-ref", MASTER, current)
+
+    result = check_base(tmp_path, current, head)
+
+    assert result == "update"
+
+
 def test_cli_never_approves_independence(tmp_path: Path, original: str) -> None:
     head = commit(tmp_path, VIEW, "proposed")
     git(tmp_path, "checkout", "--detach", original)
