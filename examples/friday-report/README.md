@@ -1,0 +1,61 @@
+# A Friday report with the personal CLI and MCP
+
+Try the [weekly graph](../weekly-report/graph.py) on [five messages](messages.json). Three delivery messages come from one customer. Two billing messages come from different customers. In the [expected report](expected.json), billing comes first.
+
+## Reproduce it offline
+
+From a trusted checkout with the [development environment](../../design/verification.md#local-checks) prepared, run the following command at the repository root.
+
+```sh
+uv run --offline --no-sync python -I -m pytest -q tests/api/test_friday_report.py
+```
+
+The test creates temporary personal SQLite state, starts a local API and gives separate initial credentials to the CLI and the operating MCP server. It runs the graph manually, checks that MCP cannot set the schedule, schedules it through the CLI and advances the clock to Friday. A local peer supplies the Codex replies. The Python ranking command runs for both reports.
+
+The test reopens the database, finds Friday's run through MCP and compares its saved result with the CLI response. Removing the MCP credential's `transcripts` grant in the fixture blocks the result while leaving the schedule visible.
+
+## Use your own installation
+
+These steps use subscription quota on each run and create a recurring schedule. Use a separate [personal installation](../../design/verification.md#run-the-feedback-graph-on-a-mac) with its service and worker running. Use synthetic inputs only. Command arguments can be visible to other processes.
+
+Set `KORA_URL`, `KORA_NAMESPACE=default` and the initial `KORA_TOKEN` for the CLI. Configure your MCP host to run `kora mcp --server operating` with `KORA_URL` and its own initial `KORA_MCP_TOKEN`. Keep the CLI token out of the MCP environment and both tokens out of prompts.
+
+### Publish and check one run
+
+From the repository root, compile and publish the reviewed graph.
+
+```sh
+release=$(mktemp -d) &&
+  kora compile examples/weekly-report/graph.py --format json > "$release/graph.json" &&
+  kora deploy "$release/graph.json" --json
+```
+
+Use the following tools in the MCP host with `namespace` set to `default`.
+
+1. Call `kora_launchable_graphs` with `graph` set to `weekly_report`. Check that `number` and `graph_version_id` match the deployment receipt and `params_schema` requires `messages`. Stop on any mismatch.
+2. Call `kora_trigger` with that graph, the receipt's ID as `graph_version`, the array from [messages.json](messages.json) as `params.messages` and a fresh `idempotency_key`. Save the accepted `run_id`.
+3. Read the run with `kora_runs`, `mode` set to `events` and the accepted `run_id`. A call returns one page. Check again for new events if the run is still in progress. Once you see `run.succeeded`, call `kora_result` with the same `run_id`. Check the version, the final step `rank` and the entire `output` against [expected.json](expected.json). Stop if the counts or message IDs differ.
+
+### Schedule the checked version
+
+Call `kora_schedule` with the following arguments. Stop if a schedule already exists. The initial MCP credential can read it. Setting it requires the CLI credential's [platform permission](../../design/trust.md#schedule-permissions).
+
+```json
+{"namespace":"default","graph":"weekly_report","action":"show"}
+```
+
+Replace `gv_ID` with the checked version ID. This repeats the **same five messages** every Friday at 09:00 Moscow time.
+
+```sh
+kora schedule set weekly_report --graph-version gv_ID \
+  --day fri --time 09:00 --timezone Europe/Moscow \
+  --param "messages=$(cat examples/friday-report/messages.json)" --json
+```
+
+Confirm the version and next Friday at 06:00 UTC through `kora_schedule` with `action` set to `show`. Leave the service running. After the scheduled time, check `items[0].last`. Require `outcome` to be `accepted`, the checked version and a fresh `run_id`. Follow and verify that run as above. Compare the saved report with `kora result run_ID --json` using Friday's ID.
+
+Stop future runs when you finish.
+
+```sh
+kora schedule pause weekly_report --json
+```
