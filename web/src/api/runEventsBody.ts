@@ -1,4 +1,4 @@
-const bodyLimit = 1024 * 1024
+const defaultBodyLimit = 1024 * 1024
 const maximumJsonDepth = 64
 const maximumIntegerMagnitude = ((1n << 14_000n) - 1n).toString()
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -109,7 +109,8 @@ function admittedJsonText(body: Uint8Array<ArrayBuffer>): string | null {
 
 type DetachedBody = { response: Response; errorText: string | null }
 
-export async function detachRunEventsBody(response: Response, check: () => void, allowCreated = false): Promise<DetachedBody> {
+export async function detachRunEventsBody(response: Response, check: () => void, allowCreated = false,
+  bodyLimit = defaultBodyLimit): Promise<DetachedBody> {
   const reader = response.body?.getReader()
   if (reader === undefined) throw new RunEventsFailure('status_envelope')
 

@@ -26,6 +26,12 @@ class RouteName(StrEnum):
     RESUME_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    INBOX = "/api/v1/namespaces/{ns}/inbox"
+    REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
+    ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
+    CONSOLE_INBOX = "/console/api/v1/namespaces/{ns}/inbox"
+    CONSOLE_REVIEW = "/console/api/v1/namespaces/{ns}/inbox/{item}"
+    CONSOLE_ANSWER = "/console/api/v1/namespaces/{ns}/inbox/{item}/respond"
     RUN_RESULT = "/api/v1/namespaces/{ns}/runs/{run}/result"
     OIDC_LOGIN = "/api/v1/auth/oidc/login"
     OIDC_CALLBACK = "/api/v1/auth/oidc/callback"
@@ -66,6 +72,9 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
+    RouteName.CONSOLE_INBOX: frozenset({"GET"}),
+    RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
+    RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
     RouteName.CONSOLE_RESULT: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPHS: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPH: frozenset({"GET"}),
@@ -84,6 +93,9 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.INBOX: frozenset({"GET"}),
+    RouteName.REVIEW: frozenset({"GET"}),
+    RouteName.ANSWER: frozenset({"POST"}),
     RouteName.RUN_RESULT: frozenset({"GET"}),
     RouteName.WORKERS: frozenset({"POST"}),
     RouteName.WORKER_CLAIMS: frozenset({"POST"}),
@@ -107,6 +119,9 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RESUME_WEEKLY,
         RouteName.RUN_EVENTS,
         RouteName.RUN_COST,
+        RouteName.INBOX,
+        RouteName.REVIEW,
+        RouteName.ANSWER,
         RouteName.RUN_RESULT,
         RouteName.LOGIN_LINKS,
         RouteName.WORKERS,
