@@ -2,6 +2,7 @@ static int upgradeStamp(sqlite3 *db) {
   const char *metadata = "run_event_metadata_0034";
   const char *catalog = "first_claim_catalog_0035";
   const char *team = "team_authorization_0036";
+  const char *defaults = "graph_default_0037";
   sqlite3_stmt *statement = NULL;
   int stamp = 0;
   if (sqlite3_prepare_v2(db, "SELECT CASE WHEN octet_length(version_num)<=64 THEN version_num END "
@@ -21,6 +22,8 @@ static int upgradeStamp(sqlite3 *db) {
       stamp = 35;
     } else if (value && size == strlen(team) && !memcmp(value, team, size)) {
       stamp = 36;
+    } else if (value && size == strlen(defaults) && !memcmp(value, defaults, size)) {
+      stamp = 37;
     }
     if (sqlite3_step(statement) != SQLITE_DONE) stamp = 0;
   }
@@ -189,7 +192,7 @@ static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int prev
         !upgradeIdentity(&main, &current) || (hasWal &&
         (upgradeFile(pager->zWal, &current) != 1 || !upgradeIdentity(&log, &current)))))
       result = SQLITE_AUTH;
-    *currentHead = result == SQLITE_OK && stamp == 36;
+    *currentHead = result == SQLITE_OK && stamp == 37;
     if (result == SQLITE_OK && !preview && !*currentHead) {
       check.reading = 0;
       result = sqlite3_exec(db, fullfsync ? "PRAGMA fullfsync=ON" : "PRAGMA fullfsync=OFF",

@@ -94,8 +94,8 @@ async def test_deadline_discovery_migration_preserves_attempts_and_recovers_inde
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0024",
-            "team_authorization_0036",
-            12,
+            "graph_default_0037",
+            13,
         )
         assert repeated.steps == 0
         assert after == before

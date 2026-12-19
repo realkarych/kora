@@ -107,6 +107,31 @@ The [scenario](../tests/team_authorization/test_team_worker.py) compiles the fee
 
 At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
 
+### Team release in Chromium
+
+Run this offline check on Linux with a private workspace, ext4 for `/tmp`, Git, `/usr/bin/certutil` from `libnss3-tools` and the browser dependencies from the [CI workflow](../.github/workflows/ci.yml). Run from a trusted checkout with the pinned tools. For both databases use Docker and set `KORA_TEST_DATABASES=sqlite,postgresql` on the pytest command.
+
+```sh
+(
+  set -eu
+  base=$(mktemp -d)
+  trap 'rm -rf -- "$base"' EXIT
+  export UV_LINK_MODE=copy
+  app="$base/app"
+  UV_PROJECT_ENVIRONMENT="$app" uv sync --locked --all-extras --group build --no-install-project
+  pnpm --dir web install --frozen-lockfile
+  pnpm --dir web exec playwright install --only-shell chromium
+  uv build --out-dir "$base/dist"
+  uv pip install --python "$app/bin/python" --no-deps "$base"/dist/kora-*.whl
+  PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite \
+    "$app/bin/python" -I -m pytest tests/team_authorization/installed_browser.py
+)
+```
+
+The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel’s console over loopback HTTPS. An editor publishes versions A and B from Git with the CLI. A colleague opens B in [Chromium](../web/tests/browser/team-release.ts) and enters four messages. The editor runs `kora set-default` to restore A, expecting B as the current version. The colleague submits the open form. Expect one turn with B’s prompt and the four messages. After a service restart and a fresh sign-in, the catalog should offer A and the saved result for B should match the original response byte for byte. The editor lacks transcript access and should receive a 403 with empty error details.
+
+The test supplies signed OIDC replies and uses the [recorded supervisor](../tests/team_authorization/test_team_worker.py). It spends no model quota and makes no claim about live provider access or native isolation. The browser sends only a login nonce, run ID, result digest and fixed stage names through a private pipe. The check writes no screenshots or traces.
+
 ### Installed team Codex with local responses
 
 Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. The test is the sole reader of `KORA_TEST_TEAM_CODEX`. The service has no environment switch for this profile.
