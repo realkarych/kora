@@ -12,6 +12,7 @@ from kora.client.transport import (
     GraphListing,
     InboxResult,
     ListedRunEvents,
+    SavedRunCost,
     SavedRunResult,
     ScheduleResult,
     TriggeredRun,
@@ -27,6 +28,7 @@ from kora.protocols.inbox import InboxAnswer, Key
 SCHEDULE_TOOL = "kora_schedule"
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
+COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
 TRIGGER_SCHEMA: dict[str, object] = {
@@ -114,6 +116,11 @@ class OperatingTools:
                     name=RUNS_TOOL,
                     description="Read one finite page of a run’s saved events.",
                     input_schema=EventArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=COST_TOOL,
+                    description="Read run cost by attempt and model.",
+                    input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=RESULT_TOOL,
@@ -216,11 +223,16 @@ class OperatingTools:
                     cursor=selected.cursor,
                 ),
             )
-        if params.name == RESULT_TOOL:
+        if params.name in (COST_TOOL, RESULT_TOOL):
             try:
                 target = ResultArguments.model_validate(arguments)
             except ValidationError:
-                return usage_error("Call kora_result with a namespace and run ID.")
+                return usage_error(f"Call {params.name} with a namespace and run ID.")
+            if params.name == COST_TOOL:
+                return await self.invoke(
+                    COST_TOOL,
+                    self.client.get_run_cost(target.namespace, target.run_id),
+                )
             return await self.invoke(
                 RESULT_TOOL,
                 self.client.get_run_result(target.namespace, target.run_id),
@@ -274,6 +286,7 @@ class OperatingTools:
         request: Awaitable[
             ListedRunEvents
             | TriggeredRun
+            | SavedRunCost
             | SavedRunResult
             | InboxResult
             | GraphListing

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page, Request, Route } from 'playwright'
+import { runCostChecks } from './run-cost.ts'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
@@ -158,6 +159,8 @@ export async function runResultChecks(directory: string) {
     assert.equal(await output.count(), 0)
     assert.equal(reads, 1)
 
+    await runCostChecks(page, directory, origin + path + first + '/cost', first)
+
     const account = page.getByRole('dialog', { name: 'Account and access' })
     await page.getByRole('button', { name: 'Account and access' }).click()
     await account.getByRole('button', { name: 'Next page' }).press('Enter')
@@ -255,7 +258,7 @@ export async function runResultChecks(directory: string) {
     assert.equal(failed.length, expectedAborts.length)
     expectedAborts.forEach((request, index) => { assert.equal(failed[index], request) })
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
-      ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
+      'http', 'console', ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
     ])
     await context.close()
   } finally {
