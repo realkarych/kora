@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import type { Page } from 'playwright'
+import type { Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
+import { costReport } from './run-cost.ts'
 import { saved } from './run-result.ts'
 
 const origin = 'https://127.0.0.1:44443'
@@ -98,6 +99,170 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert.equal(page.url(), origin + address)
 }
 
+async function inspectCost(page: Page, directory: string, account: Locator) {
+  const url = origin + events + run + '/cost'
+  const tree = costReport(run, first, retry)
+  const step = tree.nodes[0]
+  const [failure, success] = step.attempts
+  assert(failure && success)
+  const estimate = { completeness: 'partial', usd_estimate: '1.75', known_usd_estimate: '1.75' }
+  const partial = { ...failure.cost, ...estimate, observation_gap_attempts: 1,
+    models: failure.cost.models.map(model => ({ ...model, ...estimate, model: 'retry-model' })) }
+  const total = { ...partial, usd_estimate: '2', known_usd_estimate: '2', models: [...failure.cost.models, ...partial.models] }
+  const priced = { ...tree, cost: total, nodes: [{ ...step, cost: total, attempts: [failure, { ...success, cost: partial }] }] }
+  const opener = page.getByRole('button', { name: 'Inspect step ' + node })
+  const dialog = page.getByRole('dialog')
+  const choose = (id: string) => dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: id }).press('Enter')
+  const back = dialog.getByRole('button', { name: /Node instance/u })
+  const cost = dialog.getByRole('region', { name: 'Attempt cost' })
+  const show = cost.getByRole('button', { name: 'Show attempt cost' })
+  const refresh = cost.getByRole('button', { name: 'Refresh cost' })
+  let respond = (route: Route) => route.fulfill({ json: priced })
+  await page.route(url, async (route, request) => {
+    assert.equal(request.method(), 'GET')
+    assert.equal(await request.headerValue('authorization'), null)
+    await respond(route)
+  })
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.goto(origin + address)
+  await page.getByText(/need transcript access/u).waitFor()
+  await opener.press('Enter')
+
+  await choose(first)
+  await show.press('Enter')
+  await cost.getByText('triage #1 · failed').waitFor()
+
+  assert.match(await cost.innerText(), /Estimated USD 0\.25 · complete usage coverage/u)
+  assert.doesNotMatch(await cost.innerText(), /1\.75|retry-model|Run total/u)
+  assert.deepEqual(await cost.locator('dd').allTextContents(), ['120', '0', 'Unknown', '60', '30'])
+  assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth))
+  await dialog.screenshot({ path: join(directory, 'attempt-cost-failed.png') })
+
+  const hold = new AbortController()
+  respond = async route => {
+    if (!hold.signal.aborted) await once(hold.signal, 'abort')
+    await route.fulfill({ json: tree })
+  }
+  const pending = page.waitForRequest(url)
+  await refresh.press('Enter')
+  const request = await pending
+  const cancelled = page.waitForEvent('requestfailed', { predicate: read => read === request })
+
+  try {
+    await back.press('Enter')
+    await cancelled
+    await choose(retry)
+
+    assert.equal(request.failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(await dialog.locator('.cost-attempt').count(), 0)
+    respond = route => route.fulfill({ json: priced })
+    await show.press('Enter')
+    await cost.getByText('triage #2 · succeeded').waitFor()
+  } finally {
+    hold.abort()
+  }
+
+  assert.match(await cost.innerText(), /Estimated USD 1\.75 · partial usage coverage/u)
+  assert.doesNotMatch(await cost.innerText(), /failed|0\.25|example-model|Subscription/u)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth))
+  await dialog.screenshot({ path: join(directory, 'attempt-cost-retry.png') })
+
+  respond = route => route.fulfill({ json: tree })
+  await refresh.press('Enter')
+  await cost.getByText(/Subscription · no USD estimate/u).first().waitFor()
+
+  assert.doesNotMatch(await cost.innerText(), /1\.75|0\.25/u)
+
+  const missing = { ...success.cost, models: [], pricing_status: 'unpriced', completeness: 'unavailable',
+    observed_at: null, missing_report_attempts: 1 }
+  respond = route => route.fulfill({ json: { ...tree, nodes: [{ ...step, attempts: [{ ...success, cost: missing }] }] } })
+  await refresh.press('Enter')
+  await cost.getByText('USD unknown · unavailable usage coverage').waitFor()
+
+  assert.match(await cost.innerText(), /Attempts missing reports · 1/u)
+
+  for (const alternative of [{ ...success, attempt_id: unrelated }, { ...success, node_instance_id: peer }]) {
+    respond = route => route.fulfill({ json: { ...tree, nodes: [{ ...step, attempts: [failure, alternative] }] } })
+
+    await cost.getByRole('button', { name: 'Hide cost' }).press('Enter')
+    await show.press('Enter')
+    await cost.getByText(/missing from the run cost report/u).waitFor()
+
+    assert.equal(await cost.locator('.cost-attempt').count(), 0)
+  }
+
+  respond = route => route.fulfill({ json: priced })
+  await refresh.press('Enter')
+  await cost.getByText('retry-model').waitFor()
+
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await show.waitFor()
+  await page.getByText(/need transcript access/u).waitFor()
+
+  assert.equal(await cost.locator('.cost-attempt').count(), 0)
+  await show.press('Enter')
+  await cost.getByText('retry-model').waitFor()
+
+  await dialog.getByRole('button', { name: 'Follow this attempt' }).press('Enter')
+  await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+  await show.waitFor()
+
+  assert.equal(await cost.locator('.cost-attempt').count(), 0)
+  await show.press('Enter')
+  await cost.getByText('retry-model').waitFor()
+
+  respond = route => route.fulfill({ json: { ...priced, run_id: other } })
+  await refresh.press('Enter')
+  await cost.getByText(/CLT003/u).waitFor()
+
+  assert.equal(await cost.locator('.cost-attempt').count(), 0)
+  respond = route => route.fulfill({ json: priced })
+  await refresh.press('Enter')
+  await cost.getByText('retry-model').waitFor()
+
+  await dialog.getByRole('button', { name: 'Open run by ID' }).press('Enter')
+  await page.getByLabel('Run ID in default').fill(other)
+  await page.keyboard.press('Enter')
+  await page.getByText('No events yet.').waitFor()
+  await account.waitFor()
+
+  assert.equal(await page.locator('.cost-attempt, dialog').count(), 0)
+
+  await page.evaluate(() => { history.back() })
+  await show.waitFor()
+
+  assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
+  assert.equal(await cost.locator('.cost-attempt').count(), 0)
+
+  await show.press('Enter')
+  await cost.getByText('retry-model').waitFor()
+  await cost.getByRole('button', { name: 'Hide cost' }).press('Enter')
+
+  assert(await show.evaluate(button => button === document.activeElement))
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Show cost by attempt' }).waitFor()
+  await account.waitFor()
+
+  assert(await opener.evaluate(button => button === document.activeElement))
+  await opener.press('Enter')
+  await choose(first)
+  await show.press('Enter')
+  await cost.getByText('triage #1 · failed').waitFor()
+  respond = route => route.fulfill({ status: 403, json: { error: {
+    code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_denied', retryable: false,
+  } } })
+
+  await refresh.press('Enter')
+  await page.getByText('API005').waitFor()
+  await account.waitFor()
+
+  assert.equal(await page.locator('dialog, .run-cost, .run-summary, .history-list').count(), 0)
+  assert(await page.getByRole('heading', { name: 'Events', exact: true }).evaluate(element => element === document.activeElement))
+}
+
 export async function runStepChecks(directory: string) {
   const owner = new Ownership()
   owner.origin = origin
@@ -109,10 +274,13 @@ export async function runStepChecks(directory: string) {
   let reviewReads = 0
   let items = latest
   let denied = false
+  const returnRead = new AbortController()
+  let holdReturn = false
   try {
     const browser = await owner.startBrowser()
     const context = await contextFor(browser, origin, diagnostics)
     const page = await context.newPage()
+    const account = page.getByRole('button', { name: 'Account and access, operator' })
     const opener = page.getByRole('button', { name: 'Inspect step ' + node })
     const dialog = page.getByRole('dialog')
     await page.route(origin + '/**', async (route, request) => {
@@ -126,7 +294,8 @@ export async function runStepChecks(directory: string) {
       } else if (pathname === '/api/v1/auth/current-session' && search === '?limit=100') {
         if (!session.signal.aborted) await once(session.signal, 'abort')
         await route.fulfill({ headers: reviewer ? { 'X-Kora-Inbox': 'default' } : {}, json: {
-          owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: reviewer }],
+          owner: 'operator', approve: false, platform: false,
+          items: [{ name: holdReturn && denied ? 'support' : 'default', transcripts: reviewer }],
           next_cursor: null, observed_at: observed,
         } })
       } else if (pathname === '/console/api/v1/namespaces/default/inbox/' + review.item.id) {
@@ -134,6 +303,7 @@ export async function runStepChecks(directory: string) {
         await route.fulfill({ json: review })
       } else if (pathname === events + run + '/events') {
         reads.push(search)
+        if (holdReturn && !returnRead.signal.aborted) await once(returnRead.signal, 'abort')
         if (denied) {
           await route.fulfill({ status: 403, json: { error: {
             code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_denied', retryable: false,
@@ -246,6 +416,7 @@ export async function runStepChecks(directory: string) {
     await page.getByLabel('Run ID in default').fill(other)
     await page.keyboard.press('Enter')
     await page.getByText('No events yet.').waitFor()
+    await account.waitFor()
 
     assert.equal(await page.locator('dialog, .run-steps').count(), 0)
 
@@ -257,6 +428,7 @@ export async function runStepChecks(directory: string) {
 
     await page.keyboard.press('Escape')
     await opener.waitFor()
+    await account.waitFor()
 
     assert(await opener.evaluate(button => button === document.activeElement))
 
@@ -264,11 +436,59 @@ export async function runStepChecks(directory: string) {
     denied = true
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await page.getByText('API005').waitFor()
+    await account.waitFor()
 
     assert.equal(await page.locator('dialog, .run-steps, .history-list').count(), 0)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+
+    denied = false
+    await page.getByRole('button', { name: 'Your session' }).click()
+    await page.getByRole('button', { name: 'Open run by ID' }).click()
+    await page.getByLabel('Run ID in default').fill(run)
+    await page.keyboard.press('Enter')
+    await account.waitFor()
+    await opener.press('Enter')
+    await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: first }).press('Enter')
+    await dialog.getByRole('button', { name: 'Follow this attempt' }).press('Enter')
+    await dialog.getByRole('button', { name: 'Earlier events' }).press('Enter')
+    await dialog.getByText('Earlier page').waitFor()
+    holdReturn = true
+    const url = origin + events + run + '/events?limit=20'
+    const pending = page.waitForRequest(url)
+    await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+    const original = await pending
+    const stopped = page.waitForEvent('requestfailed', { predicate: request => request === original })
+    const replacement = page.waitForRequest(url)
+
+    denied = true
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await stopped
+    const recheck = await replacement
+    const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === recheck })
+    await page.keyboard.press('Escape')
+    await cancelled
+    returnRead.abort()
+    await page.getByText('This namespace is no longer in your session.').waitFor()
+
+    assert.equal(original.failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(recheck.failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(await page.locator('dialog, .run-steps, .history-list, .run-destination').count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'requestfailed', 'requestfailed'])
+    await page.getByRole('button', { name: 'Your session' }).click()
+    await page.getByRole('rowheader', { name: 'support' }).waitFor()
+    assert.equal(await page.getByRole('rowheader', { name: 'default' }).count(), 0)
+
+    denied = false
+    holdReturn = false
+    items = [row(9, 'node.succeeded', node, retry), failed]
+    await inspectCost(page, directory, account)
+
+    assert.deepEqual(diagnostics.events.map(event => event.kind), [
+      'http', 'console', 'requestfailed', 'requestfailed', 'requestfailed', 'http', 'console',
+    ])
     await context.close()
   } finally {
+    returnRead.abort()
     session.abort()
     checkCleanup(await owner.close())
   }

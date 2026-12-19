@@ -41,7 +41,28 @@ function Breakdown({ cost }: { cost: Cost }) {
   </>
 }
 
-function Ledger({ tree }: { tree: CostTree }) {
+type Attempt = CostTree['nodes'][number]['attempts'][number]
+type Target = { attempt: string; node: string | null }
+
+function AttemptCost({ item, selected = false }: { item: Attempt; selected?: boolean }) {
+  return <div className="cost-attempt">
+    <div className="cost-heading">
+      <strong>{item.node_path} #{item.number} · {item.status}
+        {item.cancel_cause && ' (' + item.cancel_cause + ')'}{item.unsettled && ' · unsettled'}</strong>
+      <span>{amount(item.cost)} · {item.cost.completeness} usage coverage</span>
+    </div>
+    {selected ? <p>Read <time>{item.cost.as_of}</time></p> : <code>{item.attempt_id}</code>}
+    <Breakdown cost={item.cost} />
+  </div>
+}
+
+function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
+  if (target) {
+    const item = tree.nodes.flatMap(node => node.attempts).find(row => row.attempt_id === target.attempt
+      && (target.node === null || row.node_instance_id === target.node))
+    return item ? <AttemptCost item={item} selected />
+      : <p role="status">This attempt is missing from the run cost report.</p>
+  }
   return <>
     <div className="cost-total">
       <div><strong>Run total</strong><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p>
@@ -52,15 +73,7 @@ function Ledger({ tree }: { tree: CostTree }) {
     {!tree.nodes.length && <p>No attempts recorded.</p>}
     {tree.nodes.map(node => <section key={node.node_path}>
       <h3>Step {node.node_path} · {amount(node.cost)} · {node.cost.completeness} usage coverage</h3>
-      {node.attempts.map(item => <div key={item.attempt_id} className="cost-attempt">
-        <div className="cost-heading">
-          <strong>{item.node_path} #{item.number} · {item.status}
-            {item.cancel_cause && ' (' + item.cancel_cause + ')'}{item.unsettled && ' · unsettled'}</strong>
-          <span>{amount(item.cost)} · {item.cost.completeness} usage coverage</span>
-        </div>
-        <code>{item.attempt_id}</code>
-        <Breakdown cost={item.cost} />
-      </div>)}
+      {node.attempts.map(item => <AttemptCost key={item.attempt_id} item={item} />)}
     </section>)}
   </>
 }
@@ -68,14 +81,16 @@ function Ledger({ tree }: { tree: CostTree }) {
 type Props = {
   namespace: string
   run: string
+  target?: Target
   marker: string
   expire: () => void
   denied: (failure: Extract<CostRead, { kind: 'api-error' }>) => void
 }
 
-export default function RunCost({ namespace, run, marker, expire, denied }: Props) {
+export default function RunCost({ namespace, run, target, marker, expire, denied }: Props) {
   const [view, show] = useState<CostRead | 'loading' | null>(null)
   const pending = useRef<AbortController | null>(null)
+  const opener = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => () => { pending.current?.abort(); pending.current = null }, [])
 
   async function load() {
@@ -92,19 +107,20 @@ export default function RunCost({ namespace, run, marker, expire, denied }: Prop
     show(read)
   }
 
-  return <section className="run-cost" aria-label="Run cost">
+  return <section className="run-cost" aria-label={target ? 'Attempt cost' : 'Run cost'}>
     <div className="cost-heading">
-      <h2>Run cost</h2>
-      <button type="button" aria-disabled={view === 'loading'} onClick={() => { void load() }}>
-        {view ? 'Refresh cost' : 'Show cost by attempt'}</button>
+      {!target && <h2>Run cost</h2>}
+      <button type="button" ref={opener} aria-disabled={view === 'loading'} onClick={() => { void load() }}>
+        {view ? 'Refresh cost' : target ? 'Show attempt cost' : 'Show cost by attempt'}</button>
       {view && <button type="button" onClick={() => {
         pending.current?.abort()
         pending.current = null
         show(null)
+        opener.current?.focus()
       }}>Hide cost</button>}
     </div>
     {view === 'loading' ? <p role="status">Reading recorded usage…</p>
-      : view?.kind === 'ready' ? <Ledger tree={view.tree} />
+      : view?.kind === 'ready' ? <Ledger tree={view.tree} target={target} />
         : view?.kind === 'api-error' ? <p role="status">{view.error.error.code} · {
           view.status === 409 ? 'The run cost exceeded the read limit.' : 'Could not read the run cost.'}</p>
           : view?.kind === 'client-error' ? <p role="status">{view.code} · {localMessages[view.code]}</p> : null}

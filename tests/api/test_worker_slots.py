@@ -177,10 +177,20 @@ async def test_stop_interrupts_both_live_turns_and_closes_their_grants(
     assert issued.cli_credential is not None
     deploy = await target_graph(storage_dir)
     replies = TargetReplies(storage_dir, 2, interrupt=True)
+    claimed = asyncio.Barrier(2)
+
+    async def wait_for_turns(count: int) -> None:
+        while len(list(replies.barrier.iterdir())) < count:
+            await asyncio.sleep(0.01)
 
     class Pair(PersonalWorker):
         capacity = 2
         turn = staticmethod(replies.turn)
+
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            if await claimed.wait() == 1:
+                await wait_for_turns(1)
+            await super().execute(client, claim)
 
     class Service(TargetService):
         worker_type = Pair
@@ -202,8 +212,7 @@ async def test_stop_interrupts_both_live_turns_and_closes_their_grants(
             async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
                 tasks.create_task(service.run())
                 try:
-                    while len(list(replies.barrier.iterdir())) < 2:
-                        await asyncio.sleep(0.01)
+                    await wait_for_turns(2)
                 finally:
                     service.stop()
             async with database.read_transaction() as reader:

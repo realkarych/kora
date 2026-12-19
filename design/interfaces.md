@@ -164,6 +164,8 @@ Apply namespace checks to every read, including later pages. Bind cursors to the
 
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
 
+For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
+
 When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
 
 ### Inspect recorded run cost

@@ -19,6 +19,7 @@ type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attemp
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
   | { kind: 'ready'; displayed: DisplayedPage; missing?: string }
+  | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
 
 function Notice({ failure }: { failure: Failure }) {
@@ -77,6 +78,7 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
 
 type TimelineProps = Scope & {
   access: ResultAccess
+  unlisted: boolean
   navigation: RunNavigation
   visit: (run: string, offset: number) => boolean
   marker: string
@@ -88,7 +90,7 @@ type TimelineProps = Scope & {
 }
 
 export default function RunTimeline({
-  namespace, run, access, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
+  namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [selection, select] = useState<Inspection | null>(null)
@@ -106,7 +108,23 @@ export default function RunTimeline({
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
   const displayed = 'displayed' in view ? view.displayed : undefined
+  if (unlisted && displayed) {
+    select(null)
+    follow(null)
+    setView({ kind: 'unlisted', reload: false, retry: false })
+  }
+
   useLayoutEffect(() => {
+    if (view.kind === 'unlisted') {
+      navigation.clear()
+      owned.current?.abort()
+      owned.current = null
+      moving.current = null
+      returning.current = null
+      restoring.current = null
+      requested.current = null
+      restore.current = true
+    }
     if (!displayed) return
     navigation.display({ cursor: displayed.cursor, selection })
     const position = restoring.current
@@ -251,6 +269,19 @@ export default function RunTimeline({
       return visit(target, offset)
     }} />
 
+  const cost = view.kind === 'ready' && !suspended && !origin && <RunCost
+    key={selection?.attempt}
+    target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
+    namespace={namespace} run={run} marker={marker} expire={expire}
+    denied={failure => {
+      navigation.clear()
+      select(null)
+      requested.current = null
+      restore.current = true
+      setView(historyFailure(failure))
+      refreshed()
+    }} />
+
   return <>
     {!initial && <div className="timeline-actions">
       {reload && <button type="button" ref={latest} aria-disabled={busy}
@@ -264,15 +295,7 @@ export default function RunTimeline({
         select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
       }}
       access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
-    {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
-      namespace={namespace} run={run} marker={marker} expire={expire}
-      denied={failure => {
-        navigation.clear()
-        requested.current = null
-        restore.current = true
-        setView(historyFailure(failure))
-        refreshed()
-      }} />}
+    {!source && cost}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>
@@ -283,7 +306,8 @@ export default function RunTimeline({
       </div>}
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
-          : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
+          : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
+            : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
       </div>
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}
@@ -301,7 +325,7 @@ export default function RunTimeline({
           onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
       </div>
       {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
-        stepId={selection.stepId}
+        stepId={selection.stepId} cost={cost}
         attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}

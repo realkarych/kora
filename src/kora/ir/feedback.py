@@ -27,17 +27,19 @@ def feedback_config() -> JsonObject:
 def feedback_node(
     agent: str, mode: ReportMode = ReportMode.RANK, owner: str | None = None
 ) -> JsonObject:
+    return _report_node(((mode.value, agent),), owner)
+
+
+def _report_node(
+    producers: tuple[tuple[str, str], ...], owner: str | None = None
+) -> JsonObject:
+    inputs: JsonObject = {"data": {"type": "StructuredOutput", "from": "$params"}}
+    for name, agent in producers:
+        inputs[name] = {"type": "StructuredOutput", "from": agent, "output": "summary"}
     node: JsonObject = {
         "kind": "command",
         "config": feedback_config(),
-        "inputs": {
-            "data": {"type": "StructuredOutput", "from": "$params"},
-            mode.value: {
-                "type": "StructuredOutput",
-                "from": agent,
-                "output": "summary",
-            },
-        },
+        "inputs": inputs,
         "outputs": {
             "result": {"type": "CommandResult"},
             "report": {"type": "StructuredOutput"},
@@ -150,3 +152,72 @@ def report_branch(graph: Graph) -> ReportBranch | None:
     if not isinstance(items, dict) or items.get("type") != "string":
         return None
     return route
+
+
+@dataclass(frozen=True, slots=True)
+class ReportTarget:
+    path: str
+    producers: tuple[tuple[str, str], ...]
+
+    def declaration(self) -> JsonObject:
+        return _report_node(self.producers)
+
+
+def report_join(graph: Graph) -> ReportTarget | None:
+    if len(graph.nodes) != 3:
+        return None
+    agents: set[str] = set()
+    join = None
+    for name, node in graph.nodes.items():
+        if isinstance(node, CommandNode):
+            inputs = node.inputs
+            if inputs is MISSING or set(inputs) != {"data", "left", "right"}:
+                return None
+            producers: list[tuple[str, str]] = []
+            for key, source in inputs.items():
+                if key == "data":
+                    continue
+                if not isinstance(source.from_, str):
+                    return None
+                producers.append((key, source.from_))
+            join = ReportTarget(name, tuple(producers))
+            if (
+                node.model_dump(
+                    mode="json", by_alias=True, exclude={"description", "source"}
+                )
+                != join.declaration()
+            ):
+                return None
+        elif isinstance(node, AgentNode):
+            schema = node.config.output_schema
+            if (
+                node.model_dump(
+                    mode="json", by_alias=True, exclude={"description", "source"}
+                ).keys()
+                != {"kind", "config", "inputs", "outputs"}
+                or node.inputs is MISSING
+                or set(node.inputs) != {"data"}
+                or node.inputs["data"].model_dump(mode="json", by_alias=True)
+                != {"type": "StructuredOutput", "from": "$params"}
+                or schema is MISSING
+                or {key: value for key, value in schema.items() if key != "$schema"}
+                != {
+                    "type": "object",
+                    "required": ["ids"],
+                    "properties": {
+                        "ids": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "additionalProperties": False,
+                }
+            ):
+                return None
+            agents.add(name)
+        else:
+            return None
+    if (
+        join is None
+        or len(agents) != 2
+        or agents != {path for _, path in join.producers}
+    ):
+        return None
+    return join

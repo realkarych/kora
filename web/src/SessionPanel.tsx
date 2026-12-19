@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionResult } from './api/currentSession'
 import { delivery, localMessages } from './historyFailure'
 import { HistoryTime } from './EventInspector'
+import { RunIdForm } from './RunDestination'
 
 const themes = ['system', 'light', 'dark'] as const
 type Theme = typeof themes[number]
@@ -9,6 +10,7 @@ type Props = {
   access: SessionResult | null
   dialog: boolean
   close: () => void
+  openRun: (namespace: string, run: string) => boolean
   signOut: () => void
   load: (position: string | null) => void
   theme: Theme
@@ -43,12 +45,19 @@ function LoadingAccess() {
   return <div className="pending-grants">{delayed && <p role="status">Loading…</p>}</div>
 }
 
-export default function SessionPanel({ access, dialog, close, signOut, load, theme, chooseTheme, browse }: Props) {
+export default function SessionPanel({ access, dialog, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
   const panel = useRef<HTMLDialogElement>(null)
   const summary = useRef<HTMLDivElement>(null)
   const grants = useRef<HTMLHeadingElement>(null)
   const turn = useRef(false)
   const page = access?.kind === 'ready' ? access.page : null
+  const [choice, setChoice] = useState<{
+    page: NonNullable<typeof page>
+    name: string
+    button: HTMLButtonElement
+  } | null>(null)
+  if (choice && choice.page !== page) setChoice(null)
+
   const code = access?.kind === 'api-error' ? access.error.error.code : null
 
   useLayoutEffect(() => {
@@ -111,21 +120,37 @@ export default function SessionPanel({ access, dialog, close, signOut, load, the
       <h3 ref={grants} tabIndex={-1}>Namespaces</h3>
       {!access ? <LoadingAccess /> : access.kind === 'ready' ? <>
         <p>Observed <HistoryTime timestamp={access.page.observed_at} /></p>
-        {!dialog && access.page.items.length > 0 && <p>Choose a namespace to browse published graphs.</p>}
+        {!dialog && access.page.items.length > 0 && <p>Choose a namespace to browse graphs, or open a run with its ID.</p>}
         {access.page.items.length === 0
           ? <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
           : <table>
-            <thead><tr><th scope="col">Name</th><th scope="col">Transcripts</th></tr></thead>
-            <tbody>{access.page.items.map(item => <tr key={item.name}>
-              <th scope="row">{dialog ? <code data-personal="">{item.name}</code>
-                : <button type="button" className="browse-graphs" onClick={() => { browse(item.name) }}>
-                  <code data-personal="">{item.name}</code>
-                </button>}</th>
-              <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span>
-                {!dialog && item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs inbox-link"
-                  onClick={() => { browse(item.name, true) }}>Inbox</button>}
-              </td>
-            </tr>)}</tbody>
+            <thead><tr><th scope="col">Name</th><th scope="col">Transcripts</th>
+              {!dialog && <th scope="col">Run</th>}
+            </tr></thead>
+            <tbody>{access.page.items.map((item, index) => <Fragment key={item.name}>
+              <tr>
+                <th scope="row" id={`grant-${String(index)}`}>{dialog ? <code data-personal="">{item.name}</code>
+                  : <button type="button" className="browse-graphs" onClick={() => { browse(item.name) }}>
+                    <code data-personal="">{item.name}</code>
+                  </button>}</th>
+                <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span>
+                  {!dialog && item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs inbox-link"
+                    onClick={() => { browse(item.name, true) }}>Inbox</button>}
+                </td>
+                {!dialog && <td>
+                  <button type="button" className="run-choice" aria-expanded={choice?.name === item.name}
+                    aria-describedby={`grant-${String(index)}`} onClick={event => {
+                      setChoice(choice?.name === item.name ? null : {
+                        page: access.page, name: item.name, button: event.currentTarget,
+                      })
+                    }}>Open run by ID</button>
+                </td>}
+              </tr>
+              {choice?.name === item.name && <tr className="chosen-run"><td colSpan={3}>
+                <RunIdForm namespace={choice.name} submitRun={run => openRun(choice.name, run)}
+                  cancel={() => { setChoice(null); choice.button.focus() }} />
+              </td></tr>}
+            </Fragment>)}</tbody>
           </table>}
         {access.page.next_cursor && <button type="button"
           onClick={() => { read(access.page.next_cursor) }}>Next page</button>}

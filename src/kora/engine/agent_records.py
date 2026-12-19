@@ -45,12 +45,18 @@ from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
-from kora.engine.report_inputs import ReportSource, report_digest
+from kora.engine.report_inputs import ReportInput, ReportSource, report_digest
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
-from kora.ir.feedback import ReportMode, feedback_node, report_branch
+from kora.ir.feedback import (
+    ReportMode,
+    ReportTarget,
+    feedback_node,
+    report_branch,
+    report_join,
+)
 from kora.ir.graph_json import GraphValueRejected, TextBudget
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
@@ -131,16 +137,16 @@ def _digest(value: object) -> str:
     return value
 
 
-async def _target(
+async def _targets(
     connection: AsyncConnection,
     namespace_id: str,
     run_id: str,
     *,
-    publishing: bool,
+    publishing: bool = False,
     team_namespace: str | None = None,
     kind: str = "agent",
     running: bool = False,
-) -> RowMapping | None:
+) -> tuple[RowMapping, ...]:
     node = node_instance.c
     active = attempt.c
     dispatcher = attempt_dispatcher.c
@@ -152,6 +158,8 @@ async def _target(
             bounded_text(connection, graph_version.c.execution_contract_digest, 64),
             node.id.label("node_id"),
             node.kind,
+            node.subgraph_attempt,
+            active.number,
             bounded_text(connection, node.node_path, 1024),
             active.id.label("attempt_id"),
             bounded_text(connection, active.worker_id, 256),
@@ -201,11 +209,11 @@ async def _target(
                 else ("succeeded",)
             ),
         )
-        .limit(2)
+        .limit(3)
     )
     if team_namespace is not None:
         if namespace_id != team_namespace or kind != "agent":
-            return None
+            return ()
         statement = statement.where(
             select(run_account.c.run_id)
             .where(
@@ -215,15 +223,10 @@ async def _target(
             .exists()
         )
     matches = (await connection.execute(statement)).mappings().all()
-    if len(matches) > 1:
+    limit = 2 if kind == "agent" and team_namespace is None else 1
+    if len(matches) > limit:
         raise AgentRecordsRefused()
-    return matches[0] if matches else None
-
-
-@dataclass(frozen=True, slots=True)
-class ReportTarget:
-    path: str
-    mode: ReportMode
+    return tuple(matches)
 
 
 async def _contracts(
@@ -256,13 +259,25 @@ async def _contracts(
     ]
     command = None
     review = inbox_step(nodes) is not None
+    join = None
+    if len(nodes) == 3:
+        document = read_document(
+            checked.canonical_ir, TextBudget(limits.max_encoded_bytes)
+        )
+        join = report_join(document.graph)
+        if join is None:
+            raise AgentRecordsRefused()
     if (
         not isinstance(outputs, list)
-        or len(outputs) != (1 + len(commands)) * 2 + int(review)
+        or len(outputs) != (1 + int(join is not None) + len(commands)) * 2 + int(review)
         or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
     ):
         raise AgentRecordsRefused()
-    if len(nodes) == 4:
+    if join is not None:
+        if target["subgraph_attempt"] != 1 or target["number"] != 1:
+            raise AgentRecordsRefused()
+        command = join
+    elif len(nodes) == 4:
         document = read_document(
             checked.canonical_ir, TextBudget(limits.max_encoded_bytes)
         )
@@ -278,16 +293,17 @@ async def _contracts(
                 consumed={branch.input_name: summary_version}
                 if summary_version is not None
                 else None,
+                source=(branch.agent, "summary")
+                if summary_version is not None
+                else None,
             )
             if chosen is None or (
                 target["kind"] == "command" and chosen != target["node_path"]
             ):
                 raise AgentRecordsRefused()
             bindings = _object(_object(nodes[chosen]).get("inputs"))
-            command = ReportTarget(
-                chosen,
-                next(mode for mode in ReportMode if mode.value in bindings),
-            )
+            name = next(mode.value for mode in ReportMode if mode.value in bindings)
+            command = ReportTarget(chosen, ((name, branch.agent),))
     elif len(nodes) == 2 and len(commands) == 1:
         path = commands[0]
         agent = next(name for name in nodes if name != path)
@@ -301,7 +317,7 @@ async def _contracts(
             or _object(nodes[agent]).get("kind") != "agent"
         ):
             raise AgentRecordsRefused()
-        command = ReportTarget(path, ReportMode.RANK)
+        command = ReportTarget(path, ((ReportMode.RANK.value, agent),))
     elif not review and (len(nodes) != 1 or commands):
         raise AgentRecordsRefused()
     selected: list[JsonObject] = []
@@ -571,42 +587,60 @@ async def read_agent_records(
     rules: AgentRecordRules,
     *,
     running: bool = False,
-) -> SavedAgentRecords | None:
-    target = await _target(
+) -> tuple[SavedAgentRecords, ...]:
+    targets = await _targets(
         connection,
         namespace_id,
         run_id,
-        publishing=False,
         running=running,
         team_namespace=rules.team_namespace,
     )
-    if target is None:
-        return None
-    pair = await _pair(connection, namespace_id, run_id, target, rules)
-    if pair is None:
-        return None
-    attempt_id = required_text(target["attempt_id"])
-    return SavedAgentRecords(
-        target,
-        pair[0],
-        await read_attempt_usage(connection, namespace_id, attempt_id),
-        UsageCoverage.model_validate(
-            payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
-        ),
-        pair[1],
-        rules.billing,
-    )
+    records: dict[str, SavedAgentRecords] = {}
+    for target in targets:
+        pair = await _pair(connection, namespace_id, run_id, target, rules)
+        if pair is None:
+            if len(targets) == 1:
+                return ()
+            raise AgentRecordsRefused()
+        attempt_id = required_text(target["attempt_id"])
+        path = required_text(target["node_path"])
+        if path in records:
+            raise AgentRecordsRefused()
+        records[path] = SavedAgentRecords(
+            target,
+            pair[0],
+            await read_attempt_usage(connection, namespace_id, attempt_id),
+            UsageCoverage.model_validate(
+                payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
+            ),
+            pair[1],
+            rules.billing,
+        )
+    if not records:
+        return ()
+    report = next(iter(records.values())).report_target
+    if report is None:
+        if len(records) != 1:
+            raise AgentRecordsRefused()
+        return tuple(records.values())
+    if (
+        rules.team_namespace is not None
+        or records.keys() != {path for _, path in report.producers}
+        or any(item.report_target != report for item in records.values())
+    ):
+        raise AgentRecordsRefused()
+    return tuple(records[path] for _, path in report.producers)
 
 
 async def report_source(
     connection: AsyncConnection,
     namespace_id: str,
     run_id: str,
-    saved: SavedAgentRecords,
+    saved: tuple[SavedAgentRecords, ...],
 ) -> ReportSource:
-    if saved.report_target is None:
+    if not saved or (report := saved[0].report_target) is None:
         raise AgentRecordsRefused()
-    target = saved.target
+    target = saved[0].target
     version = required_text(target["graph_version_id"])
     binding = RunInputBinding(
         namespace_id, required_text(target["graph_id"]), version, run_id
@@ -619,18 +653,26 @@ async def report_source(
     )
     if params is None:
         raise AgentRecordsRefused()
-    summary = saved.artifacts[0]
-    if not is_identifier(required_text(summary.version_id)):
-        raise AgentRecordsRefused()
+    inputs: list[ReportInput] = []
+    for (name, path), record in zip(report.producers, saved, strict=True):
+        summary = record.artifacts[0]
+        identity = required_text(summary.version_id)
+        if (
+            not is_identifier(identity)
+            or summary.run_id != run_id
+            or record.target["graph_version_id"] != version
+            or record.target["node_path"] != path
+        ):
+            raise AgentRecordsRefused()
+        inputs.append(
+            ReportInput(name, path, summary.attempt_id, identity, summary.digest)
+        )
     return ReportSource(
         run_id,
         version,
-        saved.report_target.path,
-        summary.attempt_id,
-        required_text(summary.version_id),
-        summary.digest,
+        report.path,
+        tuple(inputs),
         decode_run_input_value(params, max_bytes=65536),
-        saved.report_target.mode,
     )
 
 
@@ -641,16 +683,16 @@ def _verify_report_source(
         payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
     )
     request = source.request(required_text(target["attempt_id"]), revision)
-    name = source.mode.value
     inputs = read_attempt_inputs(
-        payload(target, "input_bindings", _CHECK_BYTES), {name: {"optional": False}}
+        payload(target, "input_bindings", _CHECK_BYTES),
+        {item.name: {"optional": False} for item in source.inputs},
     )
     if (
         target["node_path"] != source.node_path
         or target["graph_version_id"] != source.graph_version_id
         or descriptor.digest != "sha256:" + sha256(request).hexdigest()
         or descriptor.storage_ref.total_size != len(request)
-        or inputs.claim_map() != {name: source.bindings()[name]}
+        or inputs.claim_map() != source.artifacts()
     ):
         raise AgentRecordsRefused()
 
@@ -666,17 +708,16 @@ async def read_report_records(
     connection: AsyncConnection,
     namespace_id: str,
     run_id: str,
-    saved: SavedAgentRecords,
+    saved: tuple[SavedAgentRecords, ...],
     rules: AgentRecordRules,
 ) -> SavedReport:
     source = await report_source(connection, namespace_id, run_id, saved)
-    target = await _target(
-        connection, namespace_id, run_id, publishing=False, kind="command"
-    )
-    if target is None:
+    targets = await _targets(connection, namespace_id, run_id, kind="command")
+    if not targets:
         raise AgentRecordsRefused()
+    target = targets[0]
     result = await _pair(connection, namespace_id, run_id, target, rules)
-    if result is None or result[1] != saved.report_target:
+    if result is None or result[1] != saved[0].report_target:
         raise AgentRecordsRefused()
     report, receipt = result[0]
     _verify_report_source(
@@ -695,7 +736,7 @@ async def publish_agent_records(
 ) -> None:
     claim = publication.claim
     try:
-        target = await _target(
+        targets = await _targets(
             connection,
             claim.namespace_id,
             claim.run_id,
@@ -703,10 +744,12 @@ async def publish_agent_records(
             team_namespace=rules.team_namespace,
             kind=publication.kind,
         )
+        target = next(
+            (row for row in targets if row["attempt_id"] == claim.attempt_id), None
+        )
         if (
             target is None
             or len(artifacts) != 2
-            or target["attempt_id"] != claim.attempt_id
             or target["node_path"] != claim.node_path
             or target["worker_id"] != claim.current_grant.worker_id
             or target["dispatcher_id"] != claim.dispatcher_id
@@ -722,13 +765,20 @@ async def publish_agent_records(
             is not None
         ):
             raise AgentRecordsRefused()
-        contracts, _ = await _contracts(
+        contracts, report = await _contracts(
             connection,
             claim.namespace_id,
             target,
             rules.limits,
             publication.output_contract,
         )
+        if len(targets) > 1 and (
+            report is None
+            or len(report.producers) != 2
+            or {row["node_path"] for row in targets}
+            != {path for _, path in report.producers}
+        ):
+            raise AgentRecordsRefused()
         _check(target, claim.run_id, artifacts, contracts)
         validation = _validation(target, artifacts, rules)
         expected = {
@@ -753,8 +803,6 @@ async def publish_agent_records(
             saved = await read_agent_records(
                 connection, claim.namespace_id, claim.run_id, rules, running=True
             )
-            if saved is None:
-                raise AgentRecordsRefused()
             source = await report_source(
                 connection, claim.namespace_id, claim.run_id, saved
             )
