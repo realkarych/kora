@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 import os
@@ -60,7 +61,11 @@ def _encode_request(
     model: WorkerAgentSealRequest | WorkerAgentCompleteRequest,
     max_bytes: int,
 ) -> bytes:
-    encoded = model.model_dump_json(exclude_none=True).encode("utf-8")
+    if isinstance(model, WorkerAgentCompleteRequest):
+        exclude = {"error_class"} if model.error_class is None else {"result"}
+        encoded = model.model_dump_json(exclude=exclude).encode("utf-8")
+    else:
+        encoded = model.model_dump_json().encode("utf-8")
     if len(encoded) > max_bytes:
         raise_safe(ClientError(Failure.SCHEMA, Outcome.NOT_SENT))
     return encoded
@@ -80,7 +85,11 @@ def _decode_json_object(content: bytes, limit: int, *, success: bool) -> JsonObj
 
 
 def _check_attempt_id(attempt_id: str) -> str:
-    if type(attempt_id) is not str or IDENTIFIER_PATTERN.fullmatch(attempt_id) is None:
+    if (
+        type(attempt_id) is not str
+        or attempt_id in (".", "..")
+        or IDENTIFIER_PATTERN.fullmatch(attempt_id) is None
+    ):
         raise_safe(ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT))
     return quote(attempt_id, safe="").replace(".", "%2E")
 
@@ -104,8 +113,16 @@ class TeamHttpWorkerClient:
             raise_safe(ValueError("A valid worker bearer token is required."))
         if not math.isfinite(request_timeout) or request_timeout <= 0:
             raise_safe(ValueError("The request timeout must be positive and finite."))
-        if type(response_limit) is not int or response_limit <= 0:
-            raise_safe(ValueError("The response limit must be a positive integer."))
+        if (
+            type(response_limit) is not int
+            or not 0 < response_limit <= MAX_WORKER_AGENT_RESPONSE_BYTES
+        ):
+            raise_safe(
+                ValueError(
+                    "The response limit must be between 1 and "
+                    f"{MAX_WORKER_AGENT_RESPONSE_BYTES}."
+                )
+            )
         try:
             origin_url = direct_origin(origin)
         except ClientError as error:
@@ -228,10 +245,14 @@ class TeamHttpWorkerClient:
             "Accept-Encoding": "identity",
         }
         correlation = Correlation()
+        deadline = asyncio.get_running_loop().time() + self._timeout
         try:
-            async with self._client.stream(
-                "POST", url, content=payload, headers=headers
-            ) as response:
+            async with (
+                asyncio.timeout_at(deadline),
+                self._client.stream(
+                    "POST", url, content=payload, headers=headers
+                ) as response,
+            ):
                 status = response.status_code
                 ids = response.headers.get_list("X-Request-ID")
                 request_id = (
@@ -262,6 +283,8 @@ class TeamHttpWorkerClient:
                             )
                         )
                     content.extend(chunk)
+        except TimeoutError:
+            raise_safe(ClientError(Failure.DEADLINE, Outcome.UNKNOWN, correlation))
         except httpx.PoolTimeout:
             raise_safe(ClientError(Failure.POOL, Outcome.NOT_SENT, correlation))
         except httpx.TimeoutException:

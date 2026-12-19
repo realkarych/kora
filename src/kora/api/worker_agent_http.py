@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from typing import Protocol
 
@@ -25,6 +26,7 @@ from kora.api.responses import (
     unexpected_error,
     validation_error,
 )
+from kora.db.claim_snapshot_reads import AcquiredClaimPolicy
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.claim_sources import acquire_claim_sources
 from kora.db.connection import (
@@ -61,6 +63,8 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapshot
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.heartbeat_context import (
+    HeartbeatContext,
+    heartbeat_actions,
     heartbeat_context,
     require_heartbeat_lease,
 )
@@ -112,7 +116,14 @@ class WorkerAgentStore(Protocol):
         *,
         model: str,
         source_binding_digest: str,
-    ) -> tuple[AgentArtifact, AgentArtifact]: ...
+    ) -> tuple[AgentArtifact, AgentArtifact]:
+        """Validate and persist agent artifacts.
+
+        Raise ValueError for invalid artifact content (mapped to
+        ErrorClass.ARTIFACT_INVALID) or KoraProtocolError for storage failures
+        (mapped to ErrorClass.INFRASTRUCTURE).
+        """
+        ...
 
 
 class TeamRequestPreparer(Protocol):
@@ -153,6 +164,60 @@ def _json_content_type(request: Request) -> bool:
     return len(values) == 1 and values[0].split(";", 1)[0].strip().lower() == (
         "application/json"
     )
+
+
+def _check_seal_eligible(current: HeartbeatContext, now: datetime) -> None:
+    saved, grant = current.attempt, current.grant
+    actions = heartbeat_actions(
+        current,
+        now,
+        grant.closed_at is not None,
+        saved.execution_state == "stopped",
+        False,
+    )
+    if (
+        "seal_request" not in actions
+        or saved.current_dispatcher_open is not True
+        or grant.evidence is not None
+        or saved.status != "claimed"
+        or saved.number != 1
+        or saved.recovery_required
+        or grant.mode != "execute"
+        or saved.grant_history_count != 1
+    ):
+        raise ClaimSourcesRejected()
+
+
+def _check_complete_eligible(current: HeartbeatContext, now: datetime) -> None:
+    saved, grant, node = current.attempt, current.grant, current.node
+    history = current.history()
+    if (
+        grant.closed_at is None
+        or grant.evidence is None
+        or saved.execution_state != "stopped"
+        or saved.current_dispatcher_open is not False
+        or saved.status != "claimed"
+        or saved.number != 1
+        or saved.recovery_required
+        or grant.mode != "execute"
+        or saved.desired_state != "run"
+        or saved.cancel_cause is not None
+        or history.count != 1
+        or (
+            saved.verified_history_epoch,
+            saved.verified_history_count,
+            saved.verified_history_digest,
+        )
+        != (history.upper_epoch, history.count, history.digest)
+        or current.inherited_expiry
+        or saved.deadline_expired_at is not None
+        or (saved.deadline is not None and saved.deadline <= now)
+        or node.status != "queued"
+        or not node.top_level
+        or node.current_attempt_id != saved.id
+        or current.run.status != "running"
+    ):
+        raise ClaimSourcesRejected()
 
 
 def _protocol_context(
@@ -318,6 +383,11 @@ class WorkerAgentHttpRoute:
             )
             if not sealed and not permitted:
                 raise _AccountRefused()
+            now = self.clock.now()
+            if sealed:
+                _check_complete_eligible(current, now)
+            else:
+                _check_seal_eligible(current, now)
             basis = await read_first_claim_basis(reader, binding.dispatcher_id)
             target = await claim_target(reader, attempt_id, limits.snapshot.sources)
             if basis is None or target is None:
@@ -352,11 +422,12 @@ class WorkerAgentHttpRoute:
                 reader, scope.namespace_id, source_binding.price_table_id
             )
             decoded = decode_claim_sources(sources)
-            policy = (
-                await acquire_claim_policy(reader, scope.namespace_id)
-                if decoded.values["execution_policy"] is None
-                else None
-            )
+            if decoded.values["execution_policy"] is not None:
+                policy: AcquiredClaimPolicy | None = None
+            elif sealed:
+                policy = AcquiredClaimPolicy(revision=1, payload=b"{}")
+            else:
+                policy = await acquire_claim_policy(reader, scope.namespace_id)
             require_snapshot_time(deadline)
             acquired = AcquiredClaimSnapshot(
                 graph.graph,

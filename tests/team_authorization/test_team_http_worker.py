@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
@@ -19,12 +19,16 @@ from kora.api.agent_execution import AgentExecution
 from kora.api.exchange import ApiExchange
 from kora.api.worker_agent_http import (
     WorkerAgentHttpRoute,
+    WorkerAgentStore,
     create_worker_agent_application,
 )
 from kora.client.errors import ApiError, ClientError, Failure
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.db.connection import Database
-from kora.db.tables import artifact_version, attempt
+from kora.db.tables import artifact_version, attempt, namespace
+from kora.engine.agent_records import AgentArtifact
+from kora.ir import ErrorClass
+from kora.ir.json import JsonObject
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
@@ -33,6 +37,7 @@ from kora.models.team_http_worker import (
     MAX_SEAL_REQUEST_BYTES,
     MAX_SESSION_JSON_BYTES,
     MAX_SUMMARY_JSON_BYTES,
+    MAX_WORKER_AGENT_RESPONSE_BYTES,
     WORKER_AGENT_COMPLETE_PATH,
     WORKER_AGENT_SEAL_PATH,
     WorkerAgentCompleteRequest,
@@ -44,6 +49,9 @@ from kora.models.worker_usage import UsageReport
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import prepare_codex_artifacts
+from kora.protocols.common import ProtocolContext
+from kora.protocols.errors import KoraProtocolError
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.team_service import TeamService
 from kora.standalone.team_worker import TeamWorker
@@ -135,7 +143,53 @@ class HttpWorkerHarness:
         return WorkerAgentCompleteRequest.model_validate(payload)
 
 
-def _worker_app(case: TeamCase, worker: TeamWorker) -> ApiExchange:
+class _RecordingStore:
+    def __init__(
+        self,
+        inner: WorkerAgentStore,
+        *,
+        save_error: Exception | None = None,
+    ) -> None:
+        self._inner = inner
+        self._save_error = save_error
+        self.save_request_calls = 0
+        self.save_calls = 0
+
+    async def save_request(
+        self, ctx: ProtocolContext, claim: WorkerClaim, request: bytes
+    ) -> ClaimRequestDescriptor:
+        self.save_request_calls += 1
+        return await self._inner.save_request(ctx, claim, request)
+
+    async def save(
+        self,
+        ctx: ProtocolContext,
+        claim: WorkerClaim,
+        summary: JsonObject,
+        session: JsonObject,
+        *,
+        model: str,
+        source_binding_digest: str,
+    ) -> tuple[AgentArtifact, AgentArtifact]:
+        self.save_calls += 1
+        if self._save_error is not None:
+            raise self._save_error
+        return await self._inner.save(
+            ctx,
+            claim,
+            summary,
+            session,
+            model=model,
+            source_binding_digest=source_binding_digest,
+        )
+
+
+def _worker_app(
+    case: TeamCase,
+    worker: TeamWorker,
+    *,
+    store: WorkerAgentStore | None = None,
+) -> ApiExchange:
     service = case.service
     execution = AgentExecution(
         service.database,
@@ -149,7 +203,7 @@ def _worker_app(case: TeamCase, worker: TeamWorker) -> ApiExchange:
         database=service.database,
         authenticator=StaticTokenAuthenticator({}, service.database),
         execution=execution,
-        store=service.records.storage,
+        store=service.records.storage if store is None else store,
         prepare_request=lambda item: (
             prepare_team_request(
                 item, worker.installation, version=CODEX_VERSION
@@ -164,7 +218,9 @@ def _worker_app(case: TeamCase, worker: TeamWorker) -> ApiExchange:
 
 
 @asynccontextmanager
-async def _open_harness(case: TeamCase) -> AsyncGenerator[HttpWorkerHarness]:
+async def _open_harness(
+    case: TeamCase, *, store: WorkerAgentStore | None = None
+) -> AsyncGenerator[HttpWorkerHarness]:
     async with case.open() as (worker, browser):
         operator = await case.login(browser, SUBJECT)
         user_token = operator["authorization"].removeprefix("Bearer ")
@@ -176,7 +232,7 @@ async def _open_harness(case: TeamCase) -> AsyncGenerator[HttpWorkerHarness]:
             claim, worker.installation, version=CODEX_VERSION
         ).payload
         digest = sha256(payload).hexdigest()
-        app = _worker_app(case, worker)
+        app = _worker_app(case, worker, store=store)
         async with running_app(app) as origin:
             yield HttpWorkerHarness(
                 origin=origin,
@@ -555,6 +611,329 @@ async def test_http_worker_rejects_oversized_and_malformed_json_payloads(
         assert seal_resp.status_code == 422
         assert complete_resp.status_code == 422
         assert extra_resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_http_worker_rejects_malformed_requests_and_ineligible_transitions(
+    case: TeamCase,
+) -> None:
+    recorder = _RecordingStore(case.service.records.storage)
+    async with _open_harness(case, store=recorder) as harness:
+        attempt_id = harness.claim.attempt_id
+        seal_url = harness.origin + WORKER_AGENT_SEAL_PATH.format(attempt_id=attempt_id)
+        bad_id_url = harness.origin + WORKER_AGENT_SEAL_PATH.format(
+            attempt_id="not-a-ulid!"
+        )
+        json_headers = {
+            "Authorization": f"Bearer {BEARER}",
+            "Content-Type": "application/json",
+        }
+        text_headers = {
+            "Authorization": f"Bearer {BEARER}",
+            "Content-Type": "text/plain",
+        }
+        body = json.dumps(harness.seal_request().model_dump(mode="json"))
+
+        async with httpx.AsyncClient(trust_env=False) as raw_client:
+            malformed = await raw_client.post(
+                seal_url, content=b"{not json", headers=json_headers
+            )
+            duplicate = await raw_client.post(
+                seal_url, content=b'{"a":1,"a":2}', headers=json_headers
+            )
+            nan_body = await raw_client.post(
+                seal_url, content=b'{"lease_epoch":NaN}', headers=json_headers
+            )
+            wrong_type = await raw_client.post(
+                seal_url, content=body, headers=text_headers
+            )
+            with_query = await raw_client.post(
+                seal_url + "?extra=1", content=body, headers=json_headers
+            )
+            bad_id = await raw_client.post(
+                bad_id_url, content=body, headers=json_headers
+            )
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
+            with pytest.raises(ApiError) as complete_unsealed:
+                await worker_client.complete(
+                    attempt_id, harness.complete_request(error_class="harness_error")
+                )
+            sealed = await worker_client.seal(attempt_id, harness.seal_request())
+            with pytest.raises(ApiError) as seal_again:
+                await worker_client.seal(attempt_id, harness.seal_request())
+            with pytest.raises(ApiError) as complete_before_closure:
+                await worker_client.complete(
+                    attempt_id,
+                    harness.complete_request(
+                        result=WorkerAgentResultPayload(
+                            summary=OpaqueObject({}),
+                            session=OpaqueObject({}),
+                            model="fixture",
+                            source_binding_digest="a" * 64,
+                        )
+                    ),
+                )
+
+        assert malformed.status_code == 422
+        assert duplicate.status_code == 422
+        assert nan_body.status_code == 422
+        assert wrong_type.status_code == 422
+        assert with_query.status_code == 422
+        assert bad_id.status_code == 422
+        assert complete_unsealed.value.status == 409
+        assert sealed.accepted == "seal"
+        assert seal_again.value.status == 409
+        assert complete_before_closure.value.status == 409
+        assert recorder.save_request_calls == 1
+        assert recorder.save_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_http_worker_refuses_stopped_attempt_before_saving_request(
+    case: TeamCase,
+) -> None:
+    recorder = _RecordingStore(case.service.records.storage)
+    async with _open_harness(case, store=recorder) as harness:
+        attempt_id = harness.claim.attempt_id
+        async with case.service.database.transaction() as writer:
+            await writer.execute(
+                attempt.update()
+                .where(attempt.c.id == attempt_id)
+                .values(execution_state="stopped")
+            )
+
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
+            with pytest.raises(ApiError) as rejected:
+                await worker_client.seal(attempt_id, harness.seal_request())
+
+        assert rejected.value.status == 409
+        assert recorder.save_request_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_http_worker_completes_after_namespace_policy_changes_in_flight(
+    case: TeamCase,
+) -> None:
+    async with _open_harness(case) as harness:
+        attempt_id = harness.claim.attempt_id
+
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
+            sealed = await worker_client.seal(attempt_id, harness.seal_request())
+            async with case.service.database.transaction() as writer:
+                await writer.execute(
+                    update(namespace)
+                    .where(namespace.c.id == case.service.namespace_id)
+                    .values(
+                        policy={"require_protected_execution": True},
+                        policy_revision=namespace.c.policy_revision + 1,
+                    )
+                )
+            result_payload = await _run_turn_and_report(case, harness)
+            completed = await worker_client.complete(
+                attempt_id, harness.complete_request(result=result_payload)
+            )
+        async with case.service.database.read_transaction() as reader:
+            status = await reader.scalar(select(attempt.c.status))
+            count = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+
+        assert sealed.accepted == "seal"
+        assert completed.outcome == "succeeded"
+        assert status == "succeeded"
+        assert count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected_class"),
+    [
+        (ValueError("invalid artifact"), ErrorClass.ARTIFACT_INVALID.value),
+        (
+            KoraProtocolError("storage_down", "unavailable", True, {}),
+            ErrorClass.INFRASTRUCTURE.value,
+        ),
+    ],
+)
+async def test_http_worker_maps_store_save_errors(
+    case: TeamCase, failure: Exception, expected_class: str
+) -> None:
+    recorder = _RecordingStore(case.service.records.storage, save_error=failure)
+    async with _open_harness(case, store=recorder) as harness:
+        attempt_id = harness.claim.attempt_id
+
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
+            await worker_client.seal(attempt_id, harness.seal_request())
+            result_payload = await _run_turn_and_report(case, harness)
+            completed = await worker_client.complete(
+                attempt_id, harness.complete_request(result=result_payload)
+            )
+        async with case.service.database.read_transaction() as reader:
+            row = (
+                await reader.execute(
+                    select(attempt.c.status, attempt.c.error_class).where(
+                        attempt.c.id == attempt_id
+                    )
+                )
+            ).one()
+            count = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+
+        assert recorder.save_calls == 1
+        assert completed.outcome == "failed"
+        assert tuple(row) == ("failed", expected_class)
+        assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_http_worker_client_preserves_nested_nulls_and_enforces_policies(
+    tmp_path: Path,
+) -> None:
+    captured: list[dict[str, object]] = []
+    redirect_hits: list[str] = []
+    credential = "fixture-worker-bearer-67890"
+
+    async def capture_complete(request: Request) -> Response:
+        body: dict[str, object] = json.loads(await request.body())
+        captured.append(body)
+        return Response(
+            content=json.dumps(
+                {
+                    "accepted": "complete",
+                    "attempt_id": "att-1",
+                    "request_digest": "a" * 64,
+                    "outcome": "succeeded",
+                }
+            ).encode("utf-8"),
+            status_code=200,
+            media_type="application/json",
+        )
+
+    async def gzip_response(request: Request) -> Response:
+        return Response(
+            content=b"{}",
+            status_code=200,
+            headers={"content-encoding": "gzip"},
+            media_type="application/json",
+        )
+
+    async def redirect_response(request: Request) -> Response:
+        return Response(
+            status_code=307,
+            headers={"location": "/redirected"},
+        )
+
+    async def redirected_target(request: Request) -> Response:
+        redirect_hits.append(str(request.url))
+        return Response(content=b"{}", status_code=200, media_type="application/json")
+
+    async def mismatched_digest(request: Request) -> Response:
+        return Response(
+            content=json.dumps(
+                {
+                    "accepted": "seal",
+                    "attempt_id": "att-1",
+                    "request_digest": "b" * 64,
+                }
+            ).encode("utf-8"),
+            status_code=200,
+            media_type="application/json",
+        )
+
+    app = Starlette(
+        routes=[
+            Route(WORKER_AGENT_COMPLETE_PATH, capture_complete, methods=["POST"]),
+            Route(
+                "/api/v1/worker-agent/attempts/gzip/seal",
+                gzip_response,
+                methods=["POST"],
+            ),
+            Route(
+                "/api/v1/worker-agent/attempts/redir/seal",
+                redirect_response,
+                methods=["POST"],
+            ),
+            Route(
+                "/api/v1/worker-agent/attempts/mismatch/seal",
+                mismatched_digest,
+                methods=["POST"],
+            ),
+            Route("/redirected", redirected_target, methods=["POST", "GET"]),
+        ]
+    )
+    seal_req = WorkerAgentSealRequest(
+        worker_id="worker-1",
+        incarnation_id="inc-1",
+        execution_domain_id="domain-1",
+        dispatcher_id="disp-1",
+        lease_epoch=1,
+        request_digest="a" * 64,
+    )
+    complete_req = WorkerAgentCompleteRequest(
+        worker_id="worker-1",
+        incarnation_id="inc-1",
+        execution_domain_id="domain-1",
+        dispatcher_id="disp-1",
+        lease_epoch=1,
+        request_digest="a" * 64,
+        result=WorkerAgentResultPayload(
+            summary=OpaqueObject({"k": None, "nested": {"inner": None, "v": 1}}),
+            session=OpaqueObject({"session_id": None, "metadata": {"x": None}}),
+            model="fixture",
+            source_binding_digest="a" * 64,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="response limit") as bad_limit:
+        TeamHttpWorkerClient(
+            "http://127.0.0.1:8080",
+            credential,
+            response_limit=MAX_WORKER_AGENT_RESPONSE_BYTES + 1,
+        )
+    with pytest.raises(ClientError) as bad_ca:
+        TeamHttpWorkerClient(
+            "http://127.0.0.1:8080", credential, ca_bundle=tmp_path / "ca.pem"
+        )
+    async with (
+        running_app(app) as origin,
+        TeamHttpWorkerClient(origin, credential) as worker_client,
+    ):
+        completed = await worker_client.complete("att-1", complete_req)
+        with pytest.raises(ClientError) as dot_err:
+            await worker_client.seal(".", seal_req)
+        with pytest.raises(ClientError) as dotdot_err:
+            await worker_client.seal("..", seal_req)
+        with pytest.raises(ClientError) as gzip_err:
+            await worker_client.seal("gzip", seal_req)
+        with pytest.raises(ClientError) as redir_err:
+            await worker_client.seal("redir", seal_req)
+        with pytest.raises(ClientError) as mismatch_err:
+            await worker_client.seal("mismatch", seal_req)
+
+    assert completed.outcome == "succeeded"
+    assert len(captured) == 1
+    assert "error_class" not in captured[0]
+    assert captured[0]["result"] == {
+        "summary": {"k": None, "nested": {"inner": None, "v": 1}},
+        "session": {"session_id": None, "metadata": {"x": None}},
+        "model": "fixture",
+        "source_binding_digest": "a" * 64,
+    }
+    assert bad_limit.value.__context__ is None
+    assert bad_ca.value.reason is Failure.DESTINATION_POLICY
+    assert bad_ca.value.__context__ is None
+    assert dot_err.value.reason is Failure.DESTINATION_POLICY
+    assert dot_err.value.__context__ is None
+    assert dotdot_err.value.reason is Failure.DESTINATION_POLICY
+    assert dotdot_err.value.__context__ is None
+    assert gzip_err.value.reason is Failure.STATUS_ENVELOPE
+    assert gzip_err.value.__context__ is None
+    assert redir_err.value.reason is Failure.STATUS_ENVELOPE
+    assert redir_err.value.__context__ is None
+    assert redirect_hits == []
+    assert mismatch_err.value.reason is Failure.SCHEMA
+    assert mismatch_err.value.__context__ is None
 
 
 @pytest.mark.asyncio
