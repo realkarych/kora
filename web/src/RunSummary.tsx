@@ -7,18 +7,22 @@ import { hasExactKeys, isRecord } from './api/runEvents'
 import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
 import { EventKind } from './EventInspector'
+import './runSteps.css'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
 type Saved = Extract<ResultRead, { kind: 'ready' }>
 export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable' | 'reviewer'
-type Props = {
+type StepProps = {
+  events: RunEvent[]
+  inspecting: boolean
+  inspectStep: (event: RunEvent, stepId: string) => void
+}
+type Props = StepProps & {
   namespace: string
   run: string
   marker: string
   expire: () => void
   access: ResultAccess
-  events: RunEvent[]
-  inspecting: boolean
 }
 
 function label(value: unknown): value is string {
@@ -86,7 +90,19 @@ function State({ state, run }: { state: string; run?: boolean }) {
   </strong>
 }
 
-function Steps({ events, result }: { events: RunEvent[]; result?: RunResult }) {
+function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
+  const list = useRef<HTMLUListElement>(null)
+  useLayoutEffect(() => {
+    const current = list.current
+    return () => {
+      const active = document.activeElement
+      if (!active || !current?.contains(active)) return
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) document.getElementById(active.id)?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+
   const nodes = new Map<string, RunEvent>()
   for (const event of events) {
     const node = event.node_instance_id
@@ -96,13 +112,18 @@ function Steps({ events, result }: { events: RunEvent[]; result?: RunResult }) {
   return <div className="run-steps">
     {nodes.size > 0 && <>
       <h2>Step events on this page</h2>
-      <p>Latest node events, newest first</p>
-      <ul>{Array.from(nodes, ([node, event]) => {
+      <p>Latest node event per instance, newest first</p>
+      <ul ref={list}>{Array.from(nodes, ([node, event]) => {
         const state = event.kind.slice('node.'.length)
         const final = result && event.attempt_id === 'att_' + result.attempt_id
+        const stepId = 'step-' + event.id
         return <li key={node}>
           {states.has(state) ? <State state={state} /> : <EventKind event={event} />}
           {final && <code>{result.node_path}</code>}
+          <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
+            aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
+            Inspect step <span aria-hidden="true">→</span>
+          </button>
           <code>{node}</code>
         </li>
       })}</ul>
@@ -152,8 +173,7 @@ function runEvent(events: RunEvent[]) {
   return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
 }
 
-function Summary({ events, saved, children }: {
-  events: RunEvent[]
+function Summary({ events, inspectStep, inspecting, saved, children }: StepProps & {
   saved?: Saved
   children?: React.ReactNode
 }) {
@@ -166,11 +186,11 @@ function Summary({ events, saved, children }: {
       </div>
       {saved && <Output saved={saved} />}
     </div>
-    <Steps events={events} result={saved?.result} />
+    <Steps events={events} result={saved?.result} inspectStep={inspectStep} inspecting={inspecting} />
   </section>
 }
 
-function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
+function Result({ namespace, run, marker, expire, events, inspecting, inspectStep }: Props) {
   const [revision, check] = useState(() => runEvent(events)?.kind === 'run.succeeded' ? 1 : 0)
   const [read, setRead] = useState<ResultRead | null>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -196,7 +216,8 @@ function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
   }, [namespace, run, marker, expire, revision])
 
   const loading = revision > 0 && !read
-  return <Summary events={events} saved={read?.kind === 'ready' ? read : undefined}>
+  return <Summary events={events} inspectStep={inspectStep} inspecting={inspecting}
+    saved={read?.kind === 'ready' ? read : undefined}>
     <div aria-live="polite">
       {loading && 'Loading saved result…'}
       {read?.kind === 'ready' && <span className="result-announcement">Saved result loaded.</span>}
@@ -217,9 +238,9 @@ export default function RunSummary(props: Props) {
   const id = waiting?.node_instance_id
   const requested = id && events.some(event => event.kind === 'approval.requested' && event.node_instance_id === id)
     && events.find(event => event.node_instance_id === id && event.kind.startsWith('node.')) === waiting
-  if (access === 'checking') return <Summary events={events}>Checking access…</Summary>
-  if (access === 'unavailable') return <Summary events={events}>Check your access in Account and access.</Summary>
-  if (access === 'denied') return <Summary events={events}>{denied}</Summary>
+  if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
+  if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
+  if (access === 'denied') return <Summary {...props}>{denied}</Summary>
   return <>
     <Result {...props} />
     {access === 'reviewer' && requested && !props.inspecting && (review

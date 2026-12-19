@@ -40,11 +40,12 @@ type PanelProps = {
   description?: string
   identity: string
   openerId: string
+  stepId?: string
   close: () => void
   children: ReactNode
 }
 
-function InspectorPanel({ title, description, identity, openerId, close, children }: PanelProps) {
+function InspectorPanel({ title, description, identity, openerId, stepId, close, children }: PanelProps) {
   const panel = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -55,7 +56,7 @@ function InspectorPanel({ title, description, identity, openerId, close, childre
     const compact = window.matchMedia('(max-width: 1279px)')
     const display = () => {
       dialog.close()
-      if (compact.matches) dialog.showModal()
+      if (stepId || compact.matches) dialog.showModal()
       else dialog.show()
       heading.current?.focus({ preventScroll: true })
     }
@@ -78,12 +79,12 @@ function InspectorPanel({ title, description, identity, openerId, close, childre
       if (restore) queueMicrotask(() => {
         if (!fallback?.isConnected || document.querySelector('dialog[open]')) return
         if (!escaped && document.activeElement !== document.body && document.activeElement !== fallback) return
-        const opener = document.getElementById(openerId)
-        if (opener?.isConnected) opener.focus({ preventScroll: true })
+        const opener = document.getElementById(stepId ?? openerId)
+        if (opener?.isConnected) opener.focus({ preventScroll: !stepId })
         else fallback.focus()
       })
     }
-  }, [openerId, close])
+  }, [openerId, stepId, close])
 
   useLayoutEffect(() => {
     heading.current?.focus({ preventScroll: true })
@@ -123,6 +124,7 @@ type HistoryProps = {
   run: string
   attempt: string
   openerId: string
+  stepId?: string
   events: RunEvent[]
   latest: boolean
   more: boolean
@@ -136,10 +138,11 @@ type HistoryProps = {
 }
 
 export function AttemptHistory({
-  run, attempt, openerId, events, latest, more, busy, loading, close, earlier, restart, returnToEvent, children,
+  run, attempt, openerId, stepId, events, latest, more, busy, loading, close, earlier, restart, returnToEvent, children,
 }: HistoryProps) {
   const matches = events.filter(event => event.run_id === run && event.attempt_id === attempt)
-  return <InspectorPanel title="Attempt history" description="attempt-status" identity={attempt} openerId={openerId} close={close}>
+  return <InspectorPanel title="Attempt history" description="attempt-status" identity={attempt}
+    openerId={openerId} stepId={stepId} close={close}>
     <button type="button" className="return-event" aria-disabled={busy}
       onClick={() => { if (!busy) returnToEvent() }}>← Return to selected event</button>
     <div id="attempt-status" className="attempt-status" role="status" aria-atomic="true">
@@ -164,6 +167,7 @@ export function AttemptHistory({
 type InspectorProps = {
   children: ReactNode
   source: RunEvent
+  stepId?: string
   events: RunEvent[]
   attempt: string | null
   busy: boolean
@@ -172,7 +176,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, events, attempt, busy, choose, follow, close, children }: InspectorProps) {
+export default function EventInspector({ source, stepId, events, attempt, busy, choose, follow, close, children }: InspectorProps) {
   const node = source.node_instance_id
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
@@ -180,7 +184,7 @@ export default function EventInspector({ source, events, attempt, busy, choose, 
   const attempts = new Set(related.flatMap(event => event.attempt_id === null ? [] : [event.attempt_id]))
 
   return <InspectorPanel title={attempt === null ? 'Node instance' : 'Attempt'}
-    identity={attempt ?? node ?? ''} openerId={source.id} close={close}>
+    identity={attempt ?? node ?? ''} openerId={source.id} stepId={stepId} close={close}>
     {attempt !== null && node !== null && <button type="button" className="relation"
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
     {attempt !== null && <button type="button" className="follow-attempt" aria-disabled={busy}
