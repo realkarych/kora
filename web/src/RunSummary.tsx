@@ -16,7 +16,7 @@ type Props = {
   run: string
   marker: string
   expire: () => void
-  access: ResultAccess
+  access: ResultAccess | 'refreshing'
   events: RunEvent[]
   inspecting: boolean
 }
@@ -210,21 +210,31 @@ function Result({ namespace, run, marker, expire, events, inspecting }: Props) {
   </Summary>
 }
 
+function RunStatus(props: Props) {
+  const { access } = props
+  if (access === 'refreshing') return null
+  if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
+  if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
+  if (access === 'denied') return <Summary {...props}>{denied}</Summary>
+  return <Result {...props} />
+}
+
+function RunReview({ namespace, run, marker, expire, access, id }: Props & { id: string }) {
+  const [review, open] = useState(false)
+  if (review) return <Inbox namespace={namespace} marker={marker} expire={expire}
+    initial={{ id, run }} checking={access !== 'reviewer'} close={() => { open(false) }} />
+  return access === 'reviewer' && <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>
+}
+
 export default function RunSummary(props: Props) {
   const { access, events } = props
-  const [review, open] = useState(false)
   const waiting = events.find(event => event.kind === 'node.waiting' && event.node_instance_id)
   const id = waiting?.node_instance_id
   const requested = id && events.some(event => event.kind === 'approval.requested' && event.node_instance_id === id)
     && events.find(event => event.node_instance_id === id && event.kind.startsWith('node.')) === waiting
-  if (access === 'checking') return <Summary events={events}>Checking access…</Summary>
-  if (access === 'unavailable') return <Summary events={events}>Check your access in Account and access.</Summary>
-  if (access === 'denied') return <Summary events={events}>{denied}</Summary>
+  const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
   return <>
-    <Result {...props} />
-    {access === 'reviewer' && requested && !props.inspecting && (review
-      ? <Inbox key={id} namespace={props.namespace} marker={props.marker} expire={props.expire}
-        initial={id.slice(5)} close={() => { open(false) }} />
-      : <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>)}
+    <RunStatus {...props} />
+    {keepReview && requested && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
   </>
 }

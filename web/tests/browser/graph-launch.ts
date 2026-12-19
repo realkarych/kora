@@ -6,6 +6,7 @@ import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
 import { events, saved } from './run-result.ts'
+import { inboxFocusChecks } from './inbox-focus.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const root = '/console/api/v1/namespaces/default/'
@@ -73,6 +74,8 @@ export async function graphLaunchChecks(output: string) {
   const waiting = { ...historyPage, items: [
     { ...approval, ...node, kind: 'approval.requested' }, { ...step, ...node }, started,
   ] }
+  const account = { owner: 'operator', approve: false, platform: false,
+    items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' }
   let reviewing = false
   let granted = true
   const answers: unknown[] = []
@@ -108,8 +111,7 @@ export async function graphLaunchChecks(output: string) {
       } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
         await route.fulfill({ path: join(assets, path) })
       } else if (path === '/api/v1/auth/current-session?limit=100') {
-        await route.fulfill({ headers: granted ? { 'X-Kora-Inbox': 'default' } : {}, json: { owner: 'operator', approve: false, platform: false,
-          items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
+        await route.fulfill({ headers: granted ? { 'X-Kora-Inbox': 'default' } : {}, json: account })
       } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
         await route.fulfill({ status: 204 })
       } else if (path === root + 'inbox') {
@@ -359,6 +361,8 @@ export async function graphLaunchChecks(output: string) {
     assert.deepEqual(diagnostics.events.map(event => event.kind),
       [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)
+    await inboxFocusChecks(page, diagnostics, origin, account, waiting, review)
+    assert.equal(answers.length, 2)
     await context.close()
   } finally {
     hold.abort()

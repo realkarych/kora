@@ -16,7 +16,7 @@ type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Origin = Readonly<{ cursor: string | null; selection: Selection & { attempt: string }; offset: number }>
 type View =
-  | { kind: 'loading'; displayed?: DisplayedPage; label?: string; reload?: boolean; retry?: boolean }
+  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
   | { kind: 'ready'; displayed: DisplayedPage; missing?: boolean }
   | Failure
 
@@ -136,7 +136,7 @@ export default function RunTimeline({
     if (!revalidate) select(null)
     const request = new AbortController()
     owned.current = request
-    setView(previous => ({ kind: 'loading', displayed: 'displayed' in previous ? previous.displayed : undefined,
+    setView(previous => ({ kind: 'loading', revalidating: revalidate, displayed: 'displayed' in previous ? previous.displayed : undefined,
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
     const timer = window.setTimeout(() => {
@@ -202,6 +202,7 @@ export default function RunTimeline({
 
   const busy = view.kind === 'loading'
   const page = displayed?.page
+  const keepSummary = view.kind === 'ready' || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload
@@ -250,8 +251,8 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {!source && !origin && destination}
-    {view.kind === 'ready' && <RunSummary namespace={namespace} run={run} events={view.displayed.page.items}
-      access={access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
+    {page && keepSummary && <RunSummary namespace={namespace} run={run} events={page.items}
+      access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!!source || !!origin} />}
     {view.kind === 'ready' && !suspended && !source && !origin && <RunCost
       namespace={namespace} run={run} marker={marker} expire={expire}
       denied={failure => {
