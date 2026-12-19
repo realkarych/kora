@@ -44,7 +44,15 @@ The [readiness view](../src/kora/engine/readiness.py) orders instances by their 
 
 Under the run lock, the engine records the consumed summary version, `branch_selection`, the `branch.selected` event and success in the same transaction. The excluded target becomes `skipped`. A failed producer leaves the branch and both targets `upstream_failed`. An evaluation error fails the branch with `config_error` and leaves both targets `upstream_failed`. Admission, claim, replay and saved result reads check the current selection and summary version. Only the selected report consumes a command attempt. The result carries the original agent usage.
 
-The next independent step is to exercise readiness with two simultaneously eligible siblings and an untargeted join. Keep the owner check on direct targets and apply the join's own trigger rule. For subgraphs, scope the owner and targets to a concrete body iteration and test a changed selection on retry. Neither expansion nor parallel dispatch is enabled here.
+A branch owns only the direct targets named in its cases or alternative. Selection remains mandatory for those targets even with a permissive trigger rule. An ordinary control dependency on the branch counts toward the dependent node's own rule. A skipped target does not automatically skip a later join.
+
+### Two paths in one run
+
+The [engine scenario](../tests/engine/test_join_readiness.py) uses one pinned version and one run on SQLite and PostgreSQL. Both sibling steps can satisfy their dependencies before either has an attempt. Each reservation counts against the node and runtime limits. Together they occupy one running run. A smaller worker can defer the second grant even when both reservations fit. The [independent runs exercise](verification.md#independent-runs) measures a separate run per target.
+
+[Settlement](../src/kora/engine/dependency_settlement.py) and [admission](../src/kora/engine/attempt_admission.py) wait for all distinct data and control predecessors to finish, including for `one_success` and `one_failed`. The join then applies its own `trigger_rule` and requires every mandatory producer to have succeeded. A failed or skipped producer can supply an absent optional input. A missing publication from a successful producer blocks admission. Bind published versions by input name and recheck them under the run lock before reserving an attempt. Competing admissions can queue the join only once.
+
+The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. The installed personal and team profiles still reject this topology. Enabling it requires an owner decision on supported graph shapes, worker input delivery and execution limits. Subgraph expansion and retry across body iterations remain separate work.
 
 ## Implementation anchors
 

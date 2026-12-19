@@ -111,7 +111,7 @@ async def test_attempt_admission_prepares_real_claim_and_commits_once(
     )
     node = next(node for node in nodes if node["id"] == case.binding.node_id)
     assert node["status"] == "queued"
-    assert node["trigger_rule"] == prepared.trigger_rule == rule
+    assert node["trigger_rule"] == prepared.node.trigger_rule == rule
     assert node["current_attempt_id"] == case.binding.attempt_id
     assert node["attempt_count"] == 1
     assert node["started_at"] is None
