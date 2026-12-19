@@ -1,0 +1,363 @@
+import asyncio
+import json
+import re
+import shutil
+import socket
+import ssl
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import httpx
+import pytest
+import uvicorn
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from sqlalchemy import select, update
+
+from kora.api import console_assets
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.team_routes import TokenReceipt
+from kora.conformance.capture import Capture
+from kora.db.connection import Database
+from kora.db.tables import graph
+from kora.db.team_authentication import TeamDirectory
+from kora.ir.json import JsonObject, parse_json_object
+from kora.models.graphs import DeployResponse
+from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_service import TeamService
+from kora.standalone.team_worker import TeamWorker
+from tests.api.console_browser_children import adopt_fixture_children, run_node
+from tests.api.console_browser_fixture import browser_environment, send_json
+from tests.api.test_console_sessions import LOGOUT
+from tests.cli.test_compile_command import compile_json
+from tests.cli.test_deploy_command import kora
+from tests.client.support import BOUND, ReadyServer, TlsMaterial, write_tls_material
+from tests.plugins.authentication.test_oidc import SUBJECT, issued
+from tests.plugins.vcs.git_support import git
+from tests.team_authorization.test_git_release import EXAMPLES, SOURCE, commit, extract
+from tests.team_authorization.test_team_browser import (
+    CALLBACK,
+    CODE,
+    LOGIN,
+    TOKENS,
+    mutation,
+    sign_in_query,
+)
+from tests.team_authorization.test_team_worker import (
+    ANSWER,
+    PARAMS,
+    TeamCase,
+    api_capture,
+    case,
+    client,
+    preparer,
+    signer,
+    storage_dir,
+)
+
+__all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
+DRIVER = EXAMPLES.parent / "web/tests/browser/team-release.ts"
+
+
+@dataclass(repr=False)
+class IdentityProvider:
+    client: OidcClient
+    signer: RSAPrivateKey
+    pending: dict[str, str] | None = None
+    private: set[str] = field(default_factory=set[str])
+
+    def allow(self, nonce: str, subject: str) -> None:
+        assert self.pending is None
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", nonce):
+            pytest.fail("Unexpected OIDC challenge", pytrace=False)
+        self.pending = issued(self.signer, nonce, {"sub": subject})
+        self.private.update(
+            (nonce, self.pending["id_token"], self.pending["access_token"])
+        )
+
+    def exchange(self, request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url == self.client.token_endpoint
+        reply, self.pending = self.pending, None
+        assert reply is not None
+        return httpx.Response(200, json=reply)
+
+
+@dataclass(repr=False)
+class Console:
+    origin: str
+    tls: TlsMaterial
+    provider: IdentityProvider
+
+    async def editor(self) -> str:
+        context = ssl.create_default_context(cafile=str(self.tls.authority))
+        async with httpx.AsyncClient(
+            base_url=self.origin, verify=context, trust_env=False
+        ) as browser:
+            query = sign_in_query(await browser.get(LOGIN))
+            self.provider.allow(query["nonce"], SUBJECT)
+            response = await browser.get(
+                CALLBACK, params={"state": query["state"], "code": CODE}
+            )
+            assert response.status_code == 303
+            token = await browser.post(
+                TOKENS, headers=mutation(browser), json={"purpose": "cli"}
+            )
+            receipt = TokenReceipt.model_validate_json(token.content)
+            ended = await browser.delete(LOGOUT, headers=mutation(browser))
+            assert ended.status_code == 204
+            return receipt.token
+
+
+@asynccontextmanager
+async def serving(
+    service: TeamService,
+    preparer: DeploymentPreparer,
+    tls: TlsMaterial,
+    provider: IdentityProvider,
+) -> AsyncGenerator[Console]:
+    package = Path(console_assets.__file__).resolve().parent
+    assert package.is_relative_to(Path(sys.prefix).resolve())
+    assets = console_assets.load_console_assets(package / "static")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(provider.exchange), trust_env=False
+        ) as transport:
+            routes = team_routes(
+                origin,
+                assets,
+                service.database,
+                service.clock,
+                replace(provider.client, redirect_uri=origin + CALLBACK),
+                transport,
+            )
+            server = ReadyServer(
+                uvicorn.Config(
+                    await service.application(preparer, routes),
+                    log_config=None,
+                    access_log=False,
+                    interface="asgi3",
+                    http="h11",
+                    proxy_headers=False,
+                    ssl_certfile=str(tls.certificate),
+                    ssl_keyfile=str(tls.key),
+                )
+            )
+            task = asyncio.create_task(server.serve(sockets=[listener]))
+            try:
+                await asyncio.wait_for(server.ready.wait(), BOUND)
+                assert server.started
+                yield Console(origin, tls, provider)
+            finally:
+                server.should_exit = True
+                await asyncio.wait_for(task, BOUND)
+
+
+async def publish(
+    repo: Path, source: bytes, console: Console, token: str
+) -> DeployResponse:
+    revision = commit(repo, source)
+    released = extract(repo, revision)
+    assert released.returncode == 0
+    target = repo / "release.py"
+    target.write_bytes(released.stdout)
+    compiled = await compile_json(target)
+    assert compiled.code == 0
+    document = repo / "graph.json"
+    document.write_bytes(compiled.stdout)
+    result = await kora(
+        ["deploy", str(document), "--json"],
+        {
+            "KORA_URL": console.origin,
+            "KORA_NAMESPACE": "default",
+            "KORA_CA_BUNDLE": str(console.tls.authority),
+            "KORA_TOKEN": token,
+        },
+    )
+    assert result.code == 0
+    return DeployResponse.model_validate_json(result.stdout)
+
+
+@dataclass(frozen=True, repr=False)
+class Launch:
+    worker: TeamWorker
+    repo: Path
+    next_source: bytes
+    token: str
+
+
+@dataclass(frozen=True, repr=False)
+class Saved:
+    run: str
+    digest: str
+
+
+async def visit(
+    console: Console,
+    root: Path,
+    version: str,
+    action: Launch | Saved,
+) -> Saved:
+    node = shutil.which("node")
+    assert node is not None
+    root.mkdir(mode=0o700)
+    observed: list[Saved] = []
+    started = asyncio.Event()
+    completed = asyncio.Event()
+
+    async def exchange(process: asyncio.subprocess.Process, _: int | None) -> None:
+        reader, writer = process.stdout, process.stdin
+        assert reader is not None
+        assert writer is not None
+
+        async def receive(expected: str) -> JsonObject:
+            try:
+                async with asyncio.timeout(45):
+                    line = await reader.readline()
+            except TimeoutError:
+                pytest.fail(f"Browser did not reach {expected}", pytrace=False)
+            if not line or len(line) > 1024:
+                pytest.fail("Browser exchange interrupted", pytrace=False)
+            data = parse_json_object(json.loads(line))
+            if data.get("type") == "failed":
+                stage = data.get("stage")
+                if isinstance(stage, str) and re.fullmatch("[a-z-]{1,32}", stage):
+                    pytest.fail(f"Browser failed at {stage}", pytrace=False)
+            assert data.get("type") == expected
+            return data
+
+        async def login(subject: str) -> None:
+            nonce = (await receive("login")).get("nonce")
+            assert isinstance(nonce, str)
+            console.provider.allow(nonce, subject)
+            await send_json(writer, {"code": CODE})
+
+        await send_json(
+            writer,
+            {
+                "origin": console.origin,
+                "authority": str(console.tls.authority),
+                "version": version,
+                "input": dict(PARAMS),
+                "answer": dict(ANSWER),
+                "run": action.run if isinstance(action, Saved) else None,
+            },
+        )
+        await login("colleague")
+        if isinstance(action, Launch):
+            await receive("selected")
+            newer = await publish(
+                action.repo, action.next_source, console, action.token
+            )
+            assert newer.number == 2
+            assert newer.graph_version_id != version
+            await send_json(writer, {"type": "published"})
+            await receive("started")
+            started.set()
+            await completed.wait()
+            await send_json(writer, {"type": "completed"})
+        evidence = await receive("result")
+        run, digest = evidence.get("run"), evidence.get("digest")
+        assert isinstance(run, str)
+        assert re.fullmatch("run_[0-9A-HJKMNP-TV-Z]{26}", run)
+        assert isinstance(digest, str)
+        assert re.fullmatch("[a-f0-9]{64}", digest)
+        observed.append(Saved(run, digest))
+        if isinstance(action, Saved):
+            await login(SUBJECT)
+            await receive("denied")
+        await receive("closed")
+        assert await reader.readline() == b""
+
+    async with asyncio.TaskGroup() as group:
+        driver = group.create_task(
+            run_node(node, DRIVER, (), root, browser_environment(root), exchange)
+        )
+        if isinstance(action, Launch):
+            await started.wait()
+            await action.worker.run_once()
+            completed.set()
+    code, stderr = driver.result()
+    assert code == 0
+    if stderr:
+        pytest.fail("Unexpected browser diagnostics", pytrace=False)
+    assert console.provider.pending is None
+    return observed[0]
+
+
+@pytest.mark.asyncio
+async def test_team_publishes_and_runs_in_chromium(
+    case: TeamCase,
+    storage_dir: Path,
+    directory: TeamDirectory,
+    signer: RSAPrivateKey,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+) -> None:
+    adopt_fixture_children()
+    service = case.service
+    provider = IdentityProvider(client, signer)
+    tls = write_tls_material(storage_dir)
+    repo = storage_dir / "source"
+    (repo / SOURCE).parent.mkdir(parents=True)
+    git(repo, "init", cwd=repo)
+    original = (EXAMPLES / "feedback/graph.py").read_bytes()
+    changed = original.replace(b"Classify each", b"Review and classify each")
+    async with service.database.transaction() as writer:
+        await writer.execute(
+            update(directory.membership)
+            .where(directory.membership.c.owner_id == case.colleague)
+            .values(operator=True)
+        )
+
+    async with (
+        service.worker(
+            case.credential, case.runner.installation, case.runner.worker, case.runner
+        ) as worker,
+        serving(service, preparer, tls, provider) as console,
+    ):
+        token = await console.editor()
+        first = await publish(repo, original, console, token)
+        assert first.number == 1
+        async with service.database.transaction() as writer:
+            graph_id = await writer.scalar(select(graph.c.id))
+            assert isinstance(graph_id, str)
+        await case.enable(graph_id, True)
+        saved = await visit(
+            console,
+            storage_dir / "launch",
+            first.graph_version_id,
+            Launch(worker, repo, changed, token),
+        )
+    await service.database.close()
+    database = Database(service.database.settings)
+    try:
+        restarted = TeamService(
+            database,
+            service.namespace_id,
+            storage_dir / "store",
+            service.clock,
+            service.diagnostics,
+        )
+        async with serving(restarted, preparer, tls, provider) as reopened:
+            after = await visit(
+                reopened, storage_dir / "read", first.graph_version_id, saved
+            )
+    finally:
+        await database.close()
+
+    assert after == saved
+    assert case.runner.turns == 1
+    assert not worker.execution.confirmed()
+    api_capture.finish()
+    diagnostics = api_capture.reader.data
+    assert len(diagnostics) > 0
+    private = [token, CODE, *provider.private, *ANSWER.values(), *PARAMS.values()]
+    if any(value.encode() in diagnostics for value in private):
+        pytest.fail("Private browser data in diagnostics", pytrace=False)
