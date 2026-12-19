@@ -10,6 +10,7 @@ from kora.client.transport import (
     IDEMPOTENCY_KEY,
     GraphDetails,
     GraphListing,
+    InboxResult,
     ListedRunEvents,
     SavedRunResult,
     ScheduleResult,
@@ -21,6 +22,7 @@ from kora.models.errors import WireRecord
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.observability import ProcessDiagnostics
+from kora.protocols.inbox import InboxAnswer, Key
 
 SCHEDULE_TOOL = "kora_schedule"
 TRIGGER_TOOL = "kora_trigger"
@@ -57,6 +59,17 @@ TRIGGER_DESCRIPTION = (
 OPTIONAL = frozenset(
     {"graph_version", "idempotency_key", "allow_unenforced_secrets", "params"}
 )
+
+
+class InboxArguments(WireRecord):
+    namespace: StrictStr
+    item: Key | None = None
+    cursor: Key | None = None
+
+
+class AnswerArguments(InboxAnswer):
+    namespace: StrictStr
+    item: Key
 
 
 class GraphArguments(WireRecord):
@@ -125,6 +138,18 @@ class OperatingTools:
                     ),
                     input_schema=ScheduleCommand.model_json_schema(),
                 ),
+                types.Tool(
+                    name="kora_inbox",
+                    description="List questions. Pass item to inspect evidence and "
+                    "revision, or cursor for the next page.",
+                    input_schema=InboxArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name="kora_respond",
+                    description="Submit the user's explicit approval or rejection "
+                    "using the exact reviewed revision.",
+                    input_schema=AnswerArguments.model_json_schema(),
+                ),
             ]
         )
 
@@ -140,6 +165,33 @@ class OperatingTools:
             except ValidationError:
                 return usage_error("Invalid weekly schedule arguments.")
             return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
+        if params.name == "kora_inbox":
+            try:
+                page = InboxArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Pass a namespace and optionally an item or cursor.")
+            if page.item is not None and page.cursor is not None:
+                return usage_error("A cursor applies only to the list.")
+            return await self.invoke(
+                params.name,
+                self.client.inbox(page.namespace, page.item, cursor=page.cursor),
+            )
+        if params.name == "kora_respond":
+            try:
+                reply = AnswerArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass namespace, item, revision, decision and optional comments."
+                )
+            answer = InboxAnswer(
+                revision=reply.revision,
+                decision=reply.decision,
+                comments=reply.comments,
+            )
+            return await self.invoke(
+                params.name,
+                self.client.inbox(reply.namespace, reply.item, answer=answer),
+            )
         if params.name == LAUNCHABLE_TOOL:
             try:
                 selected = GraphArguments.model_validate(arguments)
@@ -223,6 +275,7 @@ class OperatingTools:
             ListedRunEvents
             | TriggeredRun
             | SavedRunResult
+            | InboxResult
             | GraphListing
             | GraphDetails
             | ScheduleResult
