@@ -22,11 +22,12 @@ SECOND: JsonObject = {
     ("items", "limit", "following", "private"),
     [
         ([FIRST, {**SECOND, "graph": FIRST["graph"]}], 2, None, VERSION),
+        ([FIRST, SECOND, {**FIRST, "graph": "reportb"}], 3, None, VERSION),
         ([SECOND, FIRST], 2, None, VERSION),
         ([FIRST, SECOND], 1, None, VERSION),
         ([], 2, CURSOR, CURSOR),
     ],
-    ids=["two-defaults", "unordered", "over-limit", "same-cursor"],
+    ids=["two-defaults", "shared-version", "unordered", "over-limit", "same-cursor"],
 )
 async def test_clients_refuse_inconsistent_graph_pages(
     items: list[JsonObject], limit: int, following: str | None, private: str

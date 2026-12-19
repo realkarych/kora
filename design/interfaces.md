@@ -108,7 +108,7 @@ Both reads require current namespace read access (Viewer in team mode). They che
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
-The CLI and operating MCP reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if names repeat or arrive out of order, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. An empty page with a new cursor is valid.
+The CLI, operating MCP and [console](../web/tests/browser/graph-launch.ts) reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if graph names repeat or arrive out of order, two graphs share a `graph_version_id`, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. Different graphs can have the same version number. An empty page with a new cursor is valid.
 
 ### Schedule a weekly report
 

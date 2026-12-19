@@ -599,6 +599,8 @@ class KoraClient:
                 raise ValueError("the graph page exceeds the requested limit")
             if any(a.graph >= b.graph for a, b in pairwise(page.items)):
                 raise ValueError("graph names must be strictly increasing")
+            if len({item.graph_version_id for item in page.items}) != len(page.items):
+                raise ValueError("the graph page repeats a version ID")
             return GraphListing(page, value)
 
         values = (("limit", limit), ("cursor", cursor))

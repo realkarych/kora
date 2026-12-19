@@ -79,6 +79,8 @@ export async function graphLaunchChecks(output: string) {
   let reviewing = false
   let granted = true
   const answers: unknown[] = []
+  const monthly = { ...graph, graph: 'monthly_report', graph_version_id: 'gv_' + '2'.repeat(26) }
+  let firstPage = [{ ...graph, graph: 'daily_report' }, monthly, graph]
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -134,7 +136,7 @@ export async function graphLaunchChecks(output: string) {
       } else {
         assert.equal(request.method(), 'GET')
         assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
-        if (path === list + '?limit=100') await route.fulfill({ json: { items: [], next_cursor: 'more' } })
+        if (path === list + '?limit=100') await route.fulfill({ json: { items: firstPage, next_cursor: 'more' } })
         else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
         else if (path === details) await read(route)
         else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
@@ -147,6 +149,21 @@ export async function graphLaunchChecks(output: string) {
     })
 
     await page.goto(origin + session)
+    await page.getByRole('button', { name: 'default' }).press('Enter')
+    await page.locator('.graph-catalog [role="alert"], .graph-catalog ul').waitFor()
+
+    assert.equal(await page.locator('.graph-catalog li').count(), 0)
+    assert.match(await page.getByRole('alert').innerText(), /CLT003/u)
+    assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
+    firstPage = [{ ...graph, graph: 'daily_report', graph_version_id: 'gv_' + '1'.repeat(26) }, monthly, graph]
+
+    await reload.click()
+    await select.waitFor()
+
+    assert.equal(await page.locator('.graph-catalog li').count(), 3)
+    assert.equal(submissions.length, 0)
+    firstPage = []
+    await page.getByRole('button', { name: 'Your session' }).click()
     await inspect(page)
     await appearance(page, output)
 
