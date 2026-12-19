@@ -6,6 +6,7 @@ import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
 import { events, saved } from './run-result.ts'
+import { checkSessionRow } from './session-run.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const root = '/console/api/v1/namespaces/default/'
@@ -316,6 +317,7 @@ export async function graphLaunchChecks(output: string) {
       await respond(route)
     }
     await page.goto(origin + session)
+    await checkSessionRow(page)
     await page.getByRole('button', { name: 'Inbox' }).click()
     await page.getByText(item.question).click()
     await page.getByText('Versions and SHA-256 digests').click()

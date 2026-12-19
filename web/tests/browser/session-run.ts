@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import type { Locator, Page } from 'playwright'
 
 const sample = 'run_00000000000000000000000001'
-const choice = (page: Page, name: string) => page.getByRole('row')
+const grant = (page: Page, name: string) => page.getByRole('row')
   .filter({ has: page.getByRole('rowheader', { name, exact: true }) })
-  .getByRole('button', { name: 'Open run by ID' })
+const choice = (page: Page, name: string) => grant(page, name).getByRole('button', { name: 'Open run by ID' })
 
 export async function chooseRun(page: Page, name: string, id: string): Promise<Locator> {
   const button = choice(page, name)
@@ -57,17 +57,42 @@ export async function checkChoices(page: Page) {
   await last.fill(sample)
 }
 
-export async function checkShortName(page: Page) {
-  const button = choice(page, 'a')
-  const name = page.getByRole('button', { name: 'a', exact: true })
-  const largeEnough = (item: Locator) => item.evaluate(el => {
+async function checkAction(button: Locator) {
+  await button.scrollIntoViewIfNeeded()
+
+  assert(await button.isEnabled())
+  assert(await button.evaluate(el => {
     const box = el.getBoundingClientRect()
     return box.width >= 44 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth
-  })
+      && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  }))
+}
+
+export async function checkSessionRow(page: Page) {
+  const row = grant(page, 'default')
+  const transcripts = row.getByRole('cell').filter({ hasText: 'Yes' })
+  const inbox = transcripts.getByRole('button', { name: 'Inbox' })
+  await inbox.waitFor()
+  await page.evaluate(async () => { await document.fonts.ready })
+
+  for (const width of [375, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+
+    assert(await page.getByRole('columnheader', { name: 'Transcripts' }).isVisible())
+    assert(await transcripts.getByText('Yes', { exact: true }).isVisible())
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await checkAction(row.getByRole('button', { name: 'default' }))
+    await checkAction(inbox)
+    await checkAction(choice(page, 'default'))
+  }
+}
+
+export async function checkShortName(page: Page) {
+  const name = page.getByRole('button', { name: 'a', exact: true })
 
   assert.equal(page.viewportSize()?.width, 375)
   assert.equal(await page.locator('textarea').count(), 0)
-  assert(await largeEnough(name))
-  assert(await largeEnough(button))
+  await checkAction(name)
+  await checkAction(choice(page, 'a'))
   await chooseRun(page, 'a', sample)
 }
