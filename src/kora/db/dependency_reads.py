@@ -28,6 +28,19 @@ class BodyIteration:
     wrapper: str
     number: int
 
+    def path(self, name: str) -> str:
+        if not self.valid() or not LOCAL_NAME.fullmatch(name):
+            raise ValueError("invalid body occurrence")
+        return f"{self.wrapper}@{self.number}.{name}"
+
+    def owns(self, path: str) -> bool:
+        local = path.rpartition(".")[2]
+        return (
+            self.valid()
+            and LOCAL_NAME.fullmatch(local) is not None
+            and self.path(local) == path
+        )
+
     def valid(self) -> bool:
         return (
             type(self.number) is int
@@ -37,7 +50,7 @@ class BodyIteration:
         )
 
 
-def _current_body(run_id: str, body: BodyIteration | None) -> ColumnElement[bool]:
+def current_body(run_id: str, body: BodyIteration | None) -> ColumnElement[bool]:
     if body is None:
         return true()
     wrapper = node_instance.alias("wrapper").c
@@ -58,17 +71,22 @@ def _current_body(run_id: str, body: BodyIteration | None) -> ColumnElement[bool
 
 
 def _instance(
-    table: FromClause, run_id: str, name: str, body: BodyIteration | None
+    table: FromClause,
+    run_id: str,
+    name: str,
+    body: BodyIteration | None,
+    invariant: bool = False,
 ) -> ColumnElement[bool]:
     if not LOCAL_NAME.fullmatch(name):
         return false()
     node = table.c
-    path = name if body is None else f"{body.wrapper}@{body.number}.{name}"
+    number = 1 if body is None or invariant else body.number
+    path = name if body is None else f"{body.wrapper}@{number}.{name}"
     return and_(
         node.run_id == run_id,
         node.node_path == path,
         node.top_level.is_(body is None),
-        node.subgraph_attempt == (1 if body is None else body.number),
+        node.subgraph_attempt == number,
     )
 
 
@@ -88,6 +106,7 @@ async def read_dependency_node(
     *,
     node_id: str | None = None,
     body: BodyIteration | None = None,
+    invariant: bool = False,
 ) -> DependencyNodeState | None:
     if body is not None and not body.valid():
         return None
@@ -97,8 +116,17 @@ async def read_dependency_node(
         fields.current_attempt_id.is_(None),
         fields.deadline_expired_at.is_(None),
     ).where(
-        _current_body(run_id, body),
-        _instance(node_instance, run_id, path, body),
+        current_body(run_id, body),
+        (
+            _instance(node_instance, run_id, path, body, invariant)
+            if body is not None or kind != "subgraph" or not LOCAL_NAME.fullmatch(path)
+            else and_(
+                fields.run_id == run_id,
+                fields.top_level.is_(True),
+                fields.node_path == path,
+                fields.subgraph_attempt.between(1, 100),
+            )
+        ),
         fields.kind == kind,
         fields.trigger_rule == trigger_rule,
     )
@@ -120,6 +148,7 @@ async def selected_target(
     consumed: dict[str, str] | None = None,
     source: tuple[str, str] | None = None,
     body: BodyIteration | None = None,
+    invariant: bool = False,
 ) -> str | None:
     if (
         not targets
@@ -158,7 +187,9 @@ async def selected_target(
         artifact = artifact_version.c
         active = attempt.c
         instances = (
-            node_instance.join(parent, _instance(parent, run_id, producer, body))
+            node_instance.join(
+                parent, _instance(parent, run_id, producer, body, invariant)
+            )
             .join(attempt, active.id == parent.c.current_attempt_id)
             .join(
                 artifact_version,
@@ -182,7 +213,7 @@ async def selected_target(
         select(selection, current)
         .select_from(instances)
         .where(
-            _current_body(run_id, body),
+            current_body(run_id, body),
             _instance(node_instance, run_id, owner, body),
             node.kind == "branch",
             node.status == "succeeded",

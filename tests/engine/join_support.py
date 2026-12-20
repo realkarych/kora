@@ -5,6 +5,7 @@ from typing import cast
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.graph_deployment_limits import READ
 from kora.db.attempt_capacity import AttemptCapacity, read_attempt_capacity
 from kora.db.connection import Database
 from kora.db.graph_resource_transport import graph_resource_binary_projection
@@ -321,14 +322,27 @@ async def join_case(
     worker_slots: int = 2,
     routed: bool = False,
 ) -> JoinCase:
+    raw = join_ir(rule, optional=optional, slots=slots, routed=routed)
+    return await prepared_graph_case(database, raw, "left", worker_slots)
+
+
+async def prepared_graph_case(
+    database: Database,
+    raw: JsonObject,
+    root: str,
+    worker_slots: int,
+    *,
+    subgraph_retries: bool = False,
+) -> JoinCase:
     async with database.transaction() as writer:
         seed = Seeder(writer)
         namespace = await seed.namespace()
         scope = GraphResourceScope(
             namespace, await seed.graph(namespace), seed.new_id()
         )
-    raw = join_ir(rule, optional=optional, slots=slots, routed=routed)
-    checked = await save_readiness_source(database, scope, raw)
+    checked = await save_readiness_source(
+        database, scope, raw, subgraph_retries=subgraph_retries
+    )
     document = read_document(checked.canonical_ir, TextBudget(MAX_IR))
     readiness = graph_readiness(scope, checked.pin, document.graph)
     materialization = prepare_run_materialization(
@@ -366,7 +380,11 @@ async def join_case(
             ),
         )
     source = await attempt_admission_case(
-        database, promotion=promotion, node_path="left", readiness=readiness
+        database,
+        promotion=promotion,
+        node_path=root,
+        readiness=readiness,
+        graph_limits=READ if subgraph_retries else GRAPH_LIMITS,
     )
     async with database.read_transaction() as reader:
         ids = {
