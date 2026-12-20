@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import hmac
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,10 +7,10 @@ from starlette.requests import Request
 
 from kora.db.completion import complete
 from kora.observability import ProcessDiagnostics, SecretAdmissionError
-from kora.protocols.secret_value import SecretScope, SecretValue
+from kora.protocols.secret_value import SecretScope
 from kora.protocols.time import Clock
 
-WebhookKey = Callable[[str, SecretScope], SecretValue | None]
+WebhookKey = Callable[[str, bytes, str, SecretScope], bool]
 
 
 class InvalidDelivery(Exception):
@@ -63,23 +61,8 @@ class SignedDelivery:
     ) -> bool:
         scope = SecretScope(diagnostics)
         try:
-            secret = resolve(binding_id, scope)
-            if secret is None:
-                return False
-            value = secret.reveal()
-            if not value.startswith("whsec_"):
-                return False
-            encoded = value.removeprefix("whsec_")
-            key = base64.b64decode(encoded, validate=True)
-            if not 24 <= len(key) <= 64 or base64.b64encode(key).decode() != encoded:
-                return False
             prefix = f"{self.delivery_id}.{self.timestamp}.".encode()
-            digest = hmac.digest(key, prefix + payload, "sha256")
-            expected = "v1," + base64.b64encode(digest).decode()
-            matched = False
-            for signature in self.signatures.split(" "):
-                matched |= hmac.compare_digest(signature, expected)
-            return matched
+            return resolve(binding_id, prefix + payload, self.signatures, scope)
         except (SecretAdmissionError, ValueError):
             return False
         finally:

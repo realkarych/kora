@@ -118,6 +118,11 @@ async def _migration_turn(settings: DatabaseSettings) -> AsyncGenerator[None]:
                 del _turns[key]
 
 
+def require_installed_schema(database: Database) -> None:
+    if database.dialect is Dialect.POSTGRESQL:
+        database.require_installed_schema(head_revision(alembic_config()))
+
+
 def is_current_revision(connection: Connection) -> bool:
     return current_revision(connection) == head_revision(alembic_config(connection))
 
@@ -200,6 +205,7 @@ __all__ = [
     "MigrationReport",
     "current_revision",
     "database_is_at_head",
+    "require_installed_schema",
     "schema_differences",
     "upgrade_database",
     "upgrade_to_head",

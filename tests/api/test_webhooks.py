@@ -25,7 +25,7 @@ from kora.db.connection import Database
 from kora.db.tables import api_token, namespace
 from kora.db.tokens import revoke_token
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
-from kora.protocols.secret_value import SecretScope, SecretValue
+from kora.protocols.secret_value import SecretScope
 from kora.standalone.console import InstalledConsole
 from kora.standalone.webhook_keys import webhook_keys
 from tests.api.deployment_cases import HARNESS, preparer
@@ -577,11 +577,16 @@ async def test_cancelled_delivery_keeps_its_slot_until_key_read_finishes(
     keys = webhook_keys(hooks.directory)
     assert keys is not None
 
-    def held(binding_id: str, scope: SecretScope) -> SecretValue | None:
+    def held(
+        binding_id: str,
+        signed_payload: bytes,
+        signatures: str,
+        scope: SecretScope,
+    ) -> bool:
         loop.call_soon_threadsafe(entered.put_nowait, True)
         if not release.wait(20):
             raise AssertionError("The test did not release the key read.")
-        return keys(binding_id, scope)
+        return keys(binding_id, signed_payload, signatures, scope)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=hooks.app(keys=held)),
