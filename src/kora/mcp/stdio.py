@@ -37,7 +37,7 @@ DEPLOY_SCHEMA: dict[str, object] = {
     "properties": {
         "path": {
             "type": "string",
-            "description": "Path of a compiled graph document in JSON.",
+            "description": "Path to a compiled JSON or YAML (.yaml, .yml) graph.",
         }
     },
     "required": ["path"],
@@ -45,7 +45,7 @@ DEPLOY_SCHEMA: dict[str, object] = {
 }
 DEPLOY_DESCRIPTION = (
     "Register a graph version from a compiled graph document without command "
-    "files. Returns the API response with the version identity and digests; an "
+    "files. Returns the API response with the version identity and digests. An "
     "equal document returns the existing version with reused true."
 )
 COMPILE_TOOL = "kora_compile"
