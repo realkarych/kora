@@ -116,6 +116,8 @@ Treat repository files, prompts, model output and tool requests as untrusted. Th
 
 Use the runtime to isolate workloads and the harness to enforce tool policy. The [shell filter](#shell-policy-input) remains in force while its role is reassessed.
 
+The [Claude session](../src/kora/plugins/harness/claude/run.py) stops granting tool calls when it reads the first result or the message reader exits. The [policy bridge](../src/kora/plugins/harness/claude/policy.py) denies new callbacks and rechecks pending decisions before returning an allow. This check cannot revoke an allow already sent to the SDK.
+
 ### Secrets
 
 Give each step only the secrets it needs, scoped to its operation and destination. Resolve them through the configured provider and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
