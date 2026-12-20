@@ -16,7 +16,6 @@ from kora.db import (
     MIGRATION_STARTED,
 )
 from kora.db.artifact_reads_schema import artifact_reads_available
-from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     SQLITE_BUSY_TIMEOUT_SECONDS,
@@ -38,6 +37,8 @@ from kora.db.migrations.environment import (
     schema_differences,
     upgrade_to_head,
 )
+from kora.db.run_list_schema import run_list_available
+from kora.db.run_list_v1 import RUN_LIST_REVISION
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.db.webhook_binding_schema import webhook_binding_available
 from kora.observability import ComponentLogger, current_diagnostics
@@ -142,6 +143,8 @@ async def database_is_at_head(database: Database) -> bool:
             return False
         if not await connection.run_sync(artifact_reads_available):
             return False
+        if not await connection.run_sync(run_list_available):
+            return False
         return database.dialect is not Dialect.SQLITE or await sqlite_catalog_matches(
             connection, expected=True
         )
@@ -170,7 +173,7 @@ async def _upgrade(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == ARTIFACT_READS_REVISION
+            and head_revision(alembic_config()) == RUN_LIST_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -185,7 +188,7 @@ async def _upgrade(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = ARTIFACT_READS_REVISION
+        revision = RUN_LIST_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:

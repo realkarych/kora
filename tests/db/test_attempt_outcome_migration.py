@@ -98,8 +98,8 @@ async def test_outcome_migration_preserves_unrecorded_history(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0004",
-            "artifact_reads_0039",
-            35,
+            "run_list_0040",
+            36,
         )
         assert after == before.history
         assert_attempt_schema_extension(
@@ -219,8 +219,8 @@ async def test_outcome_migration_recovers_partial_schema(
         assert locks == 0
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0004",
-            "artifact_reads_0039",
-            35,
+            "run_list_0040",
+            36,
         )
         assert differences == []
         assert stage.database is not None

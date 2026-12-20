@@ -13,6 +13,7 @@ from kora.db.artifact_reads_v1 import (
 from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgradeRefused
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.run_list_v1 import RUN_LIST_REVISION
 from kora.db.tables import artifact_lineage, artifact_version
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.db.webhook_binding_schema import webhook_binding_available
@@ -149,16 +150,16 @@ async def test_artifact_reads_migration_upgrades_and_refuses_downgrade(
     assert pre_head is False
     assert (report.from_revision, report.to_revision, report.steps) == (
         WEBHOOK_BINDING_REVISION,
-        ARTIFACT_READS_REVISION,
-        1,
+        RUN_LIST_REVISION,
+        2,
     )
     assert repeat.steps == 0
     assert head_up is True
-    assert up_rev == ARTIFACT_READS_REVISION
+    assert up_rev == RUN_LIST_REVISION
     assert up_available is True
     assert up_team is True
     assert post_head is True
-    assert post_rev == ARTIFACT_READS_REVISION
+    assert post_rev == RUN_LIST_REVISION
     assert post_available is True
     assert post_webhook is True
     assert ARTIFACT_RUN_STATUS_INDEX in post_artifact_indexes
@@ -166,6 +167,34 @@ async def test_artifact_reads_migration_upgrades_and_refuses_downgrade(
     assert ARTIFACT_LINEAGE_DOWNSTREAM_INDEX in post_lineage_indexes
     assert sorted([up_id, down_id]) == list(post_artifacts)
     assert post_edges == [(down_id, "groups", up_id, "consumed")]
+
+
+@pytest.mark.asyncio
+async def test_artifact_reads_revision_still_refuses_downgrade(
+    empty_database_settings: DatabaseSettings,
+) -> None:
+    await prepare_revision(empty_database_settings, ARTIFACT_READS_REVISION)
+    database = Database(empty_database_settings)
+
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match="^restore a compatible backup to downgrade artifact reads$",
+        ):
+            async with database.migration_connection() as migrator:
+                await migrator.run_sync(
+                    lambda sync: command.downgrade(
+                        alembic_config(sync), WEBHOOK_BINDING_REVISION
+                    )
+                )
+        async with database.read_snapshot() as reader:
+            revision = await reader.run_sync(current_revision)
+            present = await reader.run_sync(artifact_reads_available)
+    finally:
+        await database.close()
+
+    assert revision == ARTIFACT_READS_REVISION
+    assert present
 
 
 @pytest.mark.asyncio
