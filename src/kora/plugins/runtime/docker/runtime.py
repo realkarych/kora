@@ -1,7 +1,7 @@
 import math
 import re
 import secrets
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Final, Literal, Never, cast
@@ -48,6 +48,7 @@ from kora.plugins.runtime.docker.spec import (
 from kora.plugins.runtime.docker.verifier import (
     DEFAULT_CGROUP_ROOT,
     VerificationError,
+    cgroup_v2_absent,
     cleanup_verified_container,
     parse_rfc3339,
     resolve_ambiguous_create,
@@ -57,6 +58,7 @@ from kora.plugins.runtime.docker.verifier import (
 )
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
+from kora.protocols.deadlines import NANOSECONDS_PER_SECOND, remaining_ns
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.evidence import (
     ContainerLabels,
@@ -232,6 +234,43 @@ def _valid_started_at(state: Mapping[str, object]) -> str | None:
     if not isinstance(raw, str) or not raw or raw == ZERO_TIMESTAMP:
         return None
     return raw
+
+
+def _verify_volume(
+    volume: Mapping[str, object] | None, name: str, labels: Mapping[str, str]
+) -> None:
+    if (
+        volume is None
+        or volume.get("Name") != name
+        or volume.get("Driver") != "local"
+        or volume.get("Labels") != labels
+        or volume.get("Options") not in (None, {})
+    ):
+        raise VerificationError("volume_mismatch")
+
+
+def _verify_unstarted(inspected: Mapping[str, object]) -> None:
+    state = _extract_state(inspected)
+    restart_count = inspected.get("RestartCount")
+    pid = state.get("Pid")
+    exit_code = state.get("ExitCode")
+    if (
+        state.get("Status") != "created"
+        or state.get("Running", False) is not False
+        or state.get("Restarting", False) is not False
+        or state.get("Dead", False) is not False
+        or state.get("Error", "") != ""
+        or type(restart_count) is not int
+        or restart_count != 0
+        or type(pid) is not int
+        or pid != 0
+        or type(exit_code) is not int
+        or exit_code != 0
+        or state.get("StartedAt") != ZERO_TIMESTAMP
+        or state.get("FinishedAt") != ZERO_TIMESTAMP
+        or state.get("OOMKilled") is not False
+    ):
+        raise VerificationError("invalid_state")
 
 
 def _bounded_exit_code(exit_code: int) -> int:
@@ -579,13 +618,7 @@ class DockerRuntime:
             volume = self.engine.inspect_volume(spec.volume_name)
             if volume is None:
                 volume = self.engine.create_volume(spec.volume_name, spec.labels)
-            if (
-                volume.get("Name") != spec.volume_name
-                or volume.get("Driver") != "local"
-                or volume.get("Labels") != spec.labels
-                or volume.get("Options") not in (None, {})
-            ):
-                raise VerificationError("volume_mismatch")
+            _verify_volume(volume, spec.volume_name, spec.labels)
         except (EngineError, VerificationError) as error:
             self._refuse_from_error(ctx, "submit", error)
         try:
@@ -796,6 +829,12 @@ class DockerRuntime:
 
     async def start(self, handle: Handle, ctx: ProtocolContext) -> None:
         """Verify hardening and start a previously created candidate container."""
+        await self.start_if(handle, ctx, allowed=lambda: True)
+
+    async def start_if(
+        self, handle: Handle, ctx: ProtocolContext, *, allowed: Callable[[], bool]
+    ) -> bool:
+        """Recheck permission after inspection, immediately before Engine start."""
         record = self._binding_for_handle(handle, ctx, "start")
         labels = self._verify_expected_labels(record, ctx, "start")
         if record.container_id is None:
@@ -824,7 +863,7 @@ class DockerRuntime:
             except (EngineError, VerificationError) as error:
                 self._refuse_from_error(ctx, "start", error)
             self._emit_lifecycle(ctx, "start", "already_running")
-            return
+            return True
         if record.state != BindingState.CREATED:
             self._refuse(
                 ctx,
@@ -845,14 +884,9 @@ class DockerRuntime:
                 expected_labels_digest=record.labels_digest,
             )
             verify_hardened_config(inspected, expected_volume_id=record.volume_id)
-            pre_state = _extract_state(inspected)
-            restart_count = inspected.get("RestartCount")
-            if (
-                pre_state.get("Status") != "created"
-                or isinstance(restart_count, bool)
-                or restart_count != 0
-            ):
-                raise VerificationError("invalid_state")
+            _verify_unstarted(inspected)
+            if not allowed():
+                return False
             self.engine.start_container(record.container_id)
             after = self.engine.inspect_container(record.container_id)
             if after is None:
@@ -880,6 +914,49 @@ class DockerRuntime:
         except (EngineError, RegistryError, VerificationError) as error:
             self._refuse_from_error(ctx, "start", error)
         self._emit_lifecycle(ctx, "start", "started")
+        return True
+
+    def discard_unstarted(self, handle: Handle, ctx: ProtocolContext) -> None:
+        """Discard a never-launched reservation without retiring its authority."""
+        record = self._binding_for_handle(handle, ctx, "discard_unstarted")
+        labels = self._verify_expected_labels(record, ctx, "discard_unstarted")
+        container_id = record.container_id
+        volume = record.volume_id
+        try:
+            if (
+                record.state != BindingState.CREATED
+                or record.started_at is not None
+                or record.role != "candidate"
+                or container_id is None
+                or volume != record.key.volume_name()
+            ):
+                raise VerificationError("invalid_state")
+            _verify_volume(self.engine.inspect_volume(volume), volume, labels)
+            inspected = self.engine.inspect_container(container_id)
+            if inspected is None:
+                raise VerificationError("container_missing")
+            verify_container_identity(
+                inspected,
+                expected_id=container_id,
+                expected_name=record.container_name,
+                expected_image_digest=record.image_digest,
+                expected_labels=labels,
+                expected_labels_digest=record.labels_digest,
+            )
+            verify_hardened_config(inspected, expected_volume_id=volume)
+            _verify_unstarted(inspected)
+            if not cgroup_v2_absent(container_id, self._cgroup_root):
+                raise VerificationError("cgroup_still_present")
+            self.engine.remove_unstarted_container(container_id)
+            if self.engine.inspect_container(container_id) is not None:
+                raise VerificationError("resource_still_present")
+            _verify_volume(self.engine.inspect_volume(volume), volume, labels)
+            self.engine.remove_volume(volume, force=False)
+            if self.engine.inspect_volume(volume) is not None:
+                raise VerificationError("resource_still_present")
+        except (EngineError, VerificationError) as error:
+            self._refuse_from_error(ctx, "discard_unstarted", error)
+        self._emit_lifecycle(ctx, "discard_unstarted", "discarded")
 
     async def lookup(self, attempt_id: str, ctx: ProtocolContext) -> Handle | None:
         """Recover an existing binding handle for an attempt without creating one."""
@@ -1000,15 +1077,45 @@ class DockerRuntime:
         except (EngineError, VerificationError) as error:
             self._refuse_from_error(ctx, "status", error)
 
-    async def request_stop(self, handle: Handle, ctx: ProtocolContext) -> None:
-        """Stop a bound candidate without asserting that the host proved termination."""
-        status = await self.status(handle, ctx)
-        if status.state == "running":
+    async def request_stop(
+        self, handle: Handle, ctx: ProtocolContext, *, escalate_at_ns: int
+    ) -> None:
+        """Reinspect the original binding before retrying an ambiguous stop once."""
+        record = self._binding_for_handle(handle, ctx, "request_stop")
+        container_id = record.container_id
+        if container_id is None:
+            self._refuse(
+                ctx, "request_stop", "missing_container_id", "missing container"
+            )
+        for attempt in range(2):
+            status = await self.status(handle, ctx)
+            if status.state != "running":
+                return
+            remaining = remaining_ns(escalate_at_ns, ctx.clock.monotonic_ns())
+            timeout = (remaining + NANOSECONDS_PER_SECOND - 1) // NANOSECONDS_PER_SECOND
             try:
-                container_id = validate_container_id(handle.data.get("container_id"))
-                self.engine.stop_container(container_id, timeout_seconds=0)
+                self.engine.stop_container(container_id, timeout_seconds=timeout)
+                return
             except EngineError as error:
-                self._refuse_from_error(ctx, "request_stop", error)
+                if (
+                    error.code not in {"timeout", "transport_error"}
+                    or record.started_at is None
+                ):
+                    self._refuse_from_error(ctx, "request_stop", error)
+                if attempt == 1 and (await self.status(handle, ctx)).state != "exited":
+                    self._refuse_from_error(ctx, "request_stop", error)
+
+    def confirm_cancellation(self, handle: Handle, ctx: ProtocolContext) -> None:
+        """Persist termination after the worker has stopped the witnessed candidate."""
+        record = self._binding_for_handle(handle, ctx, "cancel")
+        self._ensure_terminated(
+            record,
+            stop_if_running=False,
+            timeout_seconds=0,
+            ctx=ctx,
+            operation="cancel",
+        )
+        self._emit_lifecycle(ctx, "cancel", "terminated")
 
     async def cancel(
         self, handle: Handle, grace: timedelta, ctx: ProtocolContext

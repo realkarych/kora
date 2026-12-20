@@ -253,6 +253,15 @@ class InMemoryDockerEngine:
             st["OOMKilled"] = self.stop_oom_killed
             st["FinishedAt"] = self.finished_at_value
 
+    def remove_unstarted_container(self, container_id: str) -> None:
+        self.calls.append(("remove_unstarted_container", container_id))
+        record = self.containers[container_id]
+        if cast(JsonObject, record["State"])["Status"] != "created":
+            raise EngineError("unexpected_status", status=409)
+        if not self.keep_container_on_delete:
+            self.containers.pop(container_id)
+            self.container_names.pop(str(record["Name"]).lstrip("/"))
+
     def remove_container_and_volume(self, container_id: str, volume_name: str) -> None:
         validated = validate_container_id(container_id)
         self.calls.append(("remove_container_and_volume", validated))

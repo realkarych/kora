@@ -3,7 +3,9 @@ import base64
 import json
 import signal
 import threading
-from datetime import timedelta
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import datetime, timedelta
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,13 +30,19 @@ from kora.plugins.runtime.docker import (
     BindingState,
     DockerRuntime,
     DockerRuntimeConfiguration,
+    EngineError,
     cgroup_paths,
 )
 from kora.plugins.runtime.docker.spec import JsonObject
+from kora.protocols.deadline_records import (
+    DeadlineEnvelope,
+    DeadlineValue,
+    instant_text,
+)
 from kora.protocols.evidence import EvidenceScope
 from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.history import chain_step, record_bytes
-from kora.protocols.worker_heartbeats import WorkerHeartbeat
+from kora.protocols.worker_heartbeats import PublicationExpectation, WorkerHeartbeat
 from kora.runner.registry import FirstClosureRecord
 from kora.standalone.team_docker_worker import (
     DockerHost,
@@ -207,6 +215,7 @@ def test_worker_refuses_malformed_ca(
     "problem",
     [
         "incarnation",
+        "missing_incarnation",
         "worker",
         "domain",
         "epoch",
@@ -228,7 +237,10 @@ def test_invalid_docker_installation_cannot_register(
 ) -> None:
     image: JsonObject = {"Id": IMAGE_DIGEST, "Config": {"Env": []}}
     state = FakeEngineState(images={IMAGE_REF: image})
-    settings = read_http_worker_settings(_environment())
+    environment = _environment()
+    if problem == "missing_incarnation":
+        del environment["KORA_WORKER_INCARNATION_ID"]
+    settings = read_http_worker_settings(environment)
     with run_fake_engine(state) as engine:
         config, host, _ = _profile(tmp_path, engine.socket_path)
         path = tmp_path / "worker.json"
@@ -340,6 +352,16 @@ def test_once_command_registers_and_claims_with_a_qualified_host(
     assert BEARER not in str(api_capture.finish())
 
 
+class ManualClock(AuthorityClock):
+    elapsed: int = 0
+
+    def now(self) -> datetime:
+        return self.moment + timedelta(seconds=self.elapsed)
+
+    def monotonic_ns(self) -> int:
+        return self.elapsed * 1_000_000_000
+
+
 class CandidateEngine(InMemoryDockerEngine):
     def __init__(self, host: DockerHost, mode: str) -> None:
         super().__init__(images={IMAGE_REF: {"Id": IMAGE_DIGEST}})
@@ -347,6 +369,29 @@ class CandidateEngine(InMemoryDockerEngine):
         self.mode = mode
         self.running = threading.Event()
         self.reads = 0
+        self.created_reads = 0
+        self.gate = threading.Event()
+        self.resume = threading.Event()
+        self.stop_timeouts: list[int] = []
+        self.stop_fault = ""
+        self.clock = ManualClock()
+
+    def pause(self) -> None:
+        self.gate.set()
+        if not self.resume.wait(5):
+            raise TimeoutError
+
+    def inspect_image(self, image_ref: str) -> JsonObject | None:
+        image = super().inspect_image(image_ref)
+        if self.mode == "reservation" and not self.gate.is_set():
+            self.pause()
+        return image
+
+    def create_container(self, name: str, spec: Mapping[str, object]) -> JsonObject:
+        created = super().create_container(name, spec)
+        if self.mode == "creation":
+            self.pause()
+        return created
 
     def start_container(self, container_id: str) -> None:
         super().start_container(container_id)
@@ -356,18 +401,37 @@ class CandidateEngine(InMemoryDockerEngine):
             (path / "cgroup.events").write_text("populated 1\n")
 
     def stop_container(self, container_id: str, *, timeout_seconds: int = 10) -> None:
+        self.stop_timeouts.append(timeout_seconds)
+        if self.stop_fault == "persistent":
+            raise EngineError("timeout")
+        if len(self.stop_timeouts) == 1 and self.stop_fault in (
+            "before",
+            "changed",
+            "both",
+        ):
+            self.clock.elapsed += 7
+            if self.stop_fault == "changed":
+                state = cast(JsonObject, self.containers[container_id]["State"])
+                state["StartedAt"] = "2026-12-19T21:00:04Z"
+            raise EngineError("timeout")
         super().stop_container(container_id, timeout_seconds=timeout_seconds)
         if self.mode not in ("lingering", "unseen"):
             path = cgroup_paths(container_id, self.host.cgroup_root)[0]
             (path / "cgroup.events").unlink()
             path.rmdir()
+        if self.stop_fault in ("after", "both"):
+            raise EngineError("transport_error")
 
     def inspect_container(self, container_id_or_name: str) -> JsonObject | None:
         inspected = super().inspect_container(container_id_or_name)
-        if (
-            inspected is None
-            or cast(JsonObject, inspected["State"])["Status"] != "running"
-        ):
+        if inspected is None:
+            return None
+        status = cast(JsonObject, inspected["State"])["Status"]
+        if status == "created":
+            self.created_reads += 1
+            if self.mode == "inspection" and self.created_reads == 2:
+                self.pause()
+        if status != "running":
             return inspected
         self.reads += 1
         if self.reads == 1:
@@ -443,12 +507,21 @@ async def test_candidate_releases_only_after_verified_exit_and_never_invents_a_r
     filename = ack.quiescence.evidence_ref.removeprefix("registry:")
     leaf = executor.runtime.registry.root / "dispatchers" / filename
     assert FirstClosureRecord.model_validate_json(leaf.read_bytes()).closure == ack
+
+
+def test_local_profile_rejects_a_docker_claim(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "zero")
+
     with pytest.raises(FirstAgentMismatch):
         prepare_team_request(
             claim,
             executor.installation,
             version=executor.installation.harness.implementation_version,
         )
+
+    assert not engine.calls
 
 
 @pytest.mark.asyncio
@@ -474,11 +547,192 @@ async def test_unverified_container_cannot_acknowledge_or_release(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["stop", "cancel"])
+@pytest.mark.parametrize("mode", ["stop", "cancel", "retry"])
 async def test_worker_joins_and_cleans_a_running_candidate_on_interrupt(
     tmp_path: Path, api_capture: Capture, mode: str
 ) -> None:
     executor, engine, claim = _candidate(tmp_path, api_capture, "wait")
+    if mode == "retry":
+        engine.stop_fault = "before"
+    payload = executor.prepare_request(claim)
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 10
+    outcome = None
+
+    task = asyncio.create_task(
+        executor.execute(claim, payload, deadline=deadline, stop=stop)
+    )
+    started = await asyncio.to_thread(engine.running.wait, 5)
+    if mode != "cancel":
+        stop.set()
+        outcome = await task
+    else:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert started
+    if mode != "cancel":
+        assert outcome is not None
+        assert outcome.closure is None
+    assert engine.stop_timeouts == ([0, 0] if mode == "retry" else [0])
+    assert not engine.containers
+    assert not engine.volumes
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["creation", "inspection"])
+@pytest.mark.parametrize("reason", ["cancel", "cutoff"])
+async def test_interrupt_before_start_discards_only_verified_unstarted_resources(
+    tmp_path: Path, api_capture: Capture, stage: str, reason: str
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, stage)
+    executor = replace(executor, clock=engine.clock)
+    payload = executor.prepare_request(claim)
+    loop = asyncio.get_running_loop()
+    outcome = None
+
+    task = asyncio.create_task(
+        executor.execute(
+            claim, payload, deadline=loop.time() + 10, stop=asyncio.Event()
+        )
+    )
+    gated = await asyncio.to_thread(engine.gate.wait, 5)
+    if reason == "cancel":
+        task.cancel()
+        loop.call_soon(engine.resume.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        engine.clock.elapsed = 11
+        engine.resume.set()
+        outcome = await task
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+
+    assert gated
+    assert not any(op == "start_container" for op, _ in engine.calls)
+    assert not engine.stop_timeouts
+    assert not engine.containers
+    assert not engine.volumes
+    assert len(records) == 1
+    assert records[0].started_at is None
+    assert records[0].termination is None
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+    if reason == "cutoff":
+        assert outcome is not None
+        assert outcome.closure is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "conflict", ["start", "running", "cgroup", "volume", "identity"]
+)
+async def test_unproven_prestart_state_retains_the_binding_and_resources(
+    tmp_path: Path, api_capture: Capture, conflict: str
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "inspection")
+    payload = executor.prepare_request(claim)
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(
+        executor.execute(
+            claim, payload, deadline=loop.time() + 10, stop=asyncio.Event()
+        )
+    )
+    gated = await asyncio.to_thread(engine.gate.wait, 5)
+    (container_id,) = engine.containers
+    record = engine.containers[container_id]
+    if conflict == "start":
+        cast(JsonObject, record["State"])["StartedAt"] = engine.started_at_value
+    elif conflict == "running":
+        cast(JsonObject, record["State"])["Running"] = True
+    elif conflict == "cgroup":
+        cgroup_paths(container_id, engine.host.cgroup_root)[0].mkdir(parents=True)
+    elif conflict == "volume":
+        next(iter(engine.volumes.values()))["Labels"] = {}
+    else:
+        record["Name"] = "/foreign"
+
+    task.cancel()
+    loop.call_soon(engine.resume.set)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+
+    assert gated
+    assert not any(op == "start_container" for op, _ in engine.calls)
+    assert engine.containers
+    assert engine.volumes
+    assert len(records) == 1
+    assert records[0].termination is None
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "elapsed", "expected"),
+    [
+        ("", 5, [30]),
+        ("before", 5, [30, 23]),
+        ("after", 5, [30]),
+        ("both", 5, [30, 23]),
+        ("", 20, [15]),
+        ("", 36, [0]),
+    ],
+)
+async def test_deadline_stop_preserves_original_escalation_and_verifies_exit(
+    tmp_path: Path, api_capture: Capture, fault: str, elapsed: int, expected: list[int]
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "wait")
+    executor = replace(executor, clock=engine.clock)
+    engine.stop_fault = fault
+    value = DeadlineValue(
+        at=instant_text(engine.clock.now() + timedelta(seconds=6)),
+        scope_kind="attempt",
+        scope_id=claim.attempt_id,
+        clock_uncertainty_us="1000000",
+        grace_seconds=30,
+    )
+    claim = claim.model_copy(
+        update={"deadline": DeadlineEnvelope(version=1, value=value)}
+    )
+    payload = executor.prepare_request(claim)
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 60
+
+    task = asyncio.create_task(
+        executor.execute(claim, payload, deadline=deadline, stop=stop)
+    )
+    started = await asyncio.to_thread(engine.running.wait, 5)
+    engine.clock.elapsed = elapsed
+    outcome = await asyncio.wait_for(task, 5)
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+
+    assert started
+    assert engine.stop_timeouts == expected
+    assert len(records) == 1
+    assert records[0].state == BindingState.CLEANED
+    assert records[0].termination is not None
+    assert records[0].termination.cgroup_absent
+    assert not engine.containers
+    assert not engine.volumes
+    assert outcome.closure is None
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fault", "attempts"), [("changed", 1), ("persistent", 2)])
+async def test_stop_conflict_or_exhausted_retries_cannot_release_or_acknowledge(
+    tmp_path: Path, api_capture: Capture, fault: str, attempts: int
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "wait")
+    engine.stop_fault = fault
     payload = executor.prepare_request(claim)
     stop = asyncio.Event()
     deadline = asyncio.get_running_loop().time() + 10
@@ -487,19 +741,124 @@ async def test_worker_joins_and_cleans_a_running_candidate_on_interrupt(
         executor.execute(claim, payload, deadline=deadline, stop=stop)
     )
     started = await asyncio.to_thread(engine.running.wait, 5)
-    if mode == "stop":
-        stop.set()
-        outcome = await task
-        assert outcome.closure is None
-    else:
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    stop.set()
+    with pytest.raises(WorkerExecutionRefused):
+        await task
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
 
     assert started
+    assert engine.stop_timeouts == [0] * attempts
+    assert engine.containers
+    assert engine.volumes
+    assert len(records) == 1
+    assert records[0].termination is None
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+
+
+@pytest.mark.asyncio
+async def test_exact_grant_cannot_race_the_original_submission(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "reservation")
+    payload = executor.prepare_request(claim)
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 10
+
+    original = asyncio.create_task(
+        executor.execute(claim, payload, deadline=deadline, stop=stop)
+    )
+    gated = await asyncio.to_thread(engine.gate.wait, 5)
+    try:
+        with pytest.raises(WorkerExecutionRefused):
+            await executor.execute(claim, payload, deadline=deadline, stop=stop)
+    finally:
+        engine.resume.set()
+        outcome = await original
+
+    assert gated
+    assert outcome.closure is not None
+    assert engine.calls.count(("inspect_image", IMAGE_REF)) == 1
+    assert len(engine.create_payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_exact_grant_replays_only_before_reservation(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "failed")
+    payload = executor.prepare_request(claim)
+    image = engine.images.pop(IMAGE_REF)
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 10
+
+    with pytest.raises(WorkerExecutionRefused):
+        await executor.execute(claim, payload, deadline=deadline, stop=stop)
+    initial = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+    engine.images[IMAGE_REF] = image
+    outcome = await executor.execute(claim, payload, deadline=deadline, stop=stop)
+    with pytest.raises(WorkerExecutionRefused):
+        await executor.execute(claim, payload, deadline=deadline, stop=stop)
+
+    assert not initial
+    assert outcome.closure is not None
+    assert len(engine.create_payloads) == 1
     assert not engine.containers
     assert not engine.volumes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["conflict", "ambiguous"])
+async def test_replay_rejects_changed_grants_and_ambiguous_creates(
+    tmp_path: Path, api_capture: Capture, failure: str
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "failed")
+    payload = executor.prepare_request(claim)
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 10
+    if failure == "ambiguous":
+        engine.fail_create_after_commit = True
+        replay = claim
+    else:
+        engine.images.clear()
+        grant = claim.current_grant.model_copy(update={"dispatcher_id": "different"})
+        history = claim.grant_history
+        replay = claim.model_copy(
+            update={
+                "dispatcher_id": grant.dispatcher_id,
+                "current_grant": grant,
+                "grant_history": history.model_copy(
+                    update={"digest": chain_step(history.seed(), record_bytes(grant))}
+                ),
+            }
+        )
+    replay_payload = executor.prepare_request(replay)
+
+    with pytest.raises(WorkerExecutionRefused):
+        await executor.execute(claim, payload, deadline=deadline, stop=stop)
+    engine.images[IMAGE_REF] = {"Id": IMAGE_DIGEST}
+    calls = list(engine.calls)
+    (grant_path,) = executor.runtime.registry.root.rglob("*.first-grant.v1.json")
+    original = grant_path.read_bytes()
+    with pytest.raises(WorkerExecutionRefused):
+        await executor.execute(replay, replay_payload, deadline=deadline, stop=stop)
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+
+    assert engine.calls == calls
+    assert grant_path.read_bytes() == original
     assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+    if failure == "ambiguous":
+        assert len(records) == 1
+        assert records[0].state == BindingState.CREATING
+        assert engine.containers
+        assert engine.volumes
+    else:
+        assert not records
 
 
 @pytest.mark.asyncio
@@ -537,7 +896,19 @@ async def test_refuses_foreign_or_unsupported_work_before_docker_submission(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mode",
-    ["idle", "claim", "redirect", "untrusted", "lingering", "history", "unverified"],
+    [
+        "idle",
+        "claim",
+        "redirect",
+        "untrusted",
+        "lingering",
+        "history",
+        "unverified",
+        "initial_recovery",
+        "initial_publication",
+        "closing_recovery",
+        "closing_publication",
+    ],
 )
 async def test_qualified_worker_uses_verified_https_and_reports_only_proven_closure(
     tmp_path: Path, api_capture: Capture, mode: str
@@ -547,10 +918,24 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     clock = AuthorityClock()
     diagnostics = api_capture.diagnostics
     calls: list[str] = []
+    authenticated: list[bool] = []
+    registrations: list[JsonObject] = []
+    claims: list[JsonObject] = []
     heartbeats: list[WorkerHeartbeat] = []
     reported: list[JsonObject] = []
     state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
     before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    initial_refusal = mode in ("history", "initial_recovery", "initial_publication")
+    closing_refusal = mode in ("unverified", "closing_recovery", "closing_publication")
+    publication = PublicationExpectation(
+        binding="local",
+        binding_revision=1,
+        credential_mode="local_credential_free",
+        operation_id="publish",
+        prepared_digest="sha256:" + "a" * 64,
+        destination_digest="sha256:" + "b" * 64,
+    )
+    code = None
 
     def inspect_candidate(container_id: str, container: JsonObject) -> None:
         status = cast(JsonObject, container["State"])
@@ -572,13 +957,12 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     async def reply(request: Request) -> Response:
         path = request.url.path
         calls.append(path)
-        assert request.headers["authorization"] == "Bearer " + BEARER
+        authenticated.append(request.headers["authorization"] == "Bearer " + BEARER)
         body = cast(JsonObject, await request.json())
         if path == "/api/v1/workers":
+            registrations.append(body)
             if mode == "redirect":
                 return RedirectResponse("/redirected")
-            assert body["runtime"] == "docker"
-            assert body["process"] == host.process.model_dump(mode="json")
             return JSONResponse(
                 {
                     "worker_id": body["name"],
@@ -587,7 +971,7 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
                 }
             )
         if path.endswith("/claims"):
-            assert body["runtime"] == "docker"
+            claims.append(body)
             return JSONResponse(
                 {"claim": None if mode == "idle" else claim.model_dump(mode="json")}
             )
@@ -595,6 +979,7 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
             heartbeat = WorkerHeartbeat.model_validate(body)
             heartbeats.append(heartbeat)
             closing = heartbeat.evidence is not None
+            stage = "closing" if closing else "initial"
             history = claim.grant_history.model_dump(mode="json")
             if mode == "history" or (mode == "unverified" and closing):
                 history["digest"] = "0" * 64
@@ -602,7 +987,10 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
                 {
                     "desired_state": "run",
                     "lease_until": (clock.now() + timedelta(seconds=120)).isoformat(),
-                    "mode": "execute",
+                    "mode": "recover" if mode == f"{stage}_recovery" else "execute",
+                    "publication": publication.model_dump(mode="json")
+                    if mode == f"{stage}_publication"
+                    else None,
                     "permitted_actions": [
                         "report_result" if closing else "seal_request"
                     ],
@@ -618,7 +1006,6 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
                     "request_digest": body["request_digest"],
                 }
             )
-        assert path.endswith("/complete")
         reported.append(body)
         return JSONResponse(
             {
@@ -656,15 +1043,17 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
             if mode in ("redirect", "untrusted"):
                 with pytest.raises(ClientError):
                     await operation
-            elif mode in ("lingering", "history", "unverified"):
+            elif mode == "lingering" or initial_refusal or closing_refusal:
                 with pytest.raises(WorkerExecutionRefused):
                     await operation
             else:
-                assert await operation == 0
+                code = await operation
 
+    assert code == (0 if mode in ("idle", "claim") else None)
+    assert all(authenticated)
     assert {sig: signal.getsignal(sig) for sig in before} == before
     assert [request.method for request in state.requests[:2]] == ["GET", "GET"]
-    if mode in ("idle", "redirect", "untrusted", "history"):
+    if mode in ("idle", "redirect", "untrusted") or initial_refusal:
         assert len(state.requests) == 2
     assert BEARER not in str(state.requests)
     assert BEARER not in str(api_capture.finish())
@@ -673,14 +1062,17 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     elif mode == "redirect":
         assert calls == ["/api/v1/workers"]
     else:
+        assert registrations[0]["runtime"] == "docker"
+        assert registrations[0]["process"] == host.process.model_dump(mode="json")
+        assert claims[0]["runtime"] == "docker"
         assert calls[:2] == ["/api/v1/workers", "/api/v1/workers/team-worker/claims"]
         if mode == "idle":
             assert len(calls) == 2
-        elif mode == "history":
+        elif initial_refusal:
             assert len(calls) == 3
             assert calls[-1].endswith("/heartbeat")
             assert not reported
-        elif mode == "unverified":
+        elif closing_refusal:
             assert len(heartbeats) == 2
             assert heartbeats[-1].evidence is not None
             assert not reported
@@ -699,6 +1091,7 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
             assert closure.runtime is not None
             assert closure.runtime.scope == EvidenceScope.CONTAINER_CGROUP_V2
             assert closure.runtime.container is not None
+            assert calls[-1].endswith("/complete")
             assert len(reported) == 1
             assert reported[0]["error_class"] == "harness_error"
             assert "result" not in reported[0]
