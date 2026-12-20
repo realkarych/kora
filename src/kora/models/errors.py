@@ -86,6 +86,7 @@ class ConflictDetails(WireRecord):
     reason: Literal[
         "lock_timeout",
         "grant_history_conflict",
+        "grant_cancelled",
         "usage_conflict",
         "usage_regression",
         "read_budget_exceeded",

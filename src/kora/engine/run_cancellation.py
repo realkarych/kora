@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 from pydantic import ValidationError
@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.grant_history import GrantHistoryRejected
 from kora.db.graph_physical_queries import NODE_STATUSES
+from kora.db.graph_value_json import GraphValueRejected
+from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
 from kora.db.namespace_reads import granted_namespace_id
 from kora.db.run_failure_summary import ATTEMPT_STATUSES
@@ -22,6 +24,7 @@ from kora.db.tables import (
     run,
     wait,
 )
+from kora.db.tables import namespace as namespace_table
 from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
 from kora.db.tokens import REVOKED
 from kora.db.transactions import writer_transaction
@@ -38,10 +41,17 @@ from kora.engine.cancellation import (
     read_pending_state,
 )
 from kora.engine.claim_context import claim_target
+from kora.engine.claim_timing import prepare_claim_timeout
+from kora.engine.deadline_records import DeadlineRecordRejected
 from kora.engine.expiry import TERMINAL_NODES, finish_cancelled_run
 from kora.engine.expiry_context import ACTIVE_ATTEMPT_STATUSES, ExpiryContext
 from kora.engine.expiry_reads import ExpiryRun, read_expiry_run_source
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.graph_version_identity import (
+    GraphVersionPin,
+    read_graph_version_identity,
+)
 from kora.engine.heartbeat_context import closed_heartbeat_context
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
@@ -68,6 +78,7 @@ class CancellationImpact:
     outstanding: int
     node_ids: tuple[str, ...]
     attempt_ids: tuple[str, ...]
+    deadline: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +103,12 @@ class RunCancellation:
         if namespace is None or not permits(user, namespace, NamespaceOperation.READ):
             raise TeamAuthorityInvalid()
         if user.team_grants:
+            if lock:
+                await connection.scalar(
+                    select(namespace_table.c.id)
+                    .where(namespace_table.c.id == namespace)
+                    .with_for_update(read=True, key_share=True)
+                )
             expires = await TeamDirectory().access_expiry(
                 connection,
                 user.owner,
@@ -137,6 +154,75 @@ class RunCancellation:
             writer_transaction(connection).before_commit(check)
         return namespace
 
+    async def _work_deadline(
+        self, connection: AsyncConnection, scope: GraphResourceScope
+    ) -> datetime | None:
+        node, work = node_instance.c, attempt.c
+        earliest = await connection.scalar(
+            select(func.min(work.deadline))
+            .join(node_instance, node.id == work.node_instance_id)
+            .where(
+                node.run_id == self.run_id,
+                work.status.in_(ACTIVE_ATTEMPT_STATUSES),
+                work.desired_state == "run",
+            )
+        )
+        wrappers = select(
+            node.node_path, node.started_at, node.deadline_expired_at
+        ).where(
+            node.run_id == self.run_id,
+            node.top_level.is_(True),
+            node.kind == "subgraph",
+            node.status == "running",
+        )
+        if not await connection.scalar(select(wrappers.exists())):
+            return earliest
+        limits = self.limits.snapshot.graph.identity
+        stored = await acquire_graph_version(
+            connection,
+            scope.namespace_id,
+            scope.graph_id,
+            scope.version_id,
+            max_encoded_bytes=limits.max_encoded_bytes,
+        )
+        if stored is None:
+            raise StaleCancellation()
+        try:
+            pin = GraphVersionPin(
+                scope.graph_id,
+                scope.version_id,
+                stored.digests[1].decode(stored.encoding),
+            )
+            checked = read_graph_version_identity(stored, pin, limits=limits)
+            graph = object_at(checked.values.ir, ["graph"])
+            async with connection.stream(wrappers) as rows:
+                async for path, started, expired in rows.yield_per(100):
+                    if started is None:
+                        raise StaleCancellation()
+                    if expired is not None:
+                        return expired
+                    config = object_at(graph, ["nodes", path, "config"])
+                    name = config.get("body")
+                    if not isinstance(name, str):
+                        raise StaleCancellation()
+                    definition = object_at(graph, ["subgraphs", name])
+                    if "limits" not in definition:
+                        continue
+                    timeout = object_at(definition, ["limits"]).get("timeout")
+                    if timeout is not None and not isinstance(timeout, str):
+                        raise StaleCancellation()
+                    duration = prepare_claim_timeout(timeout)
+                    if isinstance(duration, int):
+                        try:
+                            at = started + timedelta(microseconds=duration)
+                        except OverflowError:
+                            continue
+                        if earliest is None or at < earliest:
+                            earliest = at
+        except (GraphValueRejected, DeadlineRecordRejected, UnicodeError):
+            raise StaleCancellation() from None
+        return earliest
+
     async def _state(
         self, connection: AsyncConnection, namespace: str, offset: int, limit: int
     ) -> tuple[GraphResourceScope, ExpiryRun | None, CancellationImpact]:
@@ -156,22 +242,28 @@ class RunCancellation:
             raise RunMissing()
         scope = GraphResourceScope(namespace, row.graph_id, state.graph_version_id)
         saved = None
+        deadline = None
         eligible = state.outcome() is CancellationOutcome.APPLIED
         if state.status == "running":
             saved = await read_expiry_run_source(
                 connection, scope, self.run_id, self.limits.expiry
             )
+            deadline = await self._work_deadline(connection, scope)
+            now = self.clock()
             eligible = (
                 saved is not None
                 and state.started_at is not None
                 and state.finished_at is None
-                and not saved.due_at(self.clock())
+                and not saved.due_at(now)
+                and (deadline is None or deadline > now)
             )
         digest = sha256()
         digest.update(
             canonical_json(
                 [
                     "cancel",
+                    eligible,
+                    deadline.isoformat() if deadline else None,
                     self.principal.owner,
                     namespace,
                     self.run_id,
@@ -193,6 +285,8 @@ class RunCancellation:
                 node.id,
                 node.status,
                 node.node_path,
+                node.started_at,
+                node.deadline_expired_at,
                 node.current_attempt_id,
                 node.attempt_count,
                 node.updated_at,
@@ -207,6 +301,8 @@ class RunCancellation:
                 physical.node_instance_id,
                 physical.desired_state,
                 physical.cancel_cause,
+                physical.deadline,
+                physical.deadline_expired_at,
                 physical.runtime,
                 physical.execution_state,
                 physical.execution_domain_id,
@@ -289,6 +385,7 @@ class RunCancellation:
                 outstanding,
                 tuple(node_ids),
                 tuple(attempt_ids),
+                deadline,
             ),
         )
 
@@ -375,7 +472,10 @@ class RunCancellation:
             return 0
 
         def check_deadline() -> None:
-            if saved.due_at(self.clock()):
+            observed = self.clock()
+            if saved.due_at(observed) or (
+                impact.deadline is not None and observed >= impact.deadline
+            ):
                 raise StaleCancellation()
 
         check_deadline()

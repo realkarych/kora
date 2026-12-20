@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse, Response
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.authentication import authenticate_route
 from kora.api.errors import (
+    cancelled_grant_error,
     definitive_error,
     internal_error,
     request_rejection,
@@ -672,12 +673,23 @@ class WorkerAgentHttpRoute:
             outcome: WorkerOutcome = (
                 "succeeded" if committed == "succeeded" else "failed"
             )
-        except HistoryAccessRejected as rejected:
-            return self._refuse_access(rejected, request.method)
+        except (HistoryAccessRejected, AgentExecutionRefused) as rejected:
+            if (
+                isinstance(rejected, AgentExecutionRefused)
+                or rejected.reason == "stale"
+            ) and await self.execution.cancelled_completion(
+                principal, attempt_id, body
+            ):
+                return error_response(
+                    cancelled_grant_error(request_id=exchange.request_id),
+                    method=request.method,
+                )
+            if isinstance(rejected, HistoryAccessRejected):
+                return self._refuse_access(rejected, request.method)
+            return self._conflict(request.method)
         except (
             _AccountRefused,
             _DigestMismatch,
-            AgentExecutionRefused,
             ClaimSourcesRejected,
             UnsupportedTeamPolicy,
             KoraProtocolError,

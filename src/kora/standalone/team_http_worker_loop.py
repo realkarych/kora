@@ -43,6 +43,11 @@ from kora.protocols.evidence import (
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock, SystemClock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
+from kora.standalone.worker_cancellation import (
+    cancelled_completion,
+    cancelled_grant,
+    retire_unstarted,
+)
 
 if TYPE_CHECKING:
     from kora.standalone.team_docker_worker import DockerHost
@@ -373,6 +378,10 @@ class TeamHttpWorkerLoop:
                 dispatcher_id=grant.dispatcher_id,
             ),
         )
+        if await retire_unstarted(
+            self.control, claim, lease, self.executor, self.clock
+        ):
+            return None
         if (
             lease.desired_state != "run"
             or lease.mode != "execute"
@@ -477,11 +486,7 @@ class TeamHttpWorkerLoop:
                 grant_history_complete=claim.grant_history,
             ),
         )
-        if (
-            closed.desired_state == "cancel"
-            and closed.mode == "recover"
-            and closed.grant_history_verified == claim.grant_history
-        ):
+        if cancelled_grant(claim, closed):
             return None
         if (
             closed.desired_state != "run"
@@ -494,19 +499,24 @@ class TeamHttpWorkerLoop:
         if self.stop.is_set():
             return None
 
-        return await self.worker_http.complete(
-            attempt_id,
-            WorkerAgentCompleteRequest(
-                worker_id=grant.worker_id,
-                incarnation_id=grant.incarnation_id,
-                execution_domain_id=grant.execution_domain_id,
-                dispatcher_id=grant.dispatcher_id,
-                lease_epoch=grant.lease_epoch,
-                request_digest=digest_hex,
-                result=outcome.result,
-                error_class=outcome.error_class,
-            ),
-        )
+        try:
+            return await self.worker_http.complete(
+                attempt_id,
+                WorkerAgentCompleteRequest(
+                    worker_id=grant.worker_id,
+                    incarnation_id=grant.incarnation_id,
+                    execution_domain_id=grant.execution_domain_id,
+                    dispatcher_id=grant.dispatcher_id,
+                    lease_epoch=grant.lease_epoch,
+                    request_digest=digest_hex,
+                    result=outcome.result,
+                    error_class=outcome.error_class,
+                ),
+            )
+        except ApiError as error:
+            if not cancelled_completion(error):
+                raise
+            return None
 
     async def run(self, *, once: bool = False) -> int:
         """Poll for and execute claims until stopped or once mode finishes."""

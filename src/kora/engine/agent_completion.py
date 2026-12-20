@@ -422,18 +422,30 @@ async def _request_digest(
     authority: ExpiryContext, current: HeartbeatContext, cancelled: bool
 ) -> str | None:
     connection, saved = authority.connection, current.attempt
+    recovery = None if saved.recovery is None else saved.recovery.worker
+    if (
+        recovery is not None
+        and recovery.termination is not None
+        and recovery.termination.scope == EvidenceScope.NO_RUNNER_STARTED
+        and (
+            recovery.last_observation is not None
+            or not await connection.scalar(
+                select(attempt.c.id).where(
+                    attempt.c.id == saved.id, attempt.c.handle.is_(None)
+                )
+            )
+        )
+    ):
+        raise AgentCompletionRefused()
     if cancelled and not current.sealed:
-        recovery = None if saved.recovery is None else saved.recovery.worker
         if (
             recovery is None
             or recovery.termination is None
             or recovery.termination.scope != EvidenceScope.NO_RUNNER_STARTED
-            or recovery.last_observation is not None
             or not await connection.scalar(
                 select(attempt.c.id).where(
                     attempt.c.id == saved.id,
                     attempt.c.execution_request.is_(None),
-                    attempt.c.handle.is_(None),
                     attempt.c.resolved_config_digest.is_(None),
                 )
             )
@@ -676,7 +688,7 @@ async def close_cancelled_attempt(
         or current.run.graph_id != authority.scope.graph_id
         or current.run.graph_version_id != authority.scope.version_id
         or current.run.status != "cancelled"
-        or saved.cancel_cause != "cancel"
+        or saved.cancel_cause not in ("cancel", "timeout")
         or not node.top_level
         or saved.recovery is None
         or saved.recovery.worker is None
@@ -690,11 +702,6 @@ async def close_cancelled_attempt(
         select(node_instance.c.kind).where(node_instance.c.id == node.id)
     )
     if kind not in ("agent", "command"):
-        return
-    if (
-        runtime.scope == EvidenceScope.NO_RUNNER_STARTED
-        and recovery.last_observation is not None
-    ):
         return
     try:
         digest = await _request_digest(authority, current, True)
