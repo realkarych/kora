@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from fastapi import FastAPI
+from httpx import AsyncClient
 from sqlalchemy import event, insert, update
 from sqlalchemy.util import await_
 from starlette.types import Scope
@@ -368,7 +369,7 @@ async def test_oidc_and_cli_link_recheck_viewer_and_transcript_grants(
     owner = await person(database, directory)
     await grant(database, directory, owner, artifacts.namespace)
     clock = AuthorityClock()
-    transport = create_autospec(httpx.AsyncClient, instance=True)
+    transport = create_autospec(AsyncClient, instance=True)
     team = team_routes(
         ORIGIN,
         ASSETS,
