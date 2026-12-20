@@ -716,9 +716,22 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
-          for target in "${targets[@]}"; do
-            uv run --no-sync pytest -q -m '' "$target"
-          done
+          check_targets() {
+            for target in "${targets[@]}"; do
+              uv run --no-sync pytest -q -m '' "$target"
+            done
+          }
+          check_targets
+          if [[ $COMPONENT == commands ]]; then
+            bash scripts/ci/setup_uv_cache.sh 3.15.3
+            project="$(mktemp -d "$RUNNER_TEMP/kora-commands.XXXXXXXX")"
+            git archive "$KORA_WORKFLOW_REVISION" | tar -x -C "$project"
+            cd "$project"
+            export PYTHONPATH="$PWD/src" UV_PYTHON=3.15.3
+            bash scripts/ci/scaffold_lane.sh dependencies
+            test "$(uv run --no-sync python --version)" = "Python $UV_PYTHON"
+            check_targets
+          fi
       - name: Install locked evidence dependencies
         id: dependencies
         if: ${{ needs.change-scope.outputs.full != 'false' }}

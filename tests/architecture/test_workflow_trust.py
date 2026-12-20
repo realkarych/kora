@@ -2455,6 +2455,19 @@ def test_focused_pr_keeps_static_and_component_checks() -> None:
     assert "test_console_tls_profile_serves_packaged_run_history" in console_checks
     assert "tests/cli/test_open_console.py" in console_checks
     assert "uv run --no-sync pytest -q -m '' \"$target\"" in checks
+    assert checks.split("  done\n}\n")[-1].splitlines() == [
+        "check_targets",
+        "if [[ $COMPONENT == commands ]]; then",
+        "  bash scripts/ci/setup_uv_cache.sh 3.15.3",
+        '  project="$(mktemp -d "$RUNNER_TEMP/kora-commands.XXXXXXXX")"',
+        '  git archive "$KORA_WORKFLOW_REVISION" | tar -x -C "$project"',
+        '  cd "$project"',
+        '  export PYTHONPATH="$PWD/src" UV_PYTHON=3.15.3',
+        "  bash scripts/ci/scaffold_lane.sh dependencies",
+        '  test "$(uv run --no-sync python --version)" = "Python $UV_PYTHON"',
+        "  check_targets",
+        "fi",
+    ]
     assert COMMAND_FILES == {
         "tests/api/test_trigger_parameters.py",
         "tests/cli/test_open_console.py",
