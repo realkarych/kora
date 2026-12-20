@@ -81,6 +81,7 @@ from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.schedules import ScheduleCommand, ScheduleResponse
+from kora.models.webhooks import WebhookCommand, WebhookResponse
 from kora.models.worker_claims import (
     WorkerClaimRequest,
     WorkerClaimResponse,
@@ -109,6 +110,7 @@ GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-versio
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
 TRIGGERS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
+WEBHOOK_PATH: str = TRIGGERS_PATH + "/webhooks/{trigger_name}"
 WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
 PAUSE_WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
 RESUME_WEEKLY_PATH: str = (
@@ -188,6 +190,12 @@ class TriggeredRun:
 @dataclass(frozen=True, slots=True)
 class ScheduleResult:
     response: ScheduleResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookResult:
+    response: WebhookResponse
     document: JsonObject
 
 
@@ -628,6 +636,40 @@ class KoraClient:
             decode,
             response_limit=GRAPH_RESPONSE_BYTES,
         )
+
+    async def webhook(self, command: WebhookCommand) -> WebhookResult:
+        if not all(
+            NAMESPACE.fullmatch(name)
+            for name in (command.namespace, command.graph, command.trigger_name)
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> WebhookResult:
+            response = WebhookResponse.model_validate(value)
+            if response.items:
+                item = response.items[0]
+                if item.name != command.trigger_name:
+                    raise ValueError("The response identifies a different webhook.")
+                if command.action in ("pause", "resume") and item.paused != (
+                    command.action == "pause"
+                ):
+                    raise ValueError("The webhook state contradicts the action.")
+            return WebhookResult(response, value)
+
+        path = WEBHOOK_PATH.format(
+            ns=command.namespace, graph=command.graph, trigger_name=command.trigger_name
+        )
+        if command.action == "show":
+            path += "/status"
+            method = "GET"
+        elif command.action in ("pause", "resume"):
+            path += "/" + command.action
+            method = "POST"
+        elif command.action == "set":
+            method = "PUT"
+        else:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        return await self._request_json(method, path, decode, response_limit=16384)
 
     async def schedule(self, command: ScheduleCommand) -> ScheduleResult:
         if not all(

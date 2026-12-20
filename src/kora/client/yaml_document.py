@@ -1,0 +1,122 @@
+from collections.abc import Generator, Iterator
+from contextlib import closing
+from typing import Protocol, cast
+
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+from ruamel.yaml.events import (
+    DocumentEndEvent,
+    DocumentStartEvent,
+    Event,
+    MappingEndEvent,
+    MappingStartEvent,
+    ScalarEvent,
+    SequenceEndEvent,
+    SequenceStartEvent,
+    StreamEndEvent,
+    StreamStartEvent,
+)
+from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.resolver import VersionedResolver
+
+from kora.ir.json import JsonObject, JsonValue
+from kora.ir.vcs_ref_json import finite_float
+
+
+class _Parser(Protocol):
+    def parse(self, stream: str) -> Generator[Event, None, None]: ...
+
+
+class _Document(Protocol):
+    version: tuple[int, int] | None
+    tags: dict[str, str] | None
+
+
+class _Node(Protocol):
+    anchor: str | None
+    tag: str | None
+
+
+class _Scalar(Protocol):
+    value: str
+    style: str | None
+
+
+class _Resolver(Protocol):
+    def resolve(
+        self, kind: type[ScalarNode], value: str, implicit: tuple[bool, bool]
+    ) -> object: ...
+
+
+def _scalar(event: _Scalar, resolver: _Resolver) -> JsonValue:
+    text = event.value
+    text.encode("utf-8")
+    if event.style is not None:
+        return text
+    tag = str(resolver.resolve(ScalarNode, text, (True, False)))
+    match tag:
+        case (
+            "tag:yaml.org,2002:str"
+            | "tag:yaml.org,2002:timestamp"
+            | "tag:yaml.org,2002:value"
+        ):
+            return text
+        case "tag:yaml.org,2002:null":
+            return None
+        case "tag:yaml.org,2002:bool":
+            return text.lower() == "true"
+        case "tag:yaml.org,2002:int":
+            literal = text.replace("_", "")
+            base = 0 if literal.lstrip("+-").startswith(("0o", "0b", "0x")) else 10
+            return int(literal, base)
+        case "tag:yaml.org,2002:float":
+            return finite_float(text.replace("_", ""))
+        case _:
+            raise ValueError
+
+
+def _value(event: Event, events: Iterator[Event], resolver: _Resolver) -> JsonValue:
+    if not isinstance(event, (ScalarEvent, MappingStartEvent, SequenceStartEvent)):
+        raise ValueError
+    node = cast("_Node", event)
+    if node.anchor is not None or node.tag is not None:
+        raise ValueError
+    if isinstance(event, ScalarEvent):
+        return _scalar(cast("_Scalar", event), resolver)
+    if isinstance(event, SequenceStartEvent):
+        items: list[JsonValue] = []
+        while not isinstance(item := next(events), SequenceEndEvent):
+            items.append(_value(item, events, resolver))
+        return items
+    fields: JsonObject = {}
+    while not isinstance(key := next(events), MappingEndEvent):
+        if not isinstance(key, ScalarEvent):
+            raise ValueError
+        name = _value(key, events, resolver)
+        if not isinstance(name, str) or name in fields:
+            raise ValueError
+        fields[name] = _value(next(events), events, resolver)
+    return fields
+
+
+def read_yaml_document(text: str) -> JsonValue:
+    parser = cast("_Parser", YAML(typ="safe", pure=True))
+    try:
+        with closing(parser.parse(text)) as events:
+            if not isinstance(next(events), StreamStartEvent):
+                raise ValueError
+            start = next(events)
+            if not isinstance(start, DocumentStartEvent):
+                raise ValueError
+            header = cast("_Document", start)
+            if header.version not in (None, (1, 2)) or header.tags:
+                raise ValueError
+            resolver = cast("_Resolver", VersionedResolver(version=(1, 2)))
+            document = _value(next(events), events, resolver)
+            if not isinstance(next(events), DocumentEndEvent) or not isinstance(
+                next(events), StreamEndEvent
+            ):
+                raise ValueError
+            return document
+    except (AssertionError, OverflowError, StopIteration, YAMLError):
+        raise ValueError from None

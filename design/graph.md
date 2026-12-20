@@ -6,7 +6,7 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
-The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The control plane validates an incoming YAML or JSON document independently and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
+The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The compiler emits JSON. The [deployment clients](interfaces.md#publish-a-graph-from-git) also read compiled YAML locally. The control plane independently validates the JSON it receives and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
 
 The [feedback example](../examples/feedback/graph.py) uses a single named Codex agent. Bind `data` to `$params` for the complete JSON object supplied at trigger time. Declare the response schema in `output_schema`. The compiler emits a `StructuredOutput` named `summary` and an `AgentSession` named `session`. The local runtime retains its Git provider selection, but this step needs no checkout, revision, Git result or approval.
 
@@ -74,7 +74,7 @@ For candidates A, B and C, a left answer of B and A and a right answer of C and 
 
 ### Check candidate measurements
 
-For the SQL example preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
+Consider an illustrative SQL tuning workflow that benchmarks two candidate patches against a 100 GB baseline snapshot: one patch scans 54 GB but drops 13 orders, while the other scans 72 GB and preserves every row. Preserve the baseline snapshot identity, the candidate revision, comparison result and bytes scanned for each attempt. Compare rows including multiplicity. A successful process exit by itself does not certify row equality. Reject missing measurements, changed results and savings below the stated threshold. Select among the remaining candidates using measured bytes. A graph author must specify the behavior for ties and an empty qualifying set.
 
 A reviewer who finds a lost order adds a regression input to the graph's tests and ships a new version. Earlier runs keep their original evidence. The stronger test applies when a run selects the new version.
 
