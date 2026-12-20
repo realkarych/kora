@@ -162,6 +162,7 @@ class DraftActionObservation(BoundaryModel):
     bound_commit_sha: CommitSha
     intent_digest: Sha256
     create_attempted: StrictBool
+    create_in_progress: StrictBool = False
     acknowledged_create: StrictBool
     status: Literal["created", "observed", "refused", "unknown", "reconciled"]
     observed_head_sha: CommitSha | None
@@ -176,6 +177,42 @@ class DraftActionObservation(BoundaryModel):
     def validate_outcome(self) -> Self:
         if self.acknowledged_create and not self.create_attempted:
             raise ValueError("unexpected create acknowledgement")
+        if self.create_in_progress and (
+            self.status != "unknown"
+            or self.reason != "create_outcome_unknown"
+            or self.acknowledged_create
+        ):
+            raise ValueError("inconsistent outstanding create")
+        if self.status == "unknown":
+            if (
+                self.external_id is not None
+                or self.number is not None
+                or self.error_class is not None
+            ):
+                raise ValueError("unexpected evidence for unknown dispatch")
+            if self.create_attempted:
+                if (
+                    self.reason
+                    not in (
+                        "create_outcome_unknown",
+                        "create_timeout",
+                        "vcs_error",
+                        "vcs_remote_unreachable",
+                    )
+                    or self.observed_head_sha != self.bound_commit_sha
+                ):
+                    raise ValueError("inconsistent create evidence")
+            elif self.reason == "head_check_timeout":
+                if self.observed_head_sha is not None:
+                    raise ValueError("unexpected head for timed out check")
+            elif self.reason == "precreate_timeout":
+                if self.observed_head_sha != self.bound_commit_sha:
+                    raise ValueError("missing verified head for precreate timeout")
+            elif (
+                self.reason != "precreate_unresolved"
+                or self.observed_head_sha not in (None, self.bound_commit_sha)
+            ):
+                raise ValueError("missing evidence of precreate failure")
         if self.status == "created" and not self.acknowledged_create:
             raise ValueError("missing create acknowledgement")
         if self.status == "reconciled" and not self.create_attempted:

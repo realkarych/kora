@@ -28,6 +28,7 @@ from kora.client.transport import (
 )
 from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
+from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
 from kora.models.runs import TriggerRequest
@@ -135,6 +136,11 @@ class EventArguments(ResultArguments):
     cursor: StrictStr | None = None
 
 
+class ActionArguments(ActionsQuery):
+    namespace: StrictStr
+    run_id: StrictStr
+
+
 class RunPageArguments(ResultArguments):
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
@@ -191,7 +197,7 @@ class OperatingTools:
                     description=(
                         "List one finite page of external action status for a run."
                     ),
-                    input_schema=RunPageArguments.model_json_schema(),
+                    input_schema=ActionArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=ARTIFACTS_TOOL,
@@ -445,7 +451,7 @@ class OperatingTools:
             )
         if params.name == ACTIONS_TOOL:
             try:
-                listing = RunPageArguments.model_validate(arguments)
+                actions = ActionArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(
                     "Call kora_actions with a namespace, run ID and optional "
@@ -454,10 +460,12 @@ class OperatingTools:
             return await self.invoke(
                 ACTIONS_TOOL,
                 self.client.list_run_actions(
-                    listing.namespace,
-                    listing.run_id,
-                    limit=None if listing.limit is None else str(listing.limit),
-                    cursor=listing.cursor,
+                    actions.namespace,
+                    actions.run_id,
+                    limit=str(actions.limit)
+                    if "limit" in actions.model_fields_set
+                    else None,
+                    cursor=actions.cursor,
                 ),
             )
         if params.name == ARTIFACTS_TOOL:

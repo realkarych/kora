@@ -17,7 +17,11 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import approval_request, wait
 from kora.ir.json import JsonObject
-from kora.models.action_status import ExternalActionItem, ExternalActionPage
+from kora.models.action_status import (
+    ActionsQuery,
+    ExternalActionItem,
+    ExternalActionPage,
+)
 from kora.models.console import LOGIN_LINK_PATH
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.standalone.console import InstalledConsole
@@ -229,6 +233,10 @@ async def test_clients_read_the_same_action_page(
     assert isinstance(schema, dict)
     assert schema["type"] == "object"
     assert not {"oneOf", "anyOf", "allOf"}.intersection(schema)
+    properties = schema["properties"]
+    assert isinstance(properties, dict)
+    for selector, definition in ActionsQuery.model_json_schema()["properties"].items():
+        assert properties[selector] == definition
     assert code == cli.code == human.code == 0
     assert refused.code == 1
     assert json.loads(refused.stdout)["error"]["code"] == "API005"

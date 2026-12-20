@@ -47,14 +47,21 @@ class ExternalActionItem(BoundaryModel):
     @model_validator(mode="after")
     def validate_evidence(self) -> Self:
         confirmed = self.status in ("created", "observed", "reconciled")
-        if confirmed != (self.confirmed_draft is True) or (
-            confirmed and self.observed_head_sha != self.bound_commit_sha
-        ):
+        expected = None if self.status in ("pending_dispatch", "unknown") else confirmed
+        if self.confirmed_draft is not expected:
             raise ValueError("inconsistent draft confirmation")
+        if confirmed and (
+            self.observed_head_sha != self.bound_commit_sha
+            or self.external_id is None
+            or self.number is None
+            or self.error_class is not None
+        ):
+            raise ValueError("incomplete draft evidence")
+        if self.status == "refused" and self.reason is None:
+            raise ValueError("missing refusal reason")
         if self.status == "pending_dispatch" and any(
             value is not None
             for value in (
-                self.confirmed_draft,
                 self.external_id,
                 self.number,
                 self.reason,
