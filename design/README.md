@@ -1,12 +1,12 @@
 # Kora engineering design
 
-The [root README](../README.md) defines the product and the MVP. This directory explains the decisions behind it. Start with the row that describes the change. Follow links across a boundary when the change affects the other side.
+The [root README](../README.md) defines the product. This document defines MVP technical acceptance, the team pilot, and the engineering decisions behind them. Start with the row that describes the change. Follow links across a boundary when the change affects the other side.
 
 ## How one job travels
 
 A team versions its graph in Git. The API authorizes the start of a specific graph version and records what triggered the run. The graph uses its own [service account](trust.md#graph-service-accounts) for execution. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. The graph determines when the work is complete.
 
-In the [weekly report](../examples/weekly-report/graph.py), an agent groups messages and a command counts distinct customers. In the [migration workflow](../README.md#what-a-graph-looks-like), an agent edits a checkout without remote push access, a command verifies the patch and approval binds to the exact diff and check digest. When multiple candidates compete, graph rules choose the qualifying patch; if verification is missing, neither agent can declare itself the winner.
+In the [weekly report](../examples/weekly-report/graph.py), an agent groups messages and a command counts distinct customers. In the [Airflow/DWH field propagation workflow](../README.md#what-a-graph-looks-like), an agent edits a checkout without remote push access, a command verifies the patch and approval binds to the exact diff and check digest. When multiple candidates compete, graph rules choose the qualifying patch; if verification is missing, neither agent can declare itself the winner.
 
 ## Find the decision
 
@@ -27,13 +27,33 @@ For pull requests, CI failures and narrow code exceptions, see [contribution rul
 
 ## What exists
 
-The [compiler](graph.md#author-compile-release) accepts a single Codex step, the [Codex and Python report](../examples/weekly-report/graph.py), the [branching request matcher](../examples/match-request/graph.py), the [two-agent comparison](../examples/compare-matches/graph.py) and the approval example. Graph deployment, manual submission and scheduling can deliver [distinct inputs to a worker](../tests/api/test_parameter_claim.py) for one version. The console can inspect a known run. The [three technical demonstrations](../README.md#what-the-mvp-must-prove) still need end-to-end evidence. The [team pilot](../README.md#does-kora-save-the-team-time) measures product value after technical acceptance.
+The [compiler](graph.md#author-compile-release) accepts a single Codex step, the [Codex and Python report](../examples/weekly-report/graph.py), the [branching request matcher](../examples/match-request/graph.py), the [two-agent comparison](../examples/compare-matches/graph.py) and the approval example. Graph deployment, manual submission and scheduling can deliver [distinct inputs to a worker](../tests/api/test_parameter_claim.py) for one version. The console can inspect a known run. The [three technical demonstrations](#what-the-mvp-must-prove) still need end-to-end evidence. The [team pilot](#does-kora-save-the-team-time) measures product value after technical acceptance.
 
 A section describing the design states intended behavior. A link to code locates a component. A passing example proves only the path it executes. Use the selected release, its tests and its installed configuration to decide what a user can run.
 
 ## Technical acceptance
 
 Choose a task with a checkable outcome. Demonstrate agent-assisted graph creation and a real result on a clean MacBook, independent use of a published graph by a teammate, and 1,000 independent runs with bounded concurrency. A test harness is allowed for the scale exercise. The feedback report and SQL workflow are examples.
+
+## What the MVP must prove
+
+### Personal use
+
+On a clean MacBook, install Kora and ask an agent to create a graph for a real task. Run it with a real agent, open the saved result and check it against the task's success criteria.
+
+### Team use
+
+Publish a version of the graph from Git. A teammate finds that release in the console, runs it with a new input and inspects the result without help from the author.
+
+### Scale
+
+Submit 1,000 independent runs of one graph version, one per target. Verify that concurrent work stays within the configured limits and available worker capacity. A failure in one run leaves the others and their results intact. A test harness can supply the agent responses for this exercise.
+
+## Does Kora save the team time?
+
+After technical acceptance, run a pilot with 20 to 30 comparable tasks from the team's backlog. Split them between Kora and the current process. Apply the same quality checks and performance targets to both groups.
+
+Measure human time per accepted result, including time spent building and maintaining the graph, reviewing outputs and fixing mistakes. Compare acceptance rates, regressions and agent spend. The pilot succeeds if human effort falls, quality and acceptance hold up, and spend stays within the team's budget.
 
 ## Integration evidence
 
