@@ -62,8 +62,8 @@ class FakeEngineState:
         image_id: str | None = None,
         status: str = "created",
         pid: int = 0,
-        started_at: str = "",
-        finished_at: str = "",
+        started_at: str = "0001-01-01T00:00:00Z",
+        finished_at: str = "0001-01-01T00:00:00Z",
         exit_code: int = 0,
         oom_killed: bool = False,
         restart_count: int = 0,
@@ -366,6 +366,12 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
                             self._send_json(404, {"message": "container not found"})
                             return
                         remove_volumes = query.get("v", ["0"])[0] == "1"
+                        if (
+                            query.get("force", ["0"])[0] != "1"
+                            and cast(JsonObject, record["State"])["Status"] == "running"
+                        ):
+                            self._send_json(409, {"message": "running"})
+                            return
                         if not state.keep_container_on_delete:
                             name = str(record["Name"]).lstrip("/")
                             state.containers.pop(target, None)

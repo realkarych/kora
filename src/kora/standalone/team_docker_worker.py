@@ -1,11 +1,12 @@
 import asyncio
 import base64
+import fcntl
 import os
 import stat
 import threading
-import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Final, cast
@@ -36,6 +37,15 @@ from kora.plugins.runtime.docker.runtime import COMPONENT
 from kora.protocols.activity import NoActivity
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
+from kora.protocols.deadlines import (
+    NANOSECONDS_PER_SECOND,
+    LocalThresholds,
+    duration_ns,
+    interruption_due,
+    remaining_ns,
+    thresholds,
+    tighten,
+)
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.evidence import (
     ClosureEvidence,
@@ -55,6 +65,7 @@ from kora.runner.filesystem import (
     FilesystemError,
     open_created_directory,
     open_local_directory,
+    open_private_file,
     read_private_file,
 )
 from kora.runner.identity import NativeIdentityReader, complete_identity
@@ -63,6 +74,7 @@ from kora.runner.registry import (
     AttemptKey,
     FirstClosureRecord,
     FirstGrantRecord,
+    synchronize,
     write_atomically,
 )
 from kora.standalone.team_http_worker_loop import (
@@ -263,6 +275,32 @@ def _workload(claim: WorkerClaim, payload: bytes) -> Workload:
     )
 
 
+@contextmanager
+def _locked_first_grant(
+    directory: Path, name: str, grant: bytes
+) -> Generator[None, None, None]:
+    anchor = open_created_directory(directory)
+    try:
+        created = write_atomically(
+            anchor, name, grant, new_operation_id(), replace=False
+        )
+        descriptor = open_private_file(anchor, name, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if (
+                os.fstat(descriptor).st_size != len(grant)
+                or os.read(descriptor, len(grant)) != grant
+            ):
+                raise WorkerExecutionRefused()
+            if not created:
+                synchronize(anchor.descriptor)
+            yield
+        finally:
+            os.close(descriptor)
+    finally:
+        anchor.close()
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class DockerWorkerExecutor:
     runtime: DockerRuntime
@@ -306,10 +344,18 @@ class DockerWorkerExecutor:
         deadline: float,
         stop: asyncio.Event,
     ) -> WorkerExecutionOutcome:
+        sample = self.clock.sample()
         remaining = deadline - asyncio.get_running_loop().time()
         if stop.is_set() or remaining <= 0:
             return WorkerExecutionOutcome(error_class="timeout")
-        cutoff = time.monotonic() + remaining
+        cutoff = sample.monotonic_ns + int(remaining * NANOSECONDS_PER_SECOND)
+        value = claim.deadline.value
+        original = None if value is None else value.deadline()
+        grace = 0 if original is None else duration_ns(original.grace)
+        schedule = tighten(
+            None if original is None else thresholds(original, sample),
+            LocalThresholds(cutoff, cutoff + grace),
+        )
         interrupt = threading.Event()
 
         def supervise() -> WorkerExecutionOutcome:
@@ -317,7 +363,7 @@ class DockerWorkerExecutor:
                 if request_payload != self.prepare_request(claim):
                     raise WorkerExecutionRefused()
                 workload = _workload(claim, request_payload)
-                return asyncio.run(self._run(claim, workload, interrupt, cutoff))
+                return asyncio.run(self._run(claim, workload, interrupt, schedule))
             except (
                 KoraProtocolError,
                 EngineError,
@@ -345,7 +391,7 @@ class DockerWorkerExecutor:
         claim: WorkerClaim,
         workload: Workload,
         interrupt: threading.Event,
-        cutoff: float,
+        schedule: LocalThresholds,
     ) -> WorkerExecutionOutcome:
         ctx = ProtocolContext(
             namespace_id=claim.namespace_id,
@@ -359,6 +405,12 @@ class DockerWorkerExecutor:
             clock=self.clock,
             activity=NoActivity(),
         )
+
+        def allowed() -> bool:
+            return not interrupt.is_set() and not interruption_due(
+                schedule, self.clock.monotonic_ns()
+            )
+
         self.host.verify_hierarchy()
         runtime = self.runtime
         directory = runtime.registry.root / "dispatchers"
@@ -371,49 +423,61 @@ class DockerWorkerExecutor:
             )
         )
         grant_name = f"{key.name}.first-grant.v1.json"
-        anchor = open_created_directory(directory)
-        try:
-            if not write_atomically(
-                anchor, grant_name, grant, new_operation_id(), replace=False
+        if not allowed():
+            return WorkerExecutionOutcome(error_class="timeout")
+        with _locked_first_grant(directory, grant_name, grant):
+            if runtime.registry.find_by_attempt(
+                attempt_id=key.attempt_id,
+                execution_domain_id=key.execution_domain_id,
             ):
                 raise WorkerExecutionRefused()
-        finally:
-            anchor.close()
-        if interrupt.is_set() or time.monotonic() >= cutoff:
-            return WorkerExecutionOutcome(error_class="timeout")
-        handle = await runtime.submit(workload, ctx)
-        if interrupt.is_set() or time.monotonic() >= cutoff:
-            return WorkerExecutionOutcome(error_class="timeout")
+            if not allowed():
+                return WorkerExecutionOutcome(error_class="timeout")
+            handle = await runtime.submit(workload, ctx)
         observed_running = False
+        unstarted = False
         evidence = None
         try:
-            await runtime.start(handle, ctx)
+            if not allowed() or not await runtime.start_if(
+                handle, ctx, allowed=allowed
+            ):
+                unstarted = True
+                return WorkerExecutionOutcome(error_class="timeout")
             self.host.verify_running(handle)
             observed_running = True
             while True:
-                remaining = cutoff - time.monotonic()
-                if interrupt.is_set() or remaining <= 0:
+                if not allowed():
                     return WorkerExecutionOutcome(error_class="timeout")
                 status = await runtime.status(handle, ctx)
                 if status.state == "exited":
                     break
                 if status.state != "running":
                     raise WorkerExecutionRefused()
-                interrupt.wait(min(remaining, 0.2))
+                remaining = remaining_ns(
+                    schedule.interrupt_at_ns, self.clock.monotonic_ns()
+                )
+                interrupt.wait(min(remaining / NANOSECONDS_PER_SECOND, 0.2))
             self.host.verify_hierarchy()
             evidence = await runtime.quiescence(handle, ctx)
         finally:
-            if evidence is None:
-                await runtime.request_stop(handle, ctx)
+            if unstarted:
+                self.host.verify_hierarchy()
+                runtime.discard_unstarted(handle, ctx)
+            elif evidence is None:
+                grace = 0 if ctx.deadline is None else duration_ns(ctx.deadline.grace)
+                escalate_at = min(
+                    schedule.escalate_at_ns, self.clock.monotonic_ns() + grace
+                )
+                await runtime.request_stop(handle, ctx, escalate_at_ns=escalate_at)
                 if observed_running:
                     self.host.verify_hierarchy()
-                    await runtime.cancel(handle, timedelta(0), ctx)
+                    runtime.confirm_cancellation(handle, ctx)
             if observed_running:
                 await runtime.release(handle, ctx)
 
         if evidence is None:
             raise WorkerExecutionRefused()
-        if interrupt.is_set() or time.monotonic() >= cutoff:
+        if not allowed():
             return WorkerExecutionOutcome(error_class="timeout")
         closure = self._acknowledge(
             claim, workload, evidence, directory, grant_name, grant

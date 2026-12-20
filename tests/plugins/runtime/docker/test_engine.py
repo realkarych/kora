@@ -70,6 +70,32 @@ def test_engine_lifecycle_round_trip_and_no_pull() -> None:
     assert delete_reqs[0].query == "force=1&v=1"
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_unstarted_cleanup_never_forces_a_racing_start_or_deletes_volumes(
+    running: bool,
+) -> None:
+    spec = _spec()
+    state = FakeEngineState(images={IMAGE_REF: {"Id": DIGEST_IMAGE}})
+    with run_fake_engine(state) as server:
+        client = EngineClient.from_path(server.socket_path)
+        client.create_volume(spec.volume_name, spec.labels)
+        created = client.create_container(spec.container_name, spec.to_engine_payload())
+        container_id = str(created["Id"])
+        if running:
+            client.start_container(container_id)
+
+        if running:
+            with pytest.raises(EngineError, match="status=409"):
+                client.remove_unstarted_container(container_id)
+        else:
+            client.remove_unstarted_container(container_id)
+
+    assert (container_id in state.containers) == running
+    assert spec.volume_name in state.volumes
+    assert state.requests[-1].method == "DELETE"
+    assert state.requests[-1].query == "force=0&v=0"
+
+
 def test_engine_stop_accepts_304_already_stopped() -> None:
     spec = _spec()
     state = FakeEngineState(
