@@ -41,7 +41,7 @@ def prepare_usage_context(
             allowed = frozenset(
                 {("price_table", "subscription"), ("price_table", "api_key")}
             )
-        elif family == "fake":
+        elif family in {"fake", "pi"}:
             allowed = frozenset({("price_table", "api_key")})
         else:
             raise UsageRejected(UsageRefusal.MAPPING)
