@@ -70,6 +70,20 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .run-timeline time { font-variant-numeric: tabular-nums; }
 .run-timeline [role="status"] { padding: 16px 0; }
 .run-timeline [role="status"] code { margin-top: 8px; }
+.run-timeline .sign-in-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 12px;
+  padding: 8px 16px;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  color: var(--canvas);
+  background: var(--text);
+  font: 700 14px/20px var(--font-sans);
+  text-decoration: none;
+}
+.run-timeline .sign-in-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .run-timeline .history-notice:empty { padding: 0; }
 .timeline-loading { margin-top: 32px; border-top: 4px solid var(--fill-gray); }
 .history-failure { margin-top: 32px; }

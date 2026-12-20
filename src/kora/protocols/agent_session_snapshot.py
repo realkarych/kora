@@ -30,9 +30,14 @@ class StructuredCandidateMissing(ValueError):
 
 def checked_structured_output(result: SessionResult) -> StructuredOutput:
     candidate = result.output
+    terminal_ok = (
+        result.terminal_reason == "completed"
+        if result.harness == "pi"
+        else result.terminal_reason is None
+    )
     if (
         result.stop_reason != "completed"
-        or result.terminal_reason is not None
+        or not terminal_ok
         or result.error_class is not None
         or result.api_error_status is not None
         or result.error_summary is not None
@@ -43,7 +48,7 @@ def checked_structured_output(result: SessionResult) -> StructuredOutput:
     ):
         raise StructuredCandidateMissing()
     output = StructuredOutput(candidate.value)
-    if result.harness == "codex":
+    if result.harness in ("codex", "pi"):
         if candidate.source != "result_text" or not isinstance(output.value, dict):
             raise StructuredCandidateMissing()
     elif candidate.source != "structured_output":
@@ -146,7 +151,7 @@ def prepare_agent_session_snapshot(
         raise AgentSessionPriceMismatch()
     request = AgentExecution.model_validate(workload.execution_request)
     result = finalization.observation.result
-    if result.harness == "codex" and request.harness != "codex":
+    if result.harness in ("codex", "pi") and request.harness != result.harness:
         raise AgentSessionSourceMismatch()
     logical = prepare_logical_session(
         result,
