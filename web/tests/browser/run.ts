@@ -13,6 +13,7 @@ import { smoke } from './smoke.ts'
 import { runnerChecks } from './runner-checks.ts'
 import { runResultChecks } from './run-result.ts'
 import { runStepChecks } from './run-steps.ts'
+import { authModeChecks } from './auth-mode.ts'
 import { graphLaunchChecks } from './graph-launch.ts'
 import { parseRunnerMode } from './runner-mode.ts'
 import { networkChecks } from './network.ts'
@@ -81,6 +82,8 @@ try {
   report.runResult = 'passed'
   await runStepChecks(output)
   report.runSteps = 'passed'
+  await authModeChecks()
+  report.authMode = 'passed'
   await graphLaunchChecks(output)
   report.graphLaunch = 'passed'
   report.failureChecks = await failureChecks(webRoot, output)
