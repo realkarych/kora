@@ -764,24 +764,24 @@ def test_concurrent_submit_enforces_single_binding_per_attempt(tmp_path: Path) -
     outcomes: list[str] = []
     outcome_lock = threading.Lock()
 
-    def run_submit(rt: DockerRuntime, wl: Workload) -> None:
-        with captured(TEST_COMPONENT, LoggingSettings(), "inst", _utc_now) as diag:
-            ctx = _make_context(diag)
-            barrier.wait(timeout=5)
-            try:
-                asyncio.run(rt.submit(wl, ctx))
-                result = "ok"
-            except KoraProtocolError as error:
-                result = error.code
+    def run_submit(rt: DockerRuntime, wl: Workload, ctx: ProtocolContext) -> None:
+        barrier.wait(timeout=5)
+        try:
+            asyncio.run(rt.submit(wl, ctx))
+            result = "ok"
+        except KoraProtocolError as error:
+            result = error.code
         with outcome_lock:
             outcomes.append(result)
 
-    t1 = threading.Thread(target=run_submit, args=(rt_one, wl_one))
-    t2 = threading.Thread(target=run_submit, args=(rt_two, wl_two))
-    t1.start()
-    t2.start()
-    t1.join(timeout=5)
-    t2.join(timeout=5)
+    with captured(TEST_COMPONENT, LoggingSettings(), "inst", _utc_now) as diag:
+        ctx = _make_context(diag)
+        t1 = threading.Thread(target=run_submit, args=(rt_one, wl_one, ctx))
+        t2 = threading.Thread(target=run_submit, args=(rt_two, wl_two, ctx))
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
 
     assert sorted(outcomes) == ["binding_mismatch", "ok"]
     assert len(engine.containers) == 1
