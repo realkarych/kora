@@ -24,6 +24,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
 )
 from kora.engine.authorization import NamespaceOperation
+from kora.engine.bound_approval import DraftActionObservation
 from kora.models.action_status import (
     ActionsQuery,
     ExternalActionItem,
@@ -104,21 +105,33 @@ def page_selector(raw: bytes, namespace: str, run: str) -> tuple[int, str | None
 
 
 def action_item(record: ActionRecord) -> ExternalActionItem:
+    action = None
+    if record.draft_action is not None:
+        action = DraftActionObservation.model_validate_json(record.draft_action)
+        if (
+            action.approval_id != record.approval_id
+            or action.bound_commit_sha != record.bound_commit_sha
+        ):
+            raise ValueError("draft observation does not match its approval")
     return ExternalActionItem(
         approval_id=record.approval_id,
         node_instance_id="node_" + record.node_id,
         step=record.step,
         bound_commit_sha=record.bound_commit_sha,
         action_kind="draft_change_request",
-        observed_head_sha=record.observed_head_sha,
-        status="pending_dispatch",
-        confirmed_draft=None,
-        external_id=None,
-        number=None,
-        url=None,
-        reason=None,
-        error_class=None,
-        observed_at=record.approved_at,
+        observed_head_sha=record.observed_head_sha
+        if action is None
+        else action.observed_head_sha,
+        status="pending_dispatch" if action is None else action.status,
+        confirmed_draft=None
+        if action is None or action.status == "unknown"
+        else action.status != "refused",
+        external_id=None if action is None else action.external_id,
+        number=None if action is None else action.number,
+        url=None if action is None else action.url,
+        reason=None if action is None else action.reason,
+        error_class=None if action is None else action.error_class,
+        observed_at=record.approved_at if action is None else action.observed_at,
     )
 
 

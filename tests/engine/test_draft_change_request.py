@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import CONFORMANCE_COMPONENT, context_for, utc_now
@@ -29,6 +29,7 @@ from kora.engine.bound_approval import (
 from kora.engine.draft_change_request import (
     DraftChangeRequestConflict,
     DraftChangeRequestInvalid,
+    DraftChangeRequestOutcome,
     dispatch_draft_change_request,
 )
 from kora.engine.expiry_context import ExpiryContext
@@ -331,6 +332,16 @@ async def _seed_approved(
         clock=clock,
         identifiers=identifiers,
     )
+
+
+async def _observation(
+    database: Database, seeded: SeededApproval
+) -> PendingHeadObservation:
+    async with database.read_transaction() as reader:
+        raw = await reader.scalar(
+            select(wait.c.observation).where(wait.c.id == seeded.wait_id)
+        )
+    return PendingHeadObservation.model_validate(raw)
 
 
 def _draft_fact(
@@ -1027,8 +1038,8 @@ async def test_dispatch_create_timeout_returns_unknown_and_reconciles(
         assert observed_outcome.reason == "reconciled_after_unknown"
         assert observed_outcome.reconciled is True
         assert observed_outcome.identity == fact.identity
-        assert len(reconciled.create_calls) == 1
-        assert len(reconciled.lookup_calls) == 1
+        assert reconciled.create_calls == []
+        assert reconciled.lookup_calls == [recovery]
 
 
 @pytest.mark.asyncio
@@ -1095,10 +1106,16 @@ async def test_dispatch_cancellation_during_remote_call_emits_unknown(
             )
         )
         await started.wait()
+        during = await _observation(database, seeded)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
+        after = await _observation(database, seeded)
+        assert during == after
+        assert during.draft_action is not None
+        assert during.draft_action.status == "unknown"
+        assert during.draft_action.create_attempted is True
         assert len(fake_crs.create_calls) == 1
         events = _finished_events(harness.capture)
         assert [
@@ -1545,3 +1562,100 @@ async def test_dispatch_handles_recovery_conflict_and_errors(
         assert outcome.reason == expected_reason
         assert len(fake_crs.create_calls) == 1
         assert len(fake_crs.lookup_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_attempt_cannot_overwrite_or_repeat_a_create(
+    database: Database,
+    tmp_path: Path,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        fact = replace(
+            _draft_fact(
+                dispatch.call.intent.repository_id,
+                harness.published.head,
+                harness.published.base,
+            ),
+            url=f"https://github.com.evil.test/company/repo/pull/{NUMBER}?token={CREDENTIAL_MARKER}",
+        )
+        requests = FakeChangeRequests(
+            create_result=ChangeRequestResult("created", (fact.identity,), fact, True)
+        )
+        started, release = asyncio.Event(), asyncio.Event()
+        delayed = FakeHeadReader(started=started, release=release)
+        reader = FakeHeadReader()
+
+        async def issue(head: FakeHeadReader) -> DraftChangeRequestOutcome:
+            return await dispatch_draft_change_request(
+                database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                head,
+                requests,
+                dispatch,
+                harness.context,
+                harness.create_context,
+            )
+
+        stale = asyncio.create_task(issue(delayed))
+        await started.wait()
+        try:
+            created = await issue(reader)
+        finally:
+            release.set()
+        with pytest.raises(DraftChangeRequestConflict):
+            await stale
+        with pytest.raises(DraftChangeRequestConflict):
+            await issue(reader)
+        saved = await _observation(database, seeded)
+
+        assert created.status == "created"
+        assert requests.create_calls == [dispatch]
+        assert reader.calls == 1
+        assert saved.draft_action is not None
+        assert saved.draft_action.status == "created"
+        assert saved.draft_action.url is None
+        assert CREDENTIAL_MARKER not in saved.model_dump_json()
+        assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_unknown_retry_requires_original_intent_and_never_repeats_create(
+    database: Database,
+    tmp_path: Path,
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        changed = replace(dispatch.call.intent, base_branch="different")
+        other = replace(dispatch, call=replace(dispatch.call, intent=changed))
+        requests = FakeChangeRequests(create_error=TimeoutError())
+        reader = FakeHeadReader()
+
+        async def issue(request: ChangeRequestDispatch) -> DraftChangeRequestOutcome:
+            return await dispatch_draft_change_request(
+                database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                reader,
+                requests,
+                request,
+                harness.context,
+                harness.create_context,
+            )
+
+        lost = await issue(dispatch)
+        with pytest.raises(DraftChangeRequestConflict):
+            await issue(other)
+        retry = await issue(dispatch)
+        saved = await _observation(database, seeded)
+
+        assert lost.status == retry.status == "unknown"
+        assert requests.create_calls == [dispatch]
+        assert requests.lookup_calls == []
+        assert reader.calls == 1
+        assert saved.draft_action is not None
+        assert saved.draft_action.status == "unknown"
+        assert saved.draft_action.reason == "create_timeout"

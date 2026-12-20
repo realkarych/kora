@@ -1,8 +1,7 @@
-import re
 from itertools import pairwise
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from kora.ir.node import ErrorClass
 from kora.models.run_cost import NodePath
@@ -14,55 +13,19 @@ from kora.models.run_events import (
     RunIdentity,
 )
 from kora.protocols.boundary import BoundaryModel
+from kora.protocols.draft_action import (
+    ActionReason,
+    PullNumber,
+    PullUrl,
+    RepositoryId,
+    safe_draft_url,
+)
 from kora.protocols.identity import Instant
 from kora.protocols.inbox import CommitSha, Key
 
 ActionStatus = Literal[
     "pending_dispatch", "created", "observed", "refused", "unknown", "reconciled"
 ]
-ActionReason = Literal[
-    "draft_created",
-    "draft_observed",
-    "preexisting_draft",
-    "reconciled_after_unknown",
-    "candidate_moved",
-    "vcs_ref_missing",
-    "invalid_head_sha",
-    "invalid_bound_commit",
-    "identity_mismatch",
-    "change_request_not_open",
-    "draft_not_confirmed",
-    "preexisting_not_draft",
-    "create_not_acknowledged",
-    "precreate_conflict",
-    "create_conflict",
-    "reconcile_conflict",
-    "created_base_mismatch",
-    "created_repository_mismatch",
-    "observed_base_mismatch",
-    "observed_repository_mismatch",
-    "preexisting_base_mismatch",
-    "preexisting_repository_mismatch",
-    "reconciled_base_mismatch",
-    "reconciled_repository_mismatch",
-    "precreate_unresolved",
-    "precreate_timeout",
-    "head_check_timeout",
-    "create_timeout",
-    "create_outcome_unknown",
-    "vcs_error",
-    "vcs_remote_unreachable",
-]
-PULL_URL = re.compile(
-    r"https://github\.com/[a-zA-Z0-9_-]{1,100}/([a-zA-Z0-9_.-]{1,100})/pull/([1-9][0-9]{0,9})"
-)
-
-
-def safe_draft_url(url: str, number: int | None) -> str | None:
-    match = PULL_URL.fullmatch(url)
-    if match is None or match[1] in {".", ".."} or int(match[2]) != number:
-        return None
-    return url
 
 
 class ExternalActionItem(BoundaryModel):
@@ -74,9 +37,9 @@ class ExternalActionItem(BoundaryModel):
     action_kind: Literal["draft_change_request"]
     status: ActionStatus
     confirmed_draft: StrictBool | None
-    external_id: Annotated[StrictStr, Field(pattern=r"^[1-9][0-9]{0,18}$")] | None
-    number: Annotated[StrictInt, Field(gt=0, le=2147483647)] | None
-    url: Annotated[StrictStr, Field(max_length=256)] | None
+    external_id: RepositoryId | None
+    number: PullNumber | None
+    url: PullUrl | None
     reason: ActionReason | None
     error_class: ErrorClass | None
     observed_at: Instant

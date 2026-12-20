@@ -1,17 +1,19 @@
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
+from hashlib import sha256
 from typing import Final, Literal
 
-from pydantic import ValidationError
-from sqlalchemy import select
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database
 from kora.db.cost_reads import payload_projection
 from kora.db.identifiers import is_identifier
 from kora.db.tables import approval_request, node_instance, run, wait
-from kora.db.types import canonical_json, parse_json
+from kora.db.types import POSTGRESQL, canonical_json, parse_json
 from kora.engine.bound_approval import (
     APPROVAL_STATUS_INVALIDATED,
     APPROVAL_STATUS_PENDING,
@@ -22,16 +24,21 @@ from kora.engine.bound_approval import (
     WAIT_STATUS_CANCELLED,
     ApprovedHeadInvalid,
     BoundApprovalInvalid,
+    DraftActionObservation,
     HeadReader,
     PendingHeadObservation,
+    bounded_observation_document,
     is_commit_sha,
     verify_approved_head,
 )
+from kora.engine.locks import TransitionLocks
+from kora.engine.writer_mode import writable_postgres_transaction
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref import VcsRef
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.common import ProtocolContext
+from kora.protocols.draft_action import ActionReason, safe_draft_url
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.vcs import (
     ChangeRequestDispatch,
@@ -66,6 +73,8 @@ WAIT_STATUS_EXPIRED: Final[str] = "expired"
 MAX_RESPONSE_BYTES: Final[int] = 16_384
 MAX_APPROVER_BYTES: Final[int] = 4_096
 SAFE_ERROR_PATTERN: Final[re.Pattern[str]] = re.compile(ERROR_CODE_PATTERN)
+
+ACTION_REASON = TypeAdapter(ActionReason)
 
 DraftChangeRequestStatus = Literal["created", "observed", "refused", "unknown"]
 
@@ -109,6 +118,7 @@ class _DispatchSnapshot:
     run_id: str
     bound_commit_sha: str
     target_ref: VcsRef
+    observation: PendingHeadObservation
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,10 +177,8 @@ def _read_observation(raw: object) -> PendingHeadObservation | None:
     try:
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
         parsed = PendingHeadObservation.model_validate(payload)
-        encoded = canonical_json(parsed.model_dump(mode="json")).encode("utf-8")
-    except (ValidationError, TypeError, ValueError, RecursionError, UnicodeError):
-        return None
-    if len(encoded) > MAX_OBSERVATION_BYTES:
+        bounded_observation_document(parsed)
+    except (TypeError, ValueError, RecursionError):
         return None
     return parsed
 
@@ -321,6 +329,7 @@ async def _load_dispatch_row(
             parent.namespace_id == namespace_id,
             req.id == approval_id,
             timer.kind == WAIT_KIND_APPROVAL,
+            timer.node_instance_id == node.id,
         )
         .limit(1)
     )
@@ -473,6 +482,7 @@ async def _snapshot_approved(
             run_id=loaded.run_id,
             bound_commit_sha=loaded.bound_commit_sha,
             target_ref=target_ref,
+            observation=observation,
         ),
         None,
     )
@@ -714,6 +724,102 @@ def _handle_precreate_result(
     )
 
 
+def _intent_digest(dispatch: ChangeRequestDispatch) -> str:
+    intent = dispatch.call.intent
+    document: JsonObject = {
+        "binding": intent.binding,
+        "revision": intent.binding_revision,
+        "repository_id": intent.repository_id,
+        "base_branch": intent.base_branch,
+        "published": intent.published.model_dump(mode="json"),
+    }
+    return sha256(canonical_json(document).encode()).hexdigest()
+
+
+def _action_observation(
+    snapshot: _DispatchSnapshot,
+    digest: str,
+    outcome: DraftChangeRequestOutcome,
+    at: datetime,
+    *,
+    attempted: bool,
+) -> DraftActionObservation:
+    try:
+        reason = ACTION_REASON.validate_python(outcome.reason)
+    except ValidationError:
+        reason = "vcs_error"
+    fact = outcome.fact
+    identity = fact.identity if fact is not None else None
+    number = identity.number if identity is not None else None
+    return DraftActionObservation(
+        approval_id=snapshot.approval_id,
+        bound_commit_sha=snapshot.bound_commit_sha,
+        intent_digest=digest,
+        create_attempted=attempted,
+        acknowledged_create=outcome.acknowledged_create,
+        status="reconciled"
+        if outcome.status == "observed" and reason == "reconciled_after_unknown"
+        else outcome.status,
+        observed_head_sha=outcome.observed_head_sha
+        if is_commit_sha(outcome.observed_head_sha)
+        else None,
+        external_id=identity.repository_id if identity is not None else None,
+        number=number,
+        url=safe_draft_url(fact.url, number) if fact is not None else None,
+        reason=reason,
+        error_class=outcome.error_class,
+        observed_at=at,
+    )
+
+
+async def _save_action(
+    database: Database,
+    namespace_id: str,
+    snapshot: _DispatchSnapshot,
+    action: DraftActionObservation,
+    *,
+    before_create: bool = False,
+) -> _DispatchSnapshot:
+    async with database.transaction() as writer:
+        await writer.execute(select(1))
+        if (
+            writer.dialect.name == POSTGRESQL
+            and not await writable_postgres_transaction(writer)
+        ):
+            raise DraftChangeRequestConflict("dispatch requires a writable transaction")
+        await TransitionLocks(writer).acquire_run(snapshot.run_id)
+        loaded = await _load_dispatch_row(writer, namespace_id, snapshot.approval_id)
+        if (
+            loaded is None
+            or loaded.run_id != snapshot.run_id
+            or loaded.wait_id != snapshot.wait_id
+            or loaded.node_id != snapshot.node_id
+            or loaded.bound_commit_sha != snapshot.bound_commit_sha
+            or loaded.approval_status != APPROVAL_STATUS_APPROVED
+            or loaded.wait_status != WAIT_STATUS_RESOLVED
+            or _read_observation(loaded.raw_observation) != snapshot.observation
+            or (before_create and _approval_refusal_reason(loaded) is not None)
+        ):
+            raise DraftChangeRequestConflict("approval changed during draft dispatch")
+        updated = snapshot.observation.model_copy(update={"draft_action": action})
+        saved = await writer.scalar(
+            update(wait)
+            .where(
+                wait.c.id == snapshot.wait_id,
+                wait.c.node_instance_id == snapshot.node_id,
+                wait.c.status == WAIT_STATUS_RESOLVED,
+            )
+            .values(
+                observation=bounded_observation_document(updated),
+                updated_at=action.observed_at,
+            )
+            .returning(wait.c.id)
+        )
+        if saved != snapshot.wait_id:
+            raise DraftChangeRequestConflict("draft observation was not recorded")
+    return replace(snapshot, observation=updated)
+
+
 async def dispatch_draft_change_request(
     database: Database,
     namespace_id: str,
@@ -750,6 +856,96 @@ async def dispatch_draft_change_request(
     if snapshot is None:
         _emit("refused", "approval_snapshot_unavailable", False)
         raise DraftChangeRequestConflict("approved snapshot was unavailable")
+    digest = _intent_digest(dispatch)
+    previous = snapshot.observation.draft_action
+    if previous is not None:
+        if previous.approval_id != approval_id or previous.intent_digest != digest:
+            raise DraftChangeRequestConflict("draft dispatch identity changed")
+        if previous.status != "unknown":
+            raise DraftChangeRequestConflict("draft dispatch is already settled")
+        if previous.create_attempted:
+            recovered = await _reconcile_after_unknown(
+                snapshot,
+                change_requests,
+                dispatch,
+                recovery_search,
+                recovery_context,
+                snapshot.bound_commit_sha,
+                previous.reason,
+                previous.acknowledged_create,
+            )
+            if recovered.status != "unknown":
+                await _save_action(
+                    database,
+                    namespace_id,
+                    snapshot,
+                    _action_observation(
+                        snapshot,
+                        digest,
+                        recovered,
+                        vcs_context.clock.now(),
+                        attempted=True,
+                    ),
+                )
+            return recovered
+    outcome = await _check_before_create(
+        snapshot,
+        vcs,
+        change_requests,
+        dispatch,
+        vcs_context,
+        precreate_search,
+        precreate_context,
+    )
+    attempted = outcome is None
+    if outcome is None:
+        marker = DraftChangeRequestOutcome(
+            status="unknown",
+            approval_id=snapshot.approval_id,
+            wait_id=snapshot.wait_id,
+            node_id=snapshot.node_id,
+            run_id=snapshot.run_id,
+            bound_commit_sha=snapshot.bound_commit_sha,
+            observed_head_sha=snapshot.bound_commit_sha,
+            reason="create_outcome_unknown",
+        )
+        snapshot = await _save_action(
+            database,
+            namespace_id,
+            snapshot,
+            _action_observation(
+                snapshot, digest, marker, vcs_context.clock.now(), attempted=True
+            ),
+            before_create=True,
+        )
+        outcome = await _create_verified(
+            snapshot,
+            change_requests,
+            dispatch,
+            create_context,
+            recovery_search,
+            recovery_context,
+        )
+    await _save_action(
+        database,
+        namespace_id,
+        snapshot,
+        _action_observation(
+            snapshot, digest, outcome, vcs_context.clock.now(), attempted=attempted
+        ),
+    )
+    return outcome
+
+
+async def _check_before_create(
+    snapshot: _DispatchSnapshot,
+    vcs: HeadReader,
+    change_requests: VcsChangeRequests,
+    dispatch: ChangeRequestDispatch,
+    vcs_context: ProtocolContext,
+    precreate_search: ChangeRequestSearch | None,
+    precreate_context: ProtocolContext | None,
+) -> DraftChangeRequestOutcome | None:
     try:
         verified_head = await verify_approved_head(
             vcs,
@@ -815,6 +1011,18 @@ async def dispatch_draft_change_request(
         )
         if precreate_outcome is not None:
             return precreate_outcome
+    return None
+
+
+async def _create_verified(
+    snapshot: _DispatchSnapshot,
+    change_requests: VcsChangeRequests,
+    dispatch: ChangeRequestDispatch,
+    create_context: ProtocolContext,
+    recovery_search: ChangeRequestSearch | None,
+    recovery_context: ProtocolContext | None,
+) -> DraftChangeRequestOutcome:
+    verified_head = snapshot.bound_commit_sha
     try:
         created = await change_requests.create_change_request(dispatch, create_context)
     except asyncio.CancelledError:
