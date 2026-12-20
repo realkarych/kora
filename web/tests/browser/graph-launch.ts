@@ -6,7 +6,7 @@ import { webRoot } from './build.ts'
 import { inboxFocusChecks } from './inbox-focus.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
-import { events, saved } from './run-result.ts'
+import { events, nestedOutput, saved } from './run-result.ts'
 import { checkSessionRow } from './session-run.ts'
 
 const origin = 'https://127.0.0.1:44443'
@@ -66,7 +66,7 @@ export async function graphLaunchChecks(output: string) {
   }
   const revision = '0'.repeat(64)
   const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
-  const review = { item, revision, result: saved, cost }
+  let reviewOutput: object = saved.output
   const empty = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
   const historyPage = events(saved.run_id, false)
   const [approval, step, started] = historyPage.items
@@ -80,6 +80,8 @@ export async function graphLaunchChecks(output: string) {
   let reviewing = false
   let granted = true
   const answers: unknown[] = []
+  const monthly = { ...graph, graph: 'monthly_report', graph_version_id: 'gv_' + '2'.repeat(26) }
+  let firstPage = [{ ...graph, graph: 'daily_report' }, monthly, graph]
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -118,7 +120,7 @@ export async function graphLaunchChecks(output: string) {
       } else if (path === root + 'inbox') {
         await route.fulfill({ json: { items: [item], next_cursor: null } })
       } else if (path === root + 'inbox/' + item.id) {
-        await route.fulfill({ json: review })
+        await route.fulfill({ json: { item, revision, result: { ...saved, output: reviewOutput }, cost } })
       } else if (path === root + 'inbox/' + item.id + '/respond') {
         assert.equal(request.method(), 'POST')
         assert.equal(await request.headerValue('x-csrf-token'), csrf)
@@ -135,7 +137,7 @@ export async function graphLaunchChecks(output: string) {
       } else {
         assert.equal(request.method(), 'GET')
         assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
-        if (path === list + '?limit=100') await route.fulfill({ json: { items: [], next_cursor: 'more' } })
+        if (path === list + '?limit=100') await route.fulfill({ json: { items: firstPage, next_cursor: 'more' } })
         else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
         else if (path === details) await read(route)
         else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
@@ -148,6 +150,21 @@ export async function graphLaunchChecks(output: string) {
     })
 
     await page.goto(origin + session)
+    await page.getByRole('button', { name: 'default' }).press('Enter')
+    await page.locator('.graph-catalog [role="alert"], .graph-catalog ul').waitFor()
+
+    assert.equal(await page.locator('.graph-catalog li').count(), 0)
+    assert.match(await page.getByRole('alert').innerText(), /CLT003/u)
+    assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
+    firstPage = [{ ...graph, graph: 'daily_report', graph_version_id: 'gv_' + '1'.repeat(26) }, monthly, graph]
+
+    await reload.click()
+    await select.waitFor()
+
+    assert.equal(await page.locator('.graph-catalog li').count(), 3)
+    assert.equal(submissions.length, 0)
+    firstPage = []
+    await page.getByRole('button', { name: 'Your session' }).click()
     await inspect(page)
     await appearance(page, output)
 
@@ -338,6 +355,17 @@ export async function graphLaunchChecks(output: string) {
     await page.getByRole('button', { name: 'Reject' }).click()
     await page.getByText(/changed, expired/u).waitFor()
     assert.equal(await page.locator('pre').count(), 0)
+    reviewOutput = nestedOutput('array', 17)
+    await page.getByRole('button', { name: 'All questions' }).click()
+
+    await page.getByText(item.question).click()
+    await page.getByText('Could not load the Inbox. Try again.').waitFor()
+
+    assert.equal(await page.locator('pre').count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Reject' }).count(), 0)
+
+    reviewOutput = saved.output
     await page.getByRole('button', { name: 'All questions' }).click()
     await page.getByText(item.question).click()
     await page.getByRole('button', { name: 'Approve and finish' }).click()
