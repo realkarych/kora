@@ -7,5 +7,5 @@ reason = "The source-less root crate of the common-expression-language 0.10.0 Py
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-ignoreUntil = 2026-12-20
+ignoreUntil = 2027-01-31
 reason = "RustSec classifies this chrono advisory as informational and unmaintained. The current CEL binding still includes chrono and the advisory has no patched release. Recheck on a replacement CEL release or by the exception expiry."

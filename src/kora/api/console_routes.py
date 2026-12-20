@@ -73,6 +73,15 @@ BROWSER_HEADERS = (
 )
 
 
+def auth_mode_document(html: bytes, *, oidc: bool) -> bytes:
+    mode = b"oidc" if oidc else b"local"
+    marker = html.lower().find(b"</head>")
+    if marker == -1:
+        return html
+    tag = b'<meta name="kora-auth-mode" content="' + mode + b'" />\n  '
+    return html[:marker] + tag + html[marker:]
+
+
 def console_error(request: Request, code: ApiErrorCode) -> Response:
     request_id = current_exchange().request_id
     envelope = (
@@ -197,6 +206,7 @@ class ConsoleRoutes:
             (RouteName.LOGIN_LINKS, self.issue, 201, True),
             (RouteName.REDEEM_LOGIN, self.redeem, 303, True),
             (RouteName.CONSOLE_LOGOUT, self.logout, 204, True),
+            (RouteName.CONSOLE_ROOT, self.root, 303, False),
             (RouteName.SESSION_PAGE, self.page, 200, False),
             (RouteName.CONSOLE_PAGE, self.page, 200, False),
             (RouteName.CONSOLE_ASSET, self.asset, 200, False),
@@ -430,8 +440,16 @@ class ConsoleRoutes:
             _set_cookies(response, key, session.csrf, max_age)
             return response
 
+    async def root(self) -> RedirectResponse:
+        return RedirectResponse(RouteName.SESSION_PAGE.value, status_code=303)
+
     async def page(self) -> Response:
-        return Response(self.assets.html, media_type="text/html")
+        return Response(
+            auth_mode_document(
+                self.assets.html, oidc=self.authenticate_browser is not None
+            ),
+            media_type="text/html",
+        )
 
     async def asset(self, asset: str) -> Response:
         media_type, body = self.assets.files[f"assets/{asset}"]

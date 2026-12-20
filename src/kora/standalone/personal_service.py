@@ -12,6 +12,11 @@ from tempfile import TemporaryDirectory
 
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -75,6 +80,7 @@ from kora.standalone.report_result import (
     accepts_report_params,
     accepts_selection_params,
 )
+from kora.standalone.webhook_keys import webhook_keys
 from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
 
 
@@ -134,7 +140,11 @@ class PersonalService:
         )
 
     def application(
-        self, preparer: DeploymentPreparer, console: InstalledConsole | None = None
+        self,
+        preparer: DeploymentPreparer,
+        console: InstalledConsole | None = None,
+        *,
+        webhook_secrets: Path | None = None,
     ) -> ApiExchange:
         database = self.database
         authentication = StaticTokenAuthenticator({}, database)
@@ -146,9 +156,13 @@ class PersonalService:
             self.clock,
             self.identifiers.new,
             deployment,
+            webhook_keys=webhook_keys(webhook_secrets),
             run_cost=RunCostRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),
+            run_artifacts=RunArtifactsRoute(database, self.clock),
+            artifact_detail=ArtifactDetailRoute(database),
+            artifact_lineage=ArtifactLineageRoute(database, self.clock),
             console=console.routes(database, self.clock, authentication)
             if console
             else None,
@@ -319,6 +333,7 @@ def personal_https(
     options = {name for name in environment if name.startswith("KORA_API_")}
     if "KORA_DATABASE_URL" in environment or options - {
         "KORA_API_CONSOLE",
+        "KORA_API_WEBHOOK_SECRETS",
         TLS_ORIGIN_VARIABLE,
         TLS_CERT_VARIABLE,
         TLS_KEY_VARIABLE,
@@ -328,6 +343,8 @@ def personal_https(
         return None
     if environment.get("KORA_API_CONSOLE") != "1":
         raise ServingFailure(ServingRefusal.CONSOLE_CONFIGURATION)
+    if "KORA_API_WEBHOOK_SECRETS" in environment:
+        webhook_keys(Path(environment["KORA_API_WEBHOOK_SECRETS"]))
     return loopback_tls(environment, port), environment[TLS_ORIGIN_VARIABLE]
 
 
@@ -340,6 +357,7 @@ def serve_personal(
     preparer: DeploymentPreparer,
     *,
     https: tuple[SSLContext, str] | None,
+    webhook_secrets: Path | None = None,
 ) -> int:
     service: PersonalService | None = None
     console: InstalledConsole | None = None
@@ -352,7 +370,7 @@ def serve_personal(
     def application(database: Database) -> ApiExchange:
         if service is None or database is not service.database:
             raise ServingFailure(ServingRefusal.SCHEDULER_CONFIGURATION)
-        return service.application(preparer, console)
+        return service.application(preparer, console, webhook_secrets=webhook_secrets)
 
     try:
         if (
