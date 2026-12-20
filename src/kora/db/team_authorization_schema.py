@@ -14,6 +14,7 @@ from kora.db.team_authorization_v1 import (
     TEAM_OWNER_INDEX,
 )
 from kora.db.types import POSTGRESQL, SQLITE
+from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 
 _NAMES = tuple(name for name, _ in TABLES)
 _TABLES = tuple(metadata.tables[name] for name in _NAMES)
@@ -186,7 +187,11 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         exact = row == (len(_SQLITE_DDL), len(_SQLITE_DDL), 0)
     else:
         absent, exact = (await connection.execute(_POSTGRES_SHAPE)).one()
-    current = revision in (TEAM_AUTHORIZATION_REVISION, GRAPH_DEFAULT_REVISION)
+    current = revision in (
+        TEAM_AUTHORIZATION_REVISION,
+        GRAPH_DEFAULT_REVISION,
+        WEBHOOK_BINDING_REVISION,
+    )
     if not current:
         await first_claim_basis_available(connection)
     if (
