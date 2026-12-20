@@ -8,11 +8,11 @@ The authoring machine owns local paths. Compile a graph there, then submit its s
 
 ## Operating Kora through an agent
 
-For the MVP, an authorized agent can take the [weekly report](../README.md#from-customer-feedback-to-a-weekly-report) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
+For the MVP, an authorized agent can take the [weekly report](../examples/weekly-report/graph.py) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), run events, costs, saved results and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -70,6 +70,10 @@ kora trigger support_topic --namespace default --graph-version gv_ID \
 ```
 
 For authoring MCP, call `kora_compile` with the extracted `path` and `format` set to `json`. Save its successful `structuredContent` as JSON without reordering keys and pass that file's `path` to `kora_deploy`. Use [operating MCP](#start-a-published-graph) for inspection and submission.
+
+For an existing compiled YAML definition, use `kora deploy graph.yaml --json` or pass the same path to `kora_deploy`. Both clients accept one regular UTF-8 file up to 4 MiB. They read JSON first. The `.yaml` and `.yml` extensions also allow a single YAML 1.2 document with string keys and JSON values. Dates and timestamps stay strings. Quote text that resembles a boolean, number or null. Tags, anchors, aliases, merge keys, duplicate keys and nonfinite numbers are rejected locally.
+
+Preserve the key order and value types when converting a definition. Equivalent YAML and JSON reuse the same release under the same execution contract. The clients send JSON to the API, which checks the full request against its 4 MiB limit and validates the graph. Compilation still produces JSON.
 
 The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
 
@@ -132,7 +136,41 @@ Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_sc
 
 Successful responses contain `items` with at most one `weekly` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned. Use `kora result run_ID --json` to read a completed report with result access. The [offline example](../tests/api/test_report_scenario.py) uses controlled time and a recorded agent.
 
-Webhook delivery is a separate follow-up. It needs an approved contract for sender authentication, binding management, replay identity and retention before exposing an endpoint. Each delivery must pin the version and inputs, recheck access and capacity, and commit its deduplication record and outcome together.
+### Receive a local webhook
+
+Enable the [personal HTTPS console](#open-a-saved-run-on-a-personal-mac) with `KORA_API_WEBHOOK_SECRETS` set to the absolute path of a separate private directory owned by the API user. Leave the variable unset to omit the webhook routes. A local team application can supply the directory when constructing the service. This stage accepts only direct HTTPS requests on `127.0.0.1`. Keep the listener private.
+
+For example, after publishing the feedback graph, bind a sender called `orders`. Use `--namespace` or `KORA_NAMESPACE` for the namespace. All four commands support `--json`.
+
+```sh
+kora webhook set feedback orders --json
+kora webhook show feedback orders
+kora webhook pause feedback orders
+kora webhook resume feedback orders
+```
+
+The operating MCP tool `kora_webhook` takes `namespace`, `graph`, `trigger_name` and `action`. Use graph names and trigger names of up to 64 lowercase ASCII letters, digits or underscores, beginning with a letter. Management requests use a user bearer credential, no body and no query. See [webhook permissions](trust.md#webhook-permissions).
+
+| Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}/triggers/webhooks/{trigger_name}` | Effect |
+| --- | --- | --- |
+| `set` | PUT at the binding path | Create a binding or update its initiating identity. Preserve its ID, receipts and pause state. |
+| `show` | `GET /status` | Return the binding if present. |
+| `pause` | `POST /pause` | Refuse deliveries and retries. Accepted work continues. |
+| `resume` | `POST /resume` | Use the saved initiating identity again. |
+
+A successful response has status 200 and an `items` array with at most one entry containing `name`, `binding_id` and `paused`. An Operator without Viewer receives an empty array on mutation. If a returned name or pause state contradicts the command, the clients report an unknown outcome (`CLT003`). Check the binding with Viewer access before retrying. Provision the [private signing key](trust.md#webhook-permissions) using the returned binding ID. The binding cannot accept deliveries without it.
+
+Send `POST /api/v1/hooks/default/feedback/orders` with the graph parameters as the JSON body, up to 4 MiB before graph-specific limits. The [receiver](../src/kora/api/webhook_delivery.py) verifies the original bytes before parsing them. The sender supplies three [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md#symmetric-signature-scheme-hmac-sha256) headers, each exactly once.
+
+| Header | Value |
+| --- | --- |
+| `webhook-id` | A unique delivery ID of 1 to 128 ASCII letters, digits, underscores or hyphens. Reuse it on retries. |
+| `webhook-timestamp` | Decimal Unix seconds within five minutes of the API clock. Refresh it and sign again for a late retry. |
+| `webhook-signature` | `v1,` followed by the standard Base64 HMAC-SHA256 of `id.timestamp.body`. Use the decoded key bytes. A space-separated list may contain several signatures, up to 1,024 bytes total. |
+
+The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Each new delivery uses the active default at acceptance. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. Only a separately authorized reader can inspect results.
+
+Invalid authentication returns 401 (`API007`). Paused bindings and lost permission return 403. Invalid inputs return 422. Reusing a delivery ID with different canonical parameters returns 409 (`API004`). A full backlog returns 409 (`API002`) without consuming the ID or capacity. Retry a transient failure with the same ID and parameters.
 
 ### Graph access from the console
 

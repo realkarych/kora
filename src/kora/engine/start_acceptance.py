@@ -49,6 +49,7 @@ from kora.engine.start_records import (
     AcceptedStart,
     PreparedManualStartRequest,
     SkippedStart,
+    StartOrigin,
     StartOutcome,
     StartReceipt,
     StartRecordRejected,
@@ -61,9 +62,11 @@ from kora.engine.start_replay import (
     StartReplay,
     raise_start_read_failure,
     read_manual_start_candidate,
+    recheck_locked_manual_start_receipt,
     recheck_locked_manual_start_version,
 )
 from kora.engine.team_execution import TeamExecution
+from kora.engine.webhook_start import WebhookStart, matches_webhook_key
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
@@ -290,6 +293,30 @@ async def _require_replay_account(
         )
 
 
+async def _require_webhook(
+    connection: AsyncConnection,
+    request: PreparedManualStartRequest,
+    key: str,
+    webhook: WebhookStart,
+    team: TeamExecution | None,
+    *,
+    lock: bool,
+) -> None:
+    if (
+        request.graph_version_id is not None
+        or request.allow_unenforced_secrets
+        or not matches_webhook_key(key, webhook.binding_id)
+    ):
+        raise GraphAccountRejected()
+    await webhook.authorize(connection, lock)
+    if team is not None:
+        _require_profile(team)
+        identity = request.identity
+        await GraphAccounts().require_for_skip(
+            connection, identity.namespace_id, identity.graph_id, lock=lock
+        )
+
+
 async def select_manual_start(
     database: Database,
     principal: Principal,
@@ -300,30 +327,42 @@ async def select_manual_start(
     team: TeamExecution | None = None,
     clock: Callable[[], datetime] | None = None,
     browser: BrowserStart | None = None,
+    webhook: WebhookStart | None = None,
 ) -> StartAcceptance | StartCandidate:
-    if browser is not None and (team is None or not browser.valid(principal)):
+    if browser is not None and (
+        webhook is not None or team is None or not browser.valid(principal)
+    ):
         return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
     candidate: ManualStartCandidate | None = None
     try:
         try:
             async with database.read_snapshot(deadline=deadline) as connection:
                 try:
-                    candidate = await read_manual_start_candidate(
-                        connection, principal, request, key
-                    )
-                    if (
-                        team is not None
-                        and candidate.replay.outcome is not ReplayOutcome.ABSENT
-                    ):
-                        await _require_operator(
-                            connection,
-                            principal,
-                            request.identity.namespace_id,
-                            team,
-                            clock,
-                            lock=False,
-                            browser=browser,
+                    if webhook is not None:
+                        await _require_webhook(
+                            connection, request, key, webhook, team, lock=False
                         )
+                    candidate = await read_manual_start_candidate(
+                        connection,
+                        principal,
+                        request,
+                        key,
+                        webhook_id=None if webhook is None else webhook.binding_id,
+                    )
+                    if team is not None and (
+                        webhook is not None
+                        or candidate.replay.outcome is not ReplayOutcome.ABSENT
+                    ):
+                        if webhook is None:
+                            await _require_operator(
+                                connection,
+                                principal,
+                                request.identity.namespace_id,
+                                team,
+                                clock,
+                                lock=False,
+                                browser=browser,
+                            )
                         if not await team.available_for(
                             connection, request.identity.namespace_id, lock=False
                         ):
@@ -342,6 +381,8 @@ async def select_manual_start(
             return _snapshot_refusal(error)
         replay = candidate.replay
         if replay.outcome is not ReplayOutcome.ABSENT:
+            if webhook is not None and replay.outcome is not ReplayOutcome.REFUSED:
+                return _replayed(replay)
             return _completed(_replayed(replay), team)
         if candidate.version_id is None:
             return _completed(StartAcceptance(AcceptanceOutcome.MISSING))
@@ -389,6 +430,7 @@ class ManualStartSelection:
         *,
         deadline: float,
         browser: BrowserStart | None = None,
+        webhook: WebhookStart | None = None,
     ) -> StartAcceptance | StartCandidate:
         if self._capacity == 0:
             return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
@@ -404,6 +446,7 @@ class ManualStartSelection:
                 team=self.team,
                 clock=self.clock,
                 browser=browser,
+                webhook=webhook,
             )
 
 
@@ -491,6 +534,18 @@ class StartWrite:
     run_id: str
     at: datetime
     cron: DueCron | None = None
+    webhook_id: str | None = None
+
+    def origin(self) -> StartOrigin:
+        if self.webhook_id is None:
+            return StartOrigin(kind="manual" if self.cron is None else "cron")
+        if (
+            self.cron is not None
+            or self.request.graph_version_id is not None
+            or self.request.allow_unenforced_secrets
+        ):
+            raise StartRecordRejected()
+        return StartOrigin(kind="webhook", binding_id=self.webhook_id)
 
 
 def _response(
@@ -509,12 +564,13 @@ def _response(
 
 
 def _receipt_values(
-    acceptance: StartWrite, response: StartOutcome, receipt_id: str
+    acceptance: StartWrite, response: StartOutcome, receipt_id: str, origin: StartOrigin
 ) -> dict[str, object]:
     identity = acceptance.request.identity
     receipt = StartReceipt(
         version=1,
-        kind="manual" if acceptance.cron is None else "cron",
+        kind=origin.kind,
+        binding_id=origin.binding_id,
         namespace_id=identity.namespace_id,
         graph_id=identity.graph_id,
         request_digest=identity.request_digest,
@@ -526,7 +582,9 @@ def _receipt_values(
         "name": f"kora.start:{identity.graph_id}",
         "idempotency_key": acceptance.key,
         "payload": {},
-        "auth_kind": "bearer" if acceptance.cron is None else "internal",
+        "auth_kind": {"manual": "bearer", "cron": "internal", "webhook": "hmac"}[
+            origin.kind
+        ],
         "nonce": None,
         "received_at": acceptance.at,
         "consumed_by": [],
@@ -594,6 +652,9 @@ def _timeline(
         payload["graph_version"] = acceptance.facts.pin.version_id
         payload["binding_id"] = acceptance.cron.binding_id
         payload["scheduled_at"] = acceptance.cron.fire_at.isoformat()
+    if acceptance.webhook_id is not None and isinstance(response, SkippedStart):
+        payload["graph_version"] = acceptance.facts.pin.version_id
+        payload["binding_id"] = acceptance.webhook_id
     return {
         "id": event_id,
         "namespace_id": identity.namespace_id,
@@ -652,6 +713,7 @@ async def accept_locked_start(
         raise StartRecordRejected()
     if not facts.belongs_to(acceptance.request, acceptance.key):
         raise StartRecordRejected()
+    origin = acceptance.origin()
     recheck = await recheck_locked_manual_start_version(
         connection,
         locks,
@@ -660,6 +722,7 @@ async def accept_locked_start(
         acceptance.key,
         acceptance.run_id,
         facts.pin.version_id,
+        webhook_id=acceptance.webhook_id,
     )
     if recheck.replay.outcome is not ReplayOutcome.ABSENT:
         if facts.team is not None:
@@ -671,6 +734,7 @@ async def accept_locked_start(
         return StartAcceptance(AcceptanceOutcome.STALE)
     if not await active_start_version(connection, facts.pin):
         return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
+    overlap = facts.webhook_overlap if origin.kind == "webhook" else facts.overlap
     capacity = await check_manual_start_capacity(
         connection,
         locks,
@@ -678,7 +742,7 @@ async def accept_locked_start(
         facts.namespace_id,
         facts.pin.graph_id,
         acceptance.run_id,
-        facts.overlap,
+        overlap,
         graph_retention=facts.retention,
         team=facts.team,
     )
@@ -689,11 +753,11 @@ async def accept_locked_start(
     receipt_id = identifiers.new()
     event_id = identifiers.new() if event_id is None else event_id
     trigger: JsonObject = {
-        "kind": "manual" if due is None else "cron",
-        "overlap": facts.overlap,
+        **origin.model_dump(mode="json"),
+        "overlap": overlap,
         "occurrence_key": receipt_id,
     }
-    receipt_values = _receipt_values(acceptance, response, receipt_id)
+    receipt_values = _receipt_values(acceptance, response, receipt_id, origin)
     locks.require_connection(connection)
     if isinstance(response, AcceptedStart):
         run_values = _run_values(acceptance, capacity, trigger)
@@ -735,57 +799,108 @@ async def accept_locked_start(
     return StartAcceptance(outcome, response)
 
 
+@dataclass(frozen=True, slots=True)
+class WebhookReplay:
+    team: TeamExecution | None
+
+
 async def commit_manual_start(
     database: Database,
     principal: Principal,
     request: PreparedManualStartRequest,
     key: str,
-    facts: ManualStartFacts,
+    facts: ManualStartFacts | WebhookReplay,
     *,
     run_id: str,
     identifiers: IdentifierGenerator,
     at: datetime,
     clock: Callable[[], datetime] | None = None,
     browser: BrowserStart | None = None,
+    webhook: WebhookStart | None = None,
 ) -> StartAcceptance:
-    if browser is not None and facts.team is None:
+    if browser is not None and (facts.team is None or webhook is not None):
         return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
-    acceptance = StartWrite(
-        principal, request, key, facts, run_id, normalise_timestamp(at)
-    )
+    identity = request.identity
+    webhook_id = None if webhook is None else webhook.binding_id
 
-    async def unit(connection: AsyncConnection) -> StartAcceptance:
+    async def unit(
+        connection: AsyncConnection,
+        *,
+        principal: Principal,
+        request: PreparedManualStartRequest,
+        key: str,
+        webhook: WebhookStart | None,
+    ) -> StartAcceptance:
         locks = TransitionLocks(connection)
-        await locks.acquire_run(acceptance.run_id)
+        await locks.acquire_run(run_id)
         if facts.team is not None and not await facts.team.available_for(
-            connection, facts.namespace_id, lock=True
+            connection, identity.namespace_id, lock=True
         ):
             raise GraphAccountRejected()
         await locks.acquire_scopes(
-            manual_start_scopes(facts.namespace_id, facts.pin.graph_id)
+            manual_start_scopes(identity.namespace_id, identity.graph_id)
         )
-        if facts.team is not None:
+        if webhook is not None:
+            await _require_webhook(
+                connection, request, key, webhook, facts.team, lock=True
+            )
+        elif facts.team is not None:
             await _require_operator(
                 connection,
-                acceptance.principal,
-                facts.namespace_id,
+                principal,
+                identity.namespace_id,
                 facts.team,
                 clock,
                 lock=True,
                 browser=browser,
             )
-        result = await accept_locked_start(connection, locks, acceptance, identifiers)
-        if facts.team is not None and result.response is not None:
+        if isinstance(facts, WebhookReplay):
+            if webhook is None:
+                raise GraphAccountRejected()
+            replay = await recheck_locked_manual_start_receipt(
+                connection,
+                locks,
+                principal,
+                request,
+                key,
+                run_id,
+                webhook_id=webhook_id,
+            )
+            if replay.outcome is ReplayOutcome.ABSENT:
+                raise GraphAccountRejected()
+            if facts.team is not None:
+                await _require_replay_account(connection, request, replay, lock=True)
+            result = _replayed(replay)
+        else:
+            acceptance = StartWrite(
+                principal,
+                request,
+                key,
+                facts,
+                run_id,
+                normalise_timestamp(at),
+                webhook_id=webhook_id,
+            )
+            result = await accept_locked_start(
+                connection, locks, acceptance, identifiers
+            )
+        if facts.team is not None and (
+            result.response is not None or webhook is not None
+        ):
             _require_profile(facts.team)
             writer = writer_transaction(connection)
             writer.before_commit(partial(_require_profile, facts.team))
             if browser is not None:
-                browser.require(acceptance.principal)
-                writer.before_commit(partial(browser.require, acceptance.principal))
+                browser.require(principal)
+                writer.before_commit(partial(browser.require, principal))
         return result
 
     try:
-        result = await database.run(unit)
+        result = await database.run(
+            partial(
+                unit, principal=principal, request=request, key=key, webhook=webhook
+            )
+        )
     except GraphAccountRejected:
         result = StartAcceptance(AcceptanceOutcome.REFUSED)
     except asyncio.CancelledError as error:
@@ -800,7 +915,7 @@ async def commit_manual_start(
     ):
         result = None
     finally:
-        del principal, request, key
+        del principal, request, key, webhook
     if result is None:
         raise_private_metadata_error(StartAcceptanceFailed())
     return _completed(result, facts.team)
@@ -822,9 +937,10 @@ async def prepare_start(
     *,
     deadline: float,
     browser: BrowserStart | None = None,
+    webhook: WebhookStart | None = None,
 ) -> ManualStartFacts | StartResult:
     candidate = await selection.select(
-        principal, request, key, deadline=deadline, browser=browser
+        principal, request, key, deadline=deadline, browser=browser, webhook=webhook
     )
     if isinstance(candidate, StartAcceptance):
         return candidate
@@ -845,6 +961,7 @@ async def accept_manual_start(
     identifiers: IdentifierGenerator,
     clock: Callable[[], datetime],
     browser: BrowserStart | None = None,
+    webhook: WebhookStart | None = None,
 ) -> StartResult:
     stale = StartAcceptance(AcceptanceOutcome.STALE)
     for _ in range(START_ATTEMPTS):
@@ -856,8 +973,16 @@ async def accept_manual_start(
             prepare,
             deadline=deadline,
             browser=browser,
+            webhook=webhook,
         )
-        if not isinstance(prepared, ManualStartFacts):
+        if (
+            webhook is not None
+            and isinstance(prepared, StartAcceptance)
+            and prepared.outcome
+            in (AcceptanceOutcome.REPLAYED, AcceptanceOutcome.MISMATCHED)
+        ):
+            prepared = WebhookReplay(selection.team)
+        elif not isinstance(prepared, ManualStartFacts):
             return prepared
         committed = await commit_manual_start(
             selection.database,
@@ -870,6 +995,7 @@ async def accept_manual_start(
             at=clock(),
             clock=clock,
             browser=browser,
+            webhook=webhook,
         )
         if committed.outcome is not AcceptanceOutcome.STALE:
             return committed
