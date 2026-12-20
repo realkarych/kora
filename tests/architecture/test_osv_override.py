@@ -234,15 +234,24 @@ def test_scanner_configuration_search_skips_installed_mermaid(tmp_path: Path) ->
     assert configurations == []
 
 
-def test_osv_ignore_is_only_the_expiring_chrono_advisory() -> None:
+def test_osv_ignores_only_the_expiring_chrono_and_serde_json_advisories() -> None:
     document = read_toml(OVERRIDE)
     packages = locked_packages(CRATE_LOCK)
 
-    (advisory,) = as_tables(document["IgnoredVulns"])
+    advisories = as_tables(document["IgnoredVulns"])
+    expiries = {as_text(entry["id"]): entry["effectiveUntil"] for entry in advisories}
     chrono = [package for package in packages if package.name == "chrono"]
+    serde_json = [package for package in packages if package.name == "serde_json"]
 
-    assert set(advisory) == {"id", "ignoreUntil", "reason"}
-    assert advisory["id"] == "RUSTSEC-2026-0543"
-    assert advisory["ignoreUntil"] == date(2027, 1, 31)
-    assert as_text(advisory["reason"]).strip()
+    assert len(advisories) == len(expiries)
+    assert expiries == {
+        "RUSTSEC-2026-0543": date(2027, 1, 31),
+        "RUSTSEC-2026-0649": date(2027, 1, 19),
+        "RUSTSEC-2026-0650": date(2027, 1, 19),
+        "RUSTSEC-2026-0659": date(2027, 1, 19),
+    }
+    for advisory in advisories:
+        assert set(advisory) == {"id", "effectiveUntil", "reason"}
+        assert as_text(advisory["reason"]).strip()
     assert chrono == [LockedPackage("chrono", "0.4.45", has_source=True)]
+    assert serde_json == [LockedPackage("serde_json", "1.0.151", has_source=True)]
