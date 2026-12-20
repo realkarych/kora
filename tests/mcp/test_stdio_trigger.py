@@ -100,6 +100,7 @@ async def test_mcp_trigger(
         "kora_result",
         "kora_launchable_graphs",
         "kora_schedule",
+        "kora_webhook",
         "kora_inbox",
         "kora_respond",
     ]

@@ -2,7 +2,7 @@
 
 ## Who can act on a result?
 
-Give each step access to the resources it needs. In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), the agent gets read access to the exported messages. In the [SQL graph](../README.md#from-an-issue-to-a-pull-request), publication requires separate access to the repository.
+Give each step access to the resources it needs. In the [weekly report](../examples/weekly-report/graph.py), the agent gets read access to the exported messages. In the [migration workflow](../README.md#what-a-graph-looks-like), publication requires separate access to the repository.
 
 ### Namespace roles
 
@@ -32,6 +32,14 @@ The [personal HTTPS console](interfaces.md#open-a-saved-run-on-a-personal-mac) u
 Viewing a [weekly schedule](interfaces.md#schedule-a-weekly-report) requires namespace read access. Personal mutations require both a namespace grant and `platform`. The default personal CLI credential has that flag. The default MCP credential can read schedules. Team mutations require Operator. Bearer authentication, namespace and graph checks apply on every request. Recheck the same identity and current grants after receiving the request body, before reading schedule details or validating inputs against a release.
 
 A schedule stores the initiating owner and credential ID, never the bearer value. On each occurrence [recheck the current operator](../src/kora/engine/cron.py) under the writer locks. Personal starts require the same unexpired, unrevoked token and current grants. Team starts require the enabled owner and current Operator grant independently of the lifetime of the CLI or MCP token used at setup. Check the current worker, execution profile and enabled graph account before accepting a team start or overlap skip. Pausing remains available when the execution profile is down. A schedule has no secret override.
+
+### Webhook permissions
+
+Apply [schedule permissions](#schedule-permissions) to webhook management and the initiating identity. Each delivery, including a retry, needs a fresh signature and current authority. Under the start locks recheck the same binding revision, its pause state, permissions and team execution account. Check the time window again before commit. Only a new `set` changes who initiates future starts. A published graph cannot create a binding or choose its key.
+
+Keep an independent random key of 24 to 64 bytes per binding. Provision it to the trusted sender and the API outside graph code. In the API directory (mode `0700`), create a regular file named `WEBHOOK_` followed by the returned binding ID, mode `0600`. The file contains `whsec_` followed by standard Base64 of the key, with an optional final newline. The [file reader](../src/kora/standalone/webhook_keys.py) requires the API user to own the file and directory. It refuses symbolic links, shared files and group or other access. Keep this directory outside workspaces and graph secret providers. Replace a key by atomically replacing the file. The API reads it for each delivery. During rotation the sender can sign with both keys.
+
+The [delivery endpoint](interfaces.md#receive-a-local-webhook) rejects bearer credentials and cookies. Across all bindings one API admits up to four concurrent deliveries, capped by database read capacity. At saturation it returns 503 before reading the body. Hold the slot until the scoped key read and input preparation finish, even on cancellation. Signatures cover the ID, timestamp and exact body. The distinct key per binding prevents a signed message for one route from starting another graph. Keep keys, signatures, delivery IDs and raw bodies out of diagnostics. Possession of the key authorizes submissions for that binding only. It grants no read access to history or results.
 
 ### Team sign-in
 
