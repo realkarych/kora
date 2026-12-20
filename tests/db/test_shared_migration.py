@@ -154,6 +154,7 @@ async def test_queued_and_held_migration_exclude_new_installed_units(
     "damage",
     [
         "DELETE FROM alembic_version",
+        "DROP INDEX ix_run_namespace_created_at_id",
         "ALTER TABLE graph_default ADD COLUMN unexpected INTEGER",
     ],
 )

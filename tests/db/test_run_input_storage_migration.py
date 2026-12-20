@@ -23,7 +23,7 @@ from tests.support.databases import sqlite_settings
 
 PREDECESSOR = "0019"
 REVISION = "0020"
-HEAD_REVISION = "artifact_reads_0039"
+HEAD_REVISION = "run_list_0040"
 SENTINEL = "kora.run-inputs.v1"
 ADD_INPUT_ENCODING = "ALTER TABLE run ADD COLUMN input_encoding_version INTEGER"
 RUN_IDENTIFIER = re.compile(r"\b(?:run|run_inputs)\b", re.IGNORECASE)
@@ -195,7 +195,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            20,
+            21,
         )
         assert (repeated.from_revision, repeated.to_revision, repeated.steps) == (
             HEAD_REVISION,
@@ -232,9 +232,25 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             if database.dialect is Dialect.SQLITE
             else ["CREATE INDEX CONCURRENTLY ix_run_status_id"]
         )
-        assert scoped[-2].startswith("CREATE TABLE run_promotion_admission (")
-        assert scoped[-1].startswith("CREATE TABLE run_account (")
-        index_statements = scoped[2:-2]
+        promotion, account, before_index, create_index, after_index = scoped[-5:]
+        assert promotion.startswith("CREATE TABLE run_promotion_admission (")
+        assert account.startswith("CREATE TABLE run_account (")
+        assert create_index == (
+            "CREATE INDEX ix_run_namespace_created_at_id "
+            "ON run (namespace_id, created_at, id)"
+        )
+        if database.dialect is Dialect.SQLITE:
+            assert before_index == after_index
+            assert after_index.startswith(
+                "SELECT NOT EXISTS ( SELECT 1 FROM sqlite_temp_schema"
+            )
+            assert "FROM main.sqlite_schema" in after_index
+        else:
+            assert before_index.startswith("SELECT pg_catalog.to_regclass(")
+            assert after_index.startswith(
+                "SELECT EXISTS ( SELECT 1 FROM pg_catalog.pg_index"
+            )
+        index_statements = scoped[2:-5]
         if database.dialect is Dialect.POSTGRESQL:
             assert index_statements[0] == (
                 "SELECT indisvalid, indrelid = 'run'::regclass, indnkeyatts, "
@@ -445,7 +461,7 @@ async def test_run_input_migration_conflict_is_atomic_and_content_free(
             )
         )
         assert recovered.code == 0
-        assert recovered.stdout == b"artifact_reads_0039\n"
+        assert recovered.stdout == b"run_list_0040\n"
         assert recovered_revision == HEAD_REVISION
         assert events(recovered).count("db.migration.finished") == 1
     finally:
@@ -506,7 +522,7 @@ async def test_run_input_migration_interruption_releases_native_resources(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            20,
+            21,
         )
         observation.assert_released()
     finally:

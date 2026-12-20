@@ -108,7 +108,7 @@ async def test_price_schema_upgrade_preserves_history(
         await close_idle_sqlite_connections(database)
         retry = await upgrade_database(empty_database_settings)
 
-        assert report.to_revision == revision == "artifact_reads_0039"
+        assert report.to_revision == revision == "run_list_0040"
         assert after == before
         assert differences == []
         assert retry.steps == 0
@@ -249,8 +249,8 @@ async def test_pricing_migration_refuses_altered_column_defaults(
                 )
             ).one()
 
-        assert recovered.to_revision == "artifact_reads_0039"
-        assert recovered.steps == 38
+        assert recovered.to_revision == "run_list_0040"
+        assert recovered.steps == 39
         assert after == before
         assert tuple(amounts) == (None, None)
     finally:
@@ -330,8 +330,8 @@ async def test_pricing_migration_recovers_after_failure(
         recovered = await upgrade_database(empty_database_settings)
         again = await upgrade_database(empty_database_settings)
 
-        assert recovered.to_revision == "artifact_reads_0039"
-        assert recovered.steps == 38
+        assert recovered.to_revision == "run_list_0040"
+        assert recovered.steps == 39
         assert again.steps == 0
     finally:
         await database.close()
@@ -419,7 +419,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
                         await task
             await close_idle_sqlite_connections(database)
             recovered = await upgrade_database(empty_database_settings)
-            assert recovered.to_revision == "artifact_reads_0039"
+            assert recovered.to_revision == "run_list_0040"
         finally:
             await database.close()
         return
@@ -463,7 +463,7 @@ async def test_pricing_migration_recovers_after_index_interruption(
         assert revision == "0001"
         assert old_index is False
         assert locks == 0
-        assert recovered.to_revision == "artifact_reads_0039"
+        assert recovered.to_revision == "run_list_0040"
         assert again.steps == 0
     finally:
         await database.close()
@@ -483,6 +483,8 @@ def _revision_tag(revision: str) -> str:
             return "0038"
         if revision == "artifact_reads_0039":
             return "0039"
+        if revision == "run_list_0040":
+            return "0040"
     return "other"
 
 
@@ -513,7 +515,7 @@ def _upgrade_outcome(result: object) -> str:
         )
         target = _revision_tag(result.to_revision)
         steps = result.steps
-        count = str(steps) if type(steps) is int and 0 <= steps <= 39 else "other"
+        count = str(steps) if type(steps) is int and 0 <= steps <= 40 else "other"
         return f"report from={source} to={target} steps={count}"
     if isinstance(result, DBAPIError):
         original: object = getattr(result, "orig", None)
@@ -548,7 +550,7 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         completed = [
             report for report in results if isinstance(report, MigrationReport)
         ]
-        assert sorted(report.steps for report in completed) == [0, 39], (
+        assert sorted(report.steps for report in completed) == [0, 40], (
             _upgrade_outcomes(results[0], results[1])
         )
         assert (await upgrade_database(empty_database_settings)).steps == 0
@@ -584,7 +586,7 @@ async def test_concurrent_pricing_upgrades_are_serialized(
         finished = await second
         again = await upgrade_database(empty_database_settings)
 
-        assert finished.to_revision == "artifact_reads_0039"
+        assert finished.to_revision == "run_list_0040"
         assert again.steps == 0
     finally:
         await database.close()
@@ -652,7 +654,7 @@ def test_sqlite_upgrade_queue_releases_each_participant(
             release.set()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-        assert independent.steps == migrated.steps == 39
+        assert independent.steps == migrated.steps == 40
         assert current.steps == 0
         assert all(database.units_in_flight() == 0 for database in opened)
 
@@ -675,8 +677,8 @@ async def test_upgrade_outcomes_preserve_call_order_and_omit_error_content(
         await database.close()
 
     assert _upgrade_outcomes(initial, repeat) == (
-        "call_1=report from=base to=0039 steps=39 "
-        "call_2=report from=0039 to=0039 steps=0"
+        "call_1=report from=base to=0040 steps=40 "
+        "call_2=report from=0040 to=0040 steps=0"
     )
     if empty_database_settings.dialect is Dialect.SQLITE:
         driver = "sqlite_operational code=1"
@@ -684,10 +686,10 @@ async def test_upgrade_outcomes_preserve_call_order_and_omit_error_content(
         assert getattr(wrapped.value.orig, "sqlstate", None) == "42P01"
         driver = "other code=na"
     assert _upgrade_outcomes(wrapped.value, repeat) == (
-        f"call_1=exception dbapi orig={driver} call_2=report from=0039 to=0039 steps=0"
+        f"call_1=exception dbapi orig={driver} call_2=report from=0040 to=0040 steps=0"
     )
     assert _upgrade_outcomes(repeat, wrapped.value) == (
-        f"call_1=report from=0039 to=0039 steps=0 call_2=exception dbapi orig={driver}"
+        f"call_1=report from=0040 to=0040 steps=0 call_2=exception dbapi orig={driver}"
     )
     if empty_database_settings.dialect is Dialect.SQLITE:
         with closing(sqlite3.connect(":memory:")) as direct:

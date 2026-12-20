@@ -110,14 +110,14 @@ async def test_grant_history_migration_preserves_active_legacy_rows(
         async with database.migration_connection() as connection:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade artifact reads$",
+                match="^restore a compatible backup to downgrade run lists$",
             ):
                 await connection.run_sync(downgrade)
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0028",
-            "artifact_reads_0039",
-            11,
+            "run_list_0040",
+            12,
         )
         assert after_attempt == before_attempt
         assert after_dispatcher == before_dispatcher
@@ -185,8 +185,8 @@ async def test_grant_history_upgrade_resumes_after_second_index_failure(
         )
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0028",
-            "artifact_reads_0039",
-            11,
+            "run_list_0040",
+            12,
         )
         assert differences == []
     finally:

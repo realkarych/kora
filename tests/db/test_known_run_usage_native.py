@@ -247,7 +247,14 @@ async def check_plan(reader: AsyncConnection, query: Query) -> None:
                     plan = "\n".join(str(row[0]) for row in result)
             finally:
                 (await reader.exec_driver_sql("DEALLOCATE usage_probe")).close()
-            assert "ix_run_namespace_target" in plan, plan
+            assert any(
+                f"Index Scan using {index} on run r" in plan
+                for index in (
+                    "ix_run_namespace_target",
+                    "ix_run_namespace_created_at_id",
+                )
+            ), plan
+            assert "Index Cond: ((namespace_id)::text =" in plan, plan
             assert "pk_graph " in plan, plan
             assert "pk_graph_version " in plan, plan
             assert "Seq Scan" not in plan, plan

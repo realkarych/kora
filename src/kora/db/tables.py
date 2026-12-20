@@ -97,6 +97,7 @@ from kora.db.run_input_locator_v1 import (
 )
 from kora.db.run_inputs_v1 import TABLE_NAME as RUN_INPUTS_TABLE
 from kora.db.run_inputs_v1 import run_input_elements_v1
+from kora.db.run_list_v1 import RUN_LIST_COLUMNS, RUN_LIST_INDEX
 from kora.db.run_queue_index_v1 import (
     ACTIVE_QUEUE_ROWS,
     POSTGRES_QUEUE_INDEX,
@@ -497,6 +498,7 @@ run: Table = Table(
     CheckConstraint(
         "retention_version IS NULL OR retention_version = 1", name="retention_version"
     ),
+    Index(RUN_LIST_INDEX, *RUN_LIST_COLUMNS),
     Index("ix_run_namespace_target", "namespace_id", "target_key"),
     Index("ix_run_status_id", "status", "id"),
     Index(
