@@ -10,7 +10,7 @@ import ssl
 import subprocess
 import sys
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -426,7 +426,7 @@ async def test_verify_team_database_refuses_unprepared_and_unbootstrapped(
     root.mkdir(parents=True, exist_ok=True)
     missing_db = Database(_sqlite_settings(root / "missing.sqlite"))
     unmigrated_path = root / "empty.sqlite"
-    with sqlite3.connect(unmigrated_path) as connection:
+    with closing(sqlite3.connect(unmigrated_path)) as connection, connection:
         connection.execute("CREATE TABLE placeholder (id INTEGER PRIMARY KEY)")
     unmigrated_db = Database(_sqlite_settings(unmigrated_path))
     migrated_settings = _sqlite_settings(root / "migrated.sqlite")
@@ -1126,10 +1126,12 @@ async def test_serving_signals_on_stop_drains_controller_immediately(
     loop = asyncio.get_running_loop()
     signals.on_stop = lambda: controller.drain_from_signal(loop)
 
-    assert controller.confirmed() is True
-    signals.stop(15, None)
-    await asyncio.sleep(0)
-    await database.close()
+    try:
+        assert controller.confirmed() is True
+        signals.stop(15, None)
+        await asyncio.sleep(0)
+    finally:
+        await database.close()
 
     assert controller.confirmed() is False
     assert controller.stop_event.is_set() is True
