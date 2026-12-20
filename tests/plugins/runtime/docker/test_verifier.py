@@ -13,6 +13,7 @@ from kora.plugins.runtime.docker import (
     EngineClient,
     VerificationError,
     cgroup_paths,
+    cgroup_v2_absent,
     cleanup_verified_container,
     resolve_ambiguous_create,
     verify_termination,
@@ -263,6 +264,14 @@ def test_verify_termination_rejects_all_invalid_states(
 
     with pytest.raises(VerificationError, match=expected_code):
         verify_termination(inspected, record, spec.labels, cgroup_root=cgroup_root)
+
+
+def test_cgroup_lookup_error_is_not_absence(tmp_path: Path) -> None:
+    (tmp_path / "docker").write_text("not a directory")
+
+    absent = cgroup_v2_absent(CONTAINER_ID, tmp_path)
+
+    assert absent is False
 
 
 def test_verify_termination_rejects_present_cgroup_v2_paths(tmp_path: Path) -> None:

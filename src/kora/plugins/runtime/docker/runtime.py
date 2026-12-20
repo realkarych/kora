@@ -576,9 +576,17 @@ class DockerRuntime:
         ctx: ProtocolContext,
     ) -> BindingRecord:
         try:
-            if self.engine.inspect_volume(spec.volume_name) is None:
-                self.engine.create_volume(spec.volume_name, spec.labels)
-        except EngineError as error:
+            volume = self.engine.inspect_volume(spec.volume_name)
+            if volume is None:
+                volume = self.engine.create_volume(spec.volume_name, spec.labels)
+            if (
+                volume.get("Name") != spec.volume_name
+                or volume.get("Driver") != "local"
+                or volume.get("Labels") != spec.labels
+                or volume.get("Options") not in (None, {})
+            ):
+                raise VerificationError("volume_mismatch")
+        except (EngineError, VerificationError) as error:
             self._refuse_from_error(ctx, "submit", error)
         try:
             created = self.engine.create_container(
@@ -991,6 +999,16 @@ class DockerRuntime:
             )
         except (EngineError, VerificationError) as error:
             self._refuse_from_error(ctx, "status", error)
+
+    async def request_stop(self, handle: Handle, ctx: ProtocolContext) -> None:
+        """Stop a bound candidate without asserting that the host proved termination."""
+        status = await self.status(handle, ctx)
+        if status.state == "running":
+            try:
+                container_id = validate_container_id(handle.data.get("container_id"))
+                self.engine.stop_container(container_id, timeout_seconds=0)
+            except EngineError as error:
+                self._refuse_from_error(ctx, "request_stop", error)
 
     async def cancel(
         self, handle: Handle, grace: timedelta, ctx: ProtocolContext

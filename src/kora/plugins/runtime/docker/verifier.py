@@ -115,9 +115,15 @@ def cgroup_v2_absent(
         return False
     if not stat.S_ISDIR(info.st_mode):
         return False
-    return all(
-        not os.path.lexists(path) for path in cgroup_paths(container_id, cgroup_root)
-    )
+    for path in cgroup_paths(container_id, cgroup_root):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        return False
+    return True
 
 
 def verify_container_identity(

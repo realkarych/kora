@@ -25,6 +25,8 @@ from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.evidence import EvidenceScope
 from kora.protocols.identity import Handle
+from kora.protocols.loading import load_provider
+from kora.protocols.metadata import ProtocolName
 from kora.protocols.runtime import Runtime, Workload
 from kora.protocols.time import SystemClock
 from kora.protocols.vcs import CheckoutPlan, WorkspaceTarget
@@ -133,6 +135,21 @@ def _binding_key(config: DockerRuntimeConfiguration, workload: Workload) -> Bind
         dispatcher_id=workload.dispatcher_id,
         request_digest=workload.execution_request_digest,
     )
+
+
+def test_installed_docker_provider_is_discoverable_without_a_daemon(
+    tmp_path: Path,
+) -> None:
+    config = _make_config(tmp_path)
+
+    with captured(TEST_COMPONENT, LoggingSettings(), "inst", _utc_now) as diag:
+        metadata = load_provider(ProtocolName.RUNTIME, "docker", diag.diagnostics)
+        diag.finish()
+
+    assert metadata.implementation is DockerRuntime
+    assert metadata.config_schema == DockerRuntimeConfiguration.model_json_schema()
+    assert metadata.version == "1"
+    assert not Path(config.state_root).exists()
 
 
 @pytest.mark.asyncio
@@ -424,6 +441,28 @@ async def test_termination_fails_closed_when_cgroup_present_or_root_invalid(
     assert missing_err.value.code == "cgroup_still_present"
     assert symlink_err.value.code == "cgroup_still_present"
     assert not any(call[0] == "remove_container_and_volume" for call in engine.calls)
+
+
+@pytest.mark.asyncio
+async def test_submission_refuses_a_preexisting_unrelated_volume(
+    tmp_path: Path,
+) -> None:
+    config = _make_config(tmp_path)
+    workload = _make_workload()
+    volume = _binding_key(config, workload).volume_name()
+    engine = InMemoryDockerEngine(
+        images={IMAGE_REF: {"Id": IMAGE_DIGEST}},
+        volumes={volume: {"Name": volume, "Driver": "local", "Labels": {}}},
+    )
+    runtime = DockerRuntime(config, engine=engine)
+
+    with captured(TEST_COMPONENT, LoggingSettings(), "inst", _utc_now) as diag:
+        with pytest.raises(KoraProtocolError) as refused:
+            await runtime.submit(workload, _make_context(diag))
+
+    assert refused.value.code == "volume_mismatch"
+    assert not engine.create_payloads
+    assert volume in engine.volumes
 
 
 @pytest.mark.asyncio

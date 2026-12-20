@@ -211,7 +211,7 @@ def _write_tls_material(directory: Path) -> TlsMaterial:
     return TlsMaterial(ca_bundle, cert_file, key_file, encrypted_key_file)
 
 
-def _free_port() -> int:
+def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
         return int(probe.getsockname()[1])
@@ -284,7 +284,7 @@ class _FixtureExecutor:
 
 
 @asynccontextmanager
-async def _running_tls_server(
+async def running_tls_server(
     app: ASGIApp,
     tls_context: ssl.SSLContext,
     port: int,
@@ -651,7 +651,7 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
     preparer: DeploymentPreparer,
 ) -> None:
     tls = _write_tls_material(tmp_path)
-    port = _free_port()
+    port = free_port()
     env = {
         "KORA_DATABASE_URL": str(case.service.database.settings.url),
         STORAGE_DIR_ENV: str(tmp_path / "server-storage"),
@@ -703,7 +703,7 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         executor = _FixtureExecutor(case)
 
         async with (
-            _running_tls_server(
+            running_tls_server(
                 apps.primary, tls_context, port, case.service.diagnostics
             ) as origin,
             TeamHttpWorkerClient.from_environment(
@@ -762,7 +762,7 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
     preparer: DeploymentPreparer,
 ) -> None:
     tls = _write_tls_material(tmp_path)
-    port = _free_port()
+    port = free_port()
     async with case.open() as (embedded_worker, browser):
         operator = await case.login(browser, SUBJECT)
         _, version = await case.publish(browser, operator)
@@ -802,7 +802,7 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
         executor = _FixtureExecutor(case, stop_during_run=stop)
 
         async with (
-            _running_tls_server(
+            running_tls_server(
                 apps.primary, tls_context, port, case.service.diagnostics
             ) as origin,
             TeamHttpWorkerClient.from_environment(
@@ -1064,7 +1064,7 @@ async def test_serve_team_worker_port_bind_failure_returns_exit_70(
     assert isinstance(client, OidcClient)
     oidc_client = client
     tls = _write_tls_material(tmp_path)
-    primary_port = _free_port()
+    primary_port = free_port()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
         blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         blocker.bind(("127.0.0.1", 0))

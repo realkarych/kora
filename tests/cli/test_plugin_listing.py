@@ -24,6 +24,7 @@ DOCUMENTED_BUILTINS: frozenset[tuple[str, str]] = frozenset(
         ("harness", "claude"),
         ("harness", "pi"),
         ("policy", "allow_deny"),
+        ("runtime", "docker"),
         ("secrets", "env"),
         ("vcs", "git"),
     }
