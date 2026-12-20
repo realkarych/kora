@@ -1,3 +1,4 @@
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Literal
@@ -31,6 +32,7 @@ from kora.api.routes import (
     CONSOLE_ROUTES,
     PROTECTED_ROUTES,
     RECOGNIZED_METHODS,
+    WEBHOOK_MANAGEMENT,
     ActiveCatalog,
     RouteName,
 )
@@ -40,6 +42,8 @@ from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
 from kora.api.schedule_routes import ScheduleRoutes
 from kora.api.team_routes import TeamRoutes
+from kora.api.webhook_auth import WebhookKey
+from kora.api.webhook_routes import WebhookRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
@@ -133,8 +137,13 @@ class ApiDispatch:
             return
         exchange = current_exchange()
         matched = self.catalog.match(scope)
+        webhook = matched is not None and (
+            matched.name in WEBHOOK_MANAGEMENT
+            or matched.name is RouteName.DELIVER_WEBHOOK
+        )
         if matched is not None and (
-            matched.name in CONSOLE_ROUTES
+            webhook
+            or matched.name in CONSOLE_ROUTES
             or (
                 self.console is not None
                 and self.console.authenticate_browser is not None
@@ -147,7 +156,10 @@ class ApiDispatch:
             exchange.response_policy = BROWSER_HEADERS
             if not console.admit(scope, matched.name):
                 matched = None
-            elif not console.correct_host(request):
+            elif not console.correct_host(request) or (
+                webhook
+                and (request.client is None or request.client.host != "127.0.0.1")
+            ):
                 exchange.route = matched.name.value
                 rejected = console_error(request, ApiErrorCode.FORBIDDEN)
                 await rejected(scope, receive, send)
@@ -207,6 +219,7 @@ class ApiDispatch:
                     RouteName.WEEKLY,
                     RouteName.PAUSE_WEEKLY,
                     RouteName.RESUME_WEEKLY,
+                    *WEBHOOK_MANAGEMENT,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_COST,
@@ -314,6 +327,7 @@ def create_application(
     console: ConsoleRoutes | None = None,
     team: TeamRoutes | None = None,
     inbox: InboxRoutes | None = None,
+    webhook_keys: WebhookKey | None = None,
 ) -> ApiExchange:
     if inbox is not None and (team is None or inbox.console is not team.console):
         raise ValueError("Inbox requires the team console.")
@@ -348,6 +362,15 @@ def create_application(
         or (deployment is not None and deployment.team_execution is not None)
     ):
         raise ValueError("Team authentication requires explicit team routes.")
+    if webhook_keys is not None and (
+        console is None
+        or deployment is None
+        or console.database is not deployment.database
+        or not re.fullmatch(
+            r"https://127\.0\.0\.1(?::[1-9][0-9]{0,4})?", console.origin
+        )
+    ):
+        raise ValueError("Webhooks require the local HTTPS console and graph services.")
     private = worker_registration.private if worker_registration is not None else None
     if private is not None and any(
         value is not None
@@ -478,6 +501,15 @@ def create_application(
         ScheduleRoutes(deployment, clock, team is not None, authenticator).register(
             framework
         )
+        if webhook_keys is not None:
+            WebhookRoutes(
+                deployment,
+                clock,
+                team is not None,
+                authenticator,
+                webhook_keys,
+                diagnostics,
+            ).register(framework)
         if console is not None:
             console.register_graphs(framework, launchable, trigger)
         graph_errors: dict[int | str, dict[str, object]] = {

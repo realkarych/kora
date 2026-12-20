@@ -16,17 +16,20 @@ from kora.client.transport import (
     SavedRunResult,
     ScheduleResult,
     TriggeredRun,
+    WebhookResult,
 )
 from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.errors import WireRecord
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
+from kora.models.webhooks import WebhookCommand
 from kora.observability import ProcessDiagnostics
 from kora.protocols.inbox import InboxAnswer, Key
 
 SCHEDULE_TOOL = "kora_schedule"
 TRIGGER_TOOL = "kora_trigger"
+WEBHOOK_TOOL = "kora_webhook"
 RUNS_TOOL = "kora_runs"
 COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
@@ -146,6 +149,11 @@ class OperatingTools:
                     input_schema=ScheduleCommand.model_json_schema(),
                 ),
                 types.Tool(
+                    name=WEBHOOK_TOOL,
+                    description="Set, show, pause or resume a named webhook binding.",
+                    input_schema=WebhookCommand.model_json_schema(),
+                ),
+                types.Tool(
                     name="kora_inbox",
                     description="List questions. Pass item to inspect evidence and "
                     "revision, or cursor for the next page.",
@@ -172,6 +180,12 @@ class OperatingTools:
             except ValidationError:
                 return usage_error("Invalid weekly schedule arguments.")
             return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
+        if params.name == WEBHOOK_TOOL:
+            try:
+                hook = WebhookCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid webhook arguments.")
+            return await self.invoke(WEBHOOK_TOOL, self.client.webhook(hook))
         if params.name == "kora_inbox":
             try:
                 page = InboxArguments.model_validate(arguments)
@@ -294,6 +308,7 @@ class OperatingTools:
             | GraphListing
             | GraphDetails
             | ScheduleResult
+            | WebhookResult
         ],
     ) -> types.CallToolResult:
         try:
