@@ -50,7 +50,6 @@ from kora.engine.attempt_claims import (
     claim_replay_authority,
     deliver_claim_replay,
 )
-from kora.engine.attempt_publication import inputs_current
 from kora.engine.claim_context import (
     ClaimAccessRejected,
     ClaimQuery,
@@ -73,6 +72,7 @@ from kora.engine.claim_snapshot import (
     UnsupportedTeamPolicy,
     acquire_claim_snapshot,
     acquire_claim_snapshot_sources,
+    claim_inputs_current,
     observe_claim_snapshot,
     prepare_claim_snapshot,
 )
@@ -194,6 +194,7 @@ class WorkerClaimPoll:
         uncertainty: timedelta,
         *,
         team: TeamExecution | None = None,
+        subgraphs: bool = False,
     ) -> None:
         if uncertainty < timedelta(0):
             raise ValueError("worker Claim clock uncertainty cannot be negative")
@@ -203,6 +204,7 @@ class WorkerClaimPoll:
         self.limits = limits
         self.uncertainty = uncertainty
         self.team = team
+        self.subgraphs = subgraphs and team is None
         self.identifiers = IdentifierGenerator(clock.now)
 
     async def _guard(
@@ -468,6 +470,7 @@ class WorkerClaimPoll:
             )
             if (
                 target is None
+                or (target.body is not None and not self.subgraphs)
                 or target.run.namespace_id
                 not in {grant.namespace_id for grant in principal.namespaces}
                 or (self.team is not None and not self.team.matches(query))
@@ -501,6 +504,12 @@ class WorkerClaimPoll:
             return ClaimDecision(ClaimOutcome.INELIGIBLE)
         try:
             prepared = None if legacy else await self._prepare(target)
+            if (
+                prepared is not None
+                and prepared.snapshot.has_subgraph
+                and not self.subgraphs
+            ):
+                return ClaimDecision(ClaimOutcome.INELIGIBLE)
         except UnsupportedTeamPolicy:
             return ClaimDecision(ClaimOutcome.INELIGIBLE)
         run_expiry = False
@@ -588,6 +597,8 @@ class WorkerClaimPoll:
             self.clock,
             team=self.team,
         )
+        if authority.target.body is not None and not self.subgraphs:
+            raise ClaimAccessRejected("stale")
         if admit is not None:
             admit()
         available = await first_claim_basis_available(reader)
@@ -625,6 +636,8 @@ class WorkerClaimPoll:
                 ):
                     raise ClaimSourcesRejected()
         snapshot = self._prepare_snapshot(initial.target, acquired, basis)
+        if snapshot.has_subgraph and not self.subgraphs:
+            raise ClaimAccessRejected("stale")
         del acquired
         original_deadline = initial.target.attempt.deadline
         prepared = prepare_selected_claim(snapshot, None, original_deadline)
@@ -637,11 +650,29 @@ class WorkerClaimPoll:
                 or final_basis != basis
                 or final.target.attempt.deadline != original_deadline
                 or final.target.binding() != snapshot.sources.binding
-                or not await inputs_current(
+                or (
+                    snapshot.has_subgraph
+                    and final.receipt.mode == "execute"
+                    and (
+                        final.target.run.status != "running"
+                        or final.target.run.deadline_expired_at is not None
+                        or final.target.node.status not in ("queued", "running")
+                        or final.target.attempt.deadline_expired_at is not None
+                        or (
+                            original_deadline is not None
+                            and original_deadline
+                            <= normalise_timestamp(self.clock.now())
+                        )
+                        or final.target.attempt.desired_state != "run"
+                        or final.target.node.current_attempt_id
+                        != final.target.attempt.id
+                    )
+                )
+                or not await claim_inputs_current(
                     reader,
-                    final.target.run.id,
-                    snapshot.material.published_inputs,
-                    snapshot.material.gate,
+                    snapshot,
+                    cleanup=final.receipt.mode == "recover"
+                    and final.target.attempt.desired_state == "cancel",
                 )
                 or not await claim_sources_current(
                     reader, snapshot.sources, self.limits.snapshot.sources

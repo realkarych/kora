@@ -1,0 +1,7 @@
+[
+  {"id": "M1", "customer_id": "C1", "text": "My delivery is late."},
+  {"id": "M2", "customer_id": "C2", "text": "I was charged twice."},
+  {"id": "M3", "customer_id": "C1", "text": "The parcel still hasn't arrived."},
+  {"id": "M4", "customer_id": "C1", "text": "When will the courier arrive?"},
+  {"id": "M5", "customer_id": "C3", "text": "My invoice has the wrong total."}
+]

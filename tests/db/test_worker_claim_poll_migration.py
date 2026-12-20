@@ -61,8 +61,8 @@ async def test_claim_poll_migration_preserves_workers_and_recovers(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0031",
-            "webhook_binding_0038",
-            7,
+            "artifact_reads_0039",
+            8,
         )
         assert replay.steps == 0
         assert original_worker == saved_worker
