@@ -792,6 +792,7 @@ artifact_version: Table = Table(
     Column("image_digest", name(), nullable=True),
     *audit_columns(),
     Index("ix_artifact_version_node_output", "node_instance_id", "output_name"),
+    Index("ix_artifact_version_run_status_id", "run_id", "status", "id"),
 )
 
 artifact_lineage: Table = Table(
@@ -806,6 +807,12 @@ artifact_lineage: Table = Table(
         "artifact_version_id", "input_name", "consumed_artifact_version_id"
     ),
     Index("ix_artifact_lineage_consumed", "consumed_artifact_version_id"),
+    Index(
+        "ix_artifact_lineage_consumed_input_artifact",
+        "consumed_artifact_version_id",
+        "input_name",
+        "artifact_version_id",
+    ),
 )
 
 usage_record: Table = Table(

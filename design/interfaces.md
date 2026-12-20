@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results, [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -29,6 +29,9 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
+| List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
+| Inspect an artifact | `GET /api/v1/namespaces/{ns}/artifacts/{art}` | Return metadata and, only with result access, a bounded JSON preview |
+| Traverse lineage | `GET /api/v1/namespaces/{ns}/artifacts/{art}/lineage` | Page through upstream or downstream edges between published artifacts in the same namespace |
 | List questions | `GET /api/v1/namespaces/{ns}/inbox` | Page through pending questions for this reviewer |
 | Inspect evidence | `GET /api/v1/namespaces/{ns}/inbox/{item}` | Return the bound result, cost snapshot and revision |
 | Respond | `POST /api/v1/namespaces/{ns}/inbox/{item}/respond` | Accept one answer for that revision before expiry |
@@ -117,6 +120,8 @@ Both catalog reads require current namespace read access (Viewer in team mode). 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
 ### Schedule a weekly report
+
+The [Friday report walkthrough](../examples/friday-report/README.md) shows how to check a manual run with MCP, schedule the verified version through the personal CLI and compare the saved result in both clients. You can replay the entire example offline.
 
 Use the exact active version from `kora launchable-graphs weekly_report`. The following example submits the **same** message every Friday at 09:00 in Moscow. Supply the fixed inputs you want to repeat. A new deployment leaves this schedule unchanged. The service must be running with its scheduler and the matching execution profile.
 
@@ -213,6 +218,18 @@ Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
 A run outside the selected namespace returns 404. Reads have five seconds, 2,048 joined rows and 1 MiB of JSON. An attempt without model rows occupies one row. Exceeding the bounds returns a conflict. Invalid or unsupported legacy accounting data fails the read. The [offline tests](../tests/api/test_run_cost.py) reopen both metadata databases after a failed attempt, successful retry and discarded alternative, compare the clients and revoke access.
+
+### Inspect artifacts and lineage
+
+Use the separate read operations for published artifact metadata, bounded JSON previews and lineage edges. All three endpoints forbid caching, recheck current namespace grants on every request and enforce a five-second deadline and a 1 MiB response ceiling. Unbound, unpublished or cross-namespace identifiers return 404.
+
+| HTTP under `/api/v1/namespaces/{ns}` | CLI | Operating MCP | Access and bounds |
+| --- | --- | --- | --- |
+| `GET /runs/{run}/artifacts` | `kora artifacts run_ID [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_artifacts` (`namespace`, `run_id`, optional `limit`, `cursor`) | Requires read access (Viewer in team mode). `limit` 1–100 (default 100), scoped keyset cursor in ascending artifact ID order. Metadata only. |
+| `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access; accepts no query parameters. `validation_result` and `digest_selection` are bounded at 16 KiB each. Inline or derived JSON previews are bounded at 16 KiB (depth 32) and included only with result (`transcripts`) access; otherwise `preview_redacted` is `true` and preview fields are omitted. |
+| `GET /artifacts/{art}/lineage` | `kora lineage art_ID --direction upstream\|downstream [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_lineage` (`namespace`, `artifact_id`, `direction`, optional `limit`, `cursor`) | Requires read access. `direction` is required (`upstream` or `downstream`). `limit` 1–100 (default 100), scoped keyset cursor in ascending `(input_name, peer_artifact_id)` order. Returns edges only when both anchor and peer are published in the requested namespace. |
+
+Large payload streaming downloads are deferred and not part of these metadata and bounded-preview endpoints.
 
 ### Review a team result
 
