@@ -126,7 +126,7 @@ def _checked_grant(
     if (
         saved.status != "claimed"
         or saved.number != 1
-        or saved.runtime != "local"
+        or saved.runtime not in ("local", "docker")
         or saved.worker_id != grant.worker_id
         or saved.lease_owner != grant.worker_id
         or saved.lease_epoch != grant.lease_epoch
@@ -158,6 +158,7 @@ def _report(
     error: ErrorClass | None,
     kind: str,
     *,
+    request_digest: str | None,
     personal_codex: bool,
     cancelled: bool = False,
 ) -> TerminalReport:
@@ -169,6 +170,7 @@ def _report(
         or saved.current_dispatcher_open is not False
         or grant.closed_at is None
         or grant.evidence is None
+        or (saved.runtime == "docker" and personal_codex)
         or (recovery.termination is not None and recovery.normal_completion is not None)
         or (
             error is not None
@@ -179,7 +181,24 @@ def _report(
     runtime = recovery.normal_completion or recovery.termination
     if runtime is None:
         raise AgentCompletionRefused()
-    if cancelled:
+    if saved.runtime == "docker":
+        if (
+            request_digest is None
+            or runtime.scope != EvidenceScope.CONTAINER_CGROUP_V2
+            or runtime.container is None
+            or runtime.container.labels.request_digest != request_digest
+            or (
+                cancelled
+                and (not isinstance(runtime, TerminationReceipt) or error is not None)
+            )
+            or (
+                not cancelled
+                and error is None
+                and not isinstance(runtime, NormalCompletionQuiescence)
+            )
+        ):
+            raise AgentCompletionRefused()
+    elif cancelled:
         if (
             not isinstance(runtime, TerminationReceipt)
             or error is not None
@@ -219,6 +238,7 @@ def _report(
         (grant,),
         saved.grant_history_count,
         personal_codex=personal_codex,
+        runtime=saved.runtime,
     )
     return TerminalReport(
         outcome="cancelled"
@@ -494,7 +514,12 @@ async def record_attempt_completion(
         now = normalise_timestamp(authority.clock())
     binding = _checked_grant(current, now, body, cancelled=cancelled)
     report = _report(
-        current, error, kind, personal_codex=personal_codex, cancelled=cancelled
+        current,
+        error,
+        kind,
+        request_digest=request_digest,
+        personal_codex=personal_codex,
+        cancelled=cancelled,
     )
     outcome = prepare_outcome_record(
         authority.scope.namespace_id, saved.id, binding, report, saved.desired_state
