@@ -10,6 +10,8 @@ from kora.engine.heartbeat_evidence import (
 from kora.ir.cost import MAX_MONEY, MAX_SUM, PricingStatus, UsageCoverage
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.evidence import (
+    ContainerLabels,
+    ContainerTerminationEvidence,
     DispatcherClosure,
     DispatcherQuiescence,
     EvidenceScope,
@@ -87,6 +89,30 @@ def producer_bounds() -> tuple[int, int, int, int]:
             lease_epoch=19,
         ),
     )
+    labels = object_bound(
+        ContainerLabels,
+        dict(
+            domain=66,
+            attempt=66,
+            request_digest=73,
+            nonce=66,
+        ),
+    )
+    container = object_bound(
+        ContainerTerminationEvidence,
+        dict(
+            container_id=66,
+            labels=labels,
+            image_digest=73,
+            restart_count=1,
+            started_at=29,
+            confirmed_started_at=29,
+            status=len(json.dumps("exited")),
+            pid=1,
+            cgroup_absent=4,
+            oom_killed=5,
+        ),
+    )
     normal = object_bound(
         NormalCompletionQuiescence,
         dict(
@@ -96,6 +122,7 @@ def producer_bounds() -> tuple[int, int, int, int]:
             record_ref=identifier,
             observed_at=29,
             scope=scope,
+            container=container,
         ),
     )
     termination = object_bound(
@@ -108,6 +135,7 @@ def producer_bounds() -> tuple[int, int, int, int]:
             stopped_at=29,
             evidence_ref=identifier,
             scope=scope,
+            container=container,
         ),
     )
     worker = object_bound(
@@ -216,6 +244,62 @@ def maximal_recovery() -> HeartbeatRecovery:
                 stopped_at=MAX_INSTANT,
                 evidence_ref=MAX_TEXT,
                 scope=EvidenceScope.SUBREAPER_LEADER_GROUP_ENV_SWEEP,
+            ),
+        ),
+    )
+
+
+def maximal_container_recovery() -> HeartbeatRecovery:
+    container = ContainerTerminationEvidence(
+        container_id="c" * 64,
+        labels=ContainerLabels(
+            domain="d" * 64,
+            attempt="a" * 64,
+            request_digest="sha256:" + "1" * 64,
+            nonce="n" * 64,
+        ),
+        image_digest="sha256:" + "2" * 64,
+        restart_count=0,
+        started_at=MAX_INSTANT,
+        confirmed_started_at=MAX_INSTANT,
+        status="exited",
+        pid=0,
+        cgroup_absent=True,
+        oom_killed=False,
+    )
+    return HeartbeatRecovery(
+        reason=MAX_TEXT,
+        worker=WorkerRecovery(
+            last_observation=RuntimeStatus(
+                state="exited",
+                exit_code=MIN_EXIT_CODE,
+                phase="awaiting_authorization",
+                observed_at=MAX_INSTANT,
+            ),
+            observation_grant=ObservationGrant(
+                worker_id=MAX_TEXT,
+                incarnation_id=MAX_TEXT,
+                dispatcher_id=MAX_TEXT,
+                lease_epoch=MAX_COUNT,
+            ),
+            normal_completion=NormalCompletionQuiescence(
+                kind="normal_completion",
+                attempt_id="a" * 64,
+                execution_domain_id="d" * 64,
+                record_ref=MAX_TEXT,
+                observed_at=MAX_INSTANT,
+                scope=EvidenceScope.CONTAINER_CGROUP_V2,
+                container=container,
+            ),
+            termination=TerminationReceipt(
+                kind="termination",
+                attempt_id="a" * 64,
+                execution_domain_id="d" * 64,
+                retirement_id=MAX_TEXT,
+                stopped_at=MAX_INSTANT,
+                evidence_ref=MAX_TEXT,
+                scope=EvidenceScope.CONTAINER_CGROUP_V2,
+                container=container,
             ),
         ),
     )

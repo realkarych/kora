@@ -38,7 +38,11 @@ from kora.ir.json import parse_json_object
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
-from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
+from kora.protocols.worker_heartbeats import (
+    HeartbeatResponse,
+    RuntimeEvidenceDetails,
+    WorkerHeartbeat,
+)
 
 PREPARED: EventSpec = CATALOG.register(
     EventSpec(
@@ -189,6 +193,10 @@ async def _apply_heartbeat(
         if saved.recovery is None or saved.recovery.worker is None
         else saved.recovery.worker
     )
+    if saved.runtime == "docker" and personal_codex:
+        raise HeartbeatEvidenceRejected(
+            RuntimeEvidenceDetails(reason="evidence_unbound", item="runtime")
+        )
     recovery, closures, runtime_changed = accept_heartbeat_evidence(
         before,
         context.grant,
@@ -200,6 +208,7 @@ async def _apply_heartbeat(
             and saved.runtime == "local"
             and body.grant_history_complete == history
         ),
+        runtime=saved.runtime,
     )
     recovery, state, observation_changed = heartbeat_observation(
         context, body, recovery
