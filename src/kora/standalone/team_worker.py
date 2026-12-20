@@ -31,8 +31,12 @@ from kora.standalone.personal_exchange import (
     TurnDelivery,
 )
 from kora.standalone.worker_cancellation import (
+    cancellation_requested,
     cancelled_completion,
     cancelled_grant,
+    check_grant,
+    confirm_cancellation,
+    retire_refused_seal,
     retire_unstarted,
 )
 
@@ -42,6 +46,15 @@ class TeamTurn:
     request_digest: str
     model: str
     session: SessionResult
+    closure: ClosureEvidence
+
+
+class DispatchCancelled(Exception):
+    pass
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CancelledTurn:
     closure: ClosureEvidence
 
 
@@ -59,7 +72,7 @@ class TeamSupervisor(Protocol):
         deadline: float,
         stop: asyncio.Event,
         authorize: Callable[[], Awaitable[None]],
-    ) -> TeamTurn: ...
+    ) -> TeamTurn | CancelledTurn: ...
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -135,12 +148,7 @@ class TeamWorker:
         ).payload
         attempt = claim.attempt_id
         digest = "sha256:" + sha256(payload).hexdigest()
-        lease = await self.client.heartbeat_attempt(
-            attempt,
-            WorkerHeartbeat(
-                lease_epoch=grant.lease_epoch, dispatcher_id=grant.dispatcher_id
-            ),
-        )
+        lease = await check_grant(self.client, claim)
         if await retire_unstarted(
             self.client, claim, lease, self.supervisor, self.clock
         ):
@@ -152,7 +160,15 @@ class TeamWorker:
             or "seal_request" not in lease.permitted_actions
         ):
             raise AgentExecutionRefused()
-        await self.client.transition(attempt, "seal", payload)
+        try:
+            await self.client.transition(attempt, "seal", payload)
+        except ApiError as error:
+            if not await retire_refused_seal(
+                error, self.client, claim, self.supervisor, self.clock
+            ):
+                raise
+            self.channel.retire(claim)
+            return
         now = self.clock.now()
         budget = min(90.0, (lease.lease_until - now).total_seconds() - 15)
         stall = claim.limits.get("stall_after_us")
@@ -171,12 +187,23 @@ class TeamWorker:
         started = self.clock.monotonic_ns()
         deadline = asyncio.get_running_loop().time() + budget
         authorized = False
+        cancelled = False
 
         async def authorize() -> None:
-            nonlocal authorized
-            if authorized:
+            nonlocal authorized, cancelled
+            if authorized or cancelled:
                 raise AgentExecutionRefused()
-            await self.dispatch(claim, digest)
+            try:
+                await self.dispatch(claim, digest)
+            except AgentExecutionRefused:
+                try:
+                    fresh = await check_grant(self.client, claim)
+                except ApiError:
+                    raise AgentExecutionRefused() from None
+                if not cancellation_requested(claim, fresh):
+                    raise
+                cancelled = True
+                raise DispatchCancelled() from None
             authorized = True
 
         async with asyncio.timeout_at(deadline):
@@ -188,6 +215,12 @@ class TeamWorker:
                 stop=self.stop,
                 authorize=authorize,
             )
+        if isinstance(turn, CancelledTurn):
+            if not cancelled or not self.execution.confirmed():
+                raise AgentExecutionRefused()
+            await confirm_cancellation(self.client, claim, turn.closure)
+            self.channel.retire(claim)
+            return
         duration = self.clock.monotonic_ns() - started
         result = turn.session
         runtime = turn.closure.runtime

@@ -222,6 +222,11 @@ class ScheduleChange:
     ) -> ScheduleResponse | None:
         ns, graph = self.namespace_id, self.graph_id
         profile = self.services.team_execution
+        locks = TransitionLocks(writer)
+        await locks.acquire_scopes(
+            manual_start_scopes(ns, graph),
+            deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
+        )
         if (
             self.team
             and action != "pause"
@@ -231,11 +236,6 @@ class ScheduleChange:
             )
         ):
             raise GraphAccountRejected()
-        locks = TransitionLocks(writer)
-        await locks.acquire_scopes(
-            manual_start_scopes(ns, graph),
-            deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
-        )
         operator = await current_operator(
             writer,
             ns,

@@ -1,3 +1,4 @@
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.grant_history import HistoryReadLimits
@@ -49,8 +50,18 @@ async def lock_heartbeat_worker(
     principal: Principal,
     limits: HistoryReadLimits,
     worker_bytes: int,
-) -> None:
+) -> bool:
     admit_heartbeat(limits, worker_bytes, authority)
+    cancelled = (
+        await authority.connection.scalar(
+            select(run.c.status).where(run.c.id == authority.run_id)
+        )
+        == "cancelled"
+    )
+    if cancelled:
+        await authority.locks.acquire_scopes(
+            authority.capacity_scopes(principal.runtime)
+        )
     await claim_record(
         authority.connection,
         ClaimWorker,
@@ -59,3 +70,4 @@ async def lock_heartbeat_worker(
         worker_bytes,
         lock=True,
     )
+    return cancelled

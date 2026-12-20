@@ -17,7 +17,6 @@ from kora.db.connection import (
 )
 from kora.db.grant_history import HistoryReadLimits
 from kora.db.identifiers import IdentifierGenerator
-from kora.db.tables import run
 from kora.engine.agent_completion import close_cancelled_attempt
 from kora.engine.attempt_heartbeats import heartbeat_attempt
 from kora.engine.claim_context import ClaimRun
@@ -102,13 +101,7 @@ class WorkerHeartbeatRoute:
                 self.limits.attempt_row,
             )
             await locks.acquire_run(parent.id)
-            cancelled = (
-                await writer.scalar(select(run.c.status).where(run.c.id == parent.id))
-                == "cancelled"
-            )
-            if cancelled:
-                await locks.acquire_scopes(authority.capacity_scopes(principal.runtime))
-            await lock_heartbeat_worker(
+            cancelled = await lock_heartbeat_worker(
                 authority, principal, self.limits, self.worker_bytes
             )
             response = await heartbeat_attempt(

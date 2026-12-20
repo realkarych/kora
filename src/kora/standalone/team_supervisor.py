@@ -66,7 +66,7 @@ from kora.standalone.personal_installation import (
     prepare_personal_files,
     selected_runtime,
 )
-from kora.standalone.team_worker import TeamTurn
+from kora.standalone.team_worker import CancelledTurn, DispatchCancelled, TeamTurn
 
 _FAILURES = (
     InstallationRefused,
@@ -241,7 +241,7 @@ class _Supervisor:
         deadline: float,
         stop: asyncio.Event,
         authorize: Callable[[], Awaitable[None]],
-    ) -> TeamTurn:
+    ) -> TeamTurn | CancelledTurn:
         worker = self.registration
         if (
             not self.confirmed(self.installation, worker)
@@ -267,15 +267,37 @@ class _Supervisor:
                 sweep=Sweep(new_operation_id(), {}),
             )
             await joined(asyncio.to_thread(closure.reserve))
-            result = await self.runtime.turn(
-                prompt,
-                schema,
-                deadline=deadline,
-                stop=stop,
-                confirm=lambda: self.active and self.current(),
-                authorize=authorize,
-                closure=closure,
-            )
+            cancelled = False
+
+            async def dispatch() -> None:
+                nonlocal cancelled
+                try:
+                    await authorize()
+                except DispatchCancelled:
+                    cancelled = True
+                    raise
+
+            try:
+                result = await self.runtime.turn(
+                    prompt,
+                    schema,
+                    deadline=deadline,
+                    stop=stop,
+                    confirm=lambda: self.active and self.current(),
+                    authorize=dispatch,
+                    closure=closure,
+                )
+            except (DispatchCancelled, PersonalTurnError):
+                if (
+                    not cancelled
+                    or self.runtime.unresolved
+                    or not closure.sweep.confirmed
+                    or closure.evidence is None
+                    or not self.confirmed(self.installation, worker)
+                ):
+                    raise AgentExecutionRefused() from None
+                complete = True
+                return CancelledTurn(closure.evidence)
             if closure.evidence is None or not self.confirmed(
                 self.installation, worker
             ):

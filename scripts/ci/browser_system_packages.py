@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
 import select
 import sys
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -300,6 +301,24 @@ class Service:
             await poll_until(deadline)
 
 
+def original_cgroup_empty(path: Path, read_events: Callable[[], bytes]) -> bool | None:
+    try:
+        lines = read_events().splitlines()
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENODEV):
+            raise
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return True
+        return None
+    if b"populated 1" in lines:
+        return False
+    if b"populated 0" not in lines:
+        raise BrowserPackagesRefused("Original cgroup state was indeterminate.")
+    return True
+
+
 @dataclass(frozen=True)
 class OriginalService:
     service: Service
@@ -312,24 +331,21 @@ class OriginalService:
         descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         return cls(service, invocation, descriptor)
 
-    def empty(self) -> bool:
-        try:
+    def empty(self) -> bool | None:
+        def read_events() -> bytes:
             events = os.open(
                 "cgroup.events", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.directory
             )
-        except FileNotFoundError:
-            return not (SYSTEM_CGROUP / self.service.cgroup[1:]).exists()
-        with os.fdopen(events, "rb") as stream:
-            lines = stream.read(1024).splitlines()
-        if b"populated 1" in lines:
-            return False
-        if b"populated 0" not in lines:
-            raise BrowserPackagesRefused("Original cgroup state was indeterminate.")
-        return True
+            with os.fdopen(events, "rb") as stream:
+                return stream.read(1024)
+
+        return original_cgroup_empty(
+            SYSTEM_CGROUP / self.service.cgroup[1:], read_events
+        )
 
     async def admit(self, client: asyncio.subprocess.Process, deadline: float) -> None:
         pipe = client.stdin
-        if pipe is None or self.empty():
+        if pipe is None or self.empty() is not False:
             raise BrowserPackagesRefused("Package admission ownership was lost.")
         async with asyncio.timeout_at(deadline):
             pipe.write(f"{self.invocation} {self.service.cgroup}\n".encode("ascii"))

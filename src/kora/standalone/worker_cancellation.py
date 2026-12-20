@@ -8,6 +8,7 @@ from kora.db.completion import complete
 from kora.models.errors import ApiErrorCode
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
+from kora.protocols.evidence import ClosureEvidence
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 
@@ -37,6 +38,61 @@ def cancelled_grant(claim: WorkerClaim, response: HeartbeatResponse) -> bool:
     )
 
 
+def cancellation_requested(claim: WorkerClaim, response: HeartbeatResponse) -> bool:
+    return (
+        response.desired_state == "cancel"
+        and response.mode == "recover"
+        and (response.grant_history_verified or response.grant_history)
+        == claim.grant_history
+    )
+
+
+async def check_grant(client: KoraClient, claim: WorkerClaim) -> HeartbeatResponse:
+    return await client.heartbeat_attempt(
+        claim.attempt_id,
+        WorkerHeartbeat(
+            lease_epoch=claim.lease_epoch,
+            dispatcher_id=claim.dispatcher_id,
+        ),
+    )
+
+
+async def retire_refused_seal(
+    error: ApiError,
+    client: KoraClient,
+    claim: WorkerClaim,
+    worker: object,
+    clock: Clock,
+) -> bool:
+    detail = error.body.get("error")
+    if (
+        error.status != 409
+        or error.code != ApiErrorCode.CONFLICT
+        or not isinstance(detail, dict)
+        or detail.get("retryable") is not False
+        or detail.get("details") != {}
+    ):
+        return False
+    lease = await check_grant(client, claim)
+    return await retire_unstarted(client, claim, lease, worker, clock)
+
+
+async def confirm_cancellation(
+    client: KoraClient, claim: WorkerClaim, evidence: ClosureEvidence
+) -> None:
+    closed = await client.heartbeat_attempt(
+        claim.attempt_id,
+        WorkerHeartbeat(
+            lease_epoch=claim.lease_epoch,
+            dispatcher_id=claim.dispatcher_id,
+            evidence=evidence,
+            grant_history_complete=claim.grant_history,
+        ),
+    )
+    if not cancelled_grant(claim, closed):
+        raise AgentExecutionRefused()
+
+
 async def retire_unstarted(
     client: KoraClient,
     claim: WorkerClaim,
@@ -44,12 +100,7 @@ async def retire_unstarted(
     worker: object,
     clock: Clock,
 ) -> bool:
-    if (
-        response.desired_state != "cancel"
-        or response.mode != "recover"
-        or (response.grant_history_verified or response.grant_history)
-        != claim.grant_history
-    ):
+    if not cancellation_requested(claim, response):
         return False
     if (
         claim.execution_context.runtime != "local"
@@ -74,15 +125,5 @@ async def retire_unstarted(
     await complete(asyncio.to_thread(closure.not_started, clock.now()))
     if closure.evidence is None:
         raise AgentExecutionRefused()
-    closed = await client.heartbeat_attempt(
-        claim.attempt_id,
-        WorkerHeartbeat(
-            lease_epoch=claim.lease_epoch,
-            dispatcher_id=claim.dispatcher_id,
-            evidence=closure.evidence,
-            grant_history_complete=claim.grant_history,
-        ),
-    )
-    if not cancelled_grant(claim, closed):
-        raise AgentExecutionRefused()
+    await confirm_cancellation(client, claim, closure.evidence)
     return True

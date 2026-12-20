@@ -24,9 +24,8 @@ from kora.db.first_claim_basis import (
     read_first_claim_basis,
 )
 from kora.db.identifiers import IdentifierGenerator
-from kora.db.tables import attempt, attempt_dispatcher, node_instance, run, worker
 from kora.db.transactions import writer_transaction
-from kora.engine.agent_completion import finish_agent
+from kora.engine.agent_completion import cancelled_completion_matches, finish_agent
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.branch_selection import BranchInputs
 from kora.engine.claim_context import ClaimTarget
@@ -35,7 +34,7 @@ from kora.engine.claim_sources import (
     decode_claim_sources,
     update_claim_sources,
 )
-from kora.engine.expiry_context import ExpiryContext, bounded_json
+from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import GraphVersionPin
@@ -57,7 +56,6 @@ from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
-from kora.protocols.worker_claim_wire import MAX_REQUEST_DESCRIPTOR_BYTES
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 
 
@@ -127,68 +125,34 @@ class AgentExecution:
         team = self.team
         if principal.kind != "service" or principal.owner != binding.worker_id:
             return False
-        namespaces = tuple(item.namespace_id for item in principal.namespaces)
-        if team is not None and (
-            team.worker_id != binding.worker_id
-            or team.incarnation_id != binding.incarnation_id
-            or team.execution_domain_id != binding.execution_domain_id
-            or team.namespace_id not in namespaces
-        ):
-            return False
-        work, grant = attempt.c, attempt_dispatcher.c
-        statement = (
-            select(bounded_json(work.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES))
-            .select_from(
-                attempt.join(node_instance, node_instance.c.id == work.node_instance_id)
-                .join(run, run.c.id == node_instance.c.run_id)
-                .join(attempt_dispatcher, grant.attempt_id == work.id)
-                .join(worker, worker.c.id == work.worker_id)
-            )
-            .where(
-                work.id == attempt_id,
-                run.c.namespace_id.in_(
-                    namespaces if team is None else (team.namespace_id,)
-                ),
-                run.c.status == "cancelled",
-                node_instance.c.current_attempt_id == work.id,
-                node_instance.c.status == "cancelled",
-                work.status == "cancelled",
-                work.desired_state == "cancel",
-                work.execution_state == "stopped",
-                work.current_dispatcher_open.is_(False),
-                work.recovery_required.is_(False),
-                work.lease_owner.is_(None),
-                work.lease_until.is_(None),
-                work.runtime == principal.runtime,
-                worker.c.token_id == principal.token_id,
-                work.worker_id == binding.worker_id,
-                work.execution_domain_id == binding.execution_domain_id,
-                work.lease_epoch == binding.lease_epoch,
-                grant.id == binding.dispatcher_id,
-                grant.worker_id == binding.worker_id,
-                grant.incarnation_id == binding.incarnation_id,
-                grant.lease_epoch == binding.lease_epoch,
-                grant.execution_domain_id == binding.execution_domain_id,
-                grant.closed_at.is_not(None),
-                grant.evidence.is_not(None),
-                work.grant_history_count == 1,
-                work.verified_history_count == 1,
-                work.verified_history_epoch == binding.lease_epoch,
-                work.verified_history_digest == grant.prefix_digest,
-            )
+        namespaces: tuple[str, ...] = tuple(
+            item.namespace_id for item in principal.namespaces
         )
+        if team is not None:
+            if (
+                team.worker_id != binding.worker_id
+                or team.incarnation_id != binding.incarnation_id
+                or team.execution_domain_id != binding.execution_domain_id
+                or team.namespace_id is None
+                or team.namespace_id not in namespaces
+            ):
+                return False
+            namespaces = (team.namespace_id,)
         try:
             deadline = asyncio.get_running_loop().time() + self.limits.read_seconds
             async with self.db.read_snapshot(deadline=deadline) as reader:
-                raw = await reader.scalar(statement)
-            if raw is None:
-                return False
-            saved = ClaimRequestDescriptor.model_validate(raw)
-            return (
-                saved.digest
-                == saved.storage_ref.address.payload_digest
-                == "sha256:" + binding.request_digest
-            )
+                return await cancelled_completion_matches(
+                    reader,
+                    principal,
+                    attempt_id,
+                    namespaces,
+                    worker_id=binding.worker_id,
+                    incarnation_id=binding.incarnation_id,
+                    execution_domain_id=binding.execution_domain_id,
+                    lease_epoch=binding.lease_epoch,
+                    dispatcher_id=binding.dispatcher_id,
+                    request_digest=binding.request_digest,
+                )
         except (DatabaseSnapshotRejected, SQLAlchemyError, ValidationError):
             return False
 

@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import hashlib
 import io
 import json
@@ -46,6 +47,7 @@ from scripts.ci.browser_system_packages import (
     WORK_SECONDS,
     AttemptWindow,
     BrowserPackagesRefused,
+    original_cgroup_empty,
     package_attempt,
 )
 from scripts.ci.browser_ubuntu_apt import (
@@ -1633,3 +1635,41 @@ def test_invalid_usage_is_refused(arguments: tuple[str, ...]) -> None:
 
     assert code == 2
     assert errors.getvalue().startswith("usage: acquire.py")
+
+
+@pytest.mark.parametrize("code", [errno.ENOENT, errno.ENODEV])
+def test_cgroup_removal_requires_a_missing_path(tmp_path: Path, code: int) -> None:
+    def removed() -> bytes:
+        raise OSError(code, "cgroup removed")
+
+    present = original_cgroup_empty(tmp_path, removed)
+    gone = original_cgroup_empty(tmp_path / "gone", removed)
+
+    assert present is None
+    assert gone is True
+
+
+def test_cgroup_read_failure_cannot_confirm_shutdown(tmp_path: Path) -> None:
+    def unavailable() -> bytes:
+        raise OSError(errno.EIO, "read failed")
+
+    with pytest.raises(OSError, match="read failed") as failure:
+        original_cgroup_empty(tmp_path / "gone", unavailable)
+
+    assert failure.value.errno == errno.EIO
+
+
+def test_admission_and_cleanup_require_explicit_cgroup_state(tmp_path: Path) -> None:
+    def active() -> bytes:
+        return b"populated 1\nfrozen 0\n"
+
+    def empty() -> bytes:
+        return b"populated 0\nfrozen 0\n"
+
+    occupied = original_cgroup_empty(tmp_path, active)
+    settled = original_cgroup_empty(tmp_path, empty)
+    with pytest.raises(BrowserPackagesRefused, match="indeterminate"):
+        original_cgroup_empty(tmp_path, lambda: b"frozen 0")
+
+    assert occupied is False
+    assert settled is True

@@ -24,7 +24,7 @@ from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.target_slots import TargetReplies, TargetService, target_graph
-from tests.api.worker_cancellation import CancelAfterClosure
+from tests.api.worker_cancellation import CancelAtHeartbeat
 from tests.db.closing import ConnectionLedger
 from tests.scheduler.test_first_claim_scheduler import held_sql
 
@@ -383,7 +383,7 @@ async def test_personal_worker_reuses_slot_after_unstarted_and_closed_cancellati
             if len(attempts) == 1:
                 await cancel()
             elif len(attempts) == 2:
-                client = CancelAfterClosure(client, cancel)
+                client = CancelAtHeartbeat(client, cancel)
             await super().execute(client, claim)
             if len(attempts) == 3:
                 service.stop()

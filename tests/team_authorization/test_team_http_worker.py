@@ -54,7 +54,7 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.team_service import TeamService
-from kora.standalone.team_worker import TeamWorker
+from kora.standalone.team_worker import TeamTurn, TeamWorker
 from kora.standalone.worker_cancellation import cancelled_completion
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
@@ -267,6 +267,7 @@ async def _run_turn_and_report(
         stop=harness.worker.stop,
         authorize=authorize,
     )
+    assert isinstance(turn, TeamTurn)
     duration_ms = (case.service.clock.monotonic_ns() - started) // 1_000_000
     await harness.worker.client.report_usage(
         attempt_id,
