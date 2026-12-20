@@ -1,15 +1,23 @@
 from datetime import datetime
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from kora.db.dependency_reads import BodyIteration
 from kora.db.graph_version_reads import acquire_graph_version
-from kora.db.tables import artifact_version, attempt, attempt_dispatcher, node_instance
+from kora.db.tables import (
+    artifact_lineage,
+    artifact_version,
+    attempt,
+    attempt_dispatcher,
+    node_instance,
+)
 from kora.db.types import normalise_timestamp
 from kora.engine.approval_cost import ApprovalCostUnavailable
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.branch_selection import BranchInputs, select_branch
+from kora.engine.claim_snapshot import PreparedClaimSnapshot, claim_inputs_current
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
     WORKER_ERROR_CLASSES,
@@ -72,7 +80,13 @@ class AgentCompletionRefused(ValueError):
         super().__init__("agent completion is unavailable")
 
 
-def _checked_grant(current: HeartbeatContext, now: datetime) -> GrantBinding:
+def _checked_grant(
+    current: HeartbeatContext,
+    now: datetime,
+    body: BodyIteration | None = None,
+    *,
+    cancelled: bool = False,
+) -> GrantBinding:
     saved, grant, node = current.attempt, current.grant, current.node
     history = current.history()
     binding = GrantBinding(
@@ -83,28 +97,46 @@ def _checked_grant(current: HeartbeatContext, now: datetime) -> GrantBinding:
         execution_domain_id=grant.execution_domain_id,
         process=grant.process,
     )
+    if cancelled:
+        if (
+            saved.desired_state != "cancel"
+            or saved.cancel_cause not in ("cancel", "timeout")
+            or (
+                node.status != "cancelled"
+                and not (
+                    node.status == "failed"
+                    and saved.cancel_cause == "timeout"
+                    and saved.deadline_expired_at is not None
+                )
+            )
+            or not saved.recovery_required
+        ):
+            raise AgentCompletionRefused()
+    elif (
+        saved.desired_state != "run"
+        or saved.cancel_cause is not None
+        or saved.recovery_required
+        or (saved.deadline is not None and saved.deadline <= now)
+        or saved.deadline_expired_at is not None
+        or current.inherited_expiry
+        or node.status != "queued"
+        or current.run.status != "running"
+    ):
+        raise AgentCompletionRefused()
     if (
         saved.status != "claimed"
         or saved.number != 1
         or saved.runtime not in ("local", "docker")
-        or saved.desired_state != "run"
-        or saved.cancel_cause is not None
-        or saved.recovery_required
         or saved.worker_id != grant.worker_id
         or saved.lease_owner != grant.worker_id
         or saved.lease_epoch != grant.lease_epoch
         or saved.lease_until is None
         or saved.lease_until <= now
-        or (saved.deadline is not None and saved.deadline <= now)
         or saved.execution_domain_id != grant.execution_domain_id
         or saved.node_instance_id != node.id
-        or saved.deadline_expired_at is not None
-        or current.inherited_expiry
-        or node.status != "queued"
-        or not node.top_level
+        or node.top_level != (body is None)
         or node.current_attempt_id != saved.id
         or node.run_id != current.run.id
-        or current.run.status != "running"
         or grant.mode != "execute"
         or grant.attempt_id != saved.id
         or history.count != 1
@@ -126,8 +158,9 @@ def _report(
     error: ErrorClass | None,
     kind: str,
     *,
-    request_digest: str,
+    request_digest: str | None,
     personal_codex: bool,
+    cancelled: bool = False,
 ) -> TerminalReport:
     saved, grant = current.attempt, current.grant
     recovery = None if saved.recovery is None else saved.recovery.worker
@@ -150,10 +183,32 @@ def _report(
         raise AgentCompletionRefused()
     if saved.runtime == "docker":
         if (
-            runtime.scope != EvidenceScope.CONTAINER_CGROUP_V2
+            request_digest is None
+            or runtime.scope != EvidenceScope.CONTAINER_CGROUP_V2
             or runtime.container is None
             or runtime.container.labels.request_digest != request_digest
-            or (error is None and not isinstance(runtime, NormalCompletionQuiescence))
+            or (
+                cancelled
+                and (not isinstance(runtime, TerminationReceipt) or error is not None)
+            )
+            or (
+                not cancelled
+                and error is None
+                and not isinstance(runtime, NormalCompletionQuiescence)
+            )
+        ):
+            raise AgentCompletionRefused()
+    elif cancelled:
+        if (
+            not isinstance(runtime, TerminationReceipt)
+            or error is not None
+            or runtime.scope
+            not in (
+                EvidenceScope.NO_RUNNER_STARTED,
+                EvidenceScope.LEADER_GROUP,
+                EvidenceScope.LEADER_GROUP_ENV_SWEEP,
+                EvidenceScope.SUBREAPER_LEADER_GROUP_ENV_SWEEP,
+            )
         ):
             raise AgentCompletionRefused()
     elif runtime.scope == EvidenceScope.NO_RUNNER_STARTED:
@@ -186,7 +241,11 @@ def _report(
         runtime=saved.runtime,
     )
     return TerminalReport(
-        outcome="succeeded" if error is None else "failed",
+        outcome="cancelled"
+        if cancelled
+        else "succeeded"
+        if error is None
+        else "failed",
         error_class=error,
         error=None
         if error is None
@@ -339,48 +398,128 @@ async def _advance_successor(
 async def record_attempt_completion(
     authority: ExpiryContext,
     current: HeartbeatContext,
-    request_digest: str,
+    request_digest: str | None,
     source_binding_digest: str | None,
     error: ErrorClass | None,
     kind: str,
     personal_codex: bool,
+    *,
+    subgraph_claim: PreparedClaimSnapshot | None = None,
 ) -> None:
     connection = authority.connection
     saved, node, grant = current.attempt, current.node, current.grant
     authority.locks.require_connection(connection)
     authority.require_capacity(saved.runtime)
+    cancelled = subgraph_claim is not None and saved.desired_state == "cancel"
     if (
         current.run.id != authority.run_id
         or current.run.namespace_id != authority.scope.namespace_id
         or current.run.graph_id != authority.scope.graph_id
         or current.run.graph_version_id != authority.scope.version_id
-        or (error is None) != (source_binding_digest is not None)
+        or (error is None and not cancelled) != (source_binding_digest is not None)
     ):
         raise AgentCompletionRefused()
-    if await observe_attempt_expiry(authority, saved.id) is not ExpiryState.ACTIVE:
-        raise AgentCompletionRefused()
-    request = ClaimRequestDescriptor.model_validate(
-        await connection.scalar(
-            select(
-                bounded_json(attempt.c.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES)
-            ).where(attempt.c.id == saved.id)
-        )
-    )
     if (
-        request.digest != request_digest
-        or request.storage_ref.address.payload_digest != request_digest
-        or request.payload_state != "present"
+        not cancelled
+        and await observe_attempt_expiry(authority, saved.id) is not ExpiryState.ACTIVE
     ):
         raise AgentCompletionRefused()
+    if cancelled and not current.sealed:
+        recovery = None if saved.recovery is None else saved.recovery.worker
+        if (
+            request_digest is not None
+            or recovery is None
+            or recovery.termination is None
+            or recovery.termination.scope != EvidenceScope.NO_RUNNER_STARTED
+            or recovery.last_observation is not None
+            or not await connection.scalar(
+                select(attempt.c.id).where(
+                    attempt.c.id == saved.id,
+                    attempt.c.execution_request.is_(None),
+                    attempt.c.handle.is_(None),
+                    attempt.c.resolved_config_digest.is_(None),
+                )
+            )
+        ):
+            raise AgentCompletionRefused()
+    else:
+        request = ClaimRequestDescriptor.model_validate(
+            await connection.scalar(
+                select(
+                    bounded_json(
+                        attempt.c.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES
+                    )
+                ).where(attempt.c.id == saved.id)
+            )
+        )
+        if (
+            request.digest != request_digest
+            or request.storage_ref.address.payload_digest != request_digest
+            or request.payload_state != "present"
+        ):
+            raise AgentCompletionRefused()
     await _outputs(authority, current, source_binding_digest, kind)
     now = normalise_timestamp(authority.clock())
-    binding = _checked_grant(current, now)
+    body = None
+    if subgraph_claim is not None:
+        owner = subgraph_claim.sources.binding
+        body = owner.body
+        if (
+            not subgraph_claim.has_subgraph
+            or subgraph_claim.team is not None
+            or personal_codex
+            or owner.node_id != node.id
+            or owner.attempt_id != saved.id
+            or owner.node_path != node.node_path
+            or owner.run.run_id != authority.run_id
+            or not await claim_inputs_current(
+                connection, subgraph_claim, cleanup=cancelled
+            )
+        ):
+            raise AgentCompletionRefused()
+        if (
+            body is not None
+            and error is None
+            and not cancelled
+            and subgraph_claim.consumed
+        ):
+            invariant = {
+                entry.version_id
+                for entry in subgraph_claim.material.published_inputs
+                if entry.invariant and body.number > 1
+            }
+            outputs = await connection.scalars(
+                select(artifact_version.c.id).where(
+                    artifact_version.c.attempt_id == saved.id,
+                    artifact_version.c.node_instance_id == node.id,
+                )
+            )
+            await connection.execute(
+                insert(artifact_lineage),
+                [
+                    dict(
+                        artifact_version_id=version,
+                        input_name=key,
+                        consumed_artifact_version_id=source,
+                        relation="reused_invariant"
+                        if source in invariant
+                        else "consumed",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    for version in outputs
+                    for key, source in subgraph_claim.consumed
+                ],
+            )
+        now = normalise_timestamp(authority.clock())
+    binding = _checked_grant(current, now, body, cancelled=cancelled)
     report = _report(
         current,
         error,
         kind,
         request_digest=request_digest,
         personal_codex=personal_codex,
+        cancelled=cancelled,
     )
     outcome = prepare_outcome_record(
         authority.scope.namespace_id, saved.id, binding, report, saved.desired_state
@@ -405,8 +544,9 @@ async def record_attempt_completion(
             attempt.c.lease_until > now,
             attempt.c.execution_state == "stopped",
             attempt.c.current_dispatcher_open.is_(False),
-            attempt.c.desired_state == "run",
-            attempt.c.cancel_cause.is_(None),
+            attempt.c.desired_state == saved.desired_state,
+            attempt.c.cancel_cause == saved.cancel_cause,
+            attempt.c.recovery_required.is_(cancelled),
             attempt.c.outcome.is_(None),
         )
         .values(
@@ -420,23 +560,27 @@ async def record_attempt_completion(
     )
     if finishing is None:
         raise AgentCompletionRefused()
+    own_timeout = (
+        cancelled and node.status == "failed" and saved.deadline_expired_at is not None
+    )
     decision = decide_attempt_completion(
         AttemptCompletionFacts(
             status="finishing",
             is_current_attempt=True,
-            desired_cancel=False,
-            stop_requested=False,
-            cancel_cause=None,
+            desired_cancel=cancelled,
+            stop_requested=cancelled,
+            cancel_cause=("timeout" if saved.cancel_cause == "timeout" else "cancel")
+            if cancelled
+            else None,
             operator_attested_closure=False,
             closure=ClosureFacts(True, True, "not_applicable"),
             report=RecordedReportFacts(report.outcome, error, True, True, False),
             outputs="complete_valid" if error is None else "invalid_or_incomplete",
-            deadlines=CheckedDeadlineState(False, True),
+            deadlines=CheckedDeadlineState(own_timeout, own_timeout or not cancelled),
         )
     )
-    if (
-        not isinstance(decision, AttemptTerminalDecision)
-        or decision.status != report.outcome
+    if not isinstance(decision, AttemptTerminalDecision) or decision.status != (
+        "failed" if own_timeout else report.outcome
     ):
         raise AgentCompletionRefused()
     code = None if decision.error_class is None else decision.error_class.value
@@ -445,6 +589,7 @@ async def record_attempt_completion(
         .where(attempt.c.id == saved.id)
         .values(
             status=decision.status,
+            recovery_required=False,
             error_class=code,
             lease_owner=None,
             lease_until=None,
@@ -458,7 +603,7 @@ async def record_attempt_completion(
             node_instance.c.id == node.id,
             node_instance.c.run_id == authority.run_id,
             node_instance.c.kind == kind,
-            node_instance.c.status == "queued",
+            node_instance.c.status == node.status,
             node_instance.c.current_attempt_id == saved.id,
         )
         .values(status=decision.status, started_at=saved.started_at, updated_at=now)
@@ -473,6 +618,9 @@ async def record_attempt_completion(
         node.id,
         saved.id,
     )
+    if cancelled:
+        await authority.mark(now)
+        return
     await authority.event(
         f"node.{decision.status}",
         {"node_path": node.node_path, "reason": code},

@@ -18,6 +18,10 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
 
+### Migration contention
+
+Run `uv run --no-sync pytest tests/db/test_shared_migration.py tests/db/test_postgres_migration_settings.py tests/db/test_transactions.py` against both local databases. Check cancellation and reopen, an incomplete upgrade, and simultaneous PostgreSQL readers and writers. Queue an exclusive request behind both, observe it in the server lock table and verify immediate refusal of new work both before and after the exclusive grant.
+
 ### Claude Code in the installed local runner
 
 Run the [local launcher tests](../tests/plugins/runtime/local/test_claude_runtime_launcher.py) with the wheel and its Claude extra installed. They use the Claude Agent SDK, a recorded CLI peer and a disposable file credential. The peer checks the rendered prompt by digest. The tests compare the live observation with the saved result after supervisor exit, then release the attempt. The adapter [refuses](../tests/plugins/harness/claude/test_adapter.py) a foreign harness, incompatible version or resume handle before launch. [Cancellation checks](../tests/plugins/harness/claude/test_session_lifecycle.py) exercise the SDK separately. These checks make no calls to Anthropic.
@@ -94,6 +98,50 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 
 On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
 
+### Create a personal graph through MCP
+
+For an offline rehearsal, run `uv run --offline --no-sync python -I -m pytest -q tests/api/test_personal_authoring.py` in the development environment. The [test](../tests/api/test_personal_authoring.py) writes a new Python graph, uses two stdio processes against the personal service on loopback, corrects a rejected input with the same idempotency key and checks the prompt sent to a local Codex peer. It reopens SQLite and checks the saved answer and usage. The source and model reply are fixtures. Live authoring and execution on a clean Mac remain separate checks.
+
+For the live exercise on Apple silicon, use the [installation above](#run-the-feedback-graph-on-a-mac) and a ChatGPT sign-in. On a fresh checkout run only the installation command with the same `base`. Set `codex` to the absolute path of the pinned executable itself. A symlink or launcher will fail verification. The authoring client may incur its own charges. Starting a graph uses your subscription.
+
+In an interactive operator terminal with job control enabled, start a new instance once. Keep its state, credentials and logs outside the author's workspace. Run the entire parenthesized block in the foreground. The worker must lead its process group. Wait for `api.serving_bound` in the private log before connecting.
+
+```sh
+(
+  set -euC
+  umask 077
+  mkdir -m 700 "$base/personal"
+  cd "$base/personal"
+  KORA_PERSONAL_CODEX="$codex" exec "$base/app/bin/kora" api --port 8000 >credentials 2>service.log
+)
+```
+
+Kora can issue its tokens before the port opens. If startup fails, keep the private directory and use the restart command below after resolving the failure. Check `credentials` and each restart's `output` in order, including failed attempts. Use the file containing both tokens and protect it like `credentials`. Later starts leave their output empty.
+
+Configure a trusted local MCP client to launch the installed `kora` executable twice in a separate workspace, with arguments `mcp --server authoring` and `mcp --server operating`. In each server's protected environment set `KORA_URL=http://127.0.0.1:8000` and supply only the `KORA_MCP_TOKEN` value from the private credentials file. Keep `KORA_TOKEN` with the operator. Restrict the external agent's file access to the workspace. Keep credentials, the state path and logs out of its context and tool arguments. The two servers share the same personal grant. The Codex step inside the worker runs with MCP disabled.
+
+1. Ask the external agent to write a [single Codex step](graph.md#author-compile-release) named `assign` in a graph called `route_issue` in `default`. Require a nonempty string `issue`. Route guide errors to `docs` and software defects to `engineering` in the output field `owner`. Review the source.
+2. Use `kora_compile` with the local path and `format=json`. Save the successful `structuredContent` as JSON without reordering keys. Pass its file path to `kora_deploy`. Call `kora_launchable_graphs` with `namespace=default` and `graph=route_issue`. Check the input schema and match the graph version ID to the deployment receipt.
+3. Use `kora_trigger` with that `graph_version`, namespace, graph, a fresh idempotency key and `params={"issue":"The setup guide links to a missing page."}`. Follow `kora_runs` with `mode=events`, namespace and run ID until `run.succeeded` or failure. Check that `kora_result` for that run reports the pinned version, step `assign` and output `{"owner":"docs"}`.
+4. Stop the service. In the operator terminal, restart it with the personal worker enabled again. Keep `credentials` and `.kora-data` intact.
+
+   ```sh
+   (
+     set -euC
+     umask 077
+     cd "$base/personal"
+     logs=$(mktemp -d "$base/personal/restart.XXXXXXXX")
+     printf 'Private restart files in %s\n' "$logs"
+     KORA_PERSONAL_CODEX="$codex" exec "$base/app/bin/kora" api --port 8000 >"$logs/output" 2>"$logs/service.log"
+   )
+   ```
+
+   Wait for `api.serving_bound` in the new directory's `service.log`. Reconnect the operating client with the original MCP credential. Compare the saved result, attempt ID and usage with the first read.
+
+The synthetic issue is a rehearsal. For [personal acceptance](../README.md#personal-use), choose a real task, write down how to check the result in advance and repeat this workflow on a clean Mac with a live agent.
+
+To schedule a checked report, follow the [Friday walkthrough](../examples/friday-report/README.md). The operating client can inspect the schedule. The operator sets and pauses it with the CLI.
+
 ### Isolated team storage on Linux
 
 Use a trusted checkout, Bash, OpenSSL and a local Linux Docker engine with Compose, BuildKit and ext4-backed Docker volumes. The Linux VM in Docker Desktop can supply the engine. The build needs network access to fetch pinned images, Python wheels, pnpm and frontend packages. Run from the repository root.
@@ -113,6 +161,10 @@ Expect three passing [phases](../tests/team_authorization/compose.py).
 The exit handler removes only this project's containers, network, volumes and locally built image, then checks for remaining project resources. Pulled images and shared build caches stay in place. A forced kill or daemon loss can prevent cleanup. Use the printed project name to identify any leftovers before removing them.
 
 The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
+
+### Local webhook checks
+
+Exercise the [signed delivery](interfaces.md#receive-a-local-webhook) with synthetic keys and a local server. Use both metadata databases for the [migration](../tests/db/test_webhook_binding_migration.py), [HTTP and key checks](../tests/api/test_webhooks.py), [team HTTPS clients](../tests/team_authorization/test_webhooks.py) and [start and replay checks](../tests/engine/test_webhook_start.py). The [personal scenario](../tests/api/test_webhook_scenario.py) uses a recorded response, closes the SQLite service and reads the saved output after reopening it. It also checks that the delivery signature cannot read the output. No external webhook service, provider credential or subscription is required.
 
 ### Docker supervisor restart on Linux
 
@@ -203,6 +255,16 @@ Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [A
 The [installed scenario](../tests/team_authorization/installed_codex.py) runs a real Codex app-server with a one-use credential against a local Responses peer. The signed OIDC replies are synthetic. The console routes run in process. An editor publishes a Git revision. A colleague selects it and starts it after another publication. Expect one execution on replay, API-key usage, an identical result after reopening the database and a fresh login, and refusal without a worker. The editor lacks transcript access.
 
 Check refusal on a wrong challenge, missing credential acknowledgement and registry replacement. Check cancellation and graph account revocation before dispatch and during a turn. Inspect process exit, dispatcher evidence and retained capacity. A separate sandbox check denies access to a sibling file. These checks establish no live provider or hostile-workload qualification. Keep real starts [closed](trust.md#installed-team-execution).
+
+### Ordinary subgraph execution
+
+Run the [exit](../tests/engine/test_subgraphs.py), [retry](../tests/engine/test_subgraph_retries.py), [scheduler](../tests/engine/test_subgraph_scheduler.py), [deadline](../tests/engine/test_subgraph_deadlines.py), [cancellation](../tests/engine/test_subgraph_cancellation.py) and [recovery](../tests/engine/test_subgraph_recovery.py) scenarios against SQLite and local PostgreSQL. They use local worker evidence and structured outputs without provider calls.
+
+```sh
+KORA_TEST_DATABASES=sqlite,postgresql uv run pytest tests/engine/test_subgraph*.py tests/db/test_branch_iterations.py tests/engine/test_graph_retry_policies.py tests/engine/test_claim_timing.py
+```
+
+Check the selected local path, immutable input versions and invariant lineage after reopening the database. Exercise competing schedulers, retry exhaustion, stale output bytes, the exact deadline, cancellation before and after dispatch, lease recovery and grant replay. Uncertain attempts still count against capacity. Verified closure releases that charge.
 
 ## Source checks and distributions
 

@@ -59,6 +59,17 @@ _SQLITE_INTENT_STORAGE: tuple[str, ...] = (
 )
 
 
+@runtime_checkable
+class PostgreSQLBackend(Protocol):
+    def get_server_pid(self) -> int: ...
+
+
+async def postgresql_backend(connection: AsyncConnection) -> PostgreSQLBackend | None:
+    raw = await connection.get_raw_connection()
+    backend: object = raw.driver_connection
+    return backend if isinstance(backend, PostgreSQLBackend) else None
+
+
 class PromotionIntentScalarsRejected(RuntimeError):
     def __init__(self) -> None:
         super().__init__("graph stage promotion intent scalars rejected")

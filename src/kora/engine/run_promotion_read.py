@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Literal
 from typing import cast as type_cast
 
 from sqlalchemy import Text, and_, case, cast, column, func, literal, select
@@ -27,9 +26,10 @@ from kora.engine.start_capacity import Overlap
 from kora.engine.start_records import (
     MAX_RECEIPT_BYTES,
     AcceptedStart,
+    StartOrigin,
     decode_start_receipt,
 )
-from kora.protocols.boundary import BoundaryModel
+from kora.engine.webhook_start import matches_webhook_key
 from kora.protocols.identity_records import Identifier
 
 INPUT_SENTINEL = "kora.run-inputs.v1"
@@ -45,8 +45,7 @@ class PromotionReadLimits:
             raise ValueError("promotion read limits must be positive")
 
 
-class ManualPromotionHeader(BoundaryModel):
-    kind: Literal["manual", "cron"]
+class ManualPromotionHeader(StartOrigin):
     overlap: Overlap
     occurrence_key: Identifier
 
@@ -288,9 +287,14 @@ async def read_saved_manual_promotion_header(
     expected_limits = (
         {} if materialization.timeout is None else {"timeout": materialization.timeout}
     )
+    expected_overlap = (
+        materialization.webhook_overlap
+        if header.kind == "webhook"
+        else materialization.manual_overlap
+    )
     if (
         row[1] != expected_limits
-        or header.overlap != materialization.manual_overlap
+        or header.overlap != expected_overlap
         or header.occurrence_key != admitted_receipt_id
     ):
         return None
@@ -303,7 +307,15 @@ async def read_saved_manual_promotion_header(
         if fits is not True:
             return None
     statement = (
-        select(_bounded_json(inbound_event.c.start_outcome, MAX_RECEIPT_BYTES))
+        select(
+            _bounded_json(inbound_event.c.start_outcome, MAX_RECEIPT_BYTES),
+            case(
+                (
+                    inbound_event.c.auth_kind == "hmac",
+                    _bounded_json(inbound_event.c.idempotency_key, MAX_RECEIPT_BYTES),
+                )
+            ),
+        )
         .select_from(
             inbound_event.join(
                 run, inbound_event.c.idempotency_key == run.c.idempotency_key
@@ -316,14 +328,23 @@ async def read_saved_manual_promotion_header(
             inbound_event.c.name == f"kora.start:{scope.graph_id}",
         )
     )
-    value = await connection.scalar(statement)
+    with await connection.execute(statement) as result:
+        saved = result.one_or_none()
+    if saved is None:
+        return None
     try:
-        receipt = decode_start_receipt(value)
+        receipt = decode_start_receipt(saved[0])
     except ValueError:
         return None
-    response = receipt.response
+    response, key = receipt.response, saved[1]
+    if isinstance(header.binding_id, str):
+        if not isinstance(key, str) or not matches_webhook_key(key, header.binding_id):
+            return None
+    elif key is not None:
+        return None
     if (
         receipt.kind != header.kind
+        or receipt.binding_id != header.binding_id
         or receipt.namespace_id != scope.namespace_id
         or receipt.graph_id != scope.graph_id
         or not isinstance(response, AcceptedStart)

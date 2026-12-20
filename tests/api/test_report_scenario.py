@@ -366,6 +366,29 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                 ) == (50, 20, 30, 10, 4)
                 assert result.usage_coverage.completeness == "partial"
                 assert not usage.source
+                artifacts = (
+                    await operator.list_run_artifacts("default", run_id)
+                ).response.items
+                by_name = {item.output_name: item for item in artifacts}
+                assert set(by_name) == {"summary", "session", "report", "result"}
+                upstream = (
+                    await operator.get_artifact_lineage(
+                        "default", by_name["report"].id, direction="upstream"
+                    )
+                ).response.items
+                downstream = (
+                    await operator.get_artifact_lineage(
+                        "default", by_name["summary"].id, direction="downstream"
+                    )
+                ).response.items
+                assert [
+                    (edge.input_name, edge.relation, edge.consumed_artifact_version_id)
+                    for edge in upstream
+                ] == [("groups", "consumed", by_name["summary"].id)]
+                assert [
+                    (edge.input_name, edge.relation, edge.artifact_version_id)
+                    for edge in downstream
+                ] == [("groups", "consumed", by_name["report"].id)]
 
             async with database.transaction() as writer:
                 other = await writer.scalar(

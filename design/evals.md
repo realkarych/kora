@@ -1,0 +1,104 @@
+# Capabilities, regression evals and authoring
+
+This document defines the target design for three layers that turn Kora from a basic workflow runner into a release-gated system for team-owned coding-agent graphs:
+
+1. **Capabilities:** versioned skills and MCP server contracts with lightweight attribution and drift detection.
+2. **Native regression evals:** running captured failure cases and harness/skill matrices on Kora's own execution engine before changing the default release.
+3. **Authoring DX:** ergonomics for readable graphs and multi-repository workflows without executing graph-author Python on the control plane.
+
+```mermaid
+flowchart LR
+    A[Versioned graph in Git] --> B[Candidate worker]
+    B --> C[Deterministic check]
+    C --> D[Bound approval]
+    D --> E[Publish]
+    C -. Failed run .-> F[Capture draft case]
+    D -. Rejected output .-> F
+    F --> G[Eval suite in Git]
+    G --> H[EvalRun candidate-only]
+    H --> I["Diff report and release gate"]
+    I --> A
+```
+
+**Current status:** [ir.schema.json](../knowledge/specs/ir.schema.json) already reserves `skills`, `mcp_servers`, `harness`, `model`, `tool_policy`, `sandbox`, and `network_policy` on `AgentConfig`, and [scenario.schema.json](../knowledge/specs/scenario.schema.json) covers offline deterministic wiring tests with fake outcomes. Live skill/MCP wiring in harness adapters, native `EvalRun` execution, and the DSL v2 ergonomics below are planned work layered on top of isolated Docker workers, full Git publishing, and production team wiring.
+
+## 1. Skills and MCP capabilities
+
+Teams already maintain shared agent skills (instructions and helper scripts) and MCP servers. Without explicit contracts in the graph release, upstream changes silently alter quality and spend.
+
+### Pinning what Kora controls
+
+- **Local skills:** `AgentConfig.skills` in [ir.schema.json](../knowledge/specs/ir.schema.json) currently accepts `array[string]` with `additionalProperties: false`, so digest pinning requires an IR schema extension (paralleling `CommandConfig.resources`). On the authoring machine, compilation resolves regular local skill files (rejecting symlinks and enforcing file-count and total-byte bounds), records SHA-256 content digests in the compiled IR, and stages content-addressed skill bundles for deployment so the control plane never reads client paths ([interfaces](interfaces.md#one-operation-several-clients)). Workers verify the pinned digest and mount skill bundles read-only before starting the agent session.
+- **MCP server declarations:** Build on the existing `McpServer` fields in [ir.schema.json](../knowledge/specs/ir.schema.json) (`secret_env`, `network_policy`, `headers`, `digest`) and extend the IR contract where per-server tool allowlists or candidate read-only policies are required. For remote HTTP MCP servers, a candidate `read_only` boundary must **never** trust server-reported `readOnlyHint` annotations; enforce it through read-only credentials/scopes, explicit tool allowlists, and fail-closed `McpServer.digest` / `tools/list` pinning. Reject unsupported restrictions fail-closed, matching [trust rules](trust.md).
+- **Harness and model configuration:** Retain explicit `harness` (including pinned version tags where supported) and `model` fields in the frozen release so retries and audits stay attributable.
+
+### Detecting drift in what Kora cannot lock
+
+Remote MCP servers and vendor-hosted models can change behind the same URL or model name.
+
+- **Tool-manifest digest:** At session initialization, record the SHA-256 digest of the canonicalized MCP `tools/list` response for each attached server, and fail closed or record an explicit drift event on mid-session `notifications/tools/list_changed`. Surface manifest changes in run inspection and eval diffs.
+- **Lightweight session attribution:** Because `AgentSession` revision 1 has `additionalProperties: false` on `metadata` ([AgentSession.schema.json](../knowledge/specs/artifacts/AgentSession.schema.json)), adding attribution counters requires a new `AgentSession` artifact revision (ADR-0018, [data and evidence](data.md#stored-records)). Store bounded-cardinality counters with validated identifiers only (invoked skill names, MCP server/tool call counts, and tool error counts — never tool arguments or raw payloads). Keep summary pass/cost/manifest-digest data accessible to `Viewer` and detailed per-attempt trace/attribution slices gated by `Viewer` and `transcripts`.
+
+## 2. Native regression evals and benchmarks
+
+Evals are not a separate orchestration platform. An eval run reuses Kora's scheduler, worker isolation, deterministic checks, and cost accounting so benchmarks test the exact same execution boundaries as live runs.
+
+### Relationship to offline scenarios
+
+- **Offline scenarios** ([scenario.schema.json](../knowledge/specs/scenario.schema.json)) supply fake agent outcomes and command overrides to verify graph topology, CEL branching, retries, and approval wiring quickly without model traffic.
+- **Regression evals** run real coding agents and real deterministic checks against pinned inputs to measure pass rate, regressions, and cost per accepted change.
+
+### Eval suite format in Git
+
+Store eval suites next to `graph.py` (for example under `evals/*.yaml`) and review them in Git alongside graph changes. Per [interfaces](interfaces.md#one-operation-several-clients), the control plane receives eval suites as bounded serialized payloads (never reading local paths on the server) and records the canonical suite digest on `EvalRun`:
+
+- `id`: stable case identifier used for baseline-to-candidate comparison.
+- `params`: typed run parameters validated against the graph's parameter schema.
+- `target` (optional): pinned `repo` and immutable `rev` (or a read-only fixture/snapshot reference) required for reproducible code tasks.
+- `budget_limit`: per-case soft spend threshold and hard attempt/event bounds.
+- `expect`: deterministic assertions over terminal node statuses, `CommandResult` exit codes, CEL predicates on `StructuredOutput`, and optional bounded trajectory invariants (for example, budget compliance or required/forbidden tool calls).
+
+Eval cases stored in Git must never contain secrets or unreviewed sensitive inputs.
+
+### Capturing failures without leaking secrets
+
+Provide `kora eval capture <run_id>` with matching HTTP API and MCP `kora_eval_capture` operations, gated by `Viewer` and `transcripts`:
+
+- The HTTP API returns a bounded draft payload with `Cache-Control: no-store` and never writes to server-side paths.
+- Local CLI and authoring stdio MCP write that draft (non-secret inputs, pinned revision, and observed failure mode) to the operator's workspace.
+- Because even non-secret `params` can contain sensitive or PII customer data ([graph definitions](graph.md#author-compile-release)), the author reviews, sanitizes, and commits the case to Git explicitly; Kora never commits raw run payloads automatically.
+
+### Candidate-only execution, roles and matrix runs
+
+Introduce `EvalRun` as a bounded batch wrapper over ordinary Kora runs (`kora eval run` / `POST /api/v1/namespaces/{ns}/graphs/{graph}/evals` / MCP):
+
+- **Candidate-only cutoff:** Eval runs execute through candidate and verification steps and stop cleanly before any `human_input`, approval, or post-approval publication step (rather than blocking until expiry). Eval admission rejects graphs with unisolated side-effecting commands or writable MCP tools outside a read-only/sandboxed boundary, and runs under a non-publishing credential scope so external publication is impossible.
+- **Roles:** `Operator` may start an `EvalRun` against already deployed graph versions. Defining or running matrix variant overrides requires `Editor`. `Viewer` reads aggregate diff reports; reading per-run inputs or detailed session attribution requires `Viewer` and `transcripts`.
+- **Soft spend threshold + hard execution bounds:** Matching [data and evidence](data.md#cost-of-one-useful-result), `max_budget` is a **soft spend-gating threshold** evaluated against `known_usd_estimate` with headroom and an explicit policy for unpriced or subscription billing classes (`usd_estimate = null`). Pair it with **hard enforceable bounds**: `max_runs` (`cases * repeats`), per-attempt timeout, `max_events`, and namespace/global concurrency limits.
+- **Repeatability:** Support `repeats=N` per case to report pass consistency (`pass@1` and `pass^k`) rather than single-run luck.
+- **Matrix overrides:** Support comparing `vNext` vs `vCurrent`, or varying `harness`, `model`, or `skills` across cells without duplicating the graph file. Overridden `skills` must be digest-pinned and validated identically to compiled releases (never arbitrary unpinned paths or strings). Matrix overrides must **never widen** `tool_policy`, `network_policy`, `sandbox`, `protected_paths`, or `secret_env` beyond the base release and graph service account, and each cell must durably record its effective pinned definition digest.
+
+### Diff report and drift schedules
+
+Expose a structured comparison between a candidate `EvalRun` and a selected baseline across CLI, HTTP API, MCP, and the web console:
+
+- **Outcome diff:** overall pass rate, explicit list of regressions (previously passing cases that failed), and newly fixed cases.
+- **Economics:** cost per accepted change (including failed attempts and retries), token breakdown, and p50/p95 latency.
+- **Drift and attribution:** changed MCP tool-manifest digests and per-skill/per-tool invocation deltas.
+
+Extend Kora's existing scheduler (`trigger_binding`) so teams can run a small golden eval suite on a schedule and catch silent upstream model or MCP drift before users report it.
+
+## 3. Authoring DX and fleet ergonomics
+
+Keep the control-plane boundary unchanged: Python graphs still compile locally into static IR and CEL, and the control plane never executes graph-author Python. Improve authoring and multi-repo workflows across four targeted changes:
+
+1. **Implicit data dependencies (`src/kora/dsl/`):** When a node consumes an upstream output (for example `workspace=patch.change` or an explicit input reference), infer the dependency edge automatically instead of requiring a redundant `patch >> verify` statement.
+2. **Direct approval bindings and explicit publish step (DSL + IR + runtime):** Replace curried calls and string input paths (`approval(...)(change=..., gate=...)` with `"inputs.change"` and `"inputs.gate"`) with direct node/output references (`binds=[patch.change, verify]`), disambiguating `VcsRef` vs `CommandResult` by artifact type and rejecting ambiguous multiple `VcsRef` bindings. Adding an explicit post-approval publication step requires a matching IR and runtime/trust-boundary addition (separate publisher container and credentials per [architecture](architecture.md#deployment-choices) and [trust](trust.md#who-can-act-on-a-result)), not just a DSL change.
+3. **Pydantic-to-JSON-Schema lowering (local compiler trust boundary):** Today [src/kora/dsl/syntax.py](../src/kora/dsl/syntax.py) uses purely static AST parsing and never imports or executes `graph.py`, even locally. Supporting Pydantic models for `params` and `output_schema` must either use restricted static AST lowering (preserving zero-execution safety for `kora_compile` stdio MCP on untrusted checkouts) or an explicit opt-in client-side execution mode with a documented trust boundary, deterministically emitting Kora's closed Draft 2020-12 JSON Schema profile.
+4. **Parameterized `repo` and `rev` targets (DSL + IR + policy):** Allow graphs to accept `repo` and `rev` from `$params` so one versioned graph can operate across a fleet of repositories. Enforce strict repository URL normalization and namespace allowlists (rejecting `file://`, embedded credentials, and flag injection), and preserve check independence: an untrusted runtime `rev` (such as an external PR head) must never supply the revision used to trust `protected_paths` or verifier checks.
+
+## 4. Explicit non-goals for this phase
+
+- **Live-traffic shadow mode:** Deferred until isolated Docker candidate execution (enforcing read-only or sandboxed side effects) and spend/execution caps are verified in production.
+- **Generic LLM prompt playgrounds and LLM-as-a-judge suites:** Kora focuses on deterministic verification and bounded trajectory invariants for engineering workflows rather than generic chatbot evaluation SaaS.
+- **Automatic PII redaction into Git:** Failure capture produces a local draft for explicit review rather than relying on best-effort automated redaction.

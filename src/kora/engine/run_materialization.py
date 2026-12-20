@@ -12,7 +12,11 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
-from kora.engine.start_capacity import Overlap, resolve_manual_overlap
+from kora.engine.start_capacity import (
+    Overlap,
+    resolve_manual_overlap,
+    resolve_webhook_overlap,
+)
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_traceback, raise_safe
 
@@ -47,11 +51,12 @@ class InitialNode(NamedTuple):
 
 
 class PreparedRunMaterialization:
-    __slots__ = ("_binding", "nodes", "timeout", "manual_overlap")
+    __slots__ = ("_binding", "nodes", "timeout", "manual_overlap", "webhook_overlap")
     _binding: tuple[str, str, str, str]
     nodes: tuple[InitialNode, ...]
     timeout: str | None
     manual_overlap: Overlap
+    webhook_overlap: Overlap
 
     def __new__(
         cls,
@@ -59,16 +64,17 @@ class PreparedRunMaterialization:
         binding: tuple[str, str, str, str],
         nodes: tuple[InitialNode, ...],
         timeout: str | None,
-        manual_overlap: Overlap,
+        overlap: Overlap | MISSING,
     ) -> Self:
         if issuer is not _ISSUER:
-            del issuer, binding, nodes, timeout, manual_overlap
+            del issuer, binding, nodes, timeout, overlap
             raise TypeError("run materialization requires checked preparation")
         result = super().__new__(cls)
         object.__setattr__(result, "_binding", binding)
         object.__setattr__(result, "nodes", nodes)
         object.__setattr__(result, "timeout", timeout)
-        object.__setattr__(result, "manual_overlap", manual_overlap)
+        object.__setattr__(result, "manual_overlap", resolve_manual_overlap(overlap))
+        object.__setattr__(result, "webhook_overlap", resolve_webhook_overlap(overlap))
         return result
 
     def matches(self, scope: GraphResourceScope, pin: GraphVersionPin) -> bool:
@@ -149,7 +155,7 @@ def _prepare(
             for name, node in nodes.items()
         ),
         timeout,
-        resolve_manual_overlap(document.graph.overlap),
+        document.graph.overlap,
     )
 
 

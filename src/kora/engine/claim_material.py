@@ -4,11 +4,13 @@ from datetime import timedelta
 from hashlib import sha256
 from typing import cast
 
+from kora.db.dependency_reads import BodyIteration
 from kora.db.first_claim_basis import FirstClaimBasis
 from kora.db.run_input_reads import RunInputBinding, RunInputField
 from kora.engine.attempt_publication import BranchGate, PublishedInput
 from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
+from kora.engine.graph_retry_policies import INTERPRETATION
 from kora.engine.locks import COMPONENT
 from kora.engine.readiness import branch_targets
 from kora.engine.run_input_reads import ReadRunInput
@@ -74,6 +76,7 @@ class PreparedClaimMaterial:
     configured_stall_us: int | None
     published_inputs: tuple[PublishedInput, ...]
     gate: BranchGate | None = None
+    body_timeout: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -88,6 +91,7 @@ class SelectedClaimNode:
     secret_aliases: JsonObject
     published_inputs: tuple[PublishedInput, ...]
     gate: BranchGate | None = None
+    body_timeout: str | None = None
 
 
 RuntimeSelector = (
@@ -100,6 +104,7 @@ def _published_inputs(
     bindings: JsonObject,
     nodes: JsonObject,
     outputs: list[JsonObject],
+    prefix: list[str],
 ) -> tuple[PublishedInput, ...]:
     result: list[PublishedInput] = []
     for name, value in declared.items():
@@ -127,7 +132,7 @@ def _published_inputs(
             or not isinstance(kind, str)
         ):
             raise ClaimWireRejected()
-        path = ["graph", "nodes", producer, "outputs", output]
+        path = [*prefix, "nodes", producer, "outputs", output]
         contract = next((item for item in outputs if item["path"] == path), None)
         if contract is None or not isinstance(
             digest := contract["contract_digest"], str
@@ -135,33 +140,74 @@ def _published_inputs(
             raise ClaimWireRejected()
         producer_kind = cast(str, cast(JsonObject, nodes[producer])["kind"])
         result.append(
-            PublishedInput(producer, producer_kind, output, kind, version, digest)
+            PublishedInput(
+                producer,
+                producer_kind,
+                output,
+                kind,
+                version,
+                digest,
+                len(prefix) > 1
+                and cast(JsonObject, nodes[producer]).get("attempt_invariant") is True,
+            )
         )
     return tuple(result)
 
 
+def claim_scope(
+    graph: JsonObject, body: BodyIteration | None
+) -> tuple[JsonObject, list[str]]:
+    if body is None:
+        return graph, ["graph"]
+    wrapper = cast(JsonObject, graph["nodes"]).get(body.wrapper)
+    if (
+        not isinstance(wrapper, dict)
+        or wrapper.get("kind") != "subgraph"
+        or not body.valid()
+    ):
+        raise ClaimWireRejected()
+    name = cast(str, cast(JsonObject, wrapper["config"])["body"])
+    stored = cast(JsonObject, graph.get("subgraphs", {})).get(name)
+    if not isinstance(stored, dict) or "retry" in wrapper or "limits" in wrapper:
+        raise ClaimWireRejected()
+    retry = cast(JsonObject, stored.get("retry", {}))
+    if body.number > cast(int, retry.get("max_attempts", 1)):
+        raise ClaimWireRejected()
+    return stored, ["graph", "subgraphs", name]
+
+
 def select_claim_node(
-    checked: CheckedExecutionContract, node_name: str, bindings: JsonObject
+    checked: CheckedExecutionContract,
+    node_name: str,
+    bindings: JsonObject,
+    body: BodyIteration | None = None,
 ) -> SelectedClaimNode:
     raw = ObjectReader(checked.canonical_ir).object()
     saved = ObjectReader(checked.canonical_contract).object()
     graph = cast(JsonObject, raw["graph"])
+    graph, prefix = claim_scope(graph, body)
+    if body is not None:
+        if not body.owns(node_name):
+            raise ClaimWireRejected()
+        node_name = node_name.rpartition(".")[2]
     nodes = cast(JsonObject, graph["nodes"])
     selected = nodes.get(node_name)
     if not isinstance(selected, dict) or selected["kind"] not in ("agent", "command"):
         raise ClaimWireRejected()
+    if body and body.number > 1 and selected.get("attempt_invariant") is True:
+        raise ClaimWireRejected()
     config = cast(JsonObject, selected["config"])
     runtime = cast(JsonObject, raw["runtime"])
-    path = ["graph", "nodes", node_name]
+    path = [*prefix, "nodes", node_name]
     all_outputs = cast(list[JsonObject], saved["outputs"])
     outputs = [
         entry
         for entry in all_outputs
-        if cast(list[str], entry["path"])[:3] == path
-        and len(cast(list[str], entry["path"])) == 5
+        if cast(list[str], entry["path"])[: len(path)] == path
+        and len(cast(list[str], entry["path"])) == len(path) + 2
     ]
     declared_outputs = cast(JsonObject, selected["outputs"])
-    by_name = {cast(list[str], entry["path"])[4]: entry for entry in outputs}
+    by_name = {cast(list[str], entry["path"])[-1]: entry for entry in outputs}
     if by_name.keys() != declared_outputs.keys():
         raise ClaimWireRejected()
     commands = cast(JsonObject, saved["command_resources"])
@@ -176,7 +222,12 @@ def select_claim_node(
             raise ClaimWireRejected()
         resources = cast(list[JsonValue], manifests[0]["resources"])
     retry = cast(JsonObject, saved["retry_policies"])
-    policies = cast(JsonObject, retry["nodes"])
+    owner = (
+        retry
+        if body is None
+        else cast(JsonObject, cast(JsonObject, retry["subgraphs"])[prefix[-1]])
+    )
+    policies = cast(JsonObject, owner["nodes"])
     selected_retry = cast(JsonObject, policies[node_name])
     context: JsonObject = {
         "version": 1,
@@ -191,7 +242,7 @@ def select_claim_node(
             *cast(list[JsonValue], selected.get("protected_paths", [])),
         ],
         "retry_policy": {
-            "interpretation": retry["interpretation"],
+            "interpretation": INTERPRETATION,
             **selected_retry,
         },
     }
@@ -208,7 +259,19 @@ def select_claim_node(
             inputs = owner.get("inputs")
             if gate is not None or not isinstance(inputs, dict) or len(inputs) != 1:
                 raise ClaimWireRejected()
-            gate = BranchGate(dependency, node_name, next(iter(inputs)))
+            key = next(iter(inputs))
+            branch_input = None
+            if body:
+                entry = cast(JsonObject, inputs[key])
+                source = cast(str, entry["from"])
+                producer = cast(JsonObject, nodes[source])
+                branch_input = (
+                    source,
+                    cast(str, producer["kind"]),
+                    cast(str, entry["output"]),
+                    producer.get("attempt_invariant") is True,
+                )
+            gate = BranchGate(dependency, node_name, key, branch_input)
     return SelectedClaimNode(
         context,
         config,
@@ -218,8 +281,11 @@ def select_claim_node(
         [by_name[name] for name in declared_outputs],
         resources,
         cast(JsonObject, cast(JsonObject, raw.get("secrets", {})).get("aliases", {})),
-        _published_inputs(declared_inputs, bindings, nodes, all_outputs),
+        _published_inputs(declared_inputs, bindings, nodes, all_outputs, prefix),
         gate,
+        cast(str | None, cast(JsonObject, graph.get("limits", {})).get("timeout"))
+        if body
+        else None,
     )
 
 
@@ -275,6 +341,7 @@ def _prepare(
     selection: RuntimeSelector,
     basis: FirstClaimBasis | None,
     team: TeamExecution | None,
+    body: BodyIteration | None,
 ) -> PreparedClaimMaterial:
     scope = checked.scope
     binding = params.binding
@@ -285,7 +352,9 @@ def _prepare(
         or price.namespace_id not in (None, scope.namespace_id)
     ):
         raise ClaimWireRejected()
-    node = select_claim_node(checked, node_name, input_bindings)
+    if body is not None and team is not None:
+        raise ClaimWireRejected()
+    node = select_claim_node(checked, node_name, input_bindings, body)
     selected_runtime = selection(node) if callable(selection) else selection
     if team is not None:
         if (
@@ -357,6 +426,7 @@ def _prepare(
         configured_stall_us,
         node.published_inputs,
         node.gate,
+        node.body_timeout,
     )
 
 
@@ -370,10 +440,19 @@ def prepare_claim_material(
     basis: FirstClaimBasis | None = None,
     *,
     team: TeamExecution | None = None,
+    body: BodyIteration | None = None,
 ) -> PreparedClaimMaterial:
     try:
         result = _prepare(
-            checked, params, node_name, input_bindings, price, selection, basis, team
+            checked,
+            params,
+            node_name,
+            input_bindings,
+            price,
+            selection,
+            basis,
+            team,
+            body,
         )
     except ValueError:
         del checked, params, node_name, input_bindings, price, selection
