@@ -33,7 +33,7 @@ from tests.api.run_read_support import SOURCE_ROOT, VIEWER_CREDENTIAL
 from tests.api.run_read_support import authorization as _authorization
 from tests.api.run_read_support import token as _token
 from tests.api.support import HttpCall, RequestIds, api_capture, client_for
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger, WriterCutoffLoop, until
 from tests.db.native_read_support import PostgresReadConnection, SqliteTraceControl
@@ -47,7 +47,7 @@ from tests.db.test_run_event_reads import (
 )
 from tests.engine.promotion_support import PromotionCase
 from tests.engine.settlement_support import finished_run, settlement_context
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.support.parity import uncovered_operations
 

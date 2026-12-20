@@ -15,13 +15,12 @@ from kora.models.runs import AcceptedRun
 from kora.models.worker_claims import WorkerClaim
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.personal_service import PersonalService
-from tests.api.deployment_cases import preparer
+from tests.api.deployment_cases import preparer, write_graph
 from tests.api.personal_mcp import running_worker, saved_result, tool, tools
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_report_scenario import recorded_service
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import written
 from tests.plugins.authentication.support import AuthorityClock
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
@@ -100,7 +99,7 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
             compiled = await author.compile(source)
             assert compiled.get("isError") is not True
             document = child(compiled, "structuredContent")
-            deployed = await author.call(written(tmp_path, "graph.json", document))
+            deployed = await author.call(write_graph(tmp_path, "graph.json", document))
             assert deployed.get("isError") is not True
             version = DeployResponse.model_validate(
                 child(deployed, "structuredContent")

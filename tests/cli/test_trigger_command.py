@@ -8,9 +8,16 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.runs import AcceptedRun
-from tests.api.deployment_cases import HARNESS, NAMESPACE, preparer, skeleton_ir
+from tests.api.deployment_cases import (
+    HARNESS,
+    NAMESPACE,
+    deployment_token,
+    preparer,
+    skeleton_ir,
+    write_graph,
+)
 from tests.api.support import api_capture, application, deployment_services
-from tests.cli.test_deploy_command import bearer, kora, written
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import start_rows
@@ -25,13 +32,13 @@ async def test_cli_trigger(
     api_capture: Capture,
     tmp_path: Path,
 ) -> None:
-    token = await bearer(database)
+    token = await deployment_token(database)
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
     ir = skeleton_ir()
     child(ir, "graph")["params"] = {}
-    graph = written(tmp_path, "skeleton.ir.json", ir)
+    graph = write_graph(tmp_path, "skeleton.ir.json", ir)
 
     async with running_app(app) as origin:
         environment = {"KORA_URL": origin, "KORA_TOKEN": token}

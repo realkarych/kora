@@ -25,10 +25,11 @@ from tests.api.support import (
     deployment_services,
     lifespan,
 )
-from tests.cli.test_deploy_command import closed_origin, kora
+from tests.cli.process import kora
+from tests.client.support import closed_origin
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import START
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 from tests.plugins.authentication.support import seed_case
 
 __all__ = ["api_capture", "preparer"]

@@ -11,9 +11,9 @@ from kora.client.documents import (
     GraphDocumentError,
     read_graph_deployment,
 )
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 
 GRAPH = "graph: {namespace: default, id: feedback}\n"
 

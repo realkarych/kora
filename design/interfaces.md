@@ -227,7 +227,11 @@ A run outside the selected namespace returns 404. Reads have five seconds, 2,048
 
 ### Inspect artifacts and lineage
 
-Use the separate read operations for published artifact metadata, bounded JSON previews and lineage edges. All three endpoints forbid caching, recheck current namespace grants on every request and enforce a five-second deadline and a 1 MiB response ceiling. Unbound, unpublished or cross-namespace identifiers return 404.
+Use the separate read operations for published artifact metadata, bounded JSON previews and lineage edges. For each operation, the CLI with `--json` and the MCP tool return the same document as the HTTP API. The [parity test](../tests/client/test_artifacts.py) compares the three using a run with two linked artifacts.
+
+The [personal service](../src/kora/standalone/personal_service.py) and [offline team service](../src/kora/standalone/team_service.py) mount these routes.
+
+All three endpoints forbid caching, recheck current namespace grants on every request and enforce a five-second deadline and a 1 MiB response ceiling. Unbound, unpublished or cross-namespace identifiers return 404.
 
 | HTTP under `/api/v1/namespaces/{ns}` | CLI | Operating MCP | Access and bounds |
 | --- | --- | --- | --- |
@@ -252,6 +256,8 @@ The CLI and MCP check the requested item ID and recompute the revision from the 
 Read the evidence and obtain the person's decision before responding. Send a JSON object with the exact `revision`, `decision` (`approve` or `reject`) and optional `comments` of at most 2,048 characters. The request limit is 16 KiB and responses are bounded at 2 MiB. Changed evidence, expiry and duplicate answers return HTTP 409 with `API006`. Verify the run before acting again after an interrupted submission. See [approval binding](trust.md#approving-the-actual-result).
 
 ### Review a commit-bound approval
+
+The [offline test](../tests/e2e/test_flagship_sql_orders.py) mounts the commit-bound Inbox explicitly. The installed `kora serve-team` application currently mounts only the unbound Inbox.
 
 Commit-bound approvals (with `bound_commit_sha` and optional `gate_digests`) use the separate v2 Inbox surface under `/api/v1/namespaces/{ns}/inbox/bound` so unbound v1 team Inbox responses remain unchanged. Each operation requires a user principal with both `approve` and `transcripts` access in the requested namespace (plus live team membership and pinned graph-account checks when using team credentials).
 

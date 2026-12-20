@@ -23,10 +23,10 @@ from kora.ir.json import JsonObject, parse_json_object
 from kora.models.errors import ApiErrorEnvelope, ValidationDetails
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
-from tests.api.deployment_cases import GRAPH, NAMESPACE, preparer
+from tests.api.deployment_cases import GRAPH, NAMESPACE, deployment_token, preparer
 from tests.api.support import api_capture, application, deployment_services
-from tests.cli.test_deploy_command import bearer, closed_origin, kora
-from tests.client.support import running_app
+from tests.cli.process import kora
+from tests.client.support import closed_origin, running_app
 from tests.engine.graph_output_cases import child
 from tests.support.observability import ProcessResult, run_python
 from tests.support.provider_tooling import create_virtual_environment, run_setup
@@ -129,7 +129,7 @@ async def test_cli_compile_deploys_and_starts_the_checked_example(
     api_capture: Capture,
     tmp_path: Path,
 ) -> None:
-    token = await bearer(database)
+    token = await deployment_token(database)
     app = application(
         database, api_capture, deployment_services(database, preparer, "claude")
     )

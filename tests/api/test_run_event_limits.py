@@ -30,7 +30,7 @@ from kora.observability import (
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from tests.api.support import RequestIds, api_capture, client_for
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger, reached
 from tests.db.seed import Seeder

@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 
 from kora.ir.json import JsonObject
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 
 SELECTED = "gv_" + "1" * 26
 OTHER = "gv_" + "2" * 26

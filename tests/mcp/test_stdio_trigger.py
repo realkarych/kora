@@ -8,13 +8,20 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.ir.json import JsonObject
-from tests.api.deployment_cases import HARNESS, NAMESPACE, preparer, skeleton_ir
+from tests.api.deployment_cases import (
+    HARNESS,
+    NAMESPACE,
+    deployment_token,
+    preparer,
+    skeleton_ir,
+    write_graph,
+)
 from tests.api.support import api_capture, application, deployment_services
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import start_rows
-from tests.mcp.test_stdio_deploy import bearer, start, written
+from tests.mcp.session import start
 
 __all__ = ["api_capture", "preparer"]
 
@@ -26,13 +33,13 @@ async def test_mcp_trigger(
     api_capture: Capture,
     tmp_path: Path,
 ) -> None:
-    token = await bearer(database, NAMESPACE)
+    token = await deployment_token(database, NAMESPACE)
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
     ir = skeleton_ir()
     child(ir, "graph")["params"] = {}
-    graph = written(tmp_path, "skeleton.ir.json", ir)
+    graph = write_graph(tmp_path, "skeleton.ir.json", ir)
     arguments: JsonObject = {
         "namespace": NAMESPACE,
         "graph": "skeleton",

@@ -24,8 +24,8 @@ from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.protocols.inbox import InboxItem
 from kora.standalone.team_authentication import team_routes
 from tests.api.support import lifespan
+from tests.cli.process import kora
 from tests.cli.test_compile_command import compile_json
-from tests.cli.test_deploy_command import kora
 from tests.client.support import write_tls_material
 from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.support import AuthorityClock

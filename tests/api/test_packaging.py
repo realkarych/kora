@@ -45,7 +45,7 @@ from tests.api.run_events_codegen import verify_run_events_codegen
 from tests.api.serving_lifecycle_child import SLOW_RESPONSE_BYTES, serving_event
 from tests.api.test_linux_serving_barrier import native_probe_required_here
 from tests.api.test_worker_registration import registry_state
-from tests.cli.test_deploy_command import collect_cli
+from tests.cli.process import collect_cli
 from tests.client.support import (
     Reader,
     TlsMaterial,
@@ -58,7 +58,7 @@ from tests.db.seed import START, Seeder
 from tests.db.test_run_event_reads import SYSTEM, EventScope, seed_event, seed_run
 from tests.engine.graph_output_cases import child as ir_child
 from tests.engine.start_cases import start_rows
-from tests.mcp.test_stdio_deploy import StdioSession
+from tests.mcp.session import StdioSession
 from tests.plugins.authentication.support import seed_case
 from tests.support.databases import copy_sqlite_template, marker_only_sqlite
 from tests.support.observability import ProcessResult
