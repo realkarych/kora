@@ -430,6 +430,7 @@ def create_application(
             run_artifacts,
             artifact_detail,
             artifact_lineage,
+            bound_inbox,
             worker_claims,
             worker_history,
             worker_usage,

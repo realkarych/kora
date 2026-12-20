@@ -824,3 +824,76 @@ async def test_bound_inbox_team_grant_authorizes_and_revokes(
     assert allowed.status_code == 200
     assert len(BoundInboxPage.model_validate_json(allowed.content).items) == 1
     assert revoked.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_bound_inbox_rejected_with_private_registration(
+    database: Database, kora_capture: Capture
+) -> None:
+    from kora.api.private_registration import PrivateRegistration
+    from kora.api.worker_registration_route import WorkerRegistrationRoute
+    from kora.models.workers import WorkerRegistration
+    from kora.protocols.identity_records import ProcessIdentity
+
+    case = await seed_bound_case(database)
+    clock = AuthorityClock(case.clock.moment)
+    profile = installed_worker_profile("2000", heartbeat=True)
+    assert profile is not None
+    expected = WorkerRegistration(
+        name="worker-a",
+        incarnation_id="incarnation-" + "a" * 64,
+        runtime="local",
+        execution_domain_id="domain-" + "a" * 64,
+        version="0.1.0",
+        capacity=1,
+        process=ProcessIdentity(
+            host_id="host",
+            boot_id="boot",
+            pid_namespace="namespace",
+            pid=1234,
+            start_time=500,
+            leads_group=True,
+        ),
+    )
+
+    async def no_authority(conn: object, digest: str) -> None:
+        return None
+
+    async def no_observe(ordinal: int, stage: str, deadline: float) -> bool:
+        return False
+
+    async def no_phase(name: str) -> None:
+        return None
+
+    private = PrivateRegistration(
+        expected=expected,
+        token_id=case.identifiers.new(),
+        digest=lambda _info: None,
+        read_authority=no_authority,
+        observe=no_observe,
+        phase=no_phase,
+        originals_live=lambda: True,
+    )
+    route = WorkerRegistrationRoute(
+        database, {}, clock, kora_capture.diagnostics, private=private
+    )
+    bound_inbox = BoundInboxRoutes(
+        database=database,
+        clock=clock,
+        identifiers=case.identifiers,
+        limits=profile.limits,
+    )
+
+    with pytest.raises(
+        ValueError, match="private registration requires a separate application"
+    ):
+        create_application(
+            StaticTokenAuthenticator({}, database),
+            kora_capture.diagnostics,
+            clock,
+            RequestIds(),
+            worker_registration=route,
+            bound_inbox=bound_inbox,
+        )
+
+    assert private.fenced is False

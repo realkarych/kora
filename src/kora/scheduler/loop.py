@@ -85,7 +85,9 @@ def bounded_claim_scheduler(
         or (capacity != 1 and (team is not None or admission.installation.team_codex))
     ):
         raise ValueError("a bounded admission profile is required")
-    return Scheduler(_claim_tick(admission, read_seconds, page_size, team, None))
+    return Scheduler(
+        _claim_tick(admission, read_seconds, page_size, team, None, pending_heads)
+    )
 
 
 def subgraph_tick(
@@ -94,6 +96,7 @@ def subgraph_tick(
     *,
     read_seconds: float = 10.0,
     page_size: int = 100,
+    pending_heads: PendingHeadObserver | None = None,
 ) -> Tick:
     if admission.installed or admission.installation.team_codex:
         raise ValueError("subgraph scheduling requires ordinary admission")
@@ -103,6 +106,7 @@ def subgraph_tick(
         page_size,
         None,
         SubgraphScheduler(admission, read_output),
+        pending_heads,
     )
 
 
@@ -112,6 +116,7 @@ def _claim_tick(
     page_size: int,
     team: TeamExecution | None,
     subgraphs: SubgraphScheduler | None,
+    pending_heads: PendingHeadObserver | None = None,
 ) -> Tick:
     database, limits = admission.database, admission.limits
     clock, identifiers = admission.clock, admission.identifiers
