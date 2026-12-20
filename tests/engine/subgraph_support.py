@@ -212,3 +212,15 @@ async def loop_case(database: Database, timeout: str = "10m") -> Loop:
         database, loop_ir(2, timeout), "loop", 2, subgraph_retries=True
     )
     return Loop(graph, database, {})
+
+
+async def first_iteration(loop: Loop) -> None:
+    assert await loop.step()
+    assert await loop.step()
+    await loop.finish("loop@1.seed")
+    assert await loop.step()
+    await loop.finish("loop@1.find", b'{"left":true,"stop":false}')
+    assert await loop.step()
+    assert await loop.step()
+    assert await loop.step()
+    await loop.finish("loop@1.left")

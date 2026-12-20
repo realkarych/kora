@@ -258,10 +258,10 @@ Check refusal on a wrong challenge, missing credential acknowledgement and regis
 
 ### Ordinary subgraph execution
 
-Run the [engine scenarios](../tests/engine/test_subgraphs.py) against SQLite and local PostgreSQL. They use local worker evidence and structured outputs without provider calls.
+Run the [exit](../tests/engine/test_subgraphs.py), [retry](../tests/engine/test_subgraph_retries.py), [scheduler](../tests/engine/test_subgraph_scheduler.py), [deadline](../tests/engine/test_subgraph_deadlines.py), [cancellation](../tests/engine/test_subgraph_cancellation.py) and [recovery](../tests/engine/test_subgraph_recovery.py) scenarios against SQLite and local PostgreSQL. They use local worker evidence and structured outputs without provider calls.
 
 ```sh
-KORA_TEST_DATABASES=sqlite,postgresql uv run pytest tests/engine/test_subgraphs.py tests/db/test_branch_iterations.py tests/engine/test_graph_retry_policies.py tests/engine/test_claim_timing.py
+KORA_TEST_DATABASES=sqlite,postgresql uv run pytest tests/engine/test_subgraph*.py tests/db/test_branch_iterations.py tests/engine/test_graph_retry_policies.py tests/engine/test_claim_timing.py
 ```
 
 Check the selected local path, immutable input versions and invariant lineage after reopening the database. Exercise competing schedulers, retry exhaustion, stale output bytes, the exact deadline, cancellation before and after dispatch, lease recovery and grant replay. Uncertain attempts still count against capacity. Verified closure releases that charge.
