@@ -234,7 +234,8 @@ export default function RunTimeline({
   const stale = busy || checking || interrupted
   const freshness = (attempt = false) => page && (stale || historical) && <div className="history-freshness" data-stale={stale}>
     {stale && <strong>{interrupted ? 'Stale history. Reload latest to check again.'
-      : 'Stale history. Checking for updates…'}</strong>}
+      : busy && !view.revalidating ? 'Stale history. Loading events…'
+        : 'Stale history. Checking for updates…'}</strong>}
     {!attempt && (historical ? 'Earlier page · ' : 'Latest page · ')}Observed <HistoryTime timestamp={page.observed_at} />
   </div>
   const keepSummary = view.kind === 'ready' || (busy && view.revalidating)

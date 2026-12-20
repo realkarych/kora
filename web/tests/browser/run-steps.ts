@@ -55,9 +55,10 @@ async function inspectStates(page: Page, directory: string) {
   await page.evaluate(async () => { await document.fonts.ready })
 
   assert.deepEqual(await states.allTextContents(), [
-    'Waiting · reason unknown', 'Waiting for review', 'Running', 'Skipped', 'Cancellation requested',
+    'Unknown state · run.future', 'Waiting · reason unknown', 'Waiting for review',
+    'Running', 'Skipped', 'Cancellation requested', 'Unknown state · node.future',
   ])
-  assert.equal(await states.locator('svg[aria-hidden="true"]').count(), 5)
+  assert.equal(await states.locator('svg[aria-hidden="true"]').count(), 7)
   assert.equal(await summary.locator('[data-shape="person"]').count(), 1)
   assert.match(await summary.innerText(), /Unknown state · run.future/u)
   assert.match(await summary.innerText(), /Unknown state · node.future/u)
@@ -67,9 +68,9 @@ async function inspectStates(page: Page, directory: string) {
       await page.setViewportSize({ width, height: 900 })
 
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-      assert.equal(await states.nth(1).evaluate(el => getComputedStyle(el).color),
+      assert.equal(await summary.locator('[data-shape="person"]').evaluate(el => getComputedStyle(el).color),
         colorScheme === 'light' ? 'rgb(134, 84, 0)' : 'rgb(255, 196, 110)')
-      assert.equal(await states.first().evaluate(el => getComputedStyle(el).color),
+      assert.equal(await summary.locator('[data-state="waiting"][data-shape="active"]').evaluate(el => getComputedStyle(el).color),
         colorScheme === 'light' ? 'rgb(21, 90, 178)' : 'rgb(137, 189, 255)')
       await summary.screenshot({ path: join(directory, `states-${colorScheme}-${String(width)}.png`) })
     }
@@ -80,7 +81,7 @@ async function inspectStates(page: Page, directory: string) {
   await request.focus()
 
   assert(await page.evaluate(() => matchMedia('(forced-colors: active)').matches && document.documentElement.scrollWidth <= innerWidth))
-  assert(await states.nth(1).locator('circle').evaluate(el => getComputedStyle(el).stroke !== 'none'))
+  assert(await summary.locator('[data-shape="person"]').locator('circle').evaluate(el => getComputedStyle(el).stroke !== 'none'))
   assert(await request.evaluate(el => getComputedStyle(el).outlineStyle !== 'none'))
   await summary.evaluate(el => { el.style.zoom = '' })
   await page.emulateMedia({ forcedColors: 'none' })
@@ -504,6 +505,7 @@ export async function runStepChecks(directory: string) {
     gate.abort()
     await page.locator('.run-steps').getByText('Succeeded').waitFor()
     await page.unroute(check)
+    await page.locator('.history-freshness').waitFor({ state: 'detached' })
 
     assert.equal(await page.locator('.history-freshness').count(), 0)
 
@@ -569,7 +571,7 @@ export async function runStepChecks(directory: string) {
     await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
     const original = await pending
 
-    assert(await dialog.getByText(/Stale history/u).isVisible())
+    assert(await dialog.getByText(/Stale history. Loading events/u).isVisible())
     assert.equal(await dialog.locator('.history-freshness time').getAttribute('datetime'), observed)
     const stopped = page.waitForEvent('requestfailed', { predicate: request => request === original })
     const replacement = page.waitForRequest(url)

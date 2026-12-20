@@ -57,7 +57,8 @@ function Evidence({ review, now, send, comments, write }: {
           : '$' + cost.usd_estimate}</strong> · {cost.completeness} coverage</p>
         <Usage result={result} />
         <h3>Decision</h3>
-        <p id="decision-effects">Approval completes this run. Rejection fails it. Neither sends or publishes the result.</p>
+        <p id="decision-effects">Approval completes this run. Rejection fails it. Neither sends or publishes the result.
+          Closing the review discards unsent feedback.</p>
         <label>Feedback (optional)
           <textarea aria-describedby="decision-effects" rows={4} maxLength={2048} value={comments} onChange={event => { write(event.target.value) }} />
         </label>
@@ -87,6 +88,9 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     if (marker !== csrfToken()) { expire(); return }
     const controller = new AbortController()
     current.current = controller
+    if (action.kind === 'read' && selected.current?.kind === 'list') {
+      origin.current = { id: action.id, offset: window.scrollY, cursor: selected.current.cursor }
+    }
     selected.current = action.kind === 'submit' ? null : action
     if (action.kind !== 'read') save(null)
     show(null)
@@ -136,10 +140,12 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
   }, [marker, expire, abort])
   useLayoutEffect(() => {
     const panel = region.current
+    const position = view?.kind === 'page' ? origin.current : null
+    if (position) origin.current = null
     if (!panel || document.querySelector('dialog[open]')) return
-    const position = origin.current
-    if (position && view?.kind === 'page') {
-      origin.current = null
+    const active = document.activeElement
+    if (active !== document.body && !panel.contains(active)) return
+    if (position) {
       const row = panel.querySelector<HTMLButtonElement>(`[data-question="${position.id}"]`)
       if (row) {
         window.scrollTo(0, position.offset)
@@ -184,21 +190,19 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       </button>
     </div>
     {!view && <p tabIndex={-1}>Checking Inbox…</p>}
-    {view?.kind === 'error' && <div className="inbox-error" tabIndex={-1}>
+    {view?.kind === 'error' && <div className="inbox-error" role="alert" tabIndex={-1}>
       <p>{view.message}</p>
       {view.code && <code>{view.code}</code>}
       {view.requestId && <p>Request <code>{view.requestId}</code></p>}
       {view.errorRequestId && view.errorRequestId !== view.requestId && <p>Error request <code>{view.errorRequestId}</code></p>}
     </div>}
-    {view?.kind === 'finished' && <p tabIndex={-1}>{view.status === 'succeeded'
+    {view?.kind === 'finished' && <p role="status" tabIndex={-1}>{view.status === 'succeeded'
       ? 'Result approved. Run succeeded.' : 'Result rejected. Run failed.'}</p>}
     {view?.kind === 'page' && <>
       <h2 tabIndex={-1}>Waiting for review</h2>
       {!view.items.length && <p role="status">No pending questions on this page.</p>}
       <ul>{view.items.map(entry => <li key={entry.id}>
         <button type="button" data-question={entry.id} onClick={() => {
-          const page = selected.current
-          origin.current = { id: entry.id, offset: window.scrollY, cursor: page?.kind === 'list' ? page.cursor : undefined }
           send({ kind: 'read', id: entry.id, run: entry.run_id })
         }}>
           <strong><bdi>{entry.question}</bdi></strong>

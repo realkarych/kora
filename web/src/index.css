@@ -390,7 +390,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .run-state svg { flex: none; }
 .run-state[data-shape="success"] { color: var(--positive); }
 .run-state[data-shape="failure"] { color: light-dark(#ba2424, #ff9c9c); }
-.run-state:is([data-shape="cancelled"], [data-shape="inactive"]) { color: var(--muted); }
+.run-state:is([data-shape="cancelled"], [data-shape="inactive"], [data-shape="unknown"]) { color: var(--muted); }
 .output-heading { margin: 10px 0 16px; align-items: baseline; }
 .output-heading h2 { font-size: 24px; line-height: 32px; }
 .output-heading span { margin-left: auto; color: var(--muted); }
@@ -539,7 +539,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   padding-inline: 24px;
 }
 .graph-parameters button[type="submit"]:hover { text-decoration: underline; }
-.graph-catalog [role="alert"], .inbox-error { margin: 16px 0; color: light-dark(#a4132b, #ffabb6); }
+.graph-catalog [role="alert"] { margin: 16px 0; color: light-dark(#a4132b, #ffabb6); }
 .graph-catalog [role="alert"] code, .graph-catalog [role="status"] code { display: inline; }
 @media (max-width: 767px) {
   .graph-inputs { grid-template-columns: minmax(0, 1fr); }
