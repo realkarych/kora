@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 NativeSandbox = Literal["read-only", "workspace-write", "danger-full-access"]
 
-CODEX_VERSION = "0.178.0"
+CODEX_VERSION = "0.179.0"
 MODEL_PROVIDER = "kora_responses"
 PROVIDER_KEY = "CODEX_API_KEY"
 BUILTIN_EXECUTOR = "CODEX_EXEC_SERVER_URL"

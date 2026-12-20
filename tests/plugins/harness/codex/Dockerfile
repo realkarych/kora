@@ -1,7 +1,7 @@
 FROM python:3.11.18-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1 AS base
 
 FROM base AS upstream
-ADD --checksum=sha256:0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-x86_64-unknown-linux-musl.tar.gz /tmp/codex.tar.gz
+ADD --checksum=sha256:8b465d21c85547983e2b4c789f5c05075b746fcff7cd67455b65481c78c93e74 https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-x86_64-unknown-linux-musl.tar.gz /tmp/codex.tar.gz
 RUN tar -xzf /tmp/codex.tar.gz -C /tmp codex-x86_64-unknown-linux-musl && install -m 0755 /tmp/codex-x86_64-unknown-linux-musl /usr/local/bin/codex
 
 FROM base AS probe
@@ -13,7 +13,7 @@ COPY app_server_rpc.py app_server_startup.py app_server_turn.py app_server_sessi
 RUN install -d -m 0700 -o 65532 -g 65532 /var/lib/kora-hook-probe
 USER 65532:65532
 WORKDIR /tmp
-RUN test "$(env -i /usr/local/bin/codex --version)" = "codex-cli 0.178.0"
+RUN test "$(env -i /usr/local/bin/codex --version)" = "codex-cli 0.179.0"
 ENTRYPOINT ["/usr/local/bin/python3", "-I", "/opt/kora-probe/probe.py"]
 
 FROM probe AS interactive
