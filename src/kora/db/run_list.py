@@ -9,6 +9,10 @@ from kora.db.run_event_page_v1 import ACTOR_BYTES
 from kora.db.tables import event, graph, graph_version, run, run_account
 
 
+class InvalidRunVersion(ValueError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class RunListRecord:
     run_id: str
@@ -43,11 +47,9 @@ async def read_run_page(
         select(runs.id, runs.created_at, graph.c.name)
         .select_from(run)
         .join(graph, graph.c.id == runs.graph_id)
-        .join(graph_version, graph_version.c.id == runs.graph_version_id)
         .where(
             runs.namespace_id == namespace_id,
             graph.c.namespace_id == namespace_id,
-            graph_version.c.graph_id == runs.graph_id,
         )
         .order_by(runs.created_at.desc(), runs.id.desc())
         .limit(limit + 1)
@@ -84,6 +86,7 @@ async def read_run_page(
     )
     statement = (
         select(
+            graph_version.c.graph_id == runs.graph_id,
             bounded_text(connection, runs.id, 26),
             bounded_text(connection, page.c.name, 64),
             bounded_text(connection, runs.graph_version_id, 26),
@@ -98,6 +101,7 @@ async def read_run_page(
         )
         .select_from(page)
         .join(run, runs.id == page.c.id)
+        .outerjoin(graph_version, graph_version.c.id == runs.graph_version_id)
         .outerjoin(
             run_account,
             and_(
@@ -106,5 +110,10 @@ async def read_run_page(
         )
         .order_by(page.c.created_at.desc(), page.c.id.desc())
     )
+    records: list[RunListRecord] = []
     with await connection.execute(statement) as result:
-        return tuple(RunListRecord(*row) for row in result)
+        for row in result:
+            if row[0] is not True:
+                raise InvalidRunVersion()
+            records.append(RunListRecord(*row[1:]))
+    return tuple(records)

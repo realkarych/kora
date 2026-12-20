@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -21,14 +20,13 @@ from kora.db.connection import (
 )
 from kora.db.namespace_reads import granted_namespace_id
 from kora.db.run_event_page_v1 import ACTOR_BYTES
-from kora.db.run_list import RunListRecord, read_run_page
+from kora.db.run_list import InvalidRunVersion, RunListRecord, read_run_page
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.errors import ApiErrorCode, WireRecord
 from kora.models.run_events import CURSOR_BYTES, TokenEventActor
 from kora.models.run_list import (
     RUN_LIST_BYTES,
-    RUN_LIST_DEFAULT,
     RunInitiator,
     RunListFilters,
     RunListPage,
@@ -88,10 +86,9 @@ def page_selector(
         max_num_fields=len(RunListQuery.model_fields),
     )
     values = dict(pairs)
-    limit = values.get("limit", str(RUN_LIST_DEFAULT))
-    if len(pairs) != len(values) or not re.fullmatch(r"[1-9][0-9]{0,2}", limit):
+    if len(pairs) != len(values):
         raise ValueError
-    query = RunListQuery.model_validate({**values, "limit": int(limit)})
+    query = RunListQuery.from_parameters(values)
     filters = RunListFilters.model_validate(query.model_dump(exclude={"cursor"}))
     cursor = query.cursor
     if cursor is None:
@@ -211,7 +208,7 @@ class RunListRoute:
             content = page.model_dump_json().encode()
             if len(content) > RUN_LIST_BYTES:
                 return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
-        except ValidationError:
+        except (InvalidRunVersion, ValidationError):
             return refusal(ApiErrorCode.INTERNAL), 0
         except DatabaseSnapshotRejected as error:
             if error.reason is DatabaseSnapshotFailure.DEADLINE:

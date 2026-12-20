@@ -1,6 +1,9 @@
 import pytest
 
+from kora.client import ClientError, KoraClient
+from kora.client.errors import Failure, Outcome
 from kora.ir.json import JsonObject
+from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.client.test_event_identity import assert_invalid_read
 
 CURSOR = "current_page"
@@ -28,6 +31,8 @@ SECOND: JsonObject = {**FIRST, "run_id": "run_" + "1" * 26}
         ([SECOND, FIRST], 2, None),
         ([FIRST, SECOND], 1, None),
         ([FIRST, SECOND], 2, CURSOR),
+        ([FIRST], 2, "next_page"),
+        ([], 2, "next_page"),
         ([{**FIRST, "target_key": "order/43"}], 2, None),
         ([{**FIRST, "params": {"hidden": "input"}}], 2, None),
     ],
@@ -36,6 +41,8 @@ SECOND: JsonObject = {**FIRST, "run_id": "run_" + "1" * 26}
         "unordered",
         "over-limit",
         "same-cursor",
+        "short-page-cursor",
+        "empty-page-cursor",
         "wrong-target",
         "extra-field",
     ],
@@ -71,3 +78,36 @@ async def test_clients_refuse_inconsistent_run_pages(
         },
         private="run_" + "2" * 26,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"graph": "not a name"},
+        {"target": "secret://private"},
+        {"status": "unknown"},
+        {"since": "2026-02-30T00:00:00Z"},
+        {"until": "2026-02-01"},
+        {"since": "2026-02-02T00:00:00Z", "until": "2026-02-01T00:00:00Z"},
+        {"limit": "01"},
+        {"limit": "101"},
+        {"cursor": "invalid="},
+    ],
+)
+async def test_invalid_run_filters_never_reach_transport(
+    filters: dict[str, str],
+) -> None:
+    requests: list[bytes] = []
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        requests.append(await read_request(reader))
+        reply(writer)
+
+    async with peer(handle) as origin, KoraClient(origin.url, CREDENTIAL) as client:
+        with pytest.raises(ClientError) as refusal:
+            await client.list_runs("default", **filters)
+
+    assert refusal.value.reason is Failure.DESTINATION_POLICY
+    assert refusal.value.outcome is Outcome.NOT_SENT
+    assert requests == []

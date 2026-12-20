@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
@@ -7,11 +8,11 @@ from kora.models.launchable_graphs import GraphName, VersionId
 from kora.models.run_events import ULID_PATTERN, EventCursor, RunIdentity
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Identifier, Instant
+from kora.protocols.run_status import RunStatus as RunStatus
 
 RUN_LIST_BYTES = 1024 * 1024
 RUN_LIST_DEFAULT = 50
 RUN_LIST_MAX = 100
-RunStatus = Literal["pending", "running", "succeeded", "failed", "cancelled"]
 RunLimit = Annotated[StrictInt, Field(ge=1, le=RUN_LIST_MAX)]
 TargetKey = Annotated[
     StrictStr,
@@ -85,3 +86,10 @@ class RunListFilters(BoundaryModel):
 
 class RunListQuery(RunListFilters):
     cursor: EventCursor | None = None
+
+    @classmethod
+    def from_parameters(cls, values: dict[str, str]) -> Self:
+        limit = values.get("limit", str(RUN_LIST_DEFAULT))
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", limit):
+            raise ValueError("Invalid run page size.")
+        return cls.model_validate({**values, "limit": int(limit)})
