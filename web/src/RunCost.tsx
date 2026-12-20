@@ -3,6 +3,7 @@ import { csrfToken } from './api/currentSession'
 import { readRunCost, type Cost, type CostRead, type CostTree, type Counts, type Price } from './api/runCost'
 import { tokenLabels } from './api/runResult'
 import { localMessages } from './historyFailure'
+import RunState from './RunState'
 import './runCost.css'
 
 function labels(values: string[]) {
@@ -47,10 +48,11 @@ type Target = { attempt: string; node: string | null }
 function AttemptCost({ item, selected = false }: { item: Attempt; selected?: boolean }) {
   return <div className="cost-attempt">
     <div className="cost-heading">
-      <strong>{item.node_path} #{item.number} · {item.status}
-        {item.cancel_cause && ' (' + item.cancel_cause + ')'}{item.unsettled && ' · unsettled'}</strong>
+      <RunState state={item.status} attempt={item.node_path + ' #' + String(item.number)} />
       <span>{amount(item.cost)} · {item.cost.completeness} usage coverage</span>
     </div>
+    {item.cancel_cause && <p>Cancellation requested · {item.cancel_cause}</p>}
+    {item.unsettled && <p>Unsettled · resource release is unconfirmed.</p>}
     {selected ? <p>Read <time>{item.cost.as_of}</time></p> : <code>{item.attempt_id}</code>}
     <Breakdown cost={item.cost} />
   </div>
@@ -78,13 +80,30 @@ function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
   </>
 }
 
+type Failure = Extract<CostRead, { kind: 'api-error' | 'client-error' }>
+
+function CostFailure({ failure }: { failure: Failure }) {
+  const code = failure.kind === 'client-error' ? failure.code : failure.error.error.code
+  const message = failure.kind === 'client-error' ? localMessages[failure.code] + ' Refresh cost to try again.'
+    : code === 'API001' ? 'No cost report was found for this run. Check the run ID.'
+      : code === 'API002' ? 'The run cost exceeded the read limit.'
+        : code === 'API011' ? 'The cost service is unavailable. Refresh cost later.'
+          : 'Could not read the run cost. Refresh cost to try again.'
+  const { requestId } = failure
+  const other = failure.kind === 'api-error' && failure.errorRequestId
+  return <p role="status"><code>{code}</code> {message}
+    {requestId && <> Request <code>{requestId}</code></>}
+    {other && other !== requestId && <> Error request <code>{other}</code></>}
+  </p>
+}
+
 type Props = {
   namespace: string
   run: string
   target?: Target
   marker: string
   expire: () => void
-  denied: (failure: Extract<CostRead, { kind: 'api-error' }>) => void
+  denied: (failure: Failure) => void
 }
 
 export default function RunCost({ namespace, run, target, marker, expire, denied }: Props) {
@@ -99,11 +118,14 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
     const request = new AbortController()
     pending.current = request
     show('loading')
-    const read = await readRunCost(namespace, run, request.signal)
+    const read = await readRunCost(namespace, run, marker, request.signal)
     if (pending.current !== request) return
     pending.current = null
-    if (marker !== csrfToken() || (read.kind === 'api-error' && read.status === 401)) { expire(); return }
-    if (read.kind === 'api-error' && read.status === 403) { denied(read); return }
+    if (marker !== csrfToken()) { expire(); return }
+    if (read.kind === 'api-error' || read.kind === 'client-error') {
+      if (read.status === 401) { expire(); return }
+      if (read.status === 403) { denied(read); return }
+    }
     show(read)
   }
 
@@ -121,8 +143,6 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
     </div>
     {view === 'loading' ? <p role="status">Reading recorded usage…</p>
       : view?.kind === 'ready' ? <Ledger tree={view.tree} target={target} />
-        : view?.kind === 'api-error' ? <p role="status">{view.error.error.code} · {
-          view.status === 409 ? 'The run cost exceeded the read limit.' : 'Could not read the run cost.'}</p>
-          : view?.kind === 'client-error' ? <p role="status">{view.code} · {localMessages[view.code]}</p> : null}
+        : view?.kind === 'api-error' || view?.kind === 'client-error' ? <CostFailure failure={view} /> : null}
   </section>
 }

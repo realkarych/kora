@@ -1,0 +1,48 @@
+import type { ReactNode } from 'react'
+
+type Shape = 'inactive' | 'cancelled' | 'active' | 'person' | 'success' | 'failure'
+
+const states = new Map<string, [Shape, string]>([
+  ['created', ['inactive', 'Created']],
+  ['pending', ['inactive', 'Pending']],
+  ['inactive', ['inactive', 'Inactive']],
+  ['skipped', ['inactive', 'Skipped']],
+  ['cancelled', ['cancelled', 'Cancelled']],
+  ['cancel_requested', ['cancelled', 'Cancellation requested']],
+  ['ready', ['active', 'Ready']],
+  ['queued', ['active', 'Queued · waiting on system']],
+  ['waiting', ['active', 'Waiting · reason unknown']],
+  ['started', ['active', 'Started']],
+  ['claimed', ['active', 'Claimed']],
+  ['submitted', ['active', 'Submitted']],
+  ['running', ['active', 'Running']],
+  ['finishing', ['active', 'Finishing']],
+  ['succeeded', ['success', 'Succeeded']],
+  ['failed', ['failure', 'Failed']],
+  ['lost', ['failure', 'Lost']],
+])
+
+type Props = {
+  state: string
+  run?: boolean
+  review?: boolean
+  attempt?: string
+  children?: ReactNode
+}
+
+export default function RunState({ state, run, review, attempt, children }: Props) {
+  const entry = states.get(state)
+  if (!entry) return <strong>Unknown state · {children}</strong>
+  const [shape, word] = review && state === 'waiting' ? ['person', 'Waiting for review'] as const : entry
+  return <strong className="run-state" data-state={state} data-shape={shape}>
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
+      {shape === 'success' && <path d="M2 8l4 4 8-9" />}
+      {shape === 'failure' && <path d="M3 3l10 10M3 13L13 3" />}
+      {shape === 'inactive' && <path d="M2 8h12" />}
+      {shape === 'cancelled' && <><circle cx="8" cy="8" r="6" /><path d="M4 4l8 8" /></>}
+      {shape === 'active' && <circle cx="8" cy="8" r="4" fill="currentColor" />}
+      {shape === 'person' && <circle cx="8" cy="8" r="5" />}
+    </svg>
+    {attempt ? attempt + ' · ' + word.toLowerCase() : run ? 'Run ' + word.toLowerCase() : word}
+  </strong>
+}

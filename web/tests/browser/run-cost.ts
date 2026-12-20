@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
+import type { Diagnostics } from './page.ts'
 
 export function costReport(run: string, first: string, retry: string) {
   const at = '2026-12-16T09:00:00.123456Z'
@@ -54,11 +55,14 @@ export async function runCostChecks(page: Page, directory: string, url: string, 
   assert.match(await section.innerText(), /Subscription · no USD estimate/u)
   assert.match(await section.innerText(), /Total unknown · known subtotal USD 0\.25/u)
   assert.deepEqual(await section.locator('.cost-total dd').allTextContents(), ['240', '0', 'Unknown', '120', '60'])
-  for (const width of [1280, 375, 320]) {
-    await page.setViewportSize({ width, height: 900 })
-    await page.emulateMedia({ colorScheme: width === 375 ? 'dark' : 'light' })
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    await section.screenshot({ path: join(directory, `cost-${String(width)}.png`) })
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    for (const width of [1280, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await section.screenshot({ path: join(directory, `cost-${colorScheme}-${String(width)}.png`) })
+    }
   }
 
   await section.getByRole('button', { name: 'Refresh cost' }).click()
@@ -69,9 +73,57 @@ export async function runCostChecks(page: Page, directory: string, url: string, 
   await section.getByRole('button', { name: 'Refresh cost' }).click()
   await page.getByText('API005').waitFor()
 
+  assert(await page.getByText('req_denied').isVisible())
   assert.equal(await section.count(), 0)
   assert.equal(await page.locator('.history-list, .run-summary').count(), 0)
   await page.unroute(url)
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
   await section.waitFor()
+}
+
+export async function costFailureChecks(page: Page, diagnostics: Diagnostics, url: string) {
+  const before = diagnostics.events.length
+  const section = page.getByRole('region', { name: 'Run cost' })
+  const show = section.getByRole('button', { name: 'Show cost by attempt' })
+  const refresh = section.getByRole('button', { name: 'Refresh cost' })
+  const headers = { 'X-Request-ID': 'req_cost' }
+  await page.reload()
+  await page.route(url, route => route.fulfill({ status: 404, headers, json: { error: {
+    code: 'API001', message: 'private details', location: null, details: {}, request_id: 'req_missing', retryable: false,
+  } } }))
+
+  await show.press('Enter')
+  await section.getByText(/No cost report/u).waitFor()
+
+  assert.deepEqual(await section.locator('code').allTextContents(), ['API001', 'req_cost', 'req_missing'])
+  assert.doesNotMatch(await section.innerText(), /private details/u)
+  await page.unroute(url)
+  await page.route(url, route => route.abort('failed'))
+
+  await refresh.press('Enter')
+  await section.getByText('CLT001').waitFor()
+
+  assert.match(await section.innerText(), /connection/u)
+  assert(await page.locator('.history-list').isVisible())
+  await page.unroute(url)
+  await page.route(url, route => route.fulfill({ status: 403, headers, contentType: 'application/json', body: 'private details' }))
+
+  await refresh.press('Enter')
+  await page.getByText(/Access to this run was denied/u).waitFor()
+  await page.getByRole('button', { name: 'Account and access, operator' }).waitFor()
+
+  assert(await page.getByText('req_cost').isVisible())
+  assert.equal(await page.locator('.history-list, .run-summary, .run-cost').count(), 0)
+  await page.unroute(url)
+  await page.route(url, route => route.fulfill({ status: 401, contentType: 'application/json', body: '{' }))
+  await page.reload()
+  await page.getByRole('button', { name: 'Account and access, operator' }).waitFor()
+
+  await show.press('Enter')
+  await page.getByText(/Sign in to view/u).waitFor()
+
+  assert.equal(await page.locator('.history-list, .run-summary, .run-cost').count(), 0)
+  assert.deepEqual(diagnostics.events.slice(before).map(event => event.kind),
+    ['http', 'console', 'requestfailed', 'console', 'http', 'console', 'http', 'console'])
+  await page.unroute(url)
 }

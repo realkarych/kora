@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
 import { isRecord, validJsonUnicode } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
@@ -46,9 +46,14 @@ function valid(text: string, object = false) {
 
 export default function GraphParameters({ details, draft, change, submit, locked, canStart }: Props) {
   const [error, setError] = useState<{ name: string | null; message: string } | null>(null)
+  const form = useRef<HTMLFormElement>(null)
   const schema = details.params_schema
   const inputs = fields(schema)
   const extra = !inputs.length || schema.additionalProperties !== false
+
+  useLayoutEffect(() => {
+    if (error) form.current?.querySelector<HTMLElement>('[aria-invalid="true"], #input-error')?.focus()
+  }, [error])
 
   function send() {
     if (locked || !canStart) return
@@ -81,10 +86,11 @@ export default function GraphParameters({ details, draft, change, submit, locked
   }
 
   function editor(name: string | null, index: number, rows: number, placeholder: string, required = false) {
+    const description = inputs[index]?.description ? 'description-' + String(index) : 'parameter-help'
     return <textarea id={`parameter-${String(index)}`} value={draft.get(name) ?? ''} rows={rows}
       autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
       placeholder={placeholder} readOnly={locked} aria-invalid={error?.name === name}
-      aria-describedby={error?.name === name ? 'input-error' : undefined}
+      aria-describedby={error?.name === name ? description + ' input-error' : description}
       onChange={event => {
         const updated = new Map(draft).set(name, event.currentTarget.value)
         let size = 0
@@ -98,17 +104,17 @@ export default function GraphParameters({ details, draft, change, submit, locked
       }} />
   }
 
-  return <form className="graph-parameters" autoComplete="off" aria-label="Run parameters"
+  return <form ref={form} className="graph-parameters" autoComplete="off" aria-label="Run parameters"
     onSubmit={event => { event.preventDefault(); send() }}>
     <h3>Run parameters</h3>
-    {canStart && <p>Use JSON values. Kora checks the inputs when you start the run.</p>}
+    {canStart && <p id="parameter-help">Use JSON values. Kora checks the inputs when you start the run.</p>}
     {inputs.map(({ name, type, description, required }, index) =>
       <div key={name} className="parameter">
         <label htmlFor={`parameter-${String(index)}`}>
           <code><bdi>{name || '""'}</bdi></code>
           <span>{type}</span><strong>{required ? 'Required' : 'Optional'}</strong>
         </label>
-        {description && <p><bdi>{description}</bdi></p>}
+        {description && <p id={'description-' + String(index)}><bdi>{description}</bdi></p>}
         {canStart && editor(name, index, type === 'array' || type === 'object' ? 6 : 2,
           type === 'array' ? '[…]' : type === 'string' ? '"…"' : type === 'object' ? '{…}' : '', required)}
       </div>)}
@@ -118,7 +124,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
       </label>
       {editor(null, inputs.length, inputs.length ? 2 : 7, '{}')}
     </div>}
-    {error && <p id="input-error" role="alert">{error.name !== null && <bdi>{error.name} — </bdi>}{error.message}</p>}
+    {error && <p id="input-error" tabIndex={-1} role="alert">{error.name !== null && <bdi>{error.name} — </bdi>}{error.message}</p>}
     {canStart && !locked && <button type="submit">Start run</button>}
   </form>
 }

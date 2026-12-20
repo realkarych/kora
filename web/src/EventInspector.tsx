@@ -42,10 +42,11 @@ type PanelProps = {
   openerId: string
   stepId?: string
   close: () => void
+  freshness: ReactNode
   children: ReactNode
 }
 
-function InspectorPanel({ title, description, identity, openerId, stepId, close, children }: PanelProps) {
+function InspectorPanel({ title, description, identity, openerId, stepId, close, freshness, children }: PanelProps) {
   const panel = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -96,6 +97,7 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
       if (event.target === event.currentTarget) close()
     }}>
     <div className="inspector-content">
+      <div className="inspector-freshness" aria-live="polite">{freshness}</div>
       <div className="inspector-heading">
         <h2 id="inspector-heading" aria-describedby={description} ref={heading} tabIndex={-1}>
           {title}
@@ -129,20 +131,20 @@ type HistoryProps = {
   latest: boolean
   more: boolean
   busy: boolean
-  loading?: string
   close: () => void
   earlier: () => void
   restart: () => void
   returnToEvent: () => void
+  freshness: ReactNode
   children: ReactNode
 }
 
 export function AttemptHistory({
-  run, attempt, openerId, stepId, events, latest, more, busy, loading, close, earlier, restart, returnToEvent, children,
+  run, attempt, openerId, stepId, events, latest, more, busy, freshness, close, earlier, restart, returnToEvent, children,
 }: HistoryProps) {
   const matches = events.filter(event => event.run_id === run && event.attempt_id === attempt)
   return <InspectorPanel title="Attempt history" description="attempt-status" identity={attempt}
-    openerId={openerId} stepId={stepId} close={close}>
+    openerId={openerId} stepId={stepId} close={close} freshness={freshness}>
     <button type="button" className="return-event" aria-disabled={busy}
       onClick={() => { if (!busy) returnToEvent() }}>← Return to selected event</button>
     <div id="attempt-status" className="attempt-status" role="status" aria-atomic="true">
@@ -151,7 +153,6 @@ export function AttemptHistory({
         ? <span>{matches.length} {matches.length === 1 ? 'match' : 'matches'} on this page</span>
         : <span>No events for this attempt on this page.</span>}
       <span>{more ? 'Earlier events available.' : 'End of run history.'}</span>
-      {loading && <span>{loading}</span>}
     </div>
     <div className="attempt-actions">
       {more && <button type="button" aria-disabled={busy}
@@ -165,6 +166,7 @@ export function AttemptHistory({
 }
 
 type InspectorProps = {
+  freshness: ReactNode
   children: ReactNode
   cost: ReactNode
   source: RunEvent
@@ -177,7 +179,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, stepId, events, attempt, busy, choose, follow, close, cost, children }: InspectorProps) {
+export default function EventInspector({ source, stepId, events, attempt, busy, choose, follow, close, cost, freshness, children }: InspectorProps) {
   const node = source.node_instance_id
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
@@ -185,7 +187,7 @@ export default function EventInspector({ source, stepId, events, attempt, busy, 
   const attempts = new Set(related.flatMap(event => event.attempt_id === null ? [] : [event.attempt_id]))
 
   return <InspectorPanel title={attempt === null ? 'Node instance' : 'Attempt'}
-    identity={attempt ?? node ?? ''} openerId={source.id} stepId={stepId} close={close}>
+    identity={attempt ?? node ?? ''} openerId={source.id} stepId={stepId} close={close} freshness={freshness}>
     {attempt !== null && node !== null && <button type="button" className="relation"
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
     {attempt !== null && <button type="button" className="follow-attempt" aria-disabled={busy}
