@@ -15,8 +15,8 @@ from scripts.ci.lane_plan import (
     assign,
     estimates,
     identity,
-    lane_count,
     load_table,
+    minimum_plan,
     module_of,
     packing_items,
     parsed_table,
@@ -75,9 +75,9 @@ def test_assignment_places_every_collected_test_exactly_once() -> None:
 def test_lane_count_is_the_fewest_lanes_that_keep_every_child_within_target() -> None:
     nodes, durations = uniform_suite(12)
 
-    lanes = lane_count(nodes, durations, 3, 200)
+    within = minimum_plan(nodes, durations, 3, 200)
 
-    within = assign(nodes, durations, lanes, 3, 200)
+    lanes = len(within)
     fewer = assign(nodes, durations, lanes - 1, 3, 200)
     assert lanes == 2
     assert max(child.milliseconds for lane in within for child in lane) <= 200
@@ -141,9 +141,8 @@ def test_every_chunk_of_an_oversized_module_stays_within_the_target(
     }
 
     items = packing_items(estimates(nodes, durations), TARGET_MILLISECONDS)
-    lanes = lane_count([*nodes, *fillers], durations)
+    plan = minimum_plan([*nodes, *fillers], durations)
 
-    plan = assign([*nodes, *fillers], durations, lanes)
     assert sorted(len(item.nodes) for item in items) == sizes
     assert all(contiguous(nodes, item.nodes) for item in items)
     assert all(
@@ -230,10 +229,9 @@ def test_a_single_test_above_the_target_gets_a_child_of_its_own() -> None:
         **{module: Record(10, 1) for module in short},
     }
 
-    lanes = lane_count(nodes, durations, 3, 100)
+    plan = minimum_plan(nodes, durations, 3, 100)
 
-    plan = assign(nodes, durations, lanes, 3, 100)
-    assert lanes == 2
+    assert len(plan) == 2
     assert plan[0][0].nodes == {"tests/test_long.py::test_value"}
     assert sorted(child.milliseconds for lane in plan for child in lane) == [
         *([60] * 5),
@@ -255,10 +253,9 @@ def test_lane_count_accepts_the_lanes_at_the_bound(
 ) -> None:
     nodes, durations = uniform_suite(3 * required_lanes)
 
-    lanes = lane_count(nodes, durations, 3, 100, maximum_lanes=limit)
-    plan = assign(nodes, durations, lanes, 3, 100, maximum_lanes=limit)
+    plan = minimum_plan(nodes, durations, 3, 100, maximum_lanes=limit)
 
-    assert lanes == required_lanes
+    assert plan == assign(nodes, durations, required_lanes, 3, 100, maximum_lanes=limit)
     assert len(plan) == required_lanes
     assert all(len(lane) == 3 for lane in plan)
     assert all(child.milliseconds == 100 for lane in plan for child in lane)
@@ -270,7 +267,7 @@ def test_lane_count_refuses_more_than_the_lane_bound(limit: int) -> None:
     nodes, durations = uniform_suite(3 * (limit + 1))
 
     with pytest.raises(PlanFailure, match=f"more than {limit} lanes"):
-        lane_count(nodes, durations, 3, 100, maximum_lanes=limit)
+        minimum_plan(nodes, durations, 3, 100, maximum_lanes=limit)
 
 
 @pytest.mark.parametrize(

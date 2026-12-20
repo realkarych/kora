@@ -800,9 +800,7 @@ def ignored_inputs(
     ]
 
 
-def unsound_gate(
-    location: str, mode: str, job: dict[str, object], workspace: Path
-) -> list[str]:
+def unsound_gate(location: str, job: dict[str, object], workspace: Path) -> list[str]:
     gate = step_list(job)[-1]
     command = shlex.split(str(gate.get("run", "")).replace("\\\n", " "))
     violations = [
@@ -813,7 +811,7 @@ def unsound_gate(
         ),
         *(
             [f"{location}: gate runs {command[:3]}"]
-            if command[:3] != ["bash", GATE_SCRIPT, mode]
+            if command[:3] != ["bash", GATE_SCRIPT, GATE_JOBS[location]]
             else []
         ),
         *(
@@ -827,7 +825,7 @@ def unsound_gate(
     return [*violations, *misbehaving_gate(location, job, gate, workspace)]
 
 
-def unsound_gates(workflows: Workflows, workspace: Path) -> list[str]:
+def gate_inventory_violations(workflows: Workflows) -> list[str]:
     jobs = dict(jobs_of(workflows))
     required = required_status_jobs(workflows)
     undeclared = [
@@ -841,16 +839,7 @@ def unsound_gates(workflows: Workflows, workspace: Path) -> list[str]:
         )
     ]
     missing = [f"{location}: missing" for location in GATE_JOBS if location not in jobs]
-    return [
-        *undeclared,
-        *missing,
-        *(
-            violation
-            for location, mode in GATE_JOBS.items()
-            if location in jobs
-            for violation in unsound_gate(location, mode, jobs[location], workspace)
-        ),
-    ]
+    return [*undeclared, *missing]
 
 
 def git_environment(home: Path) -> dict[str, str]:
@@ -1473,131 +1462,188 @@ def test_protected_statuses_come_from_unconditional_gating_jobs() -> None:
     assert violations == []
 
 
-def replace_a_gate_with_success(workflows: Workflows) -> None:
-    step_list(job_of(workflows, "ci.yml", "scaffold"))[-1]["run"] = "exit 0"
+def replace_a_gate_with_success(job: dict[str, object]) -> None:
+    step_list(job)[-1]["run"] = "exit 0"
 
 
-def drop_the_scaffold_proof_requirement(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold"))[-1]
+def drop_the_scaffold_proof_requirement(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     rewrite_run(gate, " \\\n  EVIDENCE_VERIFIED=true", "")
 
 
-def drop_a_producer_outcome_requirement(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "daily-lanes.yml", "pricing-measurements"))[-1]
+def drop_a_producer_outcome_requirement(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     rewrite_run(gate, "  PRICING_UPLOAD_OUTCOME=success \\\n", "")
 
 
-def disable_a_gate(workflows: Workflows) -> None:
-    step_list(job_of(workflows, "storage.yml", "storage-evidence"))[-1]["if"] = "false"
+def disable_a_gate(job: dict[str, object]) -> None:
+    step_list(job)[-1]["if"] = "false"
 
 
-def let_a_measurement_continue_on_error(workflows: Workflows) -> None:
-    job = job_of(workflows, "daily-lanes.yml", "resource-measurements")
+def let_a_measurement_continue_on_error(job: dict[str, object]) -> None:
     step = next(step for step in step_list(job) if step.get("id") == "measurement")
     step["continue-on-error"] = True
 
 
-def add_an_ungated_step(workflows: Workflows) -> None:
-    job = job_of(workflows, "daily-lanes.yml", "git-publication-measurements")
+def add_an_ungated_step(job: dict[str, object]) -> None:
     steps = cast(list[object], job["steps"])
     steps.insert(len(steps) - 1, {"id": "extra_measurement", "run": "true"})
 
 
-def ignore_a_needed_job(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "cel-measurements"))[-1]
+def ignore_a_needed_job(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     del table(gate["env"])["CEL_RESULT"]
 
 
-def publish_an_ungated_proof(workflows: Workflows) -> None:
-    job = job_of(workflows, "daily-lanes.yml", "ir-measurements")
-    job["outputs"] = {"verified": "${{ steps.measurement.outcome == 'success' }}"}
-
-
-def replace_the_lane_gate_with_success(workflows: Workflows) -> None:
-    step_list(job_of(workflows, "ci.yml", "scaffold-tests"))[-1]["run"] = "exit 0"
-
-
-def drop_the_static_check_outcome(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold-tests"))[-1]
+def drop_the_static_check_outcome(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     del table(gate["env"])["STATIC_OUTCOME"]
 
 
-def skip_the_static_checks(workflows: Workflows) -> None:
-    job = job_of(workflows, "ci.yml", "scaffold-tests")
+def skip_the_static_checks(job: dict[str, object]) -> None:
     step = next(step for step in step_list(job) if step.get("id") == "static_checks")
     step["if"] = "false"
 
 
-def replace_the_macos_lane_gate_with_success(workflows: Workflows) -> None:
-    step_list(job_of(workflows, "ci.yml", "scaffold-tests-macos"))[-1]["run"] = "exit 0"
-
-
-def compute_an_unreviewed_gate_matrix(workflows: Workflows) -> None:
-    strategy = table(job_of(workflows, "daily-lanes.yml", "lifetime-tests")["strategy"])
+def use_unreviewed_matrix(job: dict[str, object]) -> None:
+    strategy = table(job["strategy"])
     strategy["matrix"] = "${{ fromJSON(needs.plan.outputs.rows) }}"
 
 
-def report_timings_in_place_of_verification(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold-evidence"))[-1]
+def report_timings_in_place_of_verification(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     table(gate["env"])["VERIFICATION_OUTCOME"] = "${{ steps.timings.outcome }}"
 
 
-def ignore_the_macos_lanes(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold-evidence"))[-1]
+def ignore_the_macos_lanes(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     del table(gate["env"])["MACOS_LANES_RESULT"]
 
 
-def ignore_focused_checks(workflows: Workflows) -> None:
-    gate = step_list(job_of(workflows, "ci.yml", "scaffold-evidence"))[-1]
+def ignore_focused_checks(job: dict[str, object]) -> None:
+    gate = step_list(job)[-1]
     del table(gate["env"])["FOCUSED_OUTCOME"]
 
 
-def wait_for_a_lifetime_shard_without_its_result(workflows: Workflows) -> None:
-    job = job_of(workflows, "conformance-lifetime.yml", "lifetime-evidence")
+def wait_for_a_lifetime_shard_without_its_result(job: dict[str, object]) -> None:
     job["needs"] = [*needs_of(job), "storage-probe"]
 
 
 @pytest.mark.parametrize(
-    "mutation",
+    ("location", "mutate", "reason"),
     [
-        replace_a_gate_with_success,
-        drop_the_scaffold_proof_requirement,
-        drop_a_producer_outcome_requirement,
-        disable_a_gate,
-        let_a_measurement_continue_on_error,
-        add_an_ungated_step,
-        ignore_a_needed_job,
-        publish_an_ungated_proof,
-        wait_for_a_lifetime_shard_without_its_result,
-        replace_the_lane_gate_with_success,
-        drop_the_static_check_outcome,
-        skip_the_static_checks,
-        replace_the_macos_lane_gate_with_success,
-        compute_an_unreviewed_gate_matrix,
-        ignore_the_macos_lanes,
-        report_timings_in_place_of_verification,
-        ignore_focused_checks,
+        (
+            SCAFFOLD_JOIN,
+            replace_a_gate_with_success,
+            "accepts a failed EVIDENCE_RESULT",
+        ),
+        (
+            SCAFFOLD_JOIN,
+            drop_the_scaffold_proof_requirement,
+            "accepts a failed EVIDENCE_VERIFIED",
+        ),
+        (
+            "daily-lanes.yml:pricing-measurements",
+            drop_a_producer_outcome_requirement,
+            "accepts a failed PRICING_UPLOAD_OUTCOME",
+        ),
+        ("storage.yml:storage-evidence", disable_a_gate, "gate runs false"),
+        (
+            "daily-lanes.yml:resource-measurements",
+            let_a_measurement_continue_on_error,
+            "continues on error",
+        ),
+        (
+            "daily-lanes.yml:git-publication-measurements",
+            add_an_ungated_step,
+            "gate ignores steps.extra_measurement.outcome",
+        ),
+        (
+            "ci.yml:cel-measurements",
+            ignore_a_needed_job,
+            "gate ignores needs.cel-producer.result",
+        ),
+        (LINUX_LANE_JOB, replace_a_gate_with_success, "accepts a failed TESTS_OUTCOME"),
+        (
+            LINUX_LANE_JOB,
+            drop_the_static_check_outcome,
+            "gate ignores steps.static_checks.outcome",
+        ),
+        (LINUX_LANE_JOB, skip_the_static_checks, "refuses complete success"),
+        (
+            MACOS_PLATFORM_JOB,
+            replace_a_gate_with_success,
+            "accepts a failed TESTS_OUTCOME",
+        ),
+        (
+            "daily-lanes.yml:lifetime-tests",
+            use_unreviewed_matrix,
+            "computed matrix without reviewed rows",
+        ),
+        (
+            "ci.yml:scaffold-evidence",
+            ignore_the_macos_lanes,
+            "gate ignores needs.scaffold-tests-macos.result",
+        ),
+        (
+            "ci.yml:scaffold-evidence",
+            report_timings_in_place_of_verification,
+            "gate ignores steps.verification.outcome",
+        ),
+        (
+            "ci.yml:scaffold-evidence",
+            ignore_focused_checks,
+            "gate ignores steps.focused.outcome",
+        ),
+        (
+            "conformance-lifetime.yml:lifetime-evidence",
+            wait_for_a_lifetime_shard_without_its_result,
+            "gate ignores needs.storage-probe.result",
+        ),
     ],
 )
-def test_gate_check_refuses_a_mutated_workflow(
-    tmp_path: Path, mutation: Mutation
+def test_gate_check_refuses_a_mutated_job(
+    tmp_path: Path,
+    location: str,
+    mutate: Callable[[dict[str, object]], None],
+    reason: str,
 ) -> None:
+    job = dict(jobs_of(repository_workflows()))[location]
+    mutate(job)
+
+    violations = unsound_gate(location, job, tmp_path)
+
+    assert any(message.endswith(f": {reason}") for message in violations), violations
+
+
+def test_gate_inventory_refuses_an_ungated_proof() -> None:
     workflows = repository_workflows()
-    mutation(workflows)
+    job = job_of(workflows, "daily-lanes.yml", "ir-measurements")
+    job["outputs"] = {"verified": "${{ steps.measurement.outcome == 'success' }}"}
 
-    violations = unsound_gates(workflows, tmp_path)
+    violations = gate_inventory_violations(workflows)
 
-    assert violations
+    assert violations == [
+        "daily-lanes.yml:ir-measurements: proof or required status without a gate"
+    ]
 
 
 def test_gates_require_every_need_and_step_and_fail_on_each_input(
     tmp_path: Path,
 ) -> None:
     workflows = repository_workflows()
+    jobs = dict(jobs_of(workflows))
 
-    violations = unsound_gates(workflows, tmp_path)
+    violations = gate_inventory_violations(workflows)
+    for location in GATE_JOBS:
+        if location in jobs:
+            violations.extend(unsound_gate(location, jobs[location], tmp_path))
 
     assert violations == []
+
+
+def compute_an_unreviewed_gate_matrix(workflows: Workflows) -> None:
+    use_unreviewed_matrix(job_of(workflows, "daily-lanes.yml", "lifetime-tests"))
 
 
 def choose_the_diagnostic_rows_by_another_expression(workflows: Workflows) -> None:
