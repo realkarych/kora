@@ -119,6 +119,8 @@ Both catalog reads require current namespace read access (Viewer in team mode). 
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
+The CLI, operating MCP and [console](../web/tests/browser/graph-launch.ts) reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if graph names repeat or arrive out of order, two graphs share a `graph_version_id`, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. Different graphs can have the same version number. An empty page with a new cursor is valid.
+
 ### Schedule a weekly report
 
 The [Friday report walkthrough](../examples/friday-report/README.md) shows how to check a manual run with MCP, schedule the verified version through the personal CLI and compare the saved result in both clients. You can replay the entire example offline.
@@ -205,11 +207,15 @@ Use the [structured error models](../src/kora/models/errors.py). Retain the mach
 
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
+The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
+
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
 When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+
+The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
 
 ### Inspect recorded run cost
 
@@ -240,6 +246,8 @@ The [Inbox handler](../src/kora/api/inbox.py) is available in the team service. 
 | `kora inbox --namespace default --json` | `kora_inbox(namespace="default")` | Up to 25 items in ID order. Pass `next_cursor` as `--cursor` or `cursor` to continue, including after an empty page |
 | `kora inbox ID --namespace default --json` | `kora_inbox(namespace="default", item=ID)` | The question, revision, saved step result and cost snapshot. The result's success describes the agent step while the run waits |
 | `kora respond ID --namespace default --revision SHA --decision approve --comments "Checked" --json` | `kora_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments="Checked")` | Item ID, decision and terminal run status |
+
+The CLI and MCP check the requested item ID and recompute the revision from the returned item. They match the result's run, graph version, attempt and agent step to that item. They compare the canonical output and cost snapshot with the digests in the item. [Mismatched evidence](../tests/team_authorization/test_inbox_identity.py) returns `CLT003` before either client presents it for review.
 
 Read the evidence and obtain the person's decision before responding. Send a JSON object with the exact `revision`, `decision` (`approve` or `reject`) and optional `comments` of at most 2,048 characters. The request limit is 16 KiB and responses are bounded at 2 MiB. Changed evidence, expiry and duplicate answers return HTTP 409 with `API006`. Verify the run before acting again after an interrupted submission. See [approval binding](trust.md#approving-the-actual-result).
 

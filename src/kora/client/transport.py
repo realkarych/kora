@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
 from types import TracebackType
 from typing import Self, TypeVar, cast
@@ -52,6 +53,11 @@ from kora.ir.json import (
     JsonObject,
     JsonShapeError,
     parse_json_object,
+)
+from kora.ir.structured_output import (
+    StructuredOutputValidationError,
+    parse_structured_output,
+    structured_output_digest,
 )
 from kora.models.artifacts import (
     ARTIFACT_DETAIL_BYTES,
@@ -232,10 +238,6 @@ class GraphDetails:
 class ListedRunEvents:
     response: RunEventPage
     document: JsonObject
-
-
-def listed_run_events(value: JsonObject) -> ListedRunEvents:
-    return ListedRunEvents(RunEventPage.model_validate(value), value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -583,11 +585,21 @@ class KoraClient:
                 return InboxResult(InboxPage.model_validate(value), value)
             if answer is None:
                 review = InboxReview.model_validate(value)
+                try:
+                    output = parse_structured_output(dict(review.result.output))
+                    digest = structured_output_digest(output)
+                except StructuredOutputValidationError:
+                    raise ValueError("invalid review output") from None
                 if (
                     review.item.id != item
                     or review.item.revision() != review.revision
                     or review.result.run_id != review.item.run_id
                     or review.result.graph_version_id != review.item.graph_version_id
+                    or review.result.attempt_id != review.item.attempt_id
+                    or review.result.node_path != review.item.agent
+                    or digest != review.item.result_digest
+                    or sha256(review.cost.model_dump_json().encode()).hexdigest()
+                    != review.item.cost_digest
                 ):
                     raise ValueError("mismatched review")
                 return InboxResult(review, value)
@@ -618,11 +630,28 @@ class KoraClient:
     ) -> GraphListing:
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphListing:
+            page = LaunchableGraphs.model_validate(value)
+            if cursor is not None and page.next_cursor == cursor:
+                raise ValueError("the graph page repeats the requested cursor")
+            if (
+                limit is not None
+                and re.fullmatch(r"[1-9][0-9]?|100", limit)
+                and len(page.items) > int(limit)
+            ):
+                raise ValueError("the graph page exceeds the requested limit")
+            if any(a.graph >= b.graph for a, b in pairwise(page.items)):
+                raise ValueError("graph names must be strictly increasing")
+            if len({item.graph_version_id for item in page.items}) != len(page.items):
+                raise ValueError("the graph page repeats a version ID")
+            return GraphListing(page, value)
+
         values = (("limit", limit), ("cursor", cursor))
         return await self._request_json(
             "GET",
             LAUNCHABLE_GRAPHS_PATH.format(ns=namespace),
-            lambda value: GraphListing(LaunchableGraphs.model_validate(value), value),
+            decode,
             response_limit=GRAPH_RESPONSE_BYTES,
             query=tuple((key, value) for key, value in values if value is not None),
         )
@@ -918,6 +947,13 @@ class KoraClient:
         follow: bool = False,
     ) -> ListedRunEvents:
         validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> ListedRunEvents:
+            page = RunEventPage.model_validate(value)
+            if any(event.run_id != run_id for event in page.items):
+                raise ValueError("the response identifies a different run")
+            return ListedRunEvents(page, value)
+
         values = (
             ("limit", limit),
             ("cursor", cursor),
@@ -928,7 +964,7 @@ class KoraClient:
             RUN_EVENTS_PATH.format(
                 ns=quote(namespace, safe=""), run=quote(run_id, safe="")
             ),
-            listed_run_events,
+            decode,
             response_limit=PAGE_BYTES,
             query=tuple((name, value) for name, value in values if value is not None),
         )
