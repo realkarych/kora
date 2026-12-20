@@ -6,7 +6,7 @@ The [root README](../README.md) defines the product and the MVP. This directory 
 
 A team versions its graph in Git. The API authorizes the start of a specific graph version and records what triggered the run. The graph uses its own [service account](trust.md#graph-service-accounts) for execution. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. The graph determines when the work is complete.
 
-In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report), an agent groups messages and a command counts customers. The report is the final output. In the [SQL example](../README.md#from-an-issue-to-a-pull-request), two agents propose patches. A command compares query results and counts scanned bytes. Graph rules choose the qualifying patch. If the comparison is missing, neither agent can declare itself the winner.
+In the [weekly report](../examples/weekly-report/graph.py), an agent groups messages and a command counts distinct customers. In the [migration workflow](../README.md#what-a-graph-looks-like), an agent edits a checkout without remote push access, a command verifies the patch and approval binds to the exact diff and check digest. When multiple candidates compete, graph rules choose the qualifying patch; if verification is missing, neither agent can declare itself the winner.
 
 ## Find the decision
 
@@ -20,6 +20,7 @@ In the [feedback graph](../README.md#from-customer-feedback-to-a-weekly-report),
 | What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
 | Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |
+| How do skills, MCPs, evals and DSL authoring evolve? | [Capabilities, evals and authoring](evals.md) | [DSL](../src/kora/dsl/) and [IR schema](../knowledge/specs/ir.schema.json) |
 | How do I verify a change? | [Development and verification](verification.md) | [Continuous integration](../.github/workflows/ci.yml) |
 
 For pull requests, CI failures and narrow code exceptions, see [contribution rules](contributing.md).
