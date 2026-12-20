@@ -1,6 +1,5 @@
 import json
-from collections.abc import Callable, Coroutine, Mapping
-from typing import cast
+from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import report
@@ -14,7 +13,6 @@ from kora.client.transport import (
     ListedArtifacts,
     SavedArtifactDetail,
 )
-from kora.ir.json import JsonObject
 from kora.models.artifacts import (
     ArtifactDetail,
     ArtifactPage,
@@ -51,10 +49,6 @@ LINEAGE_FINISHED = CATALOG.register(
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
-
-
-def _as_document(model: ArtifactPage | ArtifactDetail | LineagePage) -> JsonObject:
-    return cast("JsonObject", model.model_dump(mode="json"))
 
 
 def format_artifact_page(page: ArtifactPage) -> str:
@@ -120,54 +114,6 @@ def format_lineage_page(page: LineagePage) -> str:
 
 
 def artifacts_command(
-    diagnostics: ProcessDiagnostics,
-    call: Callable[[], Coroutine[None, None, ArtifactPage]],
-    as_json: bool,
-) -> None:
-    """Execute the artifact listing CLI operation and render output."""
-    report(
-        diagnostics,
-        ARTIFACTS_FINISHED,
-        call,
-        as_json,
-        format_artifact_page,
-        _as_document,
-    )
-
-
-def artifact_command(
-    diagnostics: ProcessDiagnostics,
-    call: Callable[[], Coroutine[None, None, ArtifactDetail]],
-    as_json: bool,
-) -> None:
-    """Execute the artifact detail CLI operation and render output."""
-    report(
-        diagnostics,
-        ARTIFACT_FINISHED,
-        call,
-        as_json,
-        format_artifact_detail,
-        _as_document,
-    )
-
-
-def lineage_command(
-    diagnostics: ProcessDiagnostics,
-    call: Callable[[], Coroutine[None, None, LineagePage]],
-    as_json: bool,
-) -> None:
-    """Execute the artifact lineage CLI operation and render output."""
-    report(
-        diagnostics,
-        LINEAGE_FINISHED,
-        call,
-        as_json,
-        format_lineage_page,
-        _as_document,
-    )
-
-
-def run_artifacts_cli(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
     run_id: str,
@@ -199,7 +145,7 @@ def run_artifacts_cli(
     )
 
 
-def artifact_detail_cli(
+def artifact_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
     artifact_id: str,
@@ -224,7 +170,7 @@ def artifact_detail_cli(
     )
 
 
-def artifact_lineage_cli(
+def lineage_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
     artifact_id: str,

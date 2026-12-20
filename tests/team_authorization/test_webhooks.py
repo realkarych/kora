@@ -28,7 +28,7 @@ from tests.api.run_read_support import authorization
 from tests.api.support import RequestIds, api_capture, deployment_services
 from tests.api.test_deploy_route import body
 from tests.api.test_webhooks import HOOK, MANAGE, MESSAGE, install, signed
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import write_tls_material
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child

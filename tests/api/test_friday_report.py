@@ -27,11 +27,11 @@ from tests.api.personal_mcp import running_worker, saved_result, tool, tools
 from tests.api.run_read_support import VIEWER_CREDENTIAL, token
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_report_scenario import recorded_service
+from tests.cli.process import kora
 from tests.cli.test_compile_command import compile_json
-from tests.cli.test_deploy_command import kora
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import StdioSession
+from tests.mcp.session import StdioSession
 from tests.plugins.authentication.support import AuthorityClock
 
 __all__ = ["api_capture", "preparer", "storage_dir"]

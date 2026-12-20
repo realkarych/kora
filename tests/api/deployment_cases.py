@@ -1,8 +1,10 @@
+import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import cast
 
 import pytest_asyncio
@@ -28,7 +30,7 @@ from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.authentication import NamespaceGrant, Principal
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.seed import FakeClock, Seeder
-from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.authentication.support import AuthorityClock, seed_case
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
@@ -49,6 +51,19 @@ DEFAULT_POLICY = NamespaceSecretPolicy(
 ALLOW_AGENT_SECRETS = NamespaceSecretPolicy(
     allow_unenforced_agent_secrets=True, require_network_enforcement=False
 )
+
+
+async def deployment_token(database: Database, namespace: str = NAMESPACE) -> str:
+    case = await seed_case(database, namespace)
+    authorization = case.request.authorization
+    assert authorization is not None
+    return authorization.removeprefix("Bearer ")
+
+
+def write_graph(directory: Path, name: str, document: JsonObject) -> Path:
+    path = directory / name
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
 
 
 def evaluation_clock() -> datetime:

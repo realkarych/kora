@@ -9,7 +9,7 @@ from kora.ir.json import JsonObject
 from kora.models.run_events import RunEventPage
 from kora.standalone.personal_service import PersonalService
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import StdioSession, start
+from tests.mcp.session import StdioSession, start
 
 
 @asynccontextmanager

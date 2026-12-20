@@ -13,7 +13,7 @@ from kora.db.cost_reads import read_latest_price
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
 from tests.api.claim_support import BEARER, claim_application
-from tests.api.deployment_cases import GRAPH, NAMESPACE, preparer
+from tests.api.deployment_cases import GRAPH, NAMESPACE, preparer, write_graph
 from tests.api.first_claim_deadline_support import (
     admit_after_first_claim_deadline_crossing,
     prepare_discharge_probe,
@@ -27,7 +27,7 @@ from tests.api.scheduler_claim_support import (
 )
 from tests.api.support import api_capture, lifespan
 from tests.api.worker_support import bearer
-from tests.cli.test_deploy_command import kora, written
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger
 from tests.engine.claim_support import state
@@ -134,7 +134,7 @@ async def test_cli_deploy_and_trigger_reach_first_worker_claim(
 ) -> None:
     ledger = ConnectionLedger(database)
     setup = await scheduler_claim_setup(database, preparer, api_capture)
-    graph = written(tmp_path, "skeleton.ir.json", scheduler_claim_ir())
+    graph = write_graph(tmp_path, "skeleton.ir.json", scheduler_claim_ir())
 
     async with running_app(setup.app) as origin, KoraClient(origin, BEARER) as worker:
         environment = {

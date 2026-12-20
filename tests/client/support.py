@@ -33,6 +33,12 @@ Reader = asyncio.StreamReader
 Writer = asyncio.StreamWriter
 
 
+def closed_origin() -> str:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{probe.getsockname()[1]}"
+
+
 def unacknowledged_bytes(connection: TransportSocket) -> int:
     if sys.platform == "darwin":
         return connection.getsockopt(socket.SOL_SOCKET, DARWIN_SO_NWRITE)

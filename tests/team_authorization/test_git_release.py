@@ -29,14 +29,14 @@ from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
-from tests.api.deployment_cases import preparer
+from tests.api.deployment_cases import preparer, write_graph
 from tests.api.support import RequestIds, api_capture, deployment_services
+from tests.cli.process import kora
 from tests.cli.test_compile_command import compile_json, saved_documents
-from tests.cli.test_deploy_command import kora
 from tests.client.support import write_tls_material
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import StdioSession, start, written
+from tests.mcp.session import StdioSession, start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.team import membership
 from tests.plugins.authentication.test_oidc import client, signer
@@ -287,9 +287,9 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         team.operator,
     )
     same = child(await team.authoring.compile(old), "structuredContent")
-    repeated = await team.authoring.call(written(tmp_path, "same.json", same))
+    repeated = await team.authoring.call(write_graph(tmp_path, "same.json", same))
     changed = child(await team.authoring.compile(new), "structuredContent")
-    next_file = written(tmp_path, "next.json", changed)
+    next_file = write_graph(tmp_path, "next.json", changed)
     deployed = child(await team.authoring.call(next_file), "structuredContent")
     earlier = await team.authoring.call(document)
     first_yaml = await redeploy_yaml(team, tmp_path / "first.yaml", same)

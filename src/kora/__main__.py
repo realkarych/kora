@@ -1702,9 +1702,9 @@ def compose_application(
         cursor: str | None = typer.Option(None, "--cursor"),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
-        from kora.cli.artifacts import run_artifacts_cli
+        from kora.cli.artifacts import artifacts_command
 
-        run_artifacts_cli(
+        artifacts_command(
             environment, diagnostics, run, namespace, limit, cursor, as_json
         )
 
@@ -1716,9 +1716,9 @@ def compose_application(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
-        from kora.cli.artifacts import artifact_detail_cli
+        from kora.cli.artifacts import artifact_command
 
-        artifact_detail_cli(environment, diagnostics, artifact_id, namespace, as_json)
+        artifact_command(environment, diagnostics, artifact_id, namespace, as_json)
 
     @app.command(
         name="lineage", help="Traverse upstream or downstream artifact lineage."
@@ -1731,9 +1731,9 @@ def compose_application(
         cursor: str | None = typer.Option(None, "--cursor"),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
-        from kora.cli.artifacts import artifact_lineage_cli
+        from kora.cli.artifacts import lineage_command
 
-        artifact_lineage_cli(
+        lineage_command(
             environment,
             diagnostics,
             artifact_id,

@@ -38,8 +38,8 @@ from kora.standalone.team_worker import TeamTurn, TeamWorker
 from tests.api.console_browser_children import adopt_fixture_children, run_node
 from tests.api.console_browser_fixture import browser_environment, send_json
 from tests.api.test_console_sessions import LOGOUT
+from tests.cli.process import kora
 from tests.cli.test_compile_command import compile_json
-from tests.cli.test_deploy_command import kora
 from tests.client.support import BOUND, ReadyServer, TlsMaterial, write_tls_material
 from tests.plugins.authentication.test_oidc import SUBJECT, issued
 from tests.plugins.vcs.git_support import git

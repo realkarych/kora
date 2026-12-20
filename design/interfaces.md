@@ -227,7 +227,7 @@ A run outside the selected namespace returns 404. Reads have five seconds, 2,048
 
 ### Inspect artifacts and lineage
 
-Use the separate read operations for published artifact metadata, bounded JSON previews and lineage edges. All three endpoints forbid caching, recheck current namespace grants on every request and enforce a five-second deadline and a 1 MiB response ceiling. Unbound, unpublished or cross-namespace identifiers return 404.
+Use the separate read operations for published artifact metadata, bounded JSON previews and lineage edges. For each operation, the CLI with `--json` and the MCP tool return the same document as the HTTP API. The [parity test](../tests/client/test_artifacts.py) compares the three using a run with two linked artifacts. All three endpoints forbid caching, recheck current namespace grants on every request and enforce a five-second deadline and a 1 MiB response ceiling. Unbound, unpublished or cross-namespace identifiers return 404.
 
 | HTTP under `/api/v1/namespaces/{ns}` | CLI | Operating MCP | Access and bounds |
 | --- | --- | --- | --- |

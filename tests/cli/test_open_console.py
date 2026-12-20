@@ -9,7 +9,7 @@ from kora.cli.open_console import launch_browser
 from kora.client import KoraClient
 from kora.client.errors import ClientError, Failure
 from kora.models.console import LOGIN_LINK_PATH, REDEEM_PATH, LoginSelection
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import (
     CREDENTIAL,
     Reader,

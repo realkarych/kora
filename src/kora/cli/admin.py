@@ -1,16 +1,10 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.graphs import EXIT_USAGE, report
-from kora.client.settings import (
-    CLI_CREDENTIAL_VARIABLE,
-    read_client_settings,
-    read_namespace,
-)
-from kora.client.transport import AdminResult
 from kora.models.team_admin import (
     AdminAccountCommand,
     AdminIdentitiesCommand,
@@ -18,6 +12,16 @@ from kora.models.team_admin import (
     AdminTokensCommand,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
+
+if TYPE_CHECKING:
+    from kora.client.transport import AdminResult
+
+AdminCommand = (
+    AdminMembersCommand
+    | AdminAccountCommand
+    | AdminIdentitiesCommand
+    | AdminTokensCommand
+)
 
 FINISHED: EventSpec = CATALOG.register(
     EventSpec(
@@ -30,7 +34,7 @@ FINISHED: EventSpec = CATALOG.register(
 )
 
 
-def _summary_members(result: AdminResult, action: str) -> str:
+def _summary_members(result: "AdminResult", action: str) -> str:
     if action == "list":
         rows = result.document.get("members")
         if not isinstance(rows, list):
@@ -61,7 +65,7 @@ def _summary_members(result: AdminResult, action: str) -> str:
     return f"Updated membership for {result.document.get('owner_id')}."
 
 
-def _summary_account(result: AdminResult) -> str:
+def _summary_account(result: "AdminResult") -> str:
     graph = result.document.get("graph")
     if result.document.get("configured") is not True:
         return f"{graph}: unconfigured"
@@ -69,75 +73,81 @@ def _summary_account(result: AdminResult) -> str:
     return f"{graph}: {state} (revision {result.document.get('revision')})"
 
 
-def _summary_identity(result: AdminResult, action: str) -> str:
+def _summary_identity(result: "AdminResult", action: str) -> str:
     state = "enabled" if result.document.get("enabled") is True else "disabled"
     verb = "Created" if action == "create" else "Updated"
     return f"{verb} identity {result.document.get('owner_id')} ({state})."
 
 
-def build_admin_app(
-    environment: Mapping[str, str], diagnostics: ProcessDiagnostics
-) -> typer.Typer:
-    """Build the thin kora admin CLI command group."""
-    app = typer.Typer(
-        name="admin",
-        help="Team authorization administration commands.",
-        add_completion=False,
-        pretty_exceptions_enable=False,
-        rich_markup_mode=None,
-    )
-    members_app = typer.Typer(
-        name="members",
-        help="Manage namespace team memberships.",
-        add_completion=False,
-        pretty_exceptions_enable=False,
-        rich_markup_mode=None,
-    )
-    account_app = typer.Typer(
-        name="account",
-        help="Inspect or update graph accounts.",
-        add_completion=False,
-        pretty_exceptions_enable=False,
-        rich_markup_mode=None,
-    )
-    identities_app = typer.Typer(
-        name="identities",
-        help="Manage global team identities.",
-        add_completion=False,
-        pretty_exceptions_enable=False,
-        rich_markup_mode=None,
-    )
-    tokens_app = typer.Typer(
-        name="tokens",
-        help="Manage team credentials.",
+def _group(name: str, help_text: str) -> typer.Typer:
+    return typer.Typer(
+        name=name,
+        help=help_text,
         add_completion=False,
         pretty_exceptions_enable=False,
         rich_markup_mode=None,
     )
 
-    @members_app.command(name="list", help="List memberships for a namespace.")
-    def members_list(
-        namespace: str | None = typer.Option(None, "--namespace"),
-        as_json: bool = typer.Option(False, "--json"),
+
+def build_admin_app(
+    environment: Mapping[str, str], diagnostics: ProcessDiagnostics
+) -> typer.Typer:
+    """Register the team administration commands."""
+    app = _group("admin", "Team authorization administration commands.")
+    members_app = _group("members", "Manage namespace team memberships.")
+    account_app = _group("account", "Inspect or update graph accounts.")
+    identities_app = _group("identities", "Manage global team identities.")
+    tokens_app = _group("tokens", "Manage team credentials.")
+
+    def resolve_namespace(option: str | None) -> str:
+        from kora.client.settings import read_namespace
+
+        return read_namespace(environment, option)
+
+    def execute(
+        build: Callable[[], AdminCommand],
+        as_json: bool,
+        summary: Callable[["AdminResult"], str],
     ) -> None:
-        async def call() -> AdminResult:
-            ns = read_namespace(environment, namespace)
+        from kora.cli.graphs import EXIT_USAGE, report
+        from kora.client.settings import CLI_CREDENTIAL_VARIABLE, read_client_settings
+
+        async def call() -> "AdminResult":
             try:
-                cmd = AdminMembersCommand(action="list", namespace=ns)
+                command = build()
             except ValidationError:
                 typer.echo("kora: invalid admin arguments", err=True)
                 raise typer.Exit(EXIT_USAGE) from None
             settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
             async with settings.client(diagnostics) as client:
-                return await client.admin_members(cmd)
+                if isinstance(command, AdminMembersCommand):
+                    return await client.admin_members(command)
+                if isinstance(command, AdminAccountCommand):
+                    return await client.admin_account(command)
+                if isinstance(command, AdminIdentitiesCommand):
+                    return await client.admin_identities(command)
+                return await client.admin_tokens(command)
 
         report(
             diagnostics,
             FINISHED,
             call,
             as_json,
-            lambda result: _summary_members(result, "list"),
+            summary,
             lambda result: result.document,
+        )
+
+    @members_app.command(name="list", help="List memberships for a namespace.")
+    def members_list(
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        execute(
+            lambda: AdminMembersCommand(
+                action="list", namespace=resolve_namespace(namespace)
+            ),
+            as_json,
+            lambda result: _summary_members(result, "list"),
         )
 
     @members_app.command(name="set", help="Set membership flags for a member.")
@@ -152,34 +162,20 @@ def build_admin_app(
         approve: bool = typer.Option(False, "--approve/--no-approve"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            ns = read_namespace(environment, namespace)
-            try:
-                cmd = AdminMembersCommand(
-                    action="set",
-                    namespace=ns,
-                    owner_id=owner_id,
-                    viewer=viewer,
-                    operator=operator,
-                    editor=editor,
-                    admin=admin,
-                    transcripts=transcripts,
-                    approve=approve,
-                )
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_members(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminMembersCommand(
+                action="set",
+                namespace=resolve_namespace(namespace),
+                owner_id=owner_id,
+                viewer=viewer,
+                operator=operator,
+                editor=editor,
+                admin=admin,
+                transcripts=transcripts,
+                approve=approve,
+            ),
             as_json,
             lambda result: _summary_members(result, "set"),
-            lambda result: result.document,
         )
 
     @members_app.command(name="remove", help="Remove a member from a namespace.")
@@ -188,26 +184,14 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            ns = read_namespace(environment, namespace)
-            try:
-                cmd = AdminMembersCommand(
-                    action="remove", namespace=ns, owner_id=owner_id
-                )
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_members(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminMembersCommand(
+                action="remove",
+                namespace=resolve_namespace(namespace),
+                owner_id=owner_id,
+            ),
             as_json,
             lambda result: _summary_members(result, "remove"),
-            lambda result: result.document,
         )
 
     @account_app.command(name="show", help="Show the current graph account state.")
@@ -216,24 +200,12 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            ns = read_namespace(environment, namespace)
-            try:
-                cmd = AdminAccountCommand(action="show", namespace=ns, graph=graph)
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_account(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminAccountCommand(
+                action="show", namespace=resolve_namespace(namespace), graph=graph
+            ),
             as_json,
             _summary_account,
-            lambda result: result.document,
         )
 
     @account_app.command(name="set", help="Enable or disable a graph account.")
@@ -243,26 +215,15 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            ns = read_namespace(environment, namespace)
-            try:
-                cmd = AdminAccountCommand(
-                    action="set", namespace=ns, graph=graph, enabled=enabled
-                )
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_account(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminAccountCommand(
+                action="set",
+                namespace=resolve_namespace(namespace),
+                graph=graph,
+                enabled=enabled,
+            ),
             as_json,
             _summary_account,
-            lambda result: result.document,
         )
 
     @identities_app.command(name="create", help="Create a team identity.")
@@ -272,28 +233,15 @@ def build_admin_app(
         enabled: bool = typer.Option(True, "--enabled/--disabled"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            try:
-                cmd = AdminIdentitiesCommand(
-                    action="create",
-                    issuer=issuer,
-                    subject=subject,
-                    enabled=enabled,
-                )
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_identities(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminIdentitiesCommand(
+                action="create",
+                issuer=issuer,
+                subject=subject,
+                enabled=enabled,
+            ),
             as_json,
             lambda result: _summary_identity(result, "create"),
-            lambda result: result.document,
         )
 
     @identities_app.command(name="set", help="Enable or disable a team identity.")
@@ -302,25 +250,12 @@ def build_admin_app(
         enabled: bool = typer.Option(..., "--enabled/--disabled"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            try:
-                cmd = AdminIdentitiesCommand(
-                    action="set", owner_id=owner_id, enabled=enabled
-                )
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_identities(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminIdentitiesCommand(
+                action="set", owner_id=owner_id, enabled=enabled
+            ),
             as_json,
             lambda result: _summary_identity(result, "set"),
-            lambda result: result.document,
         )
 
     @tokens_app.command(name="revoke", help="Revoke a team token as instance admin.")
@@ -328,23 +263,10 @@ def build_admin_app(
         token_id: str,
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
-        async def call() -> AdminResult:
-            try:
-                cmd = AdminTokensCommand(action="revoke", token_id=token_id)
-            except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
-            settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-            async with settings.client(diagnostics) as client:
-                return await client.admin_tokens(cmd)
-
-        report(
-            diagnostics,
-            FINISHED,
-            call,
+        execute(
+            lambda: AdminTokensCommand(action="revoke", token_id=token_id),
             as_json,
             lambda _result: "Token revoked.",
-            lambda result: result.document,
         )
 
     app.add_typer(members_app, name="members")

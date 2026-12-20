@@ -41,7 +41,7 @@ from tests.api.test_packaging import (
     terminate_installed_api,
 )
 from tests.api.worker_support import registration
-from tests.cli.test_deploy_command import collect_cli
+from tests.cli.process import collect_cli
 from tests.db.test_bootstrap import digest, seed_namespace, snapshot
 from tests.db.test_first_claim_basis_migration import upgrade_to_predecessor
 from tests.engine.claim_support import read_claim_state, state

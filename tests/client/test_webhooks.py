@@ -5,10 +5,10 @@ import pytest
 from kora.client import ClientError, KoraClient
 from kora.ir.json import JsonObject
 from kora.models.webhooks import WebhookCommand
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 from tests.support.observability import ProcessResult
 
 PATH = "/api/v1/namespaces/default/graphs/report/triggers/webhooks/alerts"

@@ -5,7 +5,6 @@ from datetime import datetime
 from typing import cast
 
 import pytest
-import typer
 from mcp import types
 from mcp.server import ServerRequestContext
 from sqlalchemy import insert
@@ -18,11 +17,6 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.exchange import ApiExchange
-from kora.cli.artifacts import (
-    artifact_detail_cli,
-    artifact_lineage_cli,
-    run_artifacts_cli,
-)
 from kora.client import ClientError, KoraClient
 from kora.client.errors import Failure
 from kora.client.transport import (
@@ -34,11 +28,12 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import artifact_lineage, artifact_version
 from kora.db.types import JsonValue
-from kora.ir.json import JsonObject
 from kora.mcp.operating import OperatingTools
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from tests.api.run_read_support import VIEWER_CREDENTIAL, token
 from tests.api.support import RequestIds, api_capture
+from tests.cli.process import kora
+from tests.client.support import running_app
 from tests.db.seed import DIGEST, START, Seeder
 from tests.plugins.authentication.support import AuthorityClock
 
@@ -151,7 +146,7 @@ def _context() -> ServerRequestContext[object]:
 
 
 @pytest.mark.asyncio
-async def test_client_and_mcp_parity_for_artifacts_and_lineage(
+async def test_cli_client_and_mcp_parity_for_artifacts_and_lineage(
     database: Database, api_capture: Capture
 ) -> None:
     seeded = await _seed(database)
@@ -226,6 +221,24 @@ async def test_client_and_mcp_parity_for_artifacts_and_lineage(
             ),
         )
 
+    async with running_app(app) as origin:
+        env = {
+            "KORA_URL": origin,
+            "KORA_TOKEN": VIEWER_CREDENTIAL,
+            "KORA_NAMESPACE": "default",
+        }
+        run = f"run_{seeded.run_id}"
+        artifact = f"art_{seeded.downstream_id}"
+        cli_page = await kora(["artifacts", run, "--limit", "1", "--json"], env)
+        cli_detail = await kora(["artifact", artifact, "--json"], env)
+        cli_lineage = await kora(
+            ["lineage", artifact, "--direction", "upstream", "--json"], env
+        )
+
+    assert (cli_page.code, cli_detail.code, cli_lineage.code) == (0, 0, 0)
+    assert json.loads(cli_page.stdout) == page_client.document
+    assert json.loads(cli_detail.stdout) == detail_client.document
+    assert json.loads(cli_lineage.stdout) == upstream_client.document
     assert all(
         name in [tool.name for tool in listed_tools.tools] for name in tools_names
     )
@@ -309,9 +322,17 @@ async def test_client_rejects_substituted_run_id_in_artifact_page(
     assert refused.value.code == "CLT003"
 
 
-def test_cli_artifact_wrappers_render_json_output(
-    api_capture: Capture,
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["artifacts", "../bad"],
+        ["artifact", "../bad"],
+        ["lineage", "../bad", "--direction", "upstream"],
+    ],
+)
+@pytest.mark.asyncio
+async def test_artifact_commands_reject_invalid_targets_as_json(
+    arguments: list[str],
 ) -> None:
     environment = {
         "KORA_URL": "http://127.0.0.1:1",
@@ -319,34 +340,8 @@ def test_cli_artifact_wrappers_render_json_output(
         "KORA_NAMESPACE": "default",
     }
 
-    with pytest.raises(typer.Exit) as list_exit:
-        run_artifacts_cli(
-            environment, api_capture.diagnostics, "../bad", None, None, None, True
-        )
-    with pytest.raises(typer.Exit) as detail_exit:
-        artifact_detail_cli(environment, api_capture.diagnostics, "../bad", None, True)
-    with pytest.raises(typer.Exit) as lineage_exit:
-        artifact_lineage_cli(
-            environment,
-            api_capture.diagnostics,
-            "../bad",
-            "upstream",
-            None,
-            None,
-            None,
-            True,
-        )
+    result = await kora([*arguments, "--json"], environment)
 
-    captured = capsys.readouterr()
-    lines = [
-        cast("JsonObject", json.loads(line))
-        for line in captured.out.splitlines()
-        if line.strip()
-    ]
-    assert (
-        list_exit.value.exit_code,
-        detail_exit.value.exit_code,
-        lineage_exit.value.exit_code,
-    ) == (1, 1, 1)
-    assert len(lines) == 3
-    assert all(cast("JsonObject", line["error"])["code"] == "CLT001" for line in lines)
+    assert result.code == 1
+    assert json.loads(result.stdout)["error"]["code"] == "CLT001"
+    assert b"../bad" not in result.stdout + result.stderr

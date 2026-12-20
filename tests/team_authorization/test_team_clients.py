@@ -40,12 +40,12 @@ from tests.api.support import RequestIds, api_capture, deployment_services
 from tests.api.test_deploy_route import body
 from tests.api.test_launchable_graphs import PATH
 from tests.api.test_run_result import CANARY, saved_result
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import BOUND, ReadyServer, TlsMaterial, write_tls_material
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.team import membership
 from tests.plugins.authentication.test_oidc import client, issued, signer

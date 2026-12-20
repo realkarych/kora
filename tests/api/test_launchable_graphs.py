@@ -30,12 +30,12 @@ from tests.api.support import (
     deployment_services,
 )
 from tests.api.test_run_events import ObservedCurrentAuthenticator
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.team import LocalTeamAuthenticator, membership
 

@@ -36,11 +36,11 @@ from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
 from tests.api.deployment_cases import HARNESS, preparer
 from tests.api.support import RequestIds, api_capture, deployment_services, lifespan
-from tests.cli.test_deploy_command import kora
+from tests.cli.process import kora
 from tests.client.support import write_tls_material
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
-from tests.mcp.test_stdio_deploy import start
+from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import (
     ISSUER,
@@ -589,6 +589,30 @@ async def test_admin_graph_account_supersedes_revision(
     assert shown.json() == disabled.json()
     assert is_superseded is True
     assert list(audit_kinds) == ["graph_account.updated", "graph_account.updated"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "exit_code", "error"),
+    [
+        (["tokens", "revoke", "invalid-token"], 2, b"kora: invalid admin arguments\n"),
+        (
+            ["members", "list", "--namespace", "../bad"],
+            78,
+            b"kora: invalid client configuration: --namespace: invalid\n",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_admin_cli_refuses_bad_input_before_requesting_credentials(
+    arguments: list[str], exit_code: int, error: bytes
+) -> None:
+    environment: dict[str, str] = {}
+
+    result = await kora(["admin", *arguments, "--json"], environment)
+
+    assert result.code == exit_code
+    assert result.stdout == b""
+    assert result.stderr == error
 
 
 @pytest.mark.asyncio

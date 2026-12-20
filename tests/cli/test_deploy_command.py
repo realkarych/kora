@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import signal
 import socket
 import sys
@@ -14,80 +13,21 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.ir.json import JsonObject
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.graphs import DeployResponse
-from tests.api.deployment_cases import HARNESS, NAMESPACE, preparer, skeleton_ir
+from tests.api.deployment_cases import (
+    HARNESS,
+    deployment_token,
+    preparer,
+    skeleton_ir,
+    write_graph,
+)
 from tests.api.support import api_capture, application, deployment_services
+from tests.cli.process import PROCESS_DEADLINE_SECONDS, collect_cli, kora, stop_cli
 from tests.client.support import BOUND, running_app
-from tests.plugins.authentication.support import seed_case
 from tests.support.observability import ProcessResult
 
 __all__ = ["api_capture", "preparer"]
-
-PROCESS_DEADLINE_SECONDS = 60.0
-
-
-async def stop_cli(
-    launch: asyncio.Task[asyncio.subprocess.Process],
-    communication: asyncio.Task[tuple[bytes, bytes]] | None,
-) -> None:
-    process = await launch
-    if process.returncode is None:
-        try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-    try:
-        if communication is None:
-            await process.communicate()
-        else:
-            await communication
-    finally:
-        await process.wait()
-
-
-async def collect_cli(
-    launch: asyncio.Task[asyncio.subprocess.Process], timeout: float
-) -> ProcessResult:
-    communication: asyncio.Task[tuple[bytes, bytes]] | None = None
-    try:
-        process = await asyncio.shield(launch)
-        communication = asyncio.create_task(process.communicate())
-        async with asyncio.timeout(timeout):
-            stdout, stderr = await asyncio.shield(communication)
-    except BaseException as original:
-        cleanup = asyncio.create_task(stop_cli(launch, communication))
-        try:
-            while not cleanup.done():
-                try:
-                    await asyncio.shield(cleanup)
-                except asyncio.CancelledError:
-                    continue
-            cleanup.result()
-        except BaseException as cleanup_error:
-            if cleanup_error is original:
-                raise
-            raise original from cleanup_error
-        raise
-    assert process.returncode is not None
-    return ProcessResult(process.returncode, stdout, stderr)
-
-
-async def kora(arguments: list[str], environment: dict[str, str]) -> ProcessResult:
-    launch = asyncio.create_task(
-        asyncio.create_subprocess_exec(
-            sys.executable,
-            "-I",
-            "-m",
-            "kora",
-            *arguments,
-            env={"PATH": os.environ["PATH"], **environment},
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    )
-    return await collect_cli(launch, PROCESS_DEADLINE_SECONDS)
 
 
 @pytest.mark.asyncio
@@ -175,25 +115,6 @@ async def test_cli_cancellation_preserves_a_failed_launch_as_its_cause(
     assert isinstance(cancelled.value.__cause__, FileNotFoundError)
 
 
-def written(directory: Path, name: str, document: JsonObject) -> Path:
-    path = directory / name
-    path.write_text(json.dumps(document), encoding="utf-8")
-    return path
-
-
-async def bearer(database: Database) -> str:
-    case = await seed_case(database, NAMESPACE)
-    authorization = case.request.authorization
-    assert authorization is not None
-    return authorization.removeprefix("Bearer ")
-
-
-def closed_origin() -> str:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return f"http://127.0.0.1:{probe.getsockname()[1]}"
-
-
 @pytest.mark.asyncio
 async def test_cli_deploy_without_files(
     database: Database,
@@ -201,12 +122,12 @@ async def test_cli_deploy_without_files(
     api_capture: Capture,
     tmp_path: Path,
 ) -> None:
-    token = await bearer(database)
+    token = await deployment_token(database)
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
-    graph = written(tmp_path, "skeleton.ir.json", skeleton_ir())
-    refused = written(tmp_path, "refused.ir.json", skeleton_ir(harness="claude"))
+    graph = write_graph(tmp_path, "skeleton.ir.json", skeleton_ir())
+    refused = write_graph(tmp_path, "refused.ir.json", skeleton_ir(harness="claude"))
 
     async with running_app(app) as origin:
         environment = {"KORA_URL": origin, "KORA_TOKEN": token}
@@ -293,7 +214,7 @@ async def test_refused_deploy_pair_releases_both_endpoints_on_interruption(
 
 @pytest.mark.asyncio
 async def test_cli_deploy_refuses_locally_before_sending(tmp_path: Path) -> None:
-    graph = written(tmp_path, "skeleton.ir.json", skeleton_ir())
+    graph = write_graph(tmp_path, "skeleton.ir.json", skeleton_ir())
     malformed = tmp_path / "malformed.ir.json"
     malformed.write_text('{"graph": {"id": "skeleton"}, "graph": {}}', encoding="utf-8")
 
