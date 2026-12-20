@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import type { RequestListener, ServerResponse } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import { gzipSync } from 'node:zlib'
-import { readRunEvents } from '../../src/api/runEvents.ts'
+import { allowedBrowserOrigin, readRunEvents } from '../../src/api/runEvents.ts'
 
 type Identity = Readonly<{
   origin: string
@@ -165,6 +165,28 @@ async function releaseCallTimer(): Promise<void> {
   assert.equal(outcome.kind, 'cancelled')
   assert.equal(dispatched, false)
   assert.equal(timeoutCount(), before)
+}
+
+async function restrictedOrigins(): Promise<void> {
+  const loopback = 'https://127.0.0.1'
+  const team = 'https://team.example.invalid'
+  const refused = [team, team + ':8443', 'https://localhost', 'https://127.1', 'https://127.0.0.2',
+    ...[':0', ':01', ':65536', ':99999', ':', '/', '?', '#', '\n'].map(suffix => loopback + suffix)]
+  const bearer = [team, team + ':8443', 'http://team.example.invalid:8443', 'http://192.0.2.1:80',
+    loopback + ':8443', ...['', ':0', ':01', ':65536', ':80/'].map(suffix => 'http://127.0.0.1' + suffix)]
+  let dispatched = false
+  const fetch: typeof globalThis.fetch = () => {
+    dispatched = true
+    return Promise.reject(new Error('Unexpected bearer request'))
+  }
+
+  const accepted = [loopback, loopback + ':1', loopback + ':443', loopback + ':65535', ...refused]
+    .filter(allowedBrowserOrigin)
+  const results = await Promise.all(bearer.map(origin => readRunEvents({ ...wireOptions(origin), fetch })))
+
+  assert.deepEqual(accepted, [loopback, loopback + ':1', loopback + ':443', loopback + ':65535'])
+  assert(results.every(result => result.kind === 'client-error' && result.reason === 'destination_policy'))
+  assert.equal(dispatched, false)
 }
 
 async function destinations(): Promise<void> {
@@ -542,6 +564,7 @@ async function wire(): Promise<void> {
   failureStage = 'call-timer'
   await releaseCallTimer()
   failureStage = 'destination'
+  await restrictedOrigins()
   await destinations()
   failureStage = 'valid-page-and-errors'
   await validPageAndErrors()

@@ -1,5 +1,5 @@
 import { csrfToken } from './currentSession'
-import { browserOriginPattern, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, readResponse,
+import { allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, readResponse,
   runBudget, validJsonUnicode, validRunEventsScope } from './runEvents'
 import { validResult, type RunResult } from './runResult'
 
@@ -75,7 +75,7 @@ export async function request(ns: string, action: Action, marker: string, signal
   const origin = window.location.origin
   try {
     if (csrfToken() !== marker) return { kind: 'expired' }
-    if (!exactMatch(browserOriginPattern, origin) || !exactMatch(namespacePattern, ns)
+    if (!allowedBrowserOrigin(origin) || !exactMatch(namespacePattern, ns)
       || (action.kind === 'list' ? action.cursor !== undefined && !key(action.cursor) : !key(action.id))) {
       throw new Error('Invalid Inbox destination')
     }

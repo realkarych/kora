@@ -1,6 +1,6 @@
 import { readCurrentSession, type CurrentSessionPage } from './generated/run-events'
 import {
-  apiFailure, browserOriginPattern, cursor, exactMatch, hasExactKeys, instant, isRecord,
+  apiFailure, allowedBrowserOrigin, cursor, exactMatch, hasExactKeys, instant, isRecord,
   localFailure, namespacePattern, readResponse, runBudget, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
@@ -25,7 +25,7 @@ function validSession(value: unknown): value is CurrentSessionPage {
 
 export async function sessionPage(position: string | null, signal: AbortSignal): Promise<SessionResult> {
   const origin = window.location.origin
-  if (!exactMatch(browserOriginPattern, origin) || (position !== null && !cursor(position))) {
+  if (!allowedBrowserOrigin(origin) || (position !== null && !cursor(position))) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
   }
   const url = new URL('/api/v1/auth/current-session', origin)
@@ -88,7 +88,7 @@ export function csrfToken(): string | undefined {
 
 export async function endSession(controller: AbortController, marker: string): Promise<boolean> {
   const token = csrfToken()
-  if (token !== marker) return false
+  if (!allowedBrowserOrigin(window.location.origin) || token !== marker) return false
   const timer = window.setTimeout(() => { controller.abort() }, 15_000)
   try {
     const response = await window.fetch('/api/v1/auth/session', {
