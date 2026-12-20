@@ -123,7 +123,7 @@ export async function readRunCost(namespace: string, run: string, marker: string
     return localFailure(new RunEventsFailure('destination_policy'), null)
   }
   const budget = runBudget(signal, 5000)
-  const exchange = { requestId: null, errorText: null }
+  const exchange: Parameters<typeof readResponse>[2] = { requestId: null, errorText: null }
   let status: number | undefined
   try {
     budget.check()

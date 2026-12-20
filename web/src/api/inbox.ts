@@ -103,7 +103,7 @@ function problem(action: Action, status: number | undefined, failure: ReadFailur
 export async function request(ns: string, action: Action, marker: string, signal: AbortSignal): Promise<View> {
   const budget = runBudget(signal, 15000)
   const origin = window.location.origin
-  const exchange = { requestId: null, errorText: null }
+  const exchange: Parameters<typeof readResponse>[2] = { requestId: null, errorText: null }
   let status: number | undefined
   try {
     if (csrfToken() !== marker) return { kind: 'expired' }

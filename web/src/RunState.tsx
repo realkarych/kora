@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-type Shape = 'inactive' | 'cancelled' | 'active' | 'person' | 'success' | 'failure'
+type Shape = 'inactive' | 'cancelled' | 'active' | 'person' | 'success' | 'failure' | 'unknown'
 
 const states = new Map<string, [Shape, string]>([
   ['created', ['inactive', 'Created']],
@@ -31,11 +31,12 @@ type Props = {
 }
 
 export default function RunState({ state, run, review, attempt, children }: Props) {
-  const entry = states.get(state)
-  if (!entry) return <strong>Unknown state · {children}</strong>
-  const [shape, word] = review && state === 'waiting' ? ['person', 'Waiting for review'] as const : entry
-  return <strong className="run-state" data-state={state} data-shape={shape}>
+  const [shape, word] = review && state === 'waiting'
+    ? ['person', 'Waiting for review'] as const
+    : states.get(state) ?? ['unknown', 'Unknown state']
+  return <strong className="run-state" data-state={shape === 'unknown' ? 'unknown' : state} data-shape={shape}>
     <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
+      {shape === 'unknown' && <path d="M8 1.5L14.5 8 8 14.5 1.5 8Z" />}
       {shape === 'success' && <path d="M2 8l4 4 8-9" />}
       {shape === 'failure' && <path d="M3 3l10 10M3 13L13 3" />}
       {shape === 'inactive' && <path d="M2 8h12" />}
@@ -43,6 +44,7 @@ export default function RunState({ state, run, review, attempt, children }: Prop
       {shape === 'active' && <circle cx="8" cy="8" r="4" fill="currentColor" />}
       {shape === 'person' && <circle cx="8" cy="8" r="5" />}
     </svg>
-    {attempt ? attempt + ' · ' + word.toLowerCase() : run ? 'Run ' + word.toLowerCase() : word}
+    {shape === 'unknown' ? <span>{word} · {children}</span>
+      : attempt ? attempt + ' · ' + word.toLowerCase() : run ? 'Run ' + word.toLowerCase() : word}
   </strong>
 }

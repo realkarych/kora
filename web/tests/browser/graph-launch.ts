@@ -389,7 +389,8 @@ export async function graphLaunchChecks(output: string) {
     await page.getByRole('button', { name: 'Approve and finish' }).click()
     await page.getByText('Result approved. Run succeeded.').waitFor()
 
-    assert(await page.getByText('Result approved. Run succeeded.').evaluate(el => el === document.activeElement))
+    assert(await page.getByRole('status').filter({ hasText: 'Result approved. Run succeeded.' })
+      .evaluate(el => el === document.activeElement))
     assert.deepEqual(answers, [
       { decision: 'reject', revision, comments: 'Please revise' },
       { decision: 'approve', revision, comments: '' },

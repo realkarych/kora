@@ -4,7 +4,7 @@ import type { Page, Route } from 'playwright'
 import type { Diagnostics } from './page.ts'
 import type { events } from './run-result.ts'
 
-type Review = { item: { id: string; run_id: string; question: string }; result: object; revision: string; cost: object }
+type Review = { item: { id: string; run_id: string; question: string; deadline: string }; result: object; revision: string; cost: object }
 
 async function hold(page: Page, url: string, json: object, headers?: Record<string, string>) {
   const controller = new AbortController()
@@ -316,6 +316,38 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert.equal(await feedback.inputValue(), draft)
   assert(await page.getByRole('button', { name: 'Reject' }).isEnabled())
   await page.unroute(result)
+  const timeline = page.getByRole('button', { name: /Inspect node for/u }).first()
+  const releaseReview = await hold(page, question, review)
+  const rechecking = page.waitForRequest(question)
+  await timeline.focus()
+  const offset = await page.evaluate(() => {
+    window.scrollTo(0, 72)
+    return window.scrollY
+  })
+
+  const retained = async () => {
+    assert(await timeline.evaluate(el => document.activeElement === el))
+    assert.equal(await page.evaluate(() => window.scrollY), offset)
+  }
+
+  await focus()
+
+  await retained()
+  await rechecking
+  await page.getByText('Checking Inbox…').waitFor()
+
+  assert(offset > 0)
+  await retained()
+  releaseReview()
+  await feedback.waitFor()
+
+  await retained()
+  assert.equal(await feedback.inputValue(), draft)
+  await page.clock.setFixedTime(new Date(item.deadline))
+  await page.getByRole('alert').getByText('The deadline has passed.').waitFor()
+
+  await hidden()
+  await retained()
   const observed = diagnostics.events.slice(before)
   const errors = ['403', '404', '503', '403', '403', '401', '403', '403', '403', '503']
   assert.deepEqual(observed.map(event => event.kind).sort(),
