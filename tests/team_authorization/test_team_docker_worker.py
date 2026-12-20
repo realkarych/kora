@@ -374,6 +374,8 @@ class CandidateEngine(InMemoryDockerEngine):
         self.resume = threading.Event()
         self.stop_timeouts: list[int] = []
         self.stop_fault = ""
+        self.shutdown_faults: dict[int, str] = {}
+        self.shutdown_reads = 0
         self.clock = ManualClock()
 
     def pause(self) -> None:
@@ -426,6 +428,16 @@ class CandidateEngine(InMemoryDockerEngine):
         inspected = super().inspect_container(container_id_or_name)
         if inspected is None:
             return None
+        if self.mode == "deadline" and self.reads >= 2:
+            self.shutdown_reads += 1
+            fault = self.shutdown_faults.get(self.shutdown_reads)
+            if fault == "changed":
+                cast(JsonObject, inspected["State"])["StartedAt"] = (
+                    "2026-12-19T21:00:04Z"
+                )
+            elif fault is not None:
+                self.clock.elapsed += 4
+                raise EngineError(fault)
         status = cast(JsonObject, inspected["State"])["Status"]
         if status == "created":
             self.created_reads += 1
@@ -437,6 +449,10 @@ class CandidateEngine(InMemoryDockerEngine):
         if self.reads == 1:
             return inspected
         self.running.set()
+        if self.mode == "deadline":
+            if self.reads == 2:
+                self.clock.elapsed = 5
+            return inspected
         if self.mode == "wait":
             return inspected
         self.stop_exit_code = 0 if self.mode == "zero" else 1
@@ -672,6 +688,19 @@ async def test_unproven_prestart_state_retains_the_binding_and_resources(
     assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
 
 
+def _with_deadline(claim: WorkerClaim, clock: ManualClock) -> WorkerClaim:
+    value = DeadlineValue(
+        at=instant_text(clock.now() + timedelta(seconds=6)),
+        scope_kind="attempt",
+        scope_id=claim.attempt_id,
+        clock_uncertainty_us="1000000",
+        grace_seconds=30,
+    )
+    return claim.model_copy(
+        update={"deadline": DeadlineEnvelope(version=1, value=value)}
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("fault", "elapsed", "expected"),
@@ -690,16 +719,7 @@ async def test_deadline_stop_preserves_original_escalation_and_verifies_exit(
     executor, engine, claim = _candidate(tmp_path, api_capture, "wait")
     executor = replace(executor, clock=engine.clock)
     engine.stop_fault = fault
-    value = DeadlineValue(
-        at=instant_text(engine.clock.now() + timedelta(seconds=6)),
-        scope_kind="attempt",
-        scope_id=claim.attempt_id,
-        clock_uncertainty_us="1000000",
-        grace_seconds=30,
-    )
-    claim = claim.model_copy(
-        update={"deadline": DeadlineEnvelope(version=1, value=value)}
-    )
+    claim = _with_deadline(claim, engine.clock)
     payload = executor.prepare_request(claim)
     stop = asyncio.Event()
     deadline = asyncio.get_running_loop().time() + 60
@@ -723,6 +743,88 @@ async def test_deadline_stop_preserves_original_escalation_and_verifies_exit(
     assert not engine.containers
     assert not engine.volumes
     assert outcome.closure is None
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reads", "stop_fault", "timeouts"),
+    [
+        ({1: "timeout"}, "", [26]),
+        ({1: "transport_error"}, "", [26]),
+        ({2: "timeout"}, "", [30]),
+        ({2: "transport_error"}, "", [30]),
+        ({2: "timeout"}, "before", [30, 19]),
+        ({2: "transport_error"}, "after", [30]),
+        ({3: "timeout"}, "both", [30, 23]),
+    ],
+)
+async def test_shutdown_retries_inspection_without_restarting_stop_grace(
+    tmp_path: Path,
+    api_capture: Capture,
+    reads: dict[int, str],
+    stop_fault: str,
+    timeouts: list[int],
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "deadline")
+    executor = replace(executor, clock=engine.clock)
+    engine.shutdown_faults = reads
+    engine.stop_fault = stop_fault
+    claim = _with_deadline(claim, engine.clock)
+    payload = executor.prepare_request(claim)
+    deadline = asyncio.get_running_loop().time() + 10
+
+    outcome = await executor.execute(
+        claim, payload, deadline=deadline, stop=asyncio.Event()
+    )
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+
+    assert engine.shutdown_reads > max(reads)
+    assert engine.stop_timeouts == timeouts
+    assert len(records) == 1
+    assert records[0].state == BindingState.CLEANED
+    assert records[0].termination is not None
+    assert records[0].termination.cgroup_absent
+    assert not engine.containers
+    assert not engine.volumes
+    assert outcome.closure is None
+    assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", [1, 2], ids=["before_stop", "confirmation"])
+@pytest.mark.parametrize(
+    "fault", ["timeout", "transport_error", "changed", "unexpected_status"]
+)
+async def test_shutdown_refuses_unresolved_or_conflicting_inspections(
+    tmp_path: Path, api_capture: Capture, stage: int, fault: str
+) -> None:
+    executor, engine, claim = _candidate(tmp_path, api_capture, "deadline")
+    executor = replace(executor, clock=engine.clock)
+    engine.shutdown_faults = (
+        {stage: fault}
+        if fault == "unexpected_status"
+        else {stage: "timeout", stage + 1: fault}
+    )
+    claim = _with_deadline(claim, engine.clock)
+    payload = executor.prepare_request(claim)
+    deadline = asyncio.get_running_loop().time() + 10
+
+    with pytest.raises(WorkerExecutionRefused):
+        await executor.execute(claim, payload, deadline=deadline, stop=asyncio.Event())
+    records = executor.runtime.registry.find_by_attempt(
+        attempt_id=claim.attempt_id, execution_domain_id=claim.execution_domain_id
+    )
+
+    assert engine.shutdown_reads == max(engine.shutdown_faults)
+    assert engine.stop_timeouts == ([] if stage == 1 else [30])
+    assert engine.containers
+    assert engine.volumes
+    assert len(records) == 1
+    assert records[0].state == BindingState.RUNNING
+    assert records[0].termination is None
     assert not list(executor.runtime.registry.root.rglob("*.first-closure.v1.json"))
 
 

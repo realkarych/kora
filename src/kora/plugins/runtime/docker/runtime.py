@@ -97,6 +97,7 @@ from kora.protocols.vcs import WorkspaceTarget, printable_path
 RUNTIME_NAME: Final[str] = "docker"
 MAX_PATH_LENGTH: Final[int] = 4052
 ZERO_TIMESTAMP: Final[str] = "0001-01-01T00:00:00Z"
+_TRANSIENT_ENGINE_ERRORS: Final = frozenset({"timeout", "transport_error"})
 _CONTAINER_LABEL_VALUE: Final[re.Pattern[str]] = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
 )
@@ -424,10 +425,7 @@ class DockerRuntime:
                 "the container specification is invalid",
             )
         code = error.code
-        retryable = isinstance(error, EngineError) and code in {
-            "timeout",
-            "transport_error",
-        }
+        retryable = isinstance(error, EngineError) and code in _TRANSIENT_ENGINE_ERRORS
         self._refuse(
             ctx,
             operation,
@@ -626,7 +624,7 @@ class DockerRuntime:
                 spec.container_name, spec.to_engine_payload()
             )
         except EngineError as error:
-            if error.code in {"timeout", "transport_error"}:
+            if error.code in _TRANSIENT_ENGINE_ERRORS:
                 self._refuse(
                     ctx,
                     "submit",
@@ -655,6 +653,16 @@ class DockerRuntime:
         except (EngineError, RegistryError, VerificationError) as error:
             self._refuse_from_error(ctx, "submit", error)
 
+    def _inspect_container(
+        self, container_id: str, *, retry_transient: bool
+    ) -> Mapping[str, object] | None:
+        try:
+            return self.engine.inspect_container(container_id)
+        except EngineError as error:
+            if not retry_transient or error.code not in _TRANSIENT_ENGINE_ERRORS:
+                raise
+        return self.engine.inspect_container(container_id)
+
     def _ensure_terminated(
         self,
         record: BindingRecord,
@@ -663,6 +671,7 @@ class DockerRuntime:
         timeout_seconds: int,
         ctx: ProtocolContext,
         operation: str,
+        retry_inspection: bool = False,
     ) -> tuple[BindingRecord, TerminationEvidence]:
         labels = self._verify_expected_labels(record, ctx, operation)
         if (
@@ -690,7 +699,9 @@ class DockerRuntime:
                 "the persisted binding is missing a container identifier",
             )
         try:
-            inspected = self.engine.inspect_container(container_id)
+            inspected = self._inspect_container(
+                container_id, retry_transient=retry_inspection
+            )
             if inspected is None:
                 raise VerificationError("container_missing")
             verify_container_identity(
@@ -1002,6 +1013,15 @@ class DockerRuntime:
     async def status(self, handle: Handle, ctx: ProtocolContext) -> RuntimeStatus:
         """Inspect current container status while enforcing identity invariants."""
         record = self._binding_for_handle(handle, ctx, "status")
+        return self._status(record, ctx)
+
+    def _status(
+        self,
+        record: BindingRecord,
+        ctx: ProtocolContext,
+        *,
+        retry_inspection: bool = False,
+    ) -> RuntimeStatus:
         now = ctx.clock.now()
         try:
             if record.state == BindingState.CLEANED and record.termination is not None:
@@ -1029,7 +1049,9 @@ class DockerRuntime:
                     observed_at=now,
                 )
             labels = self._verify_expected_labels(record, ctx, "status")
-            inspected = self.engine.inspect_container(record.container_id)
+            inspected = self._inspect_container(
+                record.container_id, retry_transient=retry_inspection
+            )
             if inspected is None:
                 return RuntimeStatus(
                     state="lost",
@@ -1088,9 +1110,16 @@ class DockerRuntime:
                 ctx, "request_stop", "missing_container_id", "missing container"
             )
         for attempt in range(2):
-            status = await self.status(handle, ctx)
+            status = self._status(record, ctx, retry_inspection=True)
             if status.state != "running":
                 return
+            if self._binding_for_handle(handle, ctx, "request_stop") != record:
+                self._refuse(
+                    ctx,
+                    "request_stop",
+                    "binding_mismatch",
+                    "the original binding changed",
+                )
             remaining = remaining_ns(escalate_at_ns, ctx.clock.monotonic_ns())
             timeout = (remaining + NANOSECONDS_PER_SECOND - 1) // NANOSECONDS_PER_SECOND
             try:
@@ -1098,11 +1127,15 @@ class DockerRuntime:
                 return
             except EngineError as error:
                 if (
-                    error.code not in {"timeout", "transport_error"}
+                    error.code not in _TRANSIENT_ENGINE_ERRORS
                     or record.started_at is None
                 ):
                     self._refuse_from_error(ctx, "request_stop", error)
-                if attempt == 1 and (await self.status(handle, ctx)).state != "exited":
+                if (
+                    attempt == 1
+                    and self._status(record, ctx, retry_inspection=True).state
+                    != "exited"
+                ):
                     self._refuse_from_error(ctx, "request_stop", error)
 
     def confirm_cancellation(self, handle: Handle, ctx: ProtocolContext) -> None:
@@ -1114,6 +1147,7 @@ class DockerRuntime:
             timeout_seconds=0,
             ctx=ctx,
             operation="cancel",
+            retry_inspection=True,
         )
         self._emit_lifecycle(ctx, "cancel", "terminated")
 
