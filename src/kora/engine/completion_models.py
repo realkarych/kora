@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, get_args
 
 from kora.ir import ErrorClass
 from kora.protocols.deadlines import (
@@ -10,6 +10,7 @@ from kora.protocols.deadlines import (
     is_scope_kind,
     is_utc,
 )
+from kora.protocols.run_status import RunStatus as RunStatus
 
 AttemptStatus: TypeAlias = Literal[
     "created",
@@ -22,7 +23,6 @@ AttemptStatus: TypeAlias = Literal[
     "cancelled",
     "lost",
 ]
-RunStatus: TypeAlias = Literal["pending", "running", "succeeded", "failed", "cancelled"]
 CancelCause: TypeAlias = Literal["cancel", "clear", "supersede", "timeout", "stop"]
 ReportOutcome: TypeAlias = Literal["succeeded", "failed", "cancelled", "lost"]
 PublicationState: TypeAlias = Literal[
@@ -48,9 +48,7 @@ ATTEMPT_STATUSES: frozenset[str] = frozenset(
         "lost",
     }
 )
-RUN_STATUSES: frozenset[str] = frozenset(
-    {"pending", "running", "succeeded", "failed", "cancelled"}
-)
+RUN_STATUSES: frozenset[str] = frozenset(get_args(RunStatus))
 CANCEL_CAUSES: frozenset[str] = frozenset(
     {"cancel", "clear", "supersede", "timeout", "stop"}
 )

@@ -152,7 +152,6 @@ def runs_schema() -> dict[str, object]:
         },
         "required": ["namespace", "mode"],
         "additionalProperties": False,
-        "oneOf": [events, listing],
     }
 
 
@@ -195,8 +194,10 @@ class OperatingTools:
                 types.Tool(
                     name=RUNS_TOOL,
                     description=(
-                        "List namespace runs newest first (mode list), or read "
-                        "one finite page of a run's saved events (mode events)."
+                        "Use mode list to find namespace runs newest first. "
+                        "Use mode events with a required run_id to read a page "
+                        "of saved events. Graph, target, status and time filters "
+                        "apply only to list mode."
                     ),
                     input_schema=runs_schema(),
                 ),

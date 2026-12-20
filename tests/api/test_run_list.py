@@ -114,12 +114,11 @@ async def test_discovery_projects_only_pinned_identity_across_releases(
     }
     async with client_for(app) as client:
         client.headers.update(authorization())
-
         first = await client.get(PATH, params=params)
         page = RunListPage.model_validate_json(first.content)
-        assert page.next_cursor is not None
         async with database.transaction() as writer:
             await Seeder(writer).run(ns, graph, v2, target_key=TARGET)
+
         second = await client.get(PATH, params={**params, "cursor": page.next_cursor})
         mismatches = [
             await client.get(
@@ -139,6 +138,7 @@ async def test_discovery_projects_only_pinned_identity_across_releases(
         empty = await client.get(PATH, params={"until": SINCE})
 
     assert first.status_code == second.status_code == 200
+    assert page.next_cursor is not None
     assert page.observed_at == START + timedelta(minutes=1)
     assert first.json()["items"] == [
         {
@@ -229,8 +229,32 @@ async def test_run_page_bounds_and_bad_filters(
 
 
 @pytest.mark.asyncio
-async def test_run_list_rechecks_bearer_and_console_viewer_on_continuation(
+async def test_run_list_refuses_a_version_from_another_graph(
     database: Database, api_capture: Capture
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        ns = await seed.namespace()
+        graph = await seed.graph(ns)
+        foreign = await seed.graph(ns, "another")
+        await seed.run(ns, graph, await seed.graph_version(foreign))
+        await seed.run(ns, graph, await seed.graph_version(graph))
+    await token(database, ns)
+    app = _app(database, api_capture)
+
+    async with client_for(app) as client:
+        response = await client.get(PATH, headers=authorization())
+
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "API010"
+    assert "items" not in response.json()
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True], ids=["viewer", "revoked"])
+async def test_run_list_rechecks_bearer_and_console_viewer_on_continuation(
+    database: Database, api_capture: Capture, revoke: bool
 ) -> None:
     async with database.transaction() as writer:
         seed = Seeder(writer)
@@ -266,35 +290,41 @@ async def test_run_list_rechecks_bearer_and_console_viewer_on_continuation(
             headers=authorization(),
         )
         login = await client.get(link.json()["url"], headers=REDEMPTION)
-        assert login.status_code == 303
-
         public = await client.get(PATH + "?limit=1", headers=authorization())
         mirror = await client.get(session + "?limit=1", headers=SAME_ORIGIN)
+        params = {"limit": "1", "cursor": public.json()["next_cursor"]}
+        if revoke:
+            authentication.memberships["saved-actor"] = (
+                *grants,
+                membership(ns, operator=True, transcripts=True),
+            )
+
+        continuation = await client.get(PATH, params=params, headers=authorization())
+        browser_page = await client.get(session, params=params, headers=SAME_ORIGIN)
         mixed = await client.get(session, headers={**SAME_ORIGIN, **authorization()})
         cross = await client.get(
             session, headers={**SAME_ORIGIN, "Origin": "https://other.example"}
         )
         cookie_only = await client.get(PATH)
-        params = {"limit": "1", "cursor": public.json()["next_cursor"]}
         foreign = await client.get(
             PATH.replace("default", "other"), params=params, headers=authorization()
         )
-        authentication.memberships["saved-actor"] = (
-            *grants,
-            membership(ns, operator=True, transcripts=True),
-        )
-        denied = await client.get(PATH, params=params, headers=authorization())
-        stale = await client.get(session, params=params, headers=SAME_ORIGIN)
 
+    assert login.status_code == 303
     assert public.status_code == mirror.status_code == 200
     assert public.json() == mirror.json()
     assert anonymous.status_code == cookie_only.status_code == 401
     assert foreign.status_code == 422
     assert mixed.status_code == cross.status_code == 403
-    assert denied.status_code == stale.status_code == 403
+    assert (
+        continuation.status_code == browser_page.status_code == (403 if revoke else 200)
+    )
+    if not revoke:
+        assert continuation.json() == browser_page.json()
+        assert continuation.json()["items"][0]["run_id"] == "run_" + ids[0]
     assert all(
         response.headers["cache-control"] == "no-store"
-        for response in (public, mirror, denied, stale)
+        for response in (public, mirror, continuation, browser_page)
     )
     assert database.units_in_flight() == 0
 

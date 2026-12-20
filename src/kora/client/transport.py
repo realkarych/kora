@@ -95,7 +95,6 @@ from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_list import (
     RUN_LIST_BYTES,
-    RUN_LIST_DEFAULT,
     RunListPage,
     RunListQuery,
 )
@@ -996,23 +995,27 @@ class KoraClient:
         """Read one namespace page in descending creation time and run ID order."""
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
-        values = {
+        filters = {
             "graph": graph,
             "target": target,
             "status": status,
             "since": since,
             "until": until,
-            "limit": None if limit is None else str(limit),
             "cursor": cursor,
         }
+        values = {key: value for key, value in filters.items() if value is not None}
+        try:
+            if limit is not None:
+                values["limit"] = str(limit)
+            query = RunListQuery.from_parameters(values)
+        except ValueError:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT) from None
 
         def decode(value: JsonObject) -> ListedRuns:
             page = RunListPage.model_validate(value)
-            query = RunListQuery.model_validate(
-                {**values, "limit": RUN_LIST_DEFAULT if limit is None else int(limit)}
-            )
             if len(page.items) > query.limit or (
-                cursor is not None and page.next_cursor == cursor
+                page.next_cursor is not None
+                and (len(page.items) < query.limit or page.next_cursor == cursor)
             ):
                 raise ValueError("Invalid run page boundary.")
             if len({row.run_id for row in page.items}) != len(page.items) or any(
@@ -1037,9 +1040,7 @@ class KoraClient:
             RUN_LIST_PATH.format(ns=namespace),
             decode,
             response_limit=RUN_LIST_BYTES,
-            query=tuple(
-                (name, value) for name, value in values.items() if value is not None
-            ),
+            query=tuple(values.items()),
         )
 
     async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
