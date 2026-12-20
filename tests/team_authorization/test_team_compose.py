@@ -47,6 +47,7 @@ from kora.standalone.team_storage import (
     STORAGE_DIR_ENV,
     read_team_storage_settings,
 )
+from tests.support.https_fixture import create_authority
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPLOY_DIR = REPO_ROOT / "deploy" / "team-server"
@@ -410,11 +411,10 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
     env_example = _parse_env_file(ENV_EXAMPLE)
     cert_file = tmp_path / "server.crt"
     key_file = tmp_path / "server.key"
-    ca_file = tmp_path / "ca.crt"
+    ca_file = create_authority(tmp_path).bundle
     staging_dir = tmp_path / "staging"
     cert_file.write_text("placeholder-cert", encoding="utf-8")
     key_file.write_text("placeholder-key", encoding="utf-8")
-    ca_file.write_text("placeholder-ca", encoding="utf-8")
     staging_dir.mkdir()
 
     resolved_server_env = {
@@ -466,6 +466,7 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
     assert server_settings.worker_port == server_worker_port == 8444
     assert storage_settings.s3 is not None
     assert worker_settings.origin == "https://serve-team:8444"
+    assert worker_settings.ca_bundle == ca_file
     for raw_service in services.values():
         env_map = _as_mapping(_as_mapping(raw_service)["environment"])
         for key, value in env_map.items():
