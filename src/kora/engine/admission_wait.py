@@ -12,6 +12,7 @@ from kora.db.claim_sources import (
     ClaimSourceReadLimits,
     verify_claim_source_binding,
 )
+from kora.db.dependency_reads import current_body
 from kora.db.identifiers import is_identifier
 from kora.db.tables import node_instance, wait
 from kora.db.transactions import raise_private_metadata_error
@@ -85,8 +86,10 @@ async def _save(
         node_instance.c.id == binding.node_id,
         node_instance.c.status == ("ready" if expected_wait_id is None else "waiting"),
         node_instance.c.kind.in_(("agent", "command")),
-        node_instance.c.top_level.is_(True),
-        node_instance.c.subgraph_attempt == 1,
+        current_body(context.run_id, binding.body),
+        node_instance.c.top_level.is_(binding.body is None),
+        node_instance.c.subgraph_attempt
+        == (1 if binding.body is None else binding.body.number),
         node_instance.c.attempt_count == 0,
         node_instance.c.current_attempt_id.is_(None),
         node_instance.c.deadline_expired_at.is_(None),

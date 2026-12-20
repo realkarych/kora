@@ -11,6 +11,11 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
 from kora.api.console_session_page import take_session_query
@@ -51,6 +56,13 @@ from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
+from kora.models.artifacts import (
+    ArtifactDetail,
+    ArtifactPage,
+    ArtifactsQuery,
+    LineagePage,
+    LineageQuery,
+)
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
 from kora.models.graphs import DeployRequest, DeployResponse, Sha256Hex
 from kora.models.launchable_graphs import (
@@ -166,7 +178,16 @@ class ApiDispatch:
                 return
         if matched is not None:
             exchange.route = matched.name.value
-            if matched.name is RouteName.RUN_COST and not exchange.response_policy:
+            if (
+                matched.name
+                in (
+                    RouteName.RUN_COST,
+                    RouteName.RUN_ARTIFACTS,
+                    RouteName.ARTIFACT_DETAIL,
+                    RouteName.ARTIFACT_LINEAGE,
+                )
+                and not exchange.response_policy
+            ):
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
             elif matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
@@ -223,6 +244,9 @@ class ApiDispatch:
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_COST,
+                    RouteName.RUN_ARTIFACTS,
+                    RouteName.ARTIFACT_DETAIL,
+                    RouteName.ARTIFACT_LINEAGE,
                     RouteName.INBOX,
                     RouteName.REVIEW,
                     RouteName.ANSWER,
@@ -315,6 +339,9 @@ def create_application(
     run_events: RunEventRoute | None = None,
     run_cost: RunCostRoute | None = None,
     run_result: RunResultRoute | None = None,
+    run_artifacts: RunArtifactsRoute | None = None,
+    artifact_detail: ArtifactDetailRoute | None = None,
+    artifact_lineage: ArtifactLineageRoute | None = None,
     worker_registration: WorkerRegistrationRoute | None = None,
     worker_claims: WorkerClaimsRoute | None = None,
     worker_history: WorkerHistoryRoute | None = None,
@@ -338,7 +365,15 @@ def create_application(
             or team.console.sessions.clock is not clock
             or any(
                 route is not None and route.database is not team.console.database
-                for route in (deployment, run_events, run_cost, run_result)
+                for route in (
+                    deployment,
+                    run_events,
+                    run_cost,
+                    run_result,
+                    run_artifacts,
+                    artifact_detail,
+                    artifact_lineage,
+                )
             )
             or (deployment is not None and deployment.selection.personal_codex)
             or any(
@@ -378,6 +413,9 @@ def create_application(
             deployment,
             run_cost,
             run_result,
+            run_artifacts,
+            artifact_detail,
+            artifact_lineage,
             worker_claims,
             worker_history,
             worker_usage,
@@ -610,6 +648,65 @@ def create_application(
             responses={
                 status: {"model": ApiErrorEnvelope}
                 for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
+    if run_artifacts is not None:
+        properties = ArtifactsQuery.model_json_schema()["properties"]
+        framework.add_api_route(
+            RouteName.RUN_ARTIFACTS.value,
+            run_artifacts,
+            methods=["GET"],
+            operation_id="list_run_artifacts",
+            response_model=ArtifactPage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "query",
+                        "schema": properties[name],
+                    }
+                    for name in ArtifactsQuery.model_fields
+                ]
+            },
+        )
+    if artifact_detail is not None:
+        framework.add_api_route(
+            RouteName.ARTIFACT_DETAIL.value,
+            artifact_detail,
+            methods=["GET"],
+            operation_id="get_artifact",
+            response_model=ArtifactDetail,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
+    if artifact_lineage is not None:
+        properties = LineageQuery.model_json_schema()["properties"]
+        framework.add_api_route(
+            RouteName.ARTIFACT_LINEAGE.value,
+            artifact_lineage,
+            methods=["GET"],
+            operation_id="get_artifact_lineage",
+            response_model=LineagePage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "query",
+                        "required": field.is_required(),
+                        "schema": properties[name],
+                    }
+                    for name, field in LineageQuery.model_fields.items()
+                ]
             },
         )
     if worker_history is not None:

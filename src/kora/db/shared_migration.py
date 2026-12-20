@@ -5,6 +5,7 @@ from sqlalchemy import Connection, event, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.artifact_reads_schema import artifact_reads_available
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.first_claim_basis import claim_basis_revision
 from kora.db.graph_default_schema import graph_default_available
@@ -94,6 +95,8 @@ class SharedMigrationLease:
             if not await graph_default_available(connection):
                 raise MigrationLeaseUnavailable()
             if not await connection.run_sync(webhook_binding_available):
+                raise MigrationLeaseUnavailable()
+            if not await connection.run_sync(artifact_reads_available):
                 raise MigrationLeaseUnavailable()
         except ClaimSourcesRejected:
             raise MigrationLeaseUnavailable() from None

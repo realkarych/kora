@@ -4,6 +4,7 @@ from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
@@ -191,6 +192,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         TEAM_AUTHORIZATION_REVISION,
         GRAPH_DEFAULT_REVISION,
         WEBHOOK_BINDING_REVISION,
+        ARTIFACT_READS_REVISION,
     )
     if not current:
         await first_claim_basis_available(connection)
