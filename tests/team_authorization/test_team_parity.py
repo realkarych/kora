@@ -82,6 +82,9 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/namespaces/{}/runs/{}/events"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cost"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/result"),
+        ("GET", "/api/v1/namespaces/{}/runs/{}/artifacts"),
+        ("GET", "/api/v1/namespaces/{}/artifacts/{}"),
+        ("GET", "/api/v1/namespaces/{}/artifacts/{}/lineage"),
         ("GET", "/api/v1/namespaces/{}/inbox"),
         ("GET", "/api/v1/namespaces/{}/inbox/{}"),
         ("POST", "/api/v1/namespaces/{}/inbox/{}/respond"),
@@ -90,6 +93,7 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
 HIDDEN_TEAM_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/api/v1/openapi.json"),
+        ("GET", "/"),
         ("GET", "/console/session"),
         ("GET", "/console/runs/{}/{}"),
         ("GET", "/assets/{}"),
