@@ -2,7 +2,7 @@
 
 ## Who can act on a result?
 
-Give each step access to the resources it needs. In the [weekly report](../examples/weekly-report/graph.py), the agent gets read access to the exported messages. In the [Airflow/DWH field propagation workflow](../README.md#what-a-graph-looks-like), publication requires separate access to the repository.
+Give each step access to the resources it needs. In the [weekly report](../examples/weekly-report/graph.py), the agent gets read access to the exported messages. In the [flaky-test repair workflow](../README.md#what-a-graph-looks-like), publication requires separate access to the repository.
 
 ### Namespace roles
 

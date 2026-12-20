@@ -4,7 +4,7 @@
 
 On teams where coding agents already write most PRs, thousands of skills and MCP servers sprawl across the organization with little visibility into who uses what. Delivery still waits on people: someone has to notice a ticket, open Claude Code or Codex, pass context, steer around a flaky skill for extra turns, babysit checks, and merge. Skills improve slowly through a small group of volunteers.
 
-Kora is a self-hosted orchestrator for recurring agent work. Alongside its main product, a team owns a **second product** — versioned workflow **graphs** in Git that take over repeatable classes of work: support toil tickets, propagating a field through an Airflow/data-warehouse (DWH) pipeline, client migrations, and routine maintenance.
+Kora is a self-hosted orchestrator for recurring agent work. Alongside its main product, a team owns a **second product** — versioned workflow **graphs** in Git that take over repeatable classes of work: fixing flaky CI tests, breaking CVE upgrades, stale feature-flag cleanup, and support toil tickets.
 
 > **Pre-alpha.** Today Kora runs local text-only Codex workflows on macOS with versioned releases, checked built-in Python report steps, branching, weekly schedules, signed local webhooks, cost tracking, and operational CLI/HTTP/MCP APIs. Full Git PR execution, Docker worker isolation, pinned skills, MCP drift checks, and regression evals are in active development. See [Status](#status).
 
@@ -16,7 +16,7 @@ This is Kora's target team operating model (see [Status](#status) for what runs 
 2. **Graduate autonomy with evidence.** Start with human approval locked to the verified diff and check hashes. As independent checks and regression evals prove the graph reliable, graduate that task class to zero-touch so engineers step in only on exceptions. If a release or upstream model regresses, switch the default version back immediately or put approval back in front.
 3. **Treat every failure as a bug in the graph.** If an urgent ticket needs an answer now, unblock it. Then fix the missed run in normal team triage with a lightweight bug-fix PR (not a 2-hour meeting): add a node, tighten a deterministic check, improve a skill, wire a new MCP server or trigger, save a regression test, and ship a new graph version.
 
-For example, if a data-warehouse graph misses `on_schema_change` on an incremental mart table, you update the team's skill, tighten the schema check, save that ticket and base commit SHA as a regression eval, and release `v2`.
+For example, if `v1` of a flaky-test graph "fixes" a timing race by adding `time.sleep(2)` or `@pytest.mark.flaky(reruns=3)` to pass repeated runs, you update the team's testing skill, add a diff check rejecting added sleeps and retry markers, save that failing test and base commit SHA as a regression eval, and release `v2`.
 
 ```mermaid
 flowchart LR
@@ -60,53 +60,41 @@ Kora does not replace local coding agents (Claude Code, Codex, Cursor, or [Pi](d
 
 ## What a graph looks like
 
-Illustrative target DSL for propagating a field across an Airflow/DWH repository, showing how a graph wires a coding-agent harness (`claude`, `codex`, or `pi`), versioned skills, MCP servers, independent checks, and publishing (fields follow [`ir.schema.json`](knowledge/specs/ir.schema.json) and the [authoring roadmap](design/evals.md)). For workflows you can run locally today, see [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and [`examples/match-request/graph.py`](examples/match-request/graph.py).
+Illustrative target DSL for repairing a flaky CI test, showing how a graph wires a coding-agent harness (`claude`, `codex`, or `pi`), versioned skills, MCP servers, independent checks, and publishing (fields follow [`ir.schema.json`](knowledge/specs/ir.schema.json) and the [authoring roadmap](design/evals.md)). For workflows you can run locally today, see [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and [`examples/match-request/graph.py`](examples/match-request/graph.py).
 
 ```python
-from pydantic import BaseModel
 from kora import approval, graph, node, publish, trigger
 from kora.artifacts import VcsRef
 
-class FieldRequest(BaseModel):
-    source_event: str
-    field: str
-    target_mart: str
-
 @graph(
-    namespace="analytics",
-    repo="git@github.com:acme/dwh-airflow.git",
+    namespace="core",
+    repo="git@github.com:acme/app.git",
     rev="main",
-    params=FieldRequest,
-    triggers=[trigger.webhook("dwh_field_requested")],
+    triggers=[trigger.webhook("ci_flake_detected")],
 )
-def propagate_dwh_field() -> None:
+def fix_flaky_test() -> None:
     patch = node.agent(
-        "propagate_field",
+        "fix_flake",
         harness="claude",
         model="claude-opus-5-5",
-        skills=["./skills/airflow-dwh"],
-        mcp_servers={"catalog": {"type": "http", "url": "https://catalog.internal/mcp"}},
-        prompt="Propagate the requested field through staging SQL, mart models, and Airflow DAGs.",
-        inputs={"request": "$params"},
+        skills=["./skills/deterministic-tests"],
+        mcp_servers={"ci": {"type": "http", "url": "https://ci.internal/mcp"}},
+        prompt="Inspect recent CI failure logs and fix the flake root cause without adding sleeps, retries, or skips.",
+        inputs={"flake": "$params"},
         output={"change": VcsRef},
     )
     verify = node.command(
-        "verify_dwh",
-        cmd=["./scripts/verify_dwh.sh"],
+        "verify_flake",
+        cmd=["./scripts/verify_deflake.sh"],
         workspace=patch.change,
-        protected_paths=["scripts/verify_dwh.sh", "tests/dags/**"],
+        protected_paths=["scripts/verify_deflake.sh", "pyproject.toml"],
     )
-    gate = approval(
-        "approve",
-        channel="inbox",
-        timeout="24h",
-        binds=[patch.change, verify],
-    )
+    gate = approval("approve", channel="inbox", timeout="24h", binds=[patch.change, verify])
     publish("open_pr", change=patch.change, after=gate)
 ```
 
-1. **Governed harness, skills, and MCP tools — zero push tokens.** Each agent node declares its harness, model, pinned local skills, and allowed MCP servers (repo `.claude`/MCP configs are ignored by default). Kora captures the candidate Git commit (`VcsRef`) while the agent holds no push or merge credentials.
-2. **Independent deterministic checks.** `./scripts/verify_dwh.sh` (for example `dbt parse`, `sqlfluff`, and Airflow DAG integrity checks) rejects broken patches before anyone looks. `protected_paths` keeps the verification scripts pinned to the base commit so the agent cannot edit tests to certify itself.
+1. **Governed harness, skills, and read-only CI MCP — zero push tokens.** Each agent node declares its harness, model, pinned local skills, and allowed MCP servers (repo `.claude`/MCP configs are ignored by default). Here the agent pulls historical CI failure logs via the `ci` MCP server while Kora captures the candidate Git commit (`VcsRef`) with zero push or merge credentials.
+2. **Independent deterministic checks.** `./scripts/verify_deflake.sh` stress-runs the target test (for example 50× with randomized order), rejects diffs adding `sleep`, skip, or retry workarounds, and runs the test suite. `protected_paths` pins the verifier and `pyproject.toml` to the base commit so the agent cannot weaken checks or enable global reruns.
 3. **Approval locked to exact evidence before publication.** A reviewer inspects the verified diff, check output, and attempt cost; any change to the patch or check hash invalidates approval before the separate privileged publisher opens a PR. Once checks and regression evals prove the graph reliable, drop the `approval` node and point `publish` to `after=verify` to graduate the task class to zero-touch.
 4. **Saved failures feed the next version.** Failed runs and rejected outputs keep their inputs, traces, artifacts, and cost, ready for an engineer (or an external coding agent via Kora's MCP server) to turn into a graph fix and regression eval.
 
