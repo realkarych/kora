@@ -100,6 +100,14 @@ The private API and worker reconstruct the same request and require a deny-all t
 
 Read the saved pair only for a bound run in the worker's namespace. Check API-key billing on both session and usage records. Reading history after the worker stops requires the reader's current namespace grants. Access to the output still requires Viewer and `transcripts`.
 
+### Decoupled team server and HTTP worker boundary
+
+In `kora serve-team`, the server holds database credentials, S3 credentials (when configured), and the TLS private key. Startup refuses invalid or partial TLS, S3, OIDC, worker-binding, or `KORA_TEAM_INSTANCE_ADMIN` configuration, encrypted private keys, unmigrated databases, personal-authority databases, or unbootstrapped namespaces with bounded non-sensitive reason codes. Registered S3 and worker tokens are redacted through process diagnostics.
+
+The mounted worker-agent routes (`seal` and `complete`) authenticate with `kind="service"` and `current_authority=True` through the server's service-token authenticator, independent of the user-facing OIDC/session authenticator. Every call binds to the single configured `TeamExecution` (`worker_id`, `incarnation_id`, `execution_domain_id`), checks `team.confirmed()` before initiating storage writes and before transaction commit, and checks the worker's service token and registration row on both read snapshots (`lock=False`) and writer transactions (`lock=True` with `lock_postgresql_worker_token` on PostgreSQL) without keeping plaintext worker tokens on the server.
+
+`kora worker` enforces HTTPS-only origins, verified CA bundles, no proxies, and no redirects via `TeamHttpWorkerClient.from_environment(...)` and `KoraClient`. It refuses to start if `KORA_DATABASE_URL`, `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or `AWS_SESSION_TOKEN` is present in its environment. On graceful shutdown or cancellation, `TeamHttpWorkerLoop` stops polling and never fabricates closure evidence or calls `complete` without verified closure evidence.
+
 ### Tools and isolation
 
 Apply restrictions from the graph, preset and node together. A denial at any level takes precedence. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.

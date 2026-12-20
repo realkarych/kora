@@ -205,6 +205,107 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
         report = asyncio.run(upgrade_database(settings))
         typer.echo(report.to_revision)
 
+    @database_app.command(
+        name="bootstrap-team",
+        help="Initialize the first team namespace and admin identity.",
+    )
+    def bootstrap_team_command(
+        namespace: str = typer.Option(..., "--namespace"),
+        issuer: str = typer.Option(..., "--issuer"),
+        subject: str = typer.Option(..., "--subject"),
+    ) -> None:
+        from kora.db.connection import (
+            Database,
+            DatabaseConfigurationError,
+            read_database_settings,
+        )
+        from kora.db.team_bootstrap import (
+            TeamBootstrapInputError,
+            TeamBootstrapOutcome,
+            bootstrap_team,
+        )
+
+        try:
+            settings = read_database_settings(environment)
+        except DatabaseConfigurationError as error:
+            write_stderr(
+                f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
+            )
+            raise typer.Exit(EXIT_CONFIGURATION) from None
+
+        async def run() -> TeamBootstrapOutcome:
+            database = Database(settings)
+            try:
+                return await bootstrap_team(
+                    database, namespace, issuer, subject, utc_now
+                )
+            finally:
+                await database.close()
+
+        try:
+            outcome = asyncio.run(run())
+        except TeamBootstrapInputError:
+            write_stderr("kora: invalid team bootstrap arguments\n")
+            raise typer.Exit(EXIT_USAGE) from None
+        if outcome is TeamBootstrapOutcome.REFUSED:
+            write_stderr("kora: team bootstrap was refused\n")
+            raise typer.Exit(EXIT_FAILURE)
+        typer.echo(outcome.value)
+
+    @database_app.command(
+        name="issue-worker-token",
+        help="Issue or rotate a single namespace-scoped worker token.",
+    )
+    def issue_worker_token_command(
+        worker_id: str = typer.Option(..., "--worker-id"),
+        namespace: str = typer.Option(..., "--namespace"),
+        runtime: str = typer.Option(..., "--runtime"),
+        rotate: bool = typer.Option(False, "--rotate"),
+    ) -> None:
+        from kora.db.connection import (
+            Database,
+            DatabaseConfigurationError,
+            read_database_settings,
+        )
+        from kora.db.team_bootstrap import (
+            TeamBootstrapInputError,
+            WorkerTokenIssuance,
+            WorkerTokenRefused,
+            issue_worker_token,
+        )
+
+        try:
+            settings = read_database_settings(environment)
+        except DatabaseConfigurationError as error:
+            write_stderr(
+                f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
+            )
+            raise typer.Exit(EXIT_CONFIGURATION) from None
+
+        async def run() -> WorkerTokenIssuance:
+            database = Database(settings)
+            try:
+                return await issue_worker_token(
+                    database,
+                    worker_id,
+                    namespace,
+                    runtime,
+                    utc_now,
+                    rotate=rotate,
+                )
+            finally:
+                await database.close()
+
+        try:
+            issuance = asyncio.run(run())
+        except TeamBootstrapInputError:
+            write_stderr("kora: invalid worker token arguments\n")
+            raise typer.Exit(EXIT_USAGE) from None
+        except WorkerTokenRefused:
+            write_stderr("kora: worker token issuance was refused\n")
+            raise typer.Exit(EXIT_FAILURE) from None
+        typer.echo(issuance.token)
+
     return database_app
 
 
@@ -1241,8 +1342,11 @@ def compose_application(
     diagnostics: ProcessDiagnostics,
     doctor_settings: DoctorSettings | None = None,
 ) -> typer.Typer:
+    from kora.cli.admin import build_admin_app
+
     app = build_app()
     app.add_typer(build_database_app(environment), name=DATABASE_GROUP)
+    app.add_typer(build_admin_app(environment, diagnostics), name="admin")
     app.add_typer(
         build_plugins_app(InstalledPluginDiscovery(diagnostics)), name="plugins"
     )
@@ -1252,6 +1356,77 @@ def compose_application(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
     ) -> None:
         raise typer.Exit(serve_api(environment, diagnostics, port))
+
+    @app.command(
+        name="serve-team",
+        help="Serve the TLS-protected team API and server-side storage.",
+    )
+    def serve_team_command(
+        host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
+        port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8443,
+        worker_port: Annotated[
+            int | None, typer.Option("--worker-port", min=0, max=65535)
+        ] = None,
+        namespace: Annotated[str | None, typer.Option("--namespace")] = None,
+    ) -> None:
+        if not installed_versions(
+            {"uvicorn": "0.57.0", "common-expression-language": "0.10.0"}
+        ):
+            raise typer.Exit(api_dependency_refusal())
+        from kora.api.serving import ServingFailure
+        from kora.standalone.team_server import serve_team
+
+        clock = SystemClock()
+        try:
+            preparer = serving_deployment_preparer(clock)
+        except ServingFailure as error:
+            write_stderr(f"kora: team server startup refused ({error.reason.value})\n")
+            raise typer.Exit(EXIT_CONFIGURATION) from None
+        raise typer.Exit(
+            serve_team(
+                environment,
+                clock,
+                diagnostics,
+                preparer,
+                write_stderr,
+                host=host,
+                port=port,
+                worker_port=worker_port,
+                namespace=namespace,
+            )
+        )
+
+    @app.command(
+        name="worker",
+        help="Run a decoupled HTTPS team worker without database or S3 access.",
+    )
+    def worker_command(
+        url: Annotated[str | None, typer.Option("--url")] = None,
+        worker_id: Annotated[str | None, typer.Option("--worker-id")] = None,
+        incarnation_id: Annotated[str | None, typer.Option("--incarnation-id")] = None,
+        execution_domain_id: Annotated[
+            str | None, typer.Option("--execution-domain-id")
+        ] = None,
+        runtime: Annotated[str | None, typer.Option("--runtime")] = None,
+        ca_bundle: Annotated[str | None, typer.Option("--ca-bundle")] = None,
+        once: Annotated[bool, typer.Option("--once")] = False,
+    ) -> None:
+        from kora.standalone.team_http_worker_loop import run_worker_command
+
+        raise typer.Exit(
+            run_worker_command(
+                environment,
+                diagnostics,
+                write_stderr,
+                url=url,
+                worker_id=worker_id,
+                incarnation_id=incarnation_id,
+                execution_domain_id=execution_domain_id,
+                runtime=runtime,
+                ca_bundle=ca_bundle,
+                once=once,
+            )
+        )
 
     @app.command(name="compile", help="Compile a local Python graph to JSON IR.")
     def compile_source(

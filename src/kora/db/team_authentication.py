@@ -131,7 +131,7 @@ class TeamDirectory:
         owner_id: str,
         token_id: str,
         namespace_id: str,
-        role: Literal["editor", "operator"],
+        role: Literal["editor", "operator", "admin"],
         clock: Callable[[], datetime],
         *,
         lock: bool,
@@ -161,6 +161,46 @@ class TeamDirectory:
             type(expires) is datetime
             and await self._bounded_owner(connection, owner_id) == owner_id
             and clock() < expires
+        )
+
+    async def permits_instance_admin(
+        self,
+        connection: AsyncConnection,
+        owner_id: str,
+        token_id: str,
+        allowlist: frozenset[tuple[str, str]],
+        clock: Callable[[], datetime],
+        *,
+        lock: bool,
+    ) -> bool:
+        await self.require_schema(connection)
+        if not allowlist:
+            return False
+        person, token = self.identity.c, self.token.c
+        statement = (
+            select(person.issuer, person.subject, token.expires_at)
+            .select_from(self.token.join(self.identity, token.owner_id == person.id))
+            .where(
+                person.id == owner_id,
+                person.enabled.is_(True),
+                token.id == token_id,
+                token.revoked_at.is_(None),
+            )
+        )
+        if lock:
+            statement = statement.with_for_update(read=True)
+        row = (await connection.execute(statement)).one_or_none()
+        if (
+            row is None
+            or type(row[0]) is not str
+            or type(row[1]) is not str
+            or type(row[2]) is not datetime
+        ):
+            return False
+        return (
+            await self._bounded_owner(connection, owner_id) == owner_id
+            and (row[0], row[1]) in allowlist
+            and clock() < row[2]
         )
 
     async def permits_browser_start(
