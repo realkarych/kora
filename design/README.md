@@ -6,7 +6,7 @@ The [root README](../README.md) defines the product. This document defines MVP t
 
 A team versions its graph in Git. The API authorizes the start of a specific graph version and records what triggered the run. The graph uses its own [service account](trust.md#graph-service-accounts) for execution. The scheduler determines which nodes are ready. A worker claims an attempt, runs it and submits evidence. The control plane accepts or rejects that evidence before it advances the graph. The graph determines when the work is complete.
 
-In the [weekly report](../examples/weekly-report/graph.py), an agent groups messages and a command counts distinct customers. In the [Airflow/DWH field propagation workflow](../README.md#what-a-graph-looks-like), an agent edits a checkout without remote push access, a command verifies the patch and approval binds to the exact diff and check digest. When multiple candidates compete, graph rules choose the qualifying patch; if verification is missing, neither agent can declare itself the winner.
+In the [weekly report](../examples/weekly-report/graph.py), an agent groups messages and a command counts distinct customers. In the [flaky-test repair workflow](../README.md#what-a-graph-looks-like), an agent edits a checkout without remote push access, a command verifies the patch and approval binds to the exact diff and check digest. When multiple candidates compete, graph rules choose the qualifying patch; if verification is missing, neither agent can declare itself the winner.
 
 ## Find the decision
 
