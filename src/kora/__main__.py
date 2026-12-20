@@ -1408,6 +1408,13 @@ def compose_application(
             str | None, typer.Option("--execution-domain-id")
         ] = None,
         runtime: Annotated[str | None, typer.Option("--runtime")] = None,
+        docker_config: Annotated[
+            str | None,
+            typer.Option(
+                "--docker-config",
+                help="Opt in with a JSON file and --runtime docker.",
+            ),
+        ] = None,
         ca_bundle: Annotated[str | None, typer.Option("--ca-bundle")] = None,
         once: Annotated[bool, typer.Option("--once")] = False,
     ) -> None:
@@ -1423,6 +1430,7 @@ def compose_application(
                 incarnation_id=incarnation_id,
                 execution_domain_id=execution_domain_id,
                 runtime=runtime,
+                docker_config=docker_config,
                 ca_bundle=ca_bundle,
                 once=once,
             )

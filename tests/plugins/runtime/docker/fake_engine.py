@@ -4,7 +4,7 @@ import socketserver
 import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
@@ -37,6 +37,8 @@ def _empty_requests() -> list[RecordedRequest]:
 
 @dataclass
 class FakeEngineState:
+    cgroup_version: str = "2"
+    on_inspect: Callable[[str, JsonObject], None] | None = None
     images: dict[str, JsonObject] = field(default_factory=_empty_objects)
     volumes: dict[str, JsonObject] = field(default_factory=_empty_objects)
     containers: dict[str, JsonObject] = field(default_factory=_empty_objects)
@@ -196,7 +198,12 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
             if method == "GET" and route == "info":
                 self._send_json(
                     200,
-                    {"OSType": "linux", "Containers": len(state.containers)},
+                    {
+                        "OSType": "linux",
+                        "Containers": len(state.containers),
+                        "CgroupVersion": state.cgroup_version,
+                        "CgroupDriver": "systemd",
+                    },
                 )
                 return
             if (
@@ -315,6 +322,8 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
                     with state.lock:
                         cid = state.container_names.get(target, target)
                         record = state.containers.get(cid)
+                        if record is not None and state.on_inspect is not None:
+                            state.on_inspect(cid, record)
                     if record is None:
                         self._send_json(404, {"message": "container not found"})
                         return

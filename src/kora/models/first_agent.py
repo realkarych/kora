@@ -50,6 +50,12 @@ class FirstAgentInstallation(BoundaryModel):
 def check_personal_grant(
     claim: WorkerClaim, installation: FirstAgentInstallation, kind: str
 ) -> None:
+    _check_grant(claim, installation, kind, runtime="local")
+
+
+def _check_grant(
+    claim: WorkerClaim, installation: FirstAgentInstallation, kind: str, *, runtime: str
+) -> None:
     context = claim.execution_context
     if (
         claim.mode != "execute"
@@ -62,7 +68,7 @@ def check_personal_grant(
         or claim.handle is not None
         or claim.acknowledged_segment_offset != 0
         or context.kind != kind
-        or context.runtime != "local"
+        or context.runtime != runtime
         or context.vcs != "git"
         or context.execution_semantics != "kora.execution.v1"
         or not all(
@@ -128,7 +134,7 @@ def _expected_request(
         "retry_source": None,
         "feedback": None,
         "providers": {
-            "runtime": installation.runtime.record("local"),
+            "runtime": installation.runtime.record(context.runtime),
             "vcs": installation.vcs.record("git"),
             "harness": installation.harness.record(harness),
         },
@@ -193,14 +199,23 @@ def prepare_team_request(
     return _literal_request(claim, installation, version=version, team=True)
 
 
+def prepare_docker_team_request(
+    claim: WorkerClaim, installation: FirstAgentInstallation, *, version: str
+) -> PersonalRequest:
+    return _literal_request(
+        claim, installation, version=version, team=True, runtime="docker"
+    )
+
+
 def _literal_request(
     claim: WorkerClaim,
     installation: FirstAgentInstallation,
     *,
     version: str,
     team: bool,
+    runtime: str = "local",
 ) -> PersonalRequest:
-    check_personal_grant(claim, installation, "agent")
+    _check_grant(claim, installation, "agent", runtime=runtime)
     config = claim.resolved_config
     schema = config.get("output_schema")
     prompt = config.get("prompt")
