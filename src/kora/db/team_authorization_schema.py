@@ -4,6 +4,7 @@ from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
@@ -14,6 +15,7 @@ from kora.db.team_authorization_v1 import (
     TEAM_OWNER_INDEX,
 )
 from kora.db.types import POSTGRESQL, SQLITE
+from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 
 _NAMES = tuple(name for name, _ in TABLES)
 _TABLES = tuple(metadata.tables[name] for name in _NAMES)
@@ -186,7 +188,12 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         exact = row == (len(_SQLITE_DDL), len(_SQLITE_DDL), 0)
     else:
         absent, exact = (await connection.execute(_POSTGRES_SHAPE)).one()
-    current = revision in (TEAM_AUTHORIZATION_REVISION, GRAPH_DEFAULT_REVISION)
+    current = revision in (
+        TEAM_AUTHORIZATION_REVISION,
+        GRAPH_DEFAULT_REVISION,
+        WEBHOOK_BINDING_REVISION,
+        ARTIFACT_READS_REVISION,
+    )
     if not current:
         await first_claim_basis_available(connection)
     if (

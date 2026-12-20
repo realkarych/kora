@@ -14,9 +14,10 @@ from kora.db.graph_value_json import (
 from kora.engine.graph_types import read_document
 from kora.ir.config import Retry
 from kora.ir.json import JsonObject
-from kora.ir.topology import GraphBody, Node, Subgraph
+from kora.ir.topology import GraphBody, Node, Subgraph, SubgraphNode
 
 INTERPRETATION = "kora.disabled-retry-policies.v1"
+SUBGRAPH_RETRIES = "kora.subgraph-retry-policies.v2"
 INTERPRETATION_KEY = '{"interpretation":'
 SECTION_PREFIX = INTERPRETATION_KEY + '"' + INTERPRETATION + '","nodes":'
 NODE_PREFIX = '{"retry":'
@@ -24,11 +25,29 @@ NODE_RUNTIME = ',"provider_retry":{"max_wait":"0s"},"infrastructure_retry":'
 T = TypeVar("T")
 
 
-def ordinary_policy_text(retry: Retry | MISSING, budget: TextBudget) -> str:
+def ordinary_policy_text(
+    retry: Retry | MISSING, budget: TextBudget, *, body: bool = False
+) -> str:
     policy: JsonObject = {"max_attempts": 1}
     if retry is not MISSING:
         if retry.max_attempts is not MISSING and retry.max_attempts != 1:
-            raise GraphValueRejected(GraphValueFailure.VERSION)
+            if (
+                not body
+                or retry.strategy not in (MISSING, "fresh")
+                or retry.retry_on is MISSING
+                or any(item.value != "attempt_failed" for item in retry.retry_on)
+                or any(
+                    field is not MISSING
+                    for field in (
+                        retry.initial_interval,
+                        retry.max_interval,
+                        retry.backoff_coefficient,
+                        retry.predicate,
+                    )
+                )
+            ):
+                raise GraphValueRejected(GraphValueFailure.VERSION)
+            policy["max_attempts"] = retry.max_attempts
         if retry.initial_interval is not MISSING:
             policy["initial_interval"] = retry.initial_interval
         if retry.backoff_coefficient is not MISSING:
@@ -71,14 +90,18 @@ def node_policy_map(body: GraphBody, infrastructure: str, budget: TextBudget) ->
     )
 
 
-def body_policy_text(body: Subgraph, infrastructure: str, budget: TextBudget) -> str:
+def body_policy_text(
+    body: Subgraph, infrastructure: str, budget: TextBudget, enabled: bool
+) -> str:
     budget.reserve(len('{"retry":,"nodes":}'))
-    retry = ordinary_policy_text(body.retry, budget)
+    retry = ordinary_policy_text(body.retry, budget, body=enabled)
     nodes = node_policy_map(body, infrastructure, budget)
     return '{"retry":' + retry + ',"nodes":' + nodes + "}"
 
 
-def derive_retry_policies(ir_text: str, budget: TextBudget) -> str:
+def derive_retry_policies(
+    ir_text: str, budget: TextBudget, subgraph_retries: bool = False
+) -> str:
     document = read_document(ir_text, budget)
     provider = document.runtime.provider_retry
     if (
@@ -87,20 +110,44 @@ def derive_retry_policies(ir_text: str, budget: TextBudget) -> str:
         and any(character in "123456789" for character in provider.max_wait)
     ):
         raise GraphValueRejected(GraphValueFailure.VERSION)
-    budget.reserve(len(SECTION_PREFIX) + len(',"subgraphs":}'))
+    prefix = SECTION_PREFIX
+    if subgraph_retries:
+        bodies = document.graph.subgraphs
+        if bodies is MISSING:
+            raise GraphValueRejected(GraphValueFailure.VERSION)
+        referenced = {
+            node.config.body
+            for node in document.graph.nodes.values()
+            if isinstance(node, SubgraphNode)
+        }
+        enabled = {
+            name
+            for name, stored in bodies.items()
+            if stored.retry is not MISSING
+            and stored.retry.max_attempts is not MISSING
+            and stored.retry.max_attempts > 1
+        }
+        if not enabled or not enabled.issubset(referenced):
+            raise GraphValueRejected(GraphValueFailure.VERSION)
+        prefix = prefix.replace(INTERPRETATION, SUBGRAPH_RETRIES)
+    budget.reserve(len(prefix) + len(',"subgraphs":}'))
     infrastructure = ordinary_policy_text(document.runtime.infrastructure_retry, budget)
     nodes = node_policy_map(document.graph, infrastructure, budget)
     bodies = document.graph.subgraphs
     subgraphs = named_policy_map(
         {} if bodies is MISSING else bodies,
-        lambda body: body_policy_text(body, infrastructure, budget),
+        lambda body: body_policy_text(body, infrastructure, budget, subgraph_retries),
         budget,
     )
-    return SECTION_PREFIX + nodes + ',"subgraphs":' + subgraphs + "}"
+    return prefix + nodes + ',"subgraphs":' + subgraphs + "}"
 
 
-def build_graph_retry_policies(ir_text: str, *, max_encoded_bytes: int) -> str:
-    return derive_retry_policies(ir_text, TextBudget(max_encoded_bytes))
+def build_graph_retry_policies(
+    ir_text: str, *, max_encoded_bytes: int, subgraph_retries: bool = False
+) -> str:
+    return derive_retry_policies(
+        ir_text, TextBudget(max_encoded_bytes), subgraph_retries
+    )
 
 
 def read_graph_retry_policies(
@@ -110,8 +157,9 @@ def read_graph_retry_policies(
     saved = render_object(value, budget, reject_aliases=True)
     reader = ObjectReader(saved)
     reader.take(INTERPRETATION_KEY)
-    if reader.string() != INTERPRETATION:
+    version = reader.string()
+    if version not in (INTERPRETATION, SUBGRAPH_RETRIES):
         raise GraphValueRejected(GraphValueFailure.VERSION)
-    if saved != derive_retry_policies(ir_text, budget):
+    if saved != derive_retry_policies(ir_text, budget, version == SUBGRAPH_RETRIES):
         raise GraphValueRejected(GraphValueFailure.INVALID)
     return saved

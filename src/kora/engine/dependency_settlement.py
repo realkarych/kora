@@ -11,6 +11,7 @@ from kora.db.identifiers import is_identifier
 from kora.db.tables import node_instance
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import POSTGRESQL, normalise_timestamp
+from kora.engine.attempt_publication import published_input
 from kora.engine.dependency_rules import (
     FAILURES,
     FINISHED,
@@ -69,9 +70,17 @@ async def read_dependencies(
     states: dict[str, str] = {}
     owner: ReadinessNode | None = None
     for predecessor in predecessors:
+        if predecessor.body != target.body:
+            return DependencyDecision(DependencyOutcome.REFUSED)
         path = predecessor.path
         saved = await read_dependency_node(
-            connection, run_id, path, predecessor.kind, predecessor.trigger_rule
+            connection,
+            run_id,
+            path,
+            predecessor.kind,
+            predecessor.trigger_rule,
+            body=target.body,
+            invariant=predecessor.invariant,
         )
         if saved is None or (
             path in absent_producers and saved.status not in ("skipped", *FAILURES)
@@ -87,7 +96,38 @@ async def read_dependencies(
         gate = decide_dependencies("all_success", (states[owner.path],))
         if gate is not DependencyOutcome.SATISFIED:
             return DependencyDecision(gate, "trigger_rule_unsatisfied")
-        choice = await selected_target(connection, run_id, owner.path, owner.targets)
+        source = None
+        consumed = None
+        if target.body is not None:
+            if len(owner.inputs) != 1:
+                return DependencyDecision(DependencyOutcome.REFUSED)
+            entry = owner.inputs[0]
+            if entry.output is None or entry.producer_kind is None:
+                return DependencyDecision(DependencyOutcome.REFUSED)
+            version = await published_input(
+                connection,
+                run_id,
+                entry.producer,
+                entry.producer_kind,
+                entry.output,
+                entry.type_name,
+                target.body,
+                entry.invariant,
+            )
+            if version is None:
+                return DependencyDecision(DependencyOutcome.REFUSED)
+            source = (entry.producer, entry.output)
+            consumed = {entry.name: version.version_id}
+        choice = await selected_target(
+            connection,
+            run_id,
+            owner.path,
+            owner.targets,
+            source=source,
+            consumed=consumed,
+            body=target.body,
+            invariant=target.body is not None and owner.inputs[0].invariant,
+        )
         if choice is None:
             return DependencyDecision(DependencyOutcome.REFUSED)
         if choice != target.path:
@@ -139,6 +179,7 @@ async def _settle_dependencies(
         target.kind,
         target.trigger_rule,
         node_id=node_id,
+        body=target.body,
     )
     if current is None:
         return DependencySettlementState.REFUSED
@@ -168,7 +209,7 @@ async def _settle_dependencies(
     )
     await context.event(
         f"node.{outcome.value}",
-        {"node_path": target.path, "reason": decision.reason},
+        {"node_path": target.instance_path, "reason": decision.reason},
         now,
         node_id,
     )

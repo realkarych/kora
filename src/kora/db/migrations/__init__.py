@@ -15,6 +15,8 @@ from kora.db import (
     MIGRATION_FINISHED,
     MIGRATION_STARTED,
 )
+from kora.db.artifact_reads_schema import artifact_reads_available
+from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     SQLITE_BUSY_TIMEOUT_SECONDS,
@@ -27,7 +29,6 @@ from kora.db.connection import (
 )
 from kora.db.first_claim_catalog import sqlite_catalog_matches
 from kora.db.graph_default_schema import graph_default_available
-from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.migrations.environment import (
     MigrationReport,
     alembic_config,
@@ -38,6 +39,7 @@ from kora.db.migrations.environment import (
     upgrade_to_head,
 )
 from kora.db.team_authorization_schema import team_authorization_available
+from kora.db.webhook_binding_schema import webhook_binding_available
 from kora.observability import ComponentLogger, current_diagnostics
 
 BASE_REVISION: str = "base"
@@ -116,6 +118,11 @@ async def _migration_turn(settings: DatabaseSettings) -> AsyncGenerator[None]:
                 del _turns[key]
 
 
+def require_installed_schema(database: Database) -> None:
+    if database.dialect is Dialect.POSTGRESQL:
+        database.require_installed_schema(head_revision(alembic_config()))
+
+
 def is_current_revision(connection: Connection) -> bool:
     return current_revision(connection) == head_revision(alembic_config(connection))
 
@@ -130,6 +137,10 @@ async def database_is_at_head(database: Database) -> bool:
         except ClaimSourcesRejected:
             return False
         if not await graph_default_available(connection):
+            return False
+        if not await connection.run_sync(webhook_binding_available):
+            return False
+        if not await connection.run_sync(artifact_reads_available):
             return False
         return database.dialect is not Dialect.SQLITE or await sqlite_catalog_matches(
             connection, expected=True
@@ -159,7 +170,7 @@ async def _upgrade(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == GRAPH_DEFAULT_REVISION
+            and head_revision(alembic_config()) == ARTIFACT_READS_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -174,7 +185,7 @@ async def _upgrade(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = GRAPH_DEFAULT_REVISION
+        revision = ARTIFACT_READS_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:
@@ -194,6 +205,7 @@ __all__ = [
     "MigrationReport",
     "current_revision",
     "database_is_at_head",
+    "require_installed_schema",
     "schema_differences",
     "upgrade_database",
     "upgrade_to_head",

@@ -45,14 +45,20 @@ def first_claim_deadline(
     uncertainty: timedelta,
     *,
     admitted_at: datetime | None = None,
+    subgraph: tuple[str, datetime, ClaimTimeout] | None = None,
 ) -> ExecutionDeadline | None:
     if not is_utc(run_started_at) or not is_utc(now) or uncertainty < timedelta(0):
         raise DeadlineRecordRejected()
     candidates: list[tuple[int, ScopeKind, str]] = []
-    scopes: tuple[tuple[datetime, ClaimTimeout, ScopeKind, str], ...] = (
-        (run_started_at, run_timeout, "run", run_id),
-        (now, attempt_timeout, "attempt", attempt_id),
-    )
+    scopes: list[tuple[datetime, ClaimTimeout, ScopeKind, str]] = [
+        (run_started_at, run_timeout, "run", run_id)
+    ]
+    if subgraph is not None:
+        wrapper_id, started, timeout = subgraph
+        if not is_utc(started):
+            raise DeadlineRecordRejected()
+        scopes.append((started, timeout, "subgraph", wrapper_id))
+    scopes.append((now, attempt_timeout, "attempt", attempt_id))
     for start, duration, kind, identity in scopes:
         if type(duration) is int:
             if duration < 0:
@@ -61,7 +67,7 @@ def first_claim_deadline(
                 (duration_us(start - EARLIEST) + duration, kind, identity)
             )
     if not candidates:
-        if run_timeout is not None or attempt_timeout is not None:
+        if any(duration is not None for _, duration, _, _ in scopes):
             raise DeadlineRecordRejected()
         return None
     at, kind, identity = min(candidates, key=lambda entry: entry[0])

@@ -20,6 +20,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from kora.db.admission_discovery_v1 import CANDIDATE_ROWS
 from kora.db.claim_sources_v1 import SQLITE_KEY
+from kora.db.dependency_reads import BodyIteration
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_locator_v1 import SQLITE_RUN_KEY
 from kora.db.run_input_parent import SQLITE_MAX_PARENT_ALLOWANCE, sqlite_storage_width
@@ -59,6 +60,7 @@ def _owner_statement(
     allowance: int,
     *,
     agent_only: bool = False,
+    body: BodyIteration | None = None,
 ) -> Executable:
     node = owner is node_instance
     names = (
@@ -75,6 +77,16 @@ def _owner_statement(
         else column("status", Text()) == "running",
         column("deadline_expired_at").is_(None),
     )
+    if node and body is not None:
+        valid = and_(
+            column("kind", Text()).in_(("agent", "command")),
+            column("status", Text()).in_(("pending", "ready", "waiting")),
+            column("top_level").is_(False),
+            column("subgraph_attempt") == body.number,
+            column("attempt_count") == 0,
+            column("current_attempt_id").is_(None),
+            column("deadline_expired_at").is_(None),
+        )
     if node and agent_only:
         valid = and_(valid, column("kind", Text()) == "agent")
     key = column("id", Text())
@@ -115,6 +127,7 @@ async def read_admission_candidate(
     node_row: int,
     run_row: int,
     agent_only: bool = False,
+    body: BodyIteration | None = None,
 ) -> AdmissionCandidateBinding | None:
     transaction = connection.get_transaction()
     dialect = connection.dialect.name
@@ -133,7 +146,7 @@ async def read_admission_candidate(
         return None
     with await connection.execute(
         _owner_statement(
-            dialect, node_instance, node_id, node_row, agent_only=agent_only
+            dialect, node_instance, node_id, node_row, agent_only=agent_only, body=body
         )
     ) as result:
         node = result.first()

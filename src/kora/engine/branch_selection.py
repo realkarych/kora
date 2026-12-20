@@ -5,6 +5,7 @@ from sqlalchemy import select, update
 
 from kora.cel_eval.binding import BindingUnavailable
 from kora.cel_eval.errors import ErrorContext, EvaluationError, EvaluatorUnavailable
+from kora.cel_eval.evaluate import ResultType
 from kora.cel_eval.thread import Evaluator
 from kora.db.tables import artifact_version, node_instance
 from kora.db.types import normalise_timestamp
@@ -19,7 +20,9 @@ from kora.ir.cel_inventory_admission import (
     CheckedInventoryAdmission,
     InventoryAdmissionExhausted,
 )
+from kora.ir.document import GraphDocument
 from kora.ir.expression_contexts import InputParameterContexts
+from kora.ir.expression_fields import CheckedCelSite
 from kora.ir.feedback import report_branch
 from kora.ir.graph_projection_paths import (
     ProjectionAdmission,
@@ -32,6 +35,7 @@ from kora.ir.structured_output import (
     StructuredOutputValidationError,
     parse_structured_output_json,
 )
+from kora.ir.topology import BranchNode, GraphBody
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
 FAILED: EventSpec = CATALOG.register(
@@ -78,7 +82,6 @@ async def select_branch(
         != ("graph", "nodes", route.owner, "config", "cases", 0, "when")
     ):
         raise ValueError("invalid branch site")
-    checked = sites[0].checked
     source = await published_input(
         context.connection,
         context.run_id,
@@ -103,61 +106,22 @@ async def select_branch(
     )
     if summary_id != source.version_id:
         raise ValueError("missing branch source")
-    selected = None
-    field = f"graph.nodes.{route.owner}.config.cases[0].when"
-    try:
-        summary = parse_structured_output_json(inputs.summary).value
-        variables = InputParameterContexts(
-            document.type_contracts,
-            graph.params,
-            CheckedInventoryAdmission(limits.cel.typed_work, limits.cel.typed_bytes),
-        ).context(graph, graph.nodes[route.owner], route.when)
-        if isinstance(variables, InputFailure):
-            raise ValueError("missing branch types")
-        roots: dict[str, JsonObject] = {
-            "inputs": {route.input_name: summary},
-            "params": inputs.params,
-        }
-        admission = ProjectionAdmission(limits.work, limits.scratch_bytes)
-        values = {
-            key: cut_parameter_value(
-                roots[key],
-                prepare_parameter_cut_paths(paths.whole, paths.presence, admission),
-                admission,
-            )
-            for key, paths in checked.projections.items()
-        }
-        evaluator = Evaluator(context.clock)
-        try:
-            result = await evaluator.evaluate(
-                checked,
-                values,
-                {key: variable.type for key, variable in variables.items()},
-                ErrorContext(field),
-            )
-        finally:
-            await evaluator.close()
-    except ProjectionRejected:
-        failure = "projection_unavailable"
-    except (
-        InventoryAdmissionExhausted,
-        StructuredOutputValidationError,
-        BindingUnavailable,
-        EvaluatorUnavailable,
-    ):
-        raise ValueError("branch preparation unavailable") from None
-    else:
-        if isinstance(result, bool):
-            selected = route.positive if result else route.negative
-            failure = None
-        elif isinstance(result, EvaluationError):
-            failure = result.kind.value
-        else:
-            failure = "wrong_result_type"
-    if failure is not None:
-        diagnostics = current_diagnostics()
-        if diagnostics is not None:
-            diagnostics.logger(COMPONENT).emit(FAILED, field=field, reason=failure)
+    branch = graph.nodes[route.owner]
+    if not isinstance(branch, BranchNode):
+        raise ValueError("missing branch")
+    result = await evaluate_branch(
+        context,
+        document,
+        graph,
+        branch,
+        route.when,
+        sites[0],
+        inputs,
+        route.input_name,
+        limits,
+        f"graph.nodes.{route.owner}.config.cases[0].when",
+    )
+    selected = None if result is None else route.positive if result else route.negative
     now = normalise_timestamp(context.clock())
     node = node_instance.c
     status = "succeeded" if selected else "failed"
@@ -197,4 +161,79 @@ async def select_branch(
         now,
         owner_id,
     )
+    return selected
+
+
+async def evaluate_branch(
+    context: ExpiryContext,
+    document: GraphDocument,
+    graph: GraphBody,
+    owner: BranchNode,
+    expression: str,
+    site: CheckedCelSite,
+    inputs: BranchInputs,
+    input_name: str,
+    limits: GraphProjectionReadLimits,
+    field: str,
+    *,
+    condition: bool = True,
+) -> bool | str | None:
+    selected = None
+    checked = site.checked
+    try:
+        summary = parse_structured_output_json(inputs.summary).value
+        variables = InputParameterContexts(
+            document.type_contracts,
+            document.graph.params,
+            CheckedInventoryAdmission(limits.cel.typed_work, limits.cel.typed_bytes),
+        ).context(graph, owner, expression)
+        if isinstance(variables, InputFailure):
+            raise ValueError("missing branch types")
+        roots: dict[str, JsonObject] = {
+            "inputs": {input_name: summary},
+            "params": inputs.params,
+        }
+        admission = ProjectionAdmission(limits.work, limits.scratch_bytes)
+        values = {
+            key: cut_parameter_value(
+                roots[key],
+                prepare_parameter_cut_paths(paths.whole, paths.presence, admission),
+                admission,
+            )
+            for key, paths in checked.projections.items()
+        }
+        evaluator = Evaluator(context.clock)
+        try:
+            result = await evaluator.evaluate(
+                checked,
+                values,
+                {key: variable.type for key, variable in variables.items()},
+                ErrorContext(field),
+                ResultType.BOOL if condition else ResultType.STRING,
+            )
+        finally:
+            await evaluator.close()
+    except ProjectionRejected:
+        failure = "projection_unavailable"
+    except (
+        InventoryAdmissionExhausted,
+        StructuredOutputValidationError,
+        BindingUnavailable,
+        EvaluatorUnavailable,
+    ):
+        raise ValueError("branch preparation unavailable") from None
+    else:
+        if (condition and isinstance(result, bool)) or (
+            not condition and isinstance(result, str)
+        ):
+            selected = result
+            failure = None
+        elif isinstance(result, EvaluationError):
+            failure = result.kind.value
+        else:
+            failure = "wrong_result_type"
+    if failure is not None:
+        diagnostics = current_diagnostics()
+        if diagnostics is not None:
+            diagnostics.logger(COMPONENT).emit(FAILED, field=field, reason=failure)
     return selected

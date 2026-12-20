@@ -29,6 +29,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     require_snapshot_time,
 )
+from kora.db.dependency_reads import BodyIteration
 from kora.db.graph_resource_owner_reads import MAX_OWNER_ROWS
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import transport_limit
@@ -191,6 +192,7 @@ async def _acquire_admission_snapshot(
     periodic_recheck: bool,
     deadline: float,
     agent_only: bool,
+    body: BodyIteration | None,
 ) -> AcquiredAdmissionSnapshot:
     if (
         type(node_id) is not str
@@ -221,6 +223,7 @@ async def _acquire_admission_snapshot(
                 node_row=limits.node_row,
                 run_row=limits.inputs.parent,
                 agent_only=agent_only,
+                body=body,
             )
             if candidate is None:
                 raise AdmissionCandidateUnavailable()
@@ -298,6 +301,7 @@ async def acquire_admission_snapshot(
     periodic_recheck: bool,
     deadline: float,
     agent_only: bool = False,
+    body: BodyIteration | None = None,
 ) -> AcquiredAdmissionSnapshot:
     acquired = False
     try:
@@ -309,6 +313,7 @@ async def acquire_admission_snapshot(
             periodic_recheck,
             deadline,
             agent_only,
+            body,
         )
         acquired = True
         return result
