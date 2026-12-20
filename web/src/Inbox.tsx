@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import { request, type Action, type Review, type View } from './api/inbox'
+import RunState from './RunState'
 import Usage from './Usage'
 
 type Question = { id: string; run: string }
@@ -9,6 +10,11 @@ type Selection = Extract<Action, { kind: 'list' }> | ({ kind: 'read' } & Questio
 type Decision = Extract<Action, { kind: 'submit' }>
 type Props = {
   namespace: string; marker: string; expire: () => void; close: () => void; initial?: Question; checking?: boolean
+}
+
+export function JsonEvidence({ title, json }: { title: string; json: string }) {
+  return <pre role="region" tabIndex={0} aria-label={title}>{json.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))}</pre>
 }
 
 function Deadline({ deadline, now }: { deadline: string; now: number }) {
@@ -26,15 +32,15 @@ function Evidence({ review, now, send, comments, write }: {
   }
   return <article>
     <div className="review-heading">
-      <span className="waiting-label">Waiting for review</span>
+      <RunState state="waiting" review />
       <Deadline deadline={item.deadline} now={now} />
     </div>
-    <h2><bdi>{item.question}</bdi></h2>
+    <h2 tabIndex={-1}><bdi>{item.question}</bdi></h2>
     <p><code>{item.graph} / {item.step}</code> · <code>{item.run_id}</code></p>
     <div className="review-columns">
       <div>
         <h3>Saved result · <code>{item.agent}</code></h3>
-        <pre tabIndex={0}>{json}</pre>
+        <JsonEvidence title="Saved result JSON" json={json} />
         <details><summary>Versions and SHA-256 digests</summary>
           <dl>{Object.entries({
             'Graph version': item.graph_version_id, Graph: item.graph_digest, Attempt: item.attempt_id,
@@ -51,9 +57,10 @@ function Evidence({ review, now, send, comments, write }: {
           : '$' + cost.usd_estimate}</strong> · {cost.completeness} coverage</p>
         <Usage result={result} />
         <h3>Decision</h3>
-        <p>Approval completes this run. Rejection fails it. Neither sends or publishes the result.</p>
+        <p id="decision-effects">Approval completes this run. Rejection fails it. Neither sends or publishes the result.
+          Closing the review discards unsent feedback.</p>
         <label>Feedback (optional)
-          <textarea rows={4} maxLength={2048} value={comments} onChange={event => { write(event.target.value) }} />
+          <textarea aria-describedby="decision-effects" rows={4} maxLength={2048} value={comments} onChange={event => { write(event.target.value) }} />
         </label>
         <div className="graph-pages">
           <button className="approve-review" type="button" onClick={() => { answer('approve') }}>Approve and finish</button>
@@ -68,6 +75,8 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
   const [view, show] = useState<View | null>(null)
   const [draft, save] = useState<{ revision: string; comments: string } | null>(null)
   const [now, tick] = useState(Date.now)
+  const region = useRef<HTMLElement>(null)
+  const origin = useRef<{ id: string; offset: number; cursor?: string } | null>(null)
   const current = useRef<AbortController | null>(null)
   const selected = useRef<Selection | null>(initial ? { kind: 'read', ...initial } : { kind: 'list' })
   const abort = useCallback(() => {
@@ -79,6 +88,9 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     if (marker !== csrfToken()) { expire(); return }
     const controller = new AbortController()
     current.current = controller
+    if (action.kind === 'read' && selected.current?.kind === 'list') {
+      origin.current = { id: action.id, offset: window.scrollY, cursor: selected.current.cursor }
+    }
     selected.current = action.kind === 'submit' ? null : action
     if (action.kind !== 'read') save(null)
     show(null)
@@ -126,30 +138,73 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       abort()
     }
   }, [marker, expire, abort])
-  if (checking) {
-    if (view?.kind === 'review' || view?.kind === 'page') show(null)
-    return null
-  }
+  useLayoutEffect(() => {
+    const panel = region.current
+    const position = view?.kind === 'page' ? origin.current : null
+    if (position) origin.current = null
+    if (!panel || document.querySelector('dialog[open]')) return
+    const active = document.activeElement
+    if (active !== document.body && !panel.contains(active)) return
+    if (position) {
+      const row = panel.querySelector<HTMLButtonElement>(`[data-question="${position.id}"]`)
+      if (row) {
+        window.scrollTo(0, position.offset)
+        row.focus({ preventScroll: true })
+        const bounds = row.getBoundingClientRect()
+        if (bounds.bottom <= 0 || bounds.top >= window.innerHeight) row.scrollIntoView({ block: 'nearest' })
+        return
+      }
+    }
+    panel.querySelector<HTMLElement>('h2, .inbox-error, p[tabindex]')?.focus()
+  }, [view])
+  useLayoutEffect(() => {
+    const panel = region.current
+    return () => {
+      if (!panel?.contains(document.activeElement)) return
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.run-header h1')?.focus()
+      })
+    }
+  }, [])
+  if (checking && (view?.kind === 'review' || view?.kind === 'page')) show(null)
   if (view?.kind === 'review' && Date.parse(view.item.deadline) <= now) {
     save(null)
     show({ kind: 'error', message: 'The deadline has passed.' })
   }
-  return <section className="graph-catalog inbox" data-personal="" aria-label="Inbox" aria-busy={!view}>
+  const list = () => { send({ kind: 'list', cursor: origin.current?.cursor }) }
+  const back = () => {
+    if (view?.kind === 'page' || initial) close()
+    else if (view) list()
+  }
+  return <section className="graph-catalog inbox" ref={region} data-personal="" aria-label="Inbox"
+    onKeyDown={event => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+        event.preventDefault()
+        back()
+      }
+    }}>
     <div className="graph-toolbar">
       <button type="button" onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
-      <button type="button" disabled={!view} onClick={() => { send({ kind: 'list' }) }}>
+      <button type="button" disabled={!view || checking} onClick={list}>
         {view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
       </button>
     </div>
-    {!view && <p role="status">Checking Inbox…</p>}
-    {view?.kind === 'error' && <p role="alert">{view.message}</p>}
-    {view?.kind === 'finished' && <p role="status">{view.status === 'succeeded'
+    {!view && <p tabIndex={-1}>Checking Inbox…</p>}
+    {view?.kind === 'error' && <div className="inbox-error" role="alert" tabIndex={-1}>
+      <p>{view.message}</p>
+      {view.code && <code>{view.code}</code>}
+      {view.requestId && <p>Request <code>{view.requestId}</code></p>}
+      {view.errorRequestId && view.errorRequestId !== view.requestId && <p>Error request <code>{view.errorRequestId}</code></p>}
+    </div>}
+    {view?.kind === 'finished' && <p role="status" tabIndex={-1}>{view.status === 'succeeded'
       ? 'Result approved. Run succeeded.' : 'Result rejected. Run failed.'}</p>}
     {view?.kind === 'page' && <>
-      <h2>Waiting for review</h2>
+      <h2 tabIndex={-1}>Waiting for review</h2>
       {!view.items.length && <p role="status">No pending questions on this page.</p>}
       <ul>{view.items.map(entry => <li key={entry.id}>
-        <button type="button" onClick={() => { send({ kind: 'read', id: entry.id, run: entry.run_id }) }}>
+        <button type="button" data-question={entry.id} onClick={() => {
+          send({ kind: 'read', id: entry.id, run: entry.run_id })
+        }}>
           <strong><bdi>{entry.question}</bdi></strong>
           <Deadline deadline={entry.deadline} now={now} />
           <code>{entry.graph} / {entry.step} · {entry.run_id}</code>

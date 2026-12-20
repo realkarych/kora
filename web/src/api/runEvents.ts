@@ -3,8 +3,9 @@ import type { ApiError, ListRunEventsResponse, RunEvent } from './generated/run-
 import { detachRunEventsBody, RunEventsFailure } from './runEventsBody'
 
 const deadlineMs = 15_000
-const originPattern = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u
-const browserOriginPattern = /^https:\/\/127\.0\.0\.1(?::[1-9][0-9]{0,4})?$/u
+const bearerOriginPattern = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u
+const localOriginPattern = /^https:\/\/127\.0\.0\.1(?::([1-9][0-9]{0,4}))?$/u
+const hostLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
 const namespacePattern = /^[a-z][a-z0-9_]{0,63}$/u
 const ulidPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
 const cursorPattern = /^[A-Za-z0-9_-]{1,8192}$/u
@@ -211,13 +212,28 @@ export function validRunEventsScope(namespace: string, run: string): boolean {
   return exactMatch(namespacePattern, namespace) && prefixedId(run, 'run_')
 }
 
+function allowedLoopbackOrigin(pattern: RegExp, origin: string): boolean {
+  const match = pattern.exec(origin)
+  return match !== null && match[0] === origin && (match[1] === undefined || Number(match[1]) <= 65_535)
+}
+
+export function allowedBrowserOrigin(origin: string): boolean {
+  if (typeof document === 'undefined'
+    || document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') !== 'oidc') {
+    return allowedLoopbackOrigin(localOriginPattern, origin)
+  }
+  if (origin !== window.location.origin) return false
+  const url = URL.parse(origin)
+  return url !== null && url.protocol === 'https:' && url.origin === origin && url.port !== '0'
+    && url.hostname.length <= 253 && url.hostname.split('.').every(label => exactMatch(hostLabelPattern, label))
+}
+
 function destination(input: RequestInput, browser: boolean): Destination {
-  const origin = (browser ? browserOriginPattern : originPattern).exec(input.origin)
   const token = browser ? undefined : bearerToken(input.authorization ?? '') ?? undefined
+  const allowed = browser ? allowedBrowserOrigin(input.origin)
+    : allowedLoopbackOrigin(bearerOriginPattern, input.origin) && token !== undefined
   const { namespace, run, limit, cursor: position } = input
-  const port = origin?.[1]
-  if (origin?.[0] !== input.origin || (!browser && (port === undefined || Number(port) > 65_535 || token === undefined))
-    || !validRunEventsScope(namespace, run)
+  if (!allowed || !validRunEventsScope(namespace, run)
     || (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100))
     || (position != null && !cursor(position))) throw new RunEventsFailure('destination_policy')
 
@@ -348,4 +364,4 @@ export function readBrowserRunEvents(input: BrowserSelection): Promise<RunEvents
   return readPage({ ...input, authorization: undefined, origin: window.location.origin, fetch: request => window.fetch(request) }, true)
 }
 
-export { browserOriginPattern, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern, runBudget, validJsonUnicode }
+export { cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern, runBudget, validJsonUnicode }

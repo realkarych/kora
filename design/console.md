@@ -12,6 +12,8 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 
 In server mode, `GET /` redirects (`303`) to `/console/session`. When serving console HTML, the API injects `<meta name="kora-auth-mode" content="oidc" />` when team OIDC sign-in is active or `"local"` in personal mode. When signed out, team mode displays a **Sign in with OIDC** link to `/api/v1/auth/oidc/login`; personal mode keeps the `kora open` command and does not render that link. Static Vite previews omit the meta tag and default to `"local"`.
 
+The [browser clients](../web/src/api/runEvents.ts) use the console page’s own HTTPS origin. Only the exact `oidc` marker allows a team DNS name or IPv4 address. Personal mode, a missing marker and any other value require `127.0.0.1`. The separate bearer client for run events accepts only `http://127.0.0.1:<port>`. Explicit ports must be in the range 1–65535.
+
 ### Reviewing a team result
 
 The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.
@@ -20,13 +22,17 @@ On **Your session**, choose **Inbox** beside the namespace, or choose **Review i
 
 A 403 on the saved result closes the review and clears the draft as soon as the status arrives, even if the response body is unreadable. A malformed response alone does not revoke review access. The run history stays available, and the next session check can restore the option to review. A refusal from Inbox alone can reflect missing approval rights and does not sign the reviewer out.
 
+Opening a question moves keyboard focus to its heading. Tab to read the saved JSON in a named scrollable region. The JSON view escapes directional controls and line and paragraph separators, just like the run result. Changes to the countdown stay outside live announcements. Loading, errors and receipts take focus when they replace the focused question. If focus is elsewhere, the Inbox leaves it there and announces errors and receipts without scrolling.
+
+Press Escape to discard unsent feedback and return to the list or to **Review in Inbox** on the run. Returning to the list reads the originating page again and restores the row and scroll position when the question remains. If the row disappears, focus moves to the list heading. If a decision cannot be confirmed, check the run before answering again. A stale response can mean a changed result, expired question or previous answer. The console reports that uncertainty without interpreting server message text.
+
 Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.
 
 ### Starting a published graph
 
 Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a publication or rollback changed the default before the form opened, reload the list and choose again.
 
-The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission.
+The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission. Each input references its description and any local error. An invalid submission moves focus to the affected field. Tab into the expanded schema to scroll it with the keyboard.
 
 **Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page. Use **Reload latest** to follow progress and read the saved result when available. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. A 403 can arrive after the server records a run. In this case the console clears the form and warns the operator to check for an existing run. Leaving the form discards the key and the draft. Starting again can create a second run.
 
@@ -37,6 +43,8 @@ After `kora open`, find the namespace on **Your session** and choose **Open run 
 Choose **Your session** from a run to reload the first page of access, including after a refusal. Back and Forward also recheck the destination. The server authorizes each event read independently. If a refreshed, complete session list excludes the namespace, the console clears the displayed history and inspector even when you cancel an event read. A partial page alone cannot establish that access was removed. The Account dialog on a run only shows access and session controls.
 
 You can also open `/console/runs/{namespace}/{run_id}` directly or choose **Open run by ID** on another run in the same namespace. The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per node instance on the displayed page, in event order. This is a partial history. Only a matching attempt ID connects a node event to the named final step. The event inspector retains the original IDs and attempt history.
+
+The event list identifies the latest or earlier page and when Kora observed it. Earlier pages also show this context above the summary and in the inspector. A retained page and any open inspector immediately show **Stale history** while the console checks for updates. Rechecking access hides the review and its actions. If you interrupt a recheck while following an attempt, use **Reload latest** to refresh stale history.
 
 Choose **Inspect step** beside an instance ID to see its events and distinct attempts on this page. Select an attempt and choose **Follow this attempt** to look through earlier pages. **Return to selected event** rechecks the original page. Close the inspector to return focus to the step. If a newer node event replaces the selected row, select the step again.
 
@@ -51,6 +59,8 @@ The feedback table pairs each topic's reported unique customer count with its so
 In **Inspect step**, select an attempt and choose **Show attempt cost**. The inspector shows that attempt's status, estimate, usage coverage and model reports, including for a failed attempt. It matches the attempt ID in the current run and checks the node instance ID when the event supplies one. A missing attempt has its own notice. An unknown price, a known subtotal and subscription usage remain distinct. Returning to an attempt requires a fresh read.
 
 Choose **Show cost by attempt** on the run page, including for a failed run. The [cost section](../web/src/RunCost.tsx) reads the [whole run](interfaces.md#inspect-recorded-run-cost) independently of the displayed events and saved output. Compare the total with each step and its attempts. **Refresh cost** reads the latest retained reports. Rechecking history, changing runs or signing out clears the breakdown. No transcript grant is needed to inspect cost.
+
+A cancellation cause records a cancellation request. An unsettled attempt can still need cleanup, even on a cancelled run. Neither the run event nor the cost report certifies physical resource release. A missing report, an interrupted read and a denied read have separate recovery messages. Inbox and cost errors show validated codes and safe request IDs when available. An unreadable error body cannot override a 401 or 403. Losing run access clears run history, while a refusal limited to Inbox leaves permitted history visible.
 
 ## Navigation and actions
 
@@ -77,6 +87,8 @@ A run URL identifies the namespace and run. Never put credentials or unbounded p
 | Waiting for a person | Amber ring | Requested input, deadline and link to the Inbox item |
 | Succeeded | Green check | Result, evidence and next step |
 | Failed | Red cross | Cause and available recovery action |
+
+The [state labels](../web/src/RunState.tsx) use an amber ring for a review question. In history, this requires a matching `approval.requested` after the latest `node.waiting` for the same instance, with no later approval event closing or replacing the request. A wait without that evidence has a blue dot and an unknown reason. A gray diamond marks an unknown state alongside its original event name. Only the latest page with one such wait can offer **Review in Inbox**, subject to current access and a fresh question read. For several waits, choose the question from Inbox. The shortcut checks the v1 question by node ID. The event page does not identify a bound approval or expose its separate question ID.
 
 Always pair color with a shape and a state word. Preserve the underlying reason. A cancelled run can still have work awaiting cleanup. Show it. Keep node locations steady while events arrive. Avoid blinking indicators, layout jumps and animations that suggest progress when a worker is waiting.
 

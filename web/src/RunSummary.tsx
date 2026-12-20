@@ -1,7 +1,8 @@
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import Inbox from './Inbox'
+import Inbox, { JsonEvidence } from './Inbox'
+import RunState from './RunState'
 import { csrfToken } from './api/currentSession'
 import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
@@ -19,6 +20,7 @@ type StepProps = {
   inspectStep: (event: RunEvent, stepId: string) => void
 }
 type Props = StepProps & {
+  historical: boolean
   namespace: string
   run: string
   marker: string
@@ -71,25 +73,14 @@ function Report({ topics }: { topics: Topic[] }) {
   </table>
 }
 
-const states = new Map([
-  ['succeeded', ['', 'Succeeded']],
-  ['failed', ['×', 'Failed']],
-  ['cancelled', ['–', 'Cancelled']],
-  ['ready', ['●', 'Ready']],
-  ['queued', ['●', 'Queued']],
-  ['waiting', ['●', 'Waiting']],
-  ['started', ['●', 'Started']],
-  ['created', ['–', 'Created']],
-])
-
-function State({ state, run }: { state: string; run?: boolean }) {
-  const word = states.get(state)
-  return word && <strong className="run-state" data-state={state}>
-    {state === 'succeeded' ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M2 8l4 4 8-9" fill="none" stroke="currentColor" strokeWidth="2" />
-    </svg> : <span aria-hidden="true">{word[0]}</span>}
-    {run ? 'Run ' + state : word[1]}
-  </strong>
+function reviewRequested(events: RunEvent[], wait: RunEvent) {
+  const node = wait.node_instance_id
+  if (!node || wait.kind !== 'node.waiting' || wait.attempt_id !== null) return false
+  if (events.some(event => !event.node_instance_id && !event.attempt_id
+    && ['run.succeeded', 'run.failed', 'run.cancelled'].includes(event.kind))) return false
+  const request = events.find(event => event.node_instance_id === node && event.kind.startsWith('approval.'))
+  return request?.kind === 'approval.requested' && request.attempt_id === null && request.id > wait.id
+    && events.find(event => event.node_instance_id === node && event.kind.startsWith('node.')) === wait
 }
 
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
@@ -120,7 +111,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
         const final = result && event.attempt_id === 'att_' + result.attempt_id
         const stepId = 'step-' + event.id
         return <li key={node}>
-          {states.has(state) ? <State state={state} /> : <EventKind event={event} />}
+          <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
           {final && <code>{result.node_path}</code>}
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
             aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
@@ -143,8 +134,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
 function Output({ saved }: { saved: Saved }) {
   const topics = report(saved.result.output)
   const title = saved.full ? 'Result JSON' : 'Output JSON'
-  const json = <pre tabIndex={0} aria-label={title}>{saved.json.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
-    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))}</pre>
+  const json = <JsonEvidence title={title} json={saved.json} />
   return <>
     <div className="output-heading">
       <h2>{topics ? 'Feedback report' : title}</h2>
@@ -179,11 +169,15 @@ function Summary({ events, inspectStep, inspecting, saved, children }: StepProps
   saved?: Saved
   children?: React.ReactNode
 }) {
-  const state = saved?.result.status ?? runEvent(events)?.kind.slice('run.'.length)
+  const event = runEvent(events)
+  const state = saved?.result.status ?? event?.kind.slice('run.'.length)
   return <section className="run-summary" aria-label="Run summary" tabIndex={-1}>
     <div className="run-output">
       <div className="result-status">
-        {state && states.has(state) ? <State run state={state} /> : <strong>Saved result</strong>}
+        {state !== undefined
+          ? <RunState run state={state}>{event && <EventKind event={event} />}</RunState>
+          : <strong>No run state on this page</strong>}
+        {state === 'cancelled' && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>
       {saved && <Output saved={saved} />}
@@ -246,20 +240,29 @@ function RunStatus(props: Props) {
 
 function RunReview({ namespace, run, marker, expire, access, id }: Props & { id: string }) {
   const [review, open] = useState(false)
+  const opener = useRef<HTMLButtonElement>(null)
+  const offset = useRef(0)
   if (review) return <Inbox namespace={namespace} marker={marker} expire={expire}
-    initial={{ id, run }} checking={access !== 'reviewer'} close={() => { open(false) }} />
-  return access === 'reviewer' && <button type="button" onClick={() => { open(true) }}>Review in Inbox</button>
+    initial={{ id, run }} checking={access !== 'reviewer'} close={() => {
+      flushSync(() => { open(false) })
+      window.scrollTo(0, offset.current)
+      opener.current?.focus({ preventScroll: true })
+    }} />
+  return access === 'reviewer' && <button ref={opener} type="button" onClick={() => {
+    offset.current = window.scrollY
+    open(true)
+  }}>Review in Inbox</button>
 }
 
 export default function RunSummary(props: Props) {
   const { access, events } = props
-  const waiting = events.find(event => event.kind === 'node.waiting' && event.node_instance_id)
-  const id = waiting?.node_instance_id
-  const requested = id && events.some(event => event.kind === 'approval.requested' && event.node_instance_id === id)
-    && events.find(event => event.node_instance_id === id && event.kind.startsWith('node.')) === waiting
+  const requests = events.filter(event => reviewRequested(events, event))
+  const id = requests.length === 1 ? requests[0]?.node_instance_id : null
   const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
   return <>
     <RunStatus {...props} />
-    {keepReview && requested && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
+    {access === 'reviewer' && requests.length > 1 && !props.historical && !props.inspecting &&
+      <p>Several steps await review. Open Inbox from Your session to choose a question.</p>}
+    {keepReview && id && !props.historical && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
   </>
 }

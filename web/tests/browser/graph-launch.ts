@@ -39,11 +39,21 @@ async function appearance(page: Page, output: string) {
   assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), card.params_schema)
   assert(await page.getByText('Required', { exact: true }).isVisible())
   assert(await page.getByRole('form').getByText('Supply 1 to 1000', { exact: false }).isVisible())
-  for (const width of [1280, 768, 375, 320]) {
-    await page.setViewportSize({ width, height: 900 })
-    await page.emulateMedia({ colorScheme: width === 375 ? 'dark' : 'light' })
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    await page.screenshot({ path: join(output, `launch-${String(width)}.png`), fullPage: true })
+  await page.keyboard.press('Tab')
+
+  assert(await page.getByRole('region', { name: 'Published input schema' }).evaluate(el => el === document.activeElement))
+  await responsive(page, output, 'launch')
+}
+
+async function responsive(page: Page, output: string, name: string) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    for (const width of [1280, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({ path: join(output, `${name}-${colorScheme}-${String(width)}.png`), fullPage: true })
+    }
   }
 }
 
@@ -168,10 +178,14 @@ export async function graphLaunchChecks(output: string) {
     await inspect(page)
     await appearance(page, output)
 
+    assert.equal(await field.getAttribute('aria-describedby'), 'description-0')
     await field.fill('[invalid]')
     await send.press('Enter')
     await page.getByText(/Enter a JSON value/u).waitFor()
 
+    assert(await field.evaluate(el => el === document.activeElement))
+    assert.equal(await field.getAttribute('aria-invalid'), 'true')
+    assert.equal(await field.getAttribute('aria-describedby'), 'description-0 input-error')
     assert.equal(submissions.length, 0)
     const messages = '[{"id":"M1","customer_id":"C1","text":"Late delivery"}]'
     const extra = page.getByRole('textbox', { name: /Additional/u })
@@ -181,6 +195,9 @@ export async function graphLaunchChecks(output: string) {
     await page.getByText('Supply each parameter only once.').waitFor()
 
     assert.equal(submissions.length, 0)
+    assert(await extra.evaluate(el => el === document.activeElement))
+    assert.equal(await extra.getAttribute('aria-describedby'), 'parameter-help input-error')
+    assert.equal(await field.getAttribute('aria-invalid'), 'false')
     await extra.fill('{"count":9007199254740993}')
     await send.click()
     await page.getByRole('table', { name: 'Feedback report' }).waitFor()
@@ -342,11 +359,7 @@ export async function graphLaunchChecks(output: string) {
     await page.getByText('Versions and SHA-256 digests').click()
     await page.getByText(item.result_digest).waitFor()
     assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), saved.output)
-    for (const width of [1280, 375, 320]) {
-      await page.setViewportSize({ width, height: 900 })
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-      await page.screenshot({ path: join(output, `inbox-${String(width)}.png`), fullPage: true })
-    }
+    await responsive(page, output, 'inbox')
     await page.getByRole('textbox', { name: /Feedback/u }).fill('Please revise')
     const refreshed = page.waitForResponse(origin + root + 'inbox/' + item.id)
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
@@ -354,12 +367,17 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(await page.getByRole('textbox', { name: /Feedback/u }).inputValue(), 'Please revise')
     await page.getByRole('button', { name: 'Reject' }).click()
     await page.getByText(/changed, expired/u).waitFor()
+
+    assert(await page.locator('.inbox-error').evaluate(el => el === document.activeElement))
+    assert.deepEqual(await page.locator('.inbox-error code').allTextContents(), ['API006', 'req_synthetic'])
+    assert.doesNotMatch(await page.locator('.inbox').innerText(), /private details/u)
     assert.equal(await page.locator('pre').count(), 0)
     reviewOutput = nestedOutput('array', 17)
     await page.getByRole('button', { name: 'All questions' }).click()
 
     await page.getByText(item.question).click()
-    await page.getByText('Could not load the Inbox. Try again.').waitFor()
+    await page.getByText('The API response was invalid. Try again.').waitFor()
+    assert.equal(await page.locator('.inbox-error code').textContent(), 'CLT003')
 
     assert.equal(await page.locator('pre').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
@@ -371,6 +389,8 @@ export async function graphLaunchChecks(output: string) {
     await page.getByRole('button', { name: 'Approve and finish' }).click()
     await page.getByText('Result approved. Run succeeded.').waitFor()
 
+    assert(await page.getByRole('status').filter({ hasText: 'Result approved. Run succeeded.' })
+      .evaluate(el => el === document.activeElement))
     assert.deepEqual(answers, [
       { decision: 'reject', revision, comments: 'Please revise' },
       { decision: 'approve', revision, comments: '' },

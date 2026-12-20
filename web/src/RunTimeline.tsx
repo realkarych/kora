@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventKind, HistoryTime } from './EventInspector'
 import RunCost from './RunCost'
@@ -18,7 +19,7 @@ type Inspection = Selection & { stepId?: string }
 type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
-  | { kind: 'ready'; displayed: DisplayedPage; missing?: string }
+  | { kind: 'ready'; displayed: DisplayedPage; missing?: string; stale?: boolean; checkingAccess?: boolean }
   | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
 
@@ -162,7 +163,8 @@ export default function RunTimeline({
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
     const timer = window.setTimeout(() => {
-      if (owned.current === request) setView(view => view.kind === 'loading' ? { ...view, label: 'Loading events…' } : view)
+      if (owned.current === request) setView(view => view.kind === 'loading' && !view.displayed
+        ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
     request.signal.addEventListener('abort', () => { window.clearTimeout(timer) }, { once: true })
     const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: 20, signal: request.signal })
@@ -188,11 +190,11 @@ export default function RunTimeline({
         else restore.current = true
         const missing = target.selection.stepId ? 'The selected step or attempt has changed. Inspect the step again.'
           : 'The selected event or its attempt is no longer on this page.'
-        setView({ kind: 'ready', displayed: { page: result.page, cursor }, missing: confirmed ? undefined : missing })
+        setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
       } else {
         const position = restoring.current
         select(current => checkedSelection(result.page, position?.selection ?? current))
-        setView({ kind: 'ready', displayed: { page: result.page, cursor } })
+        setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate })
       }
     } else if (result.kind !== 'cancelled') {
       restoring.current = null
@@ -217,7 +219,7 @@ export default function RunTimeline({
     const abort = () => { owned.current?.abort(); owned.current = null }
     const focus = () => {
       abort()
-      void load(requested.current, 'focus')
+      flushSync(() => { void load(requested.current, 'focus') })
     }
     queueMicrotask(() => { if (current) void load(null, 'initial') })
     window.addEventListener('focus', focus)
@@ -226,6 +228,16 @@ export default function RunTimeline({
 
   const busy = view.kind === 'loading'
   const page = displayed?.page
+  const historical = displayed?.cursor != null
+  const interrupted = view.kind === 'ready' && !!view.stale
+  const checking = view.kind === 'ready' && !!view.checkingAccess && access === 'checking'
+  const stale = busy || checking || interrupted
+  const freshness = (attempt = false) => page && (stale || historical) && <div className="history-freshness" data-stale={stale}>
+    {stale && <strong>{interrupted ? 'Stale history. Reload latest to check again.'
+      : busy && !view.revalidating ? 'Stale history. Loading events…'
+        : 'Stale history. Checking for updates…'}</strong>}
+    {!attempt && (historical ? 'Earlier page · ' : 'Latest page · ')}Observed <HistoryTime timestamp={page.observed_at} />
+  </div>
   const keepSummary = view.kind === 'ready' || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
   const inspectingStep = selection?.stepId ?? origin?.selection.stepId
@@ -245,7 +257,7 @@ export default function RunTimeline({
     owned.current?.abort()
     owned.current = null
     setView(current => current.kind === 'loading' && current.displayed
-      ? { kind: 'ready', displayed: current.displayed } : current)
+      ? { kind: 'ready', displayed: current.displayed, stale: revalidating } : current)
     if (revalidating) refreshed()
   }, [refreshed])
 
@@ -269,7 +281,7 @@ export default function RunTimeline({
       return visit(target, offset)
     }} />
 
-  const cost = view.kind === 'ready' && !suspended && !origin && <RunCost
+  const cost = view.kind === 'ready' && !stale && !suspended && !origin && <RunCost
     key={selection?.attempt}
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
     namespace={namespace} run={run} marker={marker} expire={expire}
@@ -278,7 +290,8 @@ export default function RunTimeline({
       select(null)
       requested.current = null
       restore.current = true
-      setView(historyFailure(failure))
+      setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
+        message: 'Access to this run was denied. Check your namespace access in Your session.' })
       refreshed()
     }} />
 
@@ -289,18 +302,21 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {!source && !origin && destination}
-    {page && keepSummary && <RunSummary namespace={namespace} run={run} events={page.items} revokeReview={revokeReview}
+    {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
+    {page && keepSummary && <RunSummary historical={historical} namespace={namespace} run={run}
+      events={page.items} revokeReview={revokeReview}
       inspectStep={(event, stepId) => {
         if (marker !== csrfToken()) { expire(); return }
         select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
       }}
-      access={busy ? 'refreshing' : access} marker={marker} expire={expire} inspecting={!inspectingStep && (!!source || !!origin)} />}
+      access={busy || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
+      inspecting={!inspectingStep && (!!source || !!origin)} />}
     {!source && cost}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>
         {page && <>
-          <span>Newest first · {page.items.length} on this page</span>
+          <span>{historical ? 'Earlier page' : 'Latest page'} · Newest first · {page.items.length} on this page</span>
           <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
         </>}
       </div>}
@@ -325,15 +341,15 @@ export default function RunTimeline({
           onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
       </div>
       {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
-        stepId={selection.stepId} cost={cost}
+        stepId={selection.stepId} freshness={freshness()} cost={cost}
         attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}
       </EventInspector>}
       {!suspended && origin && displayed && <AttemptHistory key={displayed.cursor} run={run}
-        stepId={origin.selection.stepId}
+        stepId={origin.selection.stepId} freshness={freshness(true)}
         attempt={origin.selection.attempt} openerId={origin.selection.event} events={page.items}
-        latest={displayed.cursor === null} more={cursor != null} busy={busy} loading={busy ? view.label : undefined}
+        latest={displayed.cursor === null} more={cursor != null} busy={busy}
         close={close} earlier={() => { if (cursor != null) void load(cursor, 'traverse') }}
         restart={reloadLatest} returnToEvent={() => {
           returning.current = origin
