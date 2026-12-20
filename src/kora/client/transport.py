@@ -59,7 +59,7 @@ from kora.ir.structured_output import (
     parse_structured_output,
     structured_output_digest,
 )
-from kora.models.action_status import ExternalActionPage
+from kora.models.action_status import ActionsQuery, ExternalActionPage
 from kora.models.artifacts import (
     ARTIFACT_DETAIL_BYTES,
     ARTIFACT_PAGE_BYTES,
@@ -93,7 +93,7 @@ from kora.models.launchable_graphs import (
 )
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_cost import COST_BYTES, RunCostTree
-from kora.models.run_events import PAGE_BYTES, RunEventPage
+from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, RunEventPage
 from kora.models.run_list import (
     RUN_LIST_BYTES,
     RunListPage,
@@ -1103,6 +1103,15 @@ class KoraClient:
             response = ExternalActionPage.model_validate(value)
             if response.run_id != run_id:
                 raise ValueError("the response identifies a different run")
+            query = ActionsQuery(
+                limit=DEFAULT_LIMIT if limit is None else int(limit), cursor=cursor
+            )
+            count = len(response.items)
+            if count > query.limit or (
+                response.next_cursor is not None
+                and (count != query.limit or response.next_cursor == query.cursor)
+            ):
+                raise ValueError("invalid action page continuation")
             return ListedActions(response, value)
 
         return await self._request_json(

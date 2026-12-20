@@ -766,6 +766,7 @@ async def test_dispatch_refuses_deleted_branch_without_github_post(
         ("expired", "expired", "failed", "running", "approval_expired"),
         ("approved", "cancelled", "succeeded", "running", "wait_cancelled"),
         ("approved", "resolved", "succeeded", "cancelled", "run_cancelled"),
+        ("approved", "resolved", "succeeded", "failed", "run_failed"),
     ],
 )
 async def test_dispatch_refuses_non_approved_states_without_github_post(
@@ -1091,7 +1092,17 @@ async def test_dispatch_cancellation_during_remote_call_emits_unknown(
         started = asyncio.Event()
         release = asyncio.Event()
         fake_reader = FakeHeadReader(head=harness.published.head)
-        fake_crs = FakeChangeRequests(create_started=started, create_release=release)
+        recovery = _search_for(harness.recovery_search, harness.published)
+        fact = _draft_fact(
+            dispatch.call.intent.repository_id,
+            harness.published.head,
+            harness.published.base,
+        )
+        fake_crs = FakeChangeRequests(
+            create_started=started,
+            create_release=release,
+            lookup_result=ChangeRequestResult("observed", (fact.identity,), fact),
+        )
 
         task = asyncio.create_task(
             dispatch_draft_change_request(
@@ -1110,17 +1121,37 @@ async def test_dispatch_cancellation_during_remote_call_emits_unknown(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-
         after = await _observation(database, seeded)
-        assert during == after
+        recovered = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            fake_reader,
+            fake_crs,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            recovery_search=recovery,
+            recovery_context=harness.recovery_context,
+        )
+        events = _finished_events(harness.capture)
+
         assert during.draft_action is not None
+        assert during.draft_action.create_in_progress
+        released = during.draft_action.model_copy(update={"create_in_progress": False})
+        assert after == during.model_copy(update={"draft_action": released})
         assert during.draft_action.status == "unknown"
         assert during.draft_action.create_attempted is True
         assert len(fake_crs.create_calls) == 1
-        events = _finished_events(harness.capture)
+        assert fake_crs.lookup_calls == [recovery]
+        assert recovered.status == "observed"
+        assert recovered.reconciled
         assert [
             (e.get("status"), e.get("reason"), e.get("draft_confirmed")) for e in events
-        ] == [("unknown", "cancelled_during_dispatch", False)]
+        ] == [
+            ("unknown", "cancelled_during_dispatch", False),
+            ("observed", "reconciled_after_unknown", True),
+        ]
 
 
 @pytest.mark.asyncio
@@ -1659,3 +1690,214 @@ async def test_unknown_retry_requires_original_intent_and_never_repeats_create(
         assert saved.draft_action is not None
         assert saved.draft_action.status == "unknown"
         assert saved.draft_action.reason == "create_timeout"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older_open", [False, True])
+async def test_retry_cannot_settle_outstanding_create_from_an_older_pr(
+    database: Database, tmp_path: Path, older_open: bool
+) -> None:
+    scenario = ChangeRequestCase.PREEXISTING
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        recovery = _search_for(harness.recovery_search, harness.published)
+        existing = harness.server.initial_state(scenario)
+        if older_open:
+            existing.records[0] = PullRequest(
+                NUMBER, harness.published.head, harness.published.base
+            )
+        harness.server.cases[scenario] = existing
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class PausedCreate(FakeChangeRequests):
+            async def create_change_request(
+                self, request: ChangeRequestDispatch, ctx: ProtocolContext
+            ) -> ChangeRequestResult:
+                started.set()
+                await release.wait()
+                return await harness.provider.create_change_request(request, ctx)
+
+        creator = asyncio.create_task(
+            dispatch_draft_change_request(
+                database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                harness.provider,
+                PausedCreate(),
+                dispatch,
+                harness.context,
+                harness.create_context,
+            )
+        )
+        try:
+            await started.wait()
+            units = database.units_in_flight()
+            marker = await _observation(database, seeded)
+            retry = await dispatch_draft_change_request(
+                database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                harness.provider,
+                harness.provider,
+                dispatch,
+                harness.context,
+                harness.create_context,
+                recovery_search=recovery,
+                recovery_context=harness.recovery_context,
+            )
+            during = await _observation(database, seeded)
+        finally:
+            release.set()
+            created = await creator
+        saved = await _observation(database, seeded)
+
+        assert units == 0
+        assert retry.status == "unknown"
+        assert marker == during
+        assert marker.draft_action is not None
+        assert marker.draft_action.create_in_progress
+        assert created.status == "created"
+        assert created.acknowledged_create
+        assert saved.draft_action is not None
+        assert saved.draft_action.status == "created"
+        assert saved.draft_action.number == NUMBER + 1
+        assert not saved.draft_action.create_in_progress
+        assert existing.counts() == (1, 2)
+        assert existing.list_reads == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_recovery_after_restart_requires_consistent_create_evidence(
+    database: Database, tmp_path: Path, damaged: bool
+) -> None:
+    scenario = ChangeRequestCase.RESPONSE_LOSS
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        recovery = _search_for(harness.recovery_search, harness.published)
+        lost = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            harness.provider,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+        observation = await _observation(database, seeded)
+        async with database.transaction() as writer:
+            await writer.execute(select(1))
+            await TransitionLocks(writer).acquire_run(seeded.run_id)
+            if damaged:
+                document = observation.model_dump(mode="json")
+                document["draft_action"]["create_attempted"] = False
+                await writer.execute(
+                    update(wait)
+                    .where(wait.c.id == seeded.wait_id)
+                    .values(observation=document)
+                )
+            else:
+                await writer.execute(
+                    update(run)
+                    .where(run.c.id == seeded.run_id)
+                    .values(
+                        status="failed",
+                        finished_at=seeded.clock.now(),
+                        updated_at=seeded.clock.now(),
+                    )
+                )
+        await database.close()
+        restored = Database(database.settings)
+        head = FakeHeadReader()
+
+        try:
+            retry = await dispatch_draft_change_request(
+                restored,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                head,
+                harness.provider,
+                dispatch,
+                harness.context,
+                harness.create_context,
+                recovery_search=recovery,
+                recovery_context=harness.recovery_context,
+            )
+            saved = None if damaged else await _observation(restored, seeded)
+        finally:
+            await restored.close()
+
+        assert lost.status == "unknown"
+        assert observation.draft_action is not None
+        assert observation.draft_action.reason == "create_outcome_unknown"
+        assert observation.draft_action.create_attempted
+        assert head.calls == 0
+        assert harness.server.cases[scenario].counts() == (1, 1)
+        if damaged:
+            assert retry.status == "refused"
+            assert retry.reason == "observation_invalid"
+            assert harness.server.cases[scenario].list_reads == 0
+        else:
+            assert retry.status == "observed"
+            assert retry.reconciled
+            assert harness.server.cases[scenario].list_reads == 1
+            assert saved is not None
+            assert saved.draft_action is not None
+            assert saved.draft_action.status == "reconciled"
+            assert saved.draft_action.number == NUMBER
+
+
+@pytest.mark.asyncio
+async def test_precreate_timeout_allows_retry_after_fresh_checks(
+    database: Database, tmp_path: Path
+) -> None:
+    scenario = ChangeRequestCase.CREATE
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        precreate = _search_for(harness.precreate_search, harness.published)
+        head = FakeHeadReader()
+        timed_out = FakeChangeRequests(lookup_error=TimeoutError())
+
+        first = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            head,
+            timed_out,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            precreate_search=precreate,
+            precreate_context=harness.precreate_context,
+        )
+        before = await _observation(database, seeded)
+        second = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            head,
+            harness.provider,
+            dispatch,
+            harness.context,
+            harness.create_context,
+            precreate_search=precreate,
+            precreate_context=harness.precreate_context,
+        )
+        after = await _observation(database, seeded)
+
+        assert first.status == "unknown"
+        assert before.draft_action is not None
+        assert before.draft_action.reason == "precreate_timeout"
+        assert not before.draft_action.create_attempted
+        assert timed_out.lookup_calls == [precreate]
+        assert timed_out.create_calls == []
+        assert head.calls == 2
+        assert second.status == "created"
+        assert after.draft_action is not None
+        assert after.draft_action.status == "created"
+        assert harness.server.cases[scenario].counts() == (1, 1)
+        assert harness.server.cases[scenario].list_reads == 1

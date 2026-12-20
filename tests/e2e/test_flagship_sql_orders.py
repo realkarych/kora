@@ -1130,7 +1130,7 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
                 approval.approval_id,
                 BoundInboxAnswer(revision=review.revision, decision="approve"),
             )
-        outcome = await dispatch_draft_change_request(
+        initial = await dispatch_draft_change_request(
             database,
             approval.scope.namespace_id,
             approval.approval_id,
@@ -1144,15 +1144,12 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
             recovery_search=None if restart else recovery,
             recovery_context=None if restart else recovery_context,
         )
+        unknown = None
         if restart:
             await database.close()
             restored = Database(database.settings)
             try:
                 unknown = await _read_action(restored, approval, env)
-                assert unknown.status == "unknown"
-                assert unknown.confirmed_draft is None
-                assert unknown.url is None
-                assert outcome.status == "unknown"
                 outcome = await dispatch_draft_change_request(
                     restored,
                     approval.scope.namespace_id,
@@ -1175,9 +1172,16 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
             finally:
                 await reopened.close()
         else:
+            outcome = initial
             action = await _read_action(database, approval, env)
         events = _finished_events(env.capture)
 
+        if restart:
+            assert initial.status == "unknown"
+            assert unknown is not None
+            assert unknown.status == "unknown"
+            assert unknown.confirmed_draft is None
+            assert unknown.url is None
         assert action.status == "reconciled"
         assert action.confirmed_draft is True
         assert action.reason == "reconciled_after_unknown"
