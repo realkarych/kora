@@ -5,7 +5,7 @@ import type { Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
-import { costReport } from './run-cost.ts'
+import { costFailureChecks, costReport } from './run-cost.ts'
 import { saved } from './run-result.ts'
 
 const origin = 'https://127.0.0.1:44443'
@@ -20,7 +20,7 @@ const retry = 'att_01JCE8H63M86YBS2P0NN4R3JDN'
 const first = 'att_01JCE8H63M86YBS2P0NN4R3JDP'
 const unrelated = 'att_01JCE8H63M86YBS2P0NN4R3JDQ'
 
-function row(index: number, kind: string, instance: string, attempt: string | null) {
+function row(index: number, kind: string, instance: string | null, attempt: string | null) {
   return {
     id: 'event_01JCE8H63M86YBS2P0NN4R3JD' + String(index), run_id: run, at: observed, kind,
     node_instance_id: instance, attempt_id: attempt, actor: { kind: 'system', component: 'scheduler' },
@@ -47,6 +47,45 @@ const review = {
   cost: { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' },
 }
 
+async function inspectStates(page: Page, directory: string) {
+  const summary = page.getByRole('region', { name: 'Run summary' })
+  const states = summary.locator('.run-state')
+  const request = page.getByRole('button', { name: 'Review in Inbox' })
+  await request.waitFor()
+  await page.evaluate(async () => { await document.fonts.ready })
+
+  assert.deepEqual(await states.allTextContents(), [
+    'Waiting · reason unknown', 'Waiting for review', 'Running', 'Skipped', 'Cancellation requested',
+  ])
+  assert.equal(await states.locator('svg[aria-hidden="true"]').count(), 5)
+  assert.equal(await summary.locator('[data-shape="person"]').count(), 1)
+  assert.match(await summary.innerText(), /Unknown state · run.future/u)
+  assert.match(await summary.innerText(), /Unknown state · node.future/u)
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    for (const width of [1280, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      assert.equal(await states.nth(1).evaluate(el => getComputedStyle(el).color),
+        colorScheme === 'light' ? 'rgb(134, 84, 0)' : 'rgb(255, 196, 110)')
+      assert.equal(await states.first().evaluate(el => getComputedStyle(el).color),
+        colorScheme === 'light' ? 'rgb(21, 90, 178)' : 'rgb(137, 189, 255)')
+      await summary.screenshot({ path: join(directory, `states-${colorScheme}-${String(width)}.png`) })
+    }
+  }
+  await page.emulateMedia({ forcedColors: 'active' })
+  await page.setViewportSize({ width: 768, height: 900 })
+  await summary.evaluate(el => { el.style.zoom = '2' })
+  await request.focus()
+
+  assert(await page.evaluate(() => matchMedia('(forced-colors: active)').matches && document.documentElement.scrollWidth <= innerWidth))
+  assert(await states.nth(1).locator('circle').evaluate(el => getComputedStyle(el).stroke !== 'none'))
+  assert(await request.evaluate(el => getComputedStyle(el).outlineStyle !== 'none'))
+  await summary.evaluate(el => { el.style.zoom = '' })
+  await page.emulateMedia({ forcedColors: 'none' })
+}
+
 async function inspectSteps(page: Page, width: number, directory: string) {
   const steps = page.locator('.run-steps')
   const opener = steps.getByRole('button', { name: 'Inspect step ' + node })
@@ -61,6 +100,12 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   const offset = await page.evaluate(() => window.scrollY)
 
   assert(await opener.evaluate(button => button === document.activeElement && button.matches(':focus-visible')))
+  assert(await opener.evaluate(button => {
+    const control = button.getBoundingClientRect()
+    const state = button.previousElementSibling?.getBoundingClientRect()
+    const id = button.nextElementSibling?.getBoundingClientRect()
+    return state && id && (state.right + 4 <= control.left || state.bottom + 4 <= control.top) && control.bottom + 4 <= id.top
+  }))
   assert.deepEqual(await steps.locator('li code').allTextContents(), [peer, node])
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await page.screenshot({ path: join(directory, `steps-${String(width)}.png`) })
@@ -194,9 +239,19 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
     assert.equal(await cost.locator('.cost-attempt').count(), 0)
   }
 
+  respond = route => route.fulfill({ json: { ...tree, nodes: [{ ...step,
+    attempts: [{ ...success, status: 'cancelled', cancel_cause: 'timeout', unsettled: true }],
+  }] } })
+  await refresh.press('Enter')
+  await cost.getByText('Cancellation requested · timeout').waitFor()
+
+  assert.match(await cost.innerText(), /Unsettled · resource release is unconfirmed/u)
+  assert.equal(await cost.locator('[data-state="cancelled"]').count(), 1)
   respond = route => route.fulfill({ json: priced })
   await refresh.press('Enter')
   await cost.getByText('retry-model').waitFor()
+
+  assert.doesNotMatch(await cost.innerText(), /Unsettled|Cancellation requested/u)
 
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
   await show.waitFor()
@@ -273,6 +328,7 @@ export async function runStepChecks(directory: string) {
   let reviewer = true
   let reviewReads = 0
   let items = latest
+  let previous = [earlier]
   let denied = false
   const returnRead = new AbortController()
   let holdReturn = false
@@ -312,7 +368,7 @@ export async function runStepChecks(directory: string) {
         }
         const older = search === '?limit=20&cursor=older'
         await route.fulfill({ json: {
-          observed_at: observed, next_cursor: older ? null : 'older', items: older ? [earlier] : items,
+          observed_at: observed, next_cursor: older ? null : 'older', items: older ? previous : items,
         } })
       } else if (pathname === events + other + '/events' && search === '?limit=20') {
         await route.fulfill({ json: { observed_at: observed, next_cursor: null, items: [] } })
@@ -322,7 +378,10 @@ export async function runStepChecks(directory: string) {
       }
     })
 
-    items = [row(9, 'approval.requested', node, null), row(8, 'node.waiting', node, null)]
+    const waiting = [row(7, 'approval.requested', node, null), row(6, 'node.waiting', node, null)]
+    items = [row(9, 'run.future', null, null), row(8, 'node.waiting', peer, null), ...waiting,
+      row(5, 'node.running', node.slice(0, -1) + 'A', first), row(4, 'node.skipped', node.slice(0, -1) + 'B', null),
+      row(3, 'node.cancel_requested', node.slice(0, -1) + 'C', retry), row(2, 'node.future', node.slice(0, -1) + 'D', null)]
     await page.goto(origin + address)
     await opener.press('Enter')
     await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
@@ -335,6 +394,7 @@ export async function runStepChecks(directory: string) {
 
     assert(await opener.evaluate(button => button === document.activeElement))
 
+    await inspectStates(page, directory)
     const feedback = page.getByLabel('Feedback (optional)')
     await page.getByRole('button', { name: 'Review in Inbox' }).press('Enter')
     await feedback.fill('Check sources')
@@ -346,12 +406,44 @@ export async function runStepChecks(directory: string) {
     assert.equal(reviewReads, 1)
     assert.deepEqual(reads, ['?limit=20'])
 
+    await feedback.press('Escape')
+
+    assert(await page.getByRole('button', { name: 'Review in Inbox' }).evaluate(el => el === document.activeElement))
+    previous = waiting
+    await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
+    await page.locator('.history-freshness[data-stale="false"]').waitFor()
+    await page.getByRole('button', { name: 'Check for result' }).waitFor()
+
+    assert(await page.locator('[data-shape="person"]').isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+    assert.equal(reviewReads, 1)
+    previous = [earlier]
+    items = [row(9, 'approval.requested', peer, null), row(8, 'node.waiting', peer, null), ...waiting]
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.getByText(/Several steps await review/u).waitFor()
+
+    assert.equal(await page.locator('[data-shape="person"]').count(), 2)
+    assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+    assert.equal(reviewReads, 1)
+    items = [row(8, 'approval.invalidated', node, null), ...waiting]
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.locator('.history-list').getByText('approval.invalidated').waitFor()
+
+    assert.equal(await page.locator('[data-shape="person"]').count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+    items = [row(9, 'run.cancelled', null, null), ...waiting]
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.getByText(/Cleanup may still be pending/u).waitFor()
+
+    assert.equal(await page.locator('[data-shape="person"]').count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
     reviewer = false
     items = latest
     reads.length = 0
     await page.goto(origin + address)
     await page.getByText(/need transcript access/u).waitFor()
     await page.evaluate(async () => { await document.fonts.ready })
+    assert.equal(await page.locator('.run-steps').getByText('Queued · waiting on system').count(), 2)
     for (const width of [1280, 320]) await inspectSteps(page, width, directory)
 
     assert.deepEqual(reads, ['?limit=20'])
@@ -382,6 +474,8 @@ export async function runStepChecks(directory: string) {
     await page.locator('.history-list').getByText(earlier.id).waitFor()
     await opener.press('Enter')
 
+    assert.equal(await dialog.locator('.history-freshness time').getAttribute('datetime'), observed)
+    assert.match(await dialog.locator('.history-freshness').innerText(), /Earlier page/u)
     assert.deepEqual(await dialog.locator('.relation code').allTextContents(), [first])
     assert.equal(await dialog.locator('li:has(.source-marker) code').textContent(), earlier.id)
 
@@ -393,8 +487,25 @@ export async function runStepChecks(directory: string) {
 
     await opener.press('Enter')
     items = [row(9, 'node.succeeded', node, retry), ...latest]
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    const gate = new AbortController()
+    const check = origin + events + run + '/events?limit=20'
+    await page.route(check, async route => {
+      if (!gate.signal.aborted) await once(gate.signal, 'abort')
+      await route.fulfill({ json: { observed_at: observed, next_cursor: 'older', items } })
+    })
+    const stale = await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'))
+      return document.querySelectorAll('.history-freshness[data-stale="true"]').length
+    })
+
+    assert.equal(stale, 2)
+    assert(await dialog.getByText(/Stale history/u).isVisible())
+    assert(await dialog.getByRole('button', { name: /Inspect attempt/u }).first().isDisabled())
+    gate.abort()
     await page.locator('.run-steps').getByText('Succeeded').waitFor()
+    await page.unroute(check)
+
+    assert.equal(await page.locator('.history-freshness').count(), 0)
 
     assert.equal(await dialog.count(), 0)
     assert.deepEqual(await page.locator('.run-steps li code').allTextContents(), [node, peer])
@@ -457,6 +568,9 @@ export async function runStepChecks(directory: string) {
     const pending = page.waitForRequest(url)
     await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
     const original = await pending
+
+    assert(await dialog.getByText(/Stale history/u).isVisible())
+    assert.equal(await dialog.locator('.history-freshness time').getAttribute('datetime'), observed)
     const stopped = page.waitForEvent('requestfailed', { predicate: request => request === original })
     const replacement = page.waitForRequest(url)
 
@@ -486,6 +600,7 @@ export async function runStepChecks(directory: string) {
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
       'http', 'console', 'requestfailed', 'requestfailed', 'requestfailed', 'http', 'console',
     ])
+    await costFailureChecks(page, diagnostics, origin + events + run + '/cost')
     await context.close()
   } finally {
     returnRead.abort()

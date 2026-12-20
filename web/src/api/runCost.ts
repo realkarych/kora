@@ -116,33 +116,39 @@ function validTree(value: unknown, run: string): value is CostTree {
     }))
 }
 
-export type CostRead = ReadFailure | { kind: 'ready'; tree: CostTree }
+export type CostRead = (ReadFailure & { status?: number }) | { kind: 'ready'; tree: CostTree }
 
-export async function readRunCost(namespace: string, run: string, signal: AbortSignal): Promise<CostRead> {
+export async function readRunCost(namespace: string, run: string, marker: string, signal: AbortSignal): Promise<CostRead> {
   if (!exactMatch(browserOriginPattern, window.location.origin) || !validRunEventsScope(namespace, run)) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
   }
   const budget = runBudget(signal, 5000)
   const exchange = { requestId: null, errorText: null }
+  let status: number | undefined
   try {
     budget.check()
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/cost`, {
       headers: { Accept: 'application/json' }, credentials: 'same-origin', mode: 'same-origin',
       redirect: 'error', cache: 'no-store', signal: budget.signal,
-    }), budget.check, exchange)
+    }).then(wire => {
+      status = wire.status
+      return wire
+    }), budget.check, exchange, marker)
     const value: unknown = await response.json()
     budget.check()
-    if (response.status !== 200) return apiFailure(response.status, value, exchange)
+    if (response.status !== 200) return apiFailure(response.status, value, exchange, marker)
     if (!validTree(value, run)) throw new RunEventsFailure('schema')
     budget.check()
     return { kind: 'ready', tree: value }
   } catch (error) {
+    let cause = error
     try {
       budget.check()
     } catch (expired) {
-      return localFailure(expired, exchange.requestId)
+      cause = expired
     }
-    return localFailure(error, exchange.requestId)
+    const failure = localFailure(cause, exchange.requestId)
+    return failure.kind === 'client-error' && (status === 401 || status === 403) ? { ...failure, status } : failure
   } finally {
     budget.release()
   }

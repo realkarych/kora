@@ -1,6 +1,8 @@
 import { csrfToken } from './currentSession'
-import { browserOriginPattern, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, readResponse,
-  runBudget, validJsonUnicode, validRunEventsScope } from './runEvents'
+import { apiFailure, browserOriginPattern, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
+  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
+import { RunEventsFailure } from './runEventsBody'
+import { localMessages } from '../historyFailure'
 import { validResult, type RunResult } from './runResult'
 
 const digests = ['result_digest', 'session_digest', 'schema_digest', 'graph_digest', 'source_digest', 'cost_digest'] as const
@@ -13,7 +15,7 @@ type Cost = { usd_estimate: string | null; pricing_status: string; completeness:
 export type Review = { kind: 'review'; item: Item; revision: string; result: RunResult; cost: Cost; json: string }
 export type View = Review | { kind: 'page'; items: Item[]; next: string | null }
   | { kind: 'finished'; status: 'succeeded' | 'failed' }
-  | { kind: 'error'; message: string } | { kind: 'expired' }
+  | { kind: 'error'; message: string; code?: string; requestId?: string | null; errorRequestId?: string | null } | { kind: 'expired' }
 export type Action = { kind: 'list'; cursor?: string } | { kind: 'read'; id: string }
   | { kind: 'submit'; id: string; revision: string; decision: 'approve' | 'reject'; comments: string }
 
@@ -70,14 +72,44 @@ function decode(ns: string, action: Action, text: string): View {
   throw new Error('Invalid Inbox response')
 }
 
+function problem(action: Action, status: number | undefined, failure: ReadFailure): View {
+  if (status === 401 || failure.kind === 'cancelled') return { kind: 'expired' }
+  const code = failure.kind === 'api-error' ? failure.error.error.code : failure.code
+  const { requestId } = failure
+  const errorRequestId = failure.kind === 'api-error' ? failure.errorRequestId : null
+  const unknown = 'Could not confirm the decision. Check the run before trying again.'
+  let message: string
+  if (status === 403) {
+    message = 'Inbox requires Viewer, transcript and approval access in this namespace.'
+    if (action.kind === 'submit') message += ' ' + unknown
+  } else if (code === 'API006') {
+    message = 'This question has changed, expired or already been answered. Reopen the Inbox to check the evidence.'
+  } else if (code === 'API003') {
+    message = 'The Inbox request was invalid. Reopen the question and check your input.'
+  } else if (action.kind === 'submit') {
+    message = unknown
+  } else if (code === 'API001') {
+    message = 'The question or its evidence is missing. Reopen the Inbox to check pending questions.'
+  } else if (code === 'API002') {
+    message = 'The Inbox response exceeded the read limit. Ask an operator to check the evidence.'
+  } else if (code === 'API011') {
+    message = 'The Inbox service is unavailable. Try again later.'
+  } else {
+    message = failure.kind === 'client-error' ? localMessages[failure.code] + ' Try again.' : 'Could not load the Inbox. Try again.'
+  }
+  return { kind: 'error', message, code, requestId, errorRequestId }
+}
+
 export async function request(ns: string, action: Action, marker: string, signal: AbortSignal): Promise<View> {
   const budget = runBudget(signal, 15000)
   const origin = window.location.origin
+  const exchange = { requestId: null, errorText: null }
+  let status: number | undefined
   try {
     if (csrfToken() !== marker) return { kind: 'expired' }
     if (!exactMatch(browserOriginPattern, origin) || !exactMatch(namespacePattern, ns)
       || (action.kind === 'list' ? action.cursor !== undefined && !key(action.cursor) : !key(action.id))) {
-      throw new Error('Invalid Inbox destination')
+      throw new RunEventsFailure('destination_policy')
     }
     const path = action.kind === 'list' ? (action.cursor ? '?cursor=' + action.cursor : '')
       : '/' + action.id + (action.kind === 'submit' ? '/respond' : '')
@@ -91,24 +123,23 @@ export async function request(ns: string, action: Action, marker: string, signal
       headers, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
       signal: budget.signal, method: submit ? 'POST' : 'GET',
       body: submit ? JSON.stringify({ revision: action.revision, decision: action.decision, comments: action.comments }) : undefined,
-    }), budget.check, { requestId: null, errorText: null }, undefined, false, 2 * 1024 * 1024)
+    }).then(wire => {
+      status = wire.status
+      return wire
+    }), budget.check, exchange, marker, false, 2 * 1024 * 1024)
     const text = await response.text()
     budget.check()
-    if (response.status === 401) return { kind: 'expired' }
-    if (response.status === 403) return { kind: 'error', message: 'Inbox requires Viewer, transcript and approval access in this namespace.' }
-    if (response.status === 409) {
-      const wire: unknown = JSON.parse(text)
-      const message = isRecord(wire) && isRecord(wire.error) && wire.error.code === 'API006' ? wire.error.message : null
-      if (message === 'This question has expired.' || message === 'This question has already been answered.'
-        || message === 'The reviewed result or evidence no longer matches.') return { kind: 'error', message }
-      return { kind: 'error', message: 'This question has changed, expired or already been answered. Reopen the Inbox to check.' }
-    }
     if (response.ok) return decode(ns, action, text)
-  } catch {
-    if (signal.aborted) return { kind: 'expired' }
+    return problem(action, status, apiFailure(response.status, JSON.parse(text), exchange, marker))
+  } catch (error) {
+    let cause = error
+    try {
+      budget.check()
+    } catch (expired) {
+      cause = expired
+    }
+    return problem(action, status, localFailure(cause, exchange.requestId))
   } finally {
     budget.release()
   }
-  return { kind: 'error', message: action.kind === 'submit'
-    ? 'Could not confirm the decision. Check the run before trying again.' : 'Could not load the Inbox. Try again.' }
 }

@@ -178,7 +178,7 @@ export default function GraphCatalog({ namespace, marker, expire, close }: Props
           </>}
         </div>
         <details><summary>{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
-          <pre>{view.schema}</pre></details>
+          <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
       </div>
     </>}
   </section>
