@@ -23,15 +23,15 @@ from kora.api.routes import PROTECTED_ROUTES, ActiveCatalog, RouteName
 from kora.api.team_routes import TeamRoutes, TokenReceipt
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import run_account, team_membership
+from kora.db.tables import team_membership
 from kora.db.team_authentication import TeamDirectory
-from kora.engine.graph_accounts import GraphAccounts
 from kora.models.inbox import BoundInboxPage, BoundInboxReview
 from kora.models.run_result import RunResult
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.protocols.inbox import InboxItem
 from kora.standalone.team_authentication import team_routes
 from tests.api.support import RequestIds, api_capture, lifespan
+from tests.api.test_bound_inbox import pin_graph_account
 from tests.api.test_console_sessions import ORIGIN, SAME_ORIGIN
 from tests.db.seed import Seeder
 from tests.engine.test_bound_approval import (
@@ -156,17 +156,7 @@ async def bound_console(
                 **seed.stamps(),
             )
         )
-        revision = await GraphAccounts().set_enabled(
-            writer, scope.namespace_id, scope.graph_id, True, clock.now()
-        )
-        await writer.execute(
-            insert(run_account).values(
-                run_id=case.run_id,
-                graph_id=scope.graph_id,
-                revision=revision,
-                **seed.stamps(),
-            )
-        )
+        await pin_graph_account(writer, case)
     transport = create_autospec(AsyncClient, instance=True)
 
     def prepare_login(nonce: str) -> None:
