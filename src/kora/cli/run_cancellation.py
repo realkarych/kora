@@ -1,0 +1,97 @@
+from collections.abc import Mapping
+
+import typer
+from pydantic import ValidationError
+
+from kora.cli.app import CLI_COMPONENT
+from kora.cli.graphs import EXIT_USAGE, report
+from kora.client.settings import (
+    CLI_CREDENTIAL_VARIABLE,
+    read_client_settings,
+    read_namespace,
+)
+from kora.client.transport import CancelledRun, RunCancellationPreview
+from kora.models.run_cancellation import CancelRunRequest
+from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
+
+FINISHED = CATALOG.register(
+    EventSpec(
+        "cli.cancel.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "run cancellation command finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+
+def _summary(result: CancelledRun | RunCancellationPreview) -> str:
+    if isinstance(result, CancelledRun):
+        receipt = result.response
+        return (
+            f"{receipt.run_id} {receipt.status} "
+            f"({receipt.outstanding_attempts} outstanding attempts)"
+        )
+    page = result.response
+    eligibility = "cancellable" if page.cancellable else "cannot cancel"
+    lines = [
+        f"{page.run_id} {page.run_status} ({eligibility})",
+        f"Affected nodes {page.affected_nodes}, attempts {page.affected_attempts}",
+        f"Outstanding attempts {page.outstanding_attempts}",
+        f"Revision {page.revision}",
+        *page.node_ids,
+        *page.attempt_ids,
+    ]
+    if page.next_cursor:
+        lines.append(f"Next page --preview --cursor {page.next_cursor}")
+    return "\n".join(lines)
+
+
+def cancel_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    run_id: str,
+    namespace: str | None,
+    preview: bool,
+    cursor: str | None,
+    revision: str | None,
+    reason: str | None,
+    as_json: bool,
+) -> None:
+    if (preview and (reason is not None or revision is not None)) or (
+        cursor is not None and not preview
+    ):
+        typer.echo(
+            "kora: use --cursor with --preview, --revision or --reason with apply",
+            err=True,
+        )
+        raise typer.Exit(EXIT_USAGE)
+
+    async def call() -> CancelledRun | RunCancellationPreview:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        ns = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            expected = revision
+            if expected is None:
+                page = await client.preview_run_cancellation(ns, run_id, cursor=cursor)
+                if preview:
+                    return page
+                expected = page.response.revision
+            try:
+                request = CancelRunRequest(revision=expected, reason=reason)
+            except ValidationError:
+                typer.echo(
+                    "kora: check revision and reason (2048 characters max)", err=True
+                )
+                raise typer.Exit(EXIT_USAGE) from None
+            return await client.cancel_run(ns, run_id, request)
+
+    report(
+        diagnostics,
+        FINISHED,
+        call,
+        as_json,
+        _summary,
+        lambda result: result.document,
+        unknown_hint="Check the run with --preview before retrying.",
+    )

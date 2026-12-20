@@ -594,6 +594,47 @@ async def test_team_service_rejects_a_foreign_grant_and_a_personal_database(
 
 
 @pytest.mark.asyncio
+async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
+    case: TeamCase,
+) -> None:
+    database = case.service.database
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        _, version = await case.publish(browser, operator)
+        run_id = await case.start(browser, operator, version)
+        path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
+        receipts: list[str] = []
+
+        async def cancel() -> None:
+            page = await browser.get(path + "-preview", headers=operator)
+            response = await browser.post(
+                path, headers=operator, json={"revision": page.json()["revision"]}
+            )
+            receipts.append(response.json()["status"])
+            async with database.read_transaction() as reader:
+                assert await reader.scalar(select(attempt.c.status)) == "claimed"
+
+        case.runner.after_turn = cancel
+
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        after = await browser.get(path + "-preview", headers=operator)
+        async with database.read_transaction() as reader:
+            state = await reader.scalar(select(attempt.c.status))
+            publications = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+
+        assert receipts == ["cancellation_requested"]
+        assert state == after.json()["run_status"] == "cancelled"
+        assert after.json()["outstanding_attempts"] == 0
+        assert usage == 1
+        assert publications == 0
+        assert not worker.stop.is_set()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_turn_drops_the_profile_and_keeps_unverified_work_charged(
     case: TeamCase,
 ) -> None:

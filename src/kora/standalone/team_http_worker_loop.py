@@ -438,6 +438,12 @@ class TeamHttpWorkerLoop:
             ),
         )
         if (
+            closed.desired_state == "cancel"
+            and closed.mode == "recover"
+            and closed.grant_history_verified == claim.grant_history
+        ):
+            return None
+        if (
             closed.desired_state != "run"
             or closed.grant_history_verified != claim.grant_history
             or "report_result" not in closed.permitted_actions

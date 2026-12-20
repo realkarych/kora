@@ -43,6 +43,7 @@ from kora.api.routes import (
     ActiveCatalog,
     RouteName,
 )
+from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
@@ -187,6 +188,8 @@ class ApiDispatch:
             if (
                 matched.name
                 in (
+                    RouteName.CANCEL_PREVIEW,
+                    RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
                     RouteName.RUN_ARTIFACTS,
                     RouteName.ARTIFACT_DETAIL,
@@ -268,6 +271,8 @@ class ApiDispatch:
                     *WEBHOOK_MANAGEMENT,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
+                    RouteName.CANCEL_PREVIEW,
+                    RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
                     RouteName.BOUND_INBOX,
                     RouteName.BOUND_REVIEW,
@@ -371,6 +376,7 @@ def create_application(
     deployment: GraphServices | None = None,
     *,
     run_events: RunEventRoute | None = None,
+    run_cancellation: RunCancellationRoutes | None = None,
     run_cost: RunCostRoute | None = None,
     run_result: RunResultRoute | None = None,
     run_artifacts: RunArtifactsRoute | None = None,
@@ -432,6 +438,7 @@ def create_application(
                 for route in (
                     deployment,
                     run_events,
+                    run_cancellation,
                     run_cost,
                     run_result,
                     run_artifacts,
@@ -475,6 +482,7 @@ def create_application(
         value is not None
         for value in (
             deployment,
+            run_cancellation,
             run_cost,
             run_result,
             run_artifacts,
@@ -692,6 +700,8 @@ def create_application(
                 ]
             },
         )
+    if run_cancellation is not None:
+        run_cancellation.register(framework, clock, console)
     if run_cost is not None:
         framework.add_api_route(
             RouteName.RUN_COST.value,

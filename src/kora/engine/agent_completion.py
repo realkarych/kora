@@ -1,7 +1,7 @@
 from datetime import datetime
 
-from pydantic import TypeAdapter
-from sqlalchemy import and_, func, insert, select, update
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import Update, and_, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from kora.db.dependency_reads import BodyIteration
@@ -46,7 +46,10 @@ from kora.engine.graph_version_identity import (
     read_graph_version_identity,
 )
 from kora.engine.heartbeat_context import HeartbeatContext
-from kora.engine.heartbeat_evidence import accept_heartbeat_evidence
+from kora.engine.heartbeat_evidence import (
+    HeartbeatEvidenceRejected,
+    accept_heartbeat_evidence,
+)
 from kora.engine.inbox import open_review
 from kora.engine.locks import LockError
 from kora.engine.outcome_records import prepare_outcome_record, receipt_document
@@ -153,7 +156,7 @@ def _checked_grant(
     return binding
 
 
-def _report(
+def _verified_evidence(
     current: HeartbeatContext,
     error: ErrorClass | None,
     kind: str,
@@ -161,7 +164,7 @@ def _report(
     request_digest: str | None,
     personal_codex: bool,
     cancelled: bool = False,
-) -> TerminalReport:
+) -> ClosureEvidence:
     saved, grant = current.attempt, current.grant
     recovery = None if saved.recovery is None else saved.recovery.worker
     if (
@@ -239,6 +242,26 @@ def _report(
         saved.grant_history_count,
         personal_codex=personal_codex,
         runtime=saved.runtime,
+    )
+    return evidence
+
+
+def _report(
+    current: HeartbeatContext,
+    error: ErrorClass | None,
+    kind: str,
+    *,
+    request_digest: str | None,
+    personal_codex: bool,
+    cancelled: bool = False,
+) -> TerminalReport:
+    evidence = _verified_evidence(
+        current,
+        error,
+        kind,
+        request_digest=request_digest,
+        personal_codex=personal_codex,
+        cancelled=cancelled,
     )
     return TerminalReport(
         outcome="cancelled"
@@ -395,6 +418,72 @@ async def _advance_successor(
     return selected is not None
 
 
+async def _request_digest(
+    authority: ExpiryContext, current: HeartbeatContext, cancelled: bool
+) -> str | None:
+    connection, saved = authority.connection, current.attempt
+    if cancelled and not current.sealed:
+        recovery = None if saved.recovery is None else saved.recovery.worker
+        if (
+            recovery is None
+            or recovery.termination is None
+            or recovery.termination.scope != EvidenceScope.NO_RUNNER_STARTED
+            or recovery.last_observation is not None
+            or not await connection.scalar(
+                select(attempt.c.id).where(
+                    attempt.c.id == saved.id,
+                    attempt.c.execution_request.is_(None),
+                    attempt.c.handle.is_(None),
+                    attempt.c.resolved_config_digest.is_(None),
+                )
+            )
+        ):
+            raise AgentCompletionRefused()
+        return None
+    request = ClaimRequestDescriptor.model_validate(
+        await connection.scalar(
+            select(
+                bounded_json(attempt.c.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES)
+            ).where(attempt.c.id == saved.id)
+        )
+    )
+    if (
+        request.storage_ref.address.payload_digest != request.digest
+        or request.payload_state != "present"
+    ):
+        raise AgentCompletionRefused()
+    return request.digest
+
+
+async def _closed_attempt(
+    authority: ExpiryContext, current: HeartbeatContext, now: datetime, cancelled: bool
+) -> Update:
+    connection, saved, grant = authority.connection, current.attempt, current.grant
+    dispatcher = attempt_dispatcher.c
+    dispatchers = (
+        await connection.execute(
+            select(dispatcher.id, dispatcher.closed_at)
+            .where(dispatcher.attempt_id == saved.id)
+            .limit(2)
+        )
+    ).all()
+    if dispatchers != [(grant.id, grant.closed_at)]:
+        raise AgentCompletionRefused()
+    return update(attempt).where(
+        attempt.c.id == saved.id,
+        attempt.c.status == "claimed",
+        attempt.c.lease_epoch == grant.lease_epoch,
+        attempt.c.lease_owner == grant.worker_id,
+        attempt.c.lease_until > now,
+        attempt.c.execution_state == "stopped",
+        attempt.c.current_dispatcher_open.is_(False),
+        attempt.c.desired_state == saved.desired_state,
+        attempt.c.cancel_cause == saved.cancel_cause,
+        attempt.c.recovery_required.is_(cancelled),
+        attempt.c.outcome.is_(None),
+    )
+
+
 async def record_attempt_completion(
     authority: ExpiryContext,
     current: HeartbeatContext,
@@ -424,40 +513,8 @@ async def record_attempt_completion(
         and await observe_attempt_expiry(authority, saved.id) is not ExpiryState.ACTIVE
     ):
         raise AgentCompletionRefused()
-    if cancelled and not current.sealed:
-        recovery = None if saved.recovery is None else saved.recovery.worker
-        if (
-            request_digest is not None
-            or recovery is None
-            or recovery.termination is None
-            or recovery.termination.scope != EvidenceScope.NO_RUNNER_STARTED
-            or recovery.last_observation is not None
-            or not await connection.scalar(
-                select(attempt.c.id).where(
-                    attempt.c.id == saved.id,
-                    attempt.c.execution_request.is_(None),
-                    attempt.c.handle.is_(None),
-                    attempt.c.resolved_config_digest.is_(None),
-                )
-            )
-        ):
-            raise AgentCompletionRefused()
-    else:
-        request = ClaimRequestDescriptor.model_validate(
-            await connection.scalar(
-                select(
-                    bounded_json(
-                        attempt.c.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES
-                    )
-                ).where(attempt.c.id == saved.id)
-            )
-        )
-        if (
-            request.digest != request_digest
-            or request.storage_ref.address.payload_digest != request_digest
-            or request.payload_state != "present"
-        ):
-            raise AgentCompletionRefused()
+    if await _request_digest(authority, current, cancelled) != request_digest:
+        raise AgentCompletionRefused()
     await _outputs(authority, current, source_binding_digest, kind)
     now = normalise_timestamp(authority.clock())
     body = None
@@ -524,39 +581,15 @@ async def record_attempt_completion(
     outcome = prepare_outcome_record(
         authority.scope.namespace_id, saved.id, binding, report, saved.desired_state
     )
-    dispatcher = attempt_dispatcher.c
-    dispatchers = (
-        await connection.execute(
-            select(dispatcher.id, dispatcher.closed_at)
-            .where(dispatcher.attempt_id == saved.id)
-            .limit(2)
-        )
-    ).all()
-    if dispatchers != [(grant.id, grant.closed_at)]:
-        raise AgentCompletionRefused()
+    closure = await _closed_attempt(authority, current, now, cancelled)
     finishing = await connection.scalar(
-        update(attempt)
-        .where(
-            attempt.c.id == saved.id,
-            attempt.c.status == "claimed",
-            attempt.c.lease_epoch == grant.lease_epoch,
-            attempt.c.lease_owner == grant.worker_id,
-            attempt.c.lease_until > now,
-            attempt.c.execution_state == "stopped",
-            attempt.c.current_dispatcher_open.is_(False),
-            attempt.c.desired_state == saved.desired_state,
-            attempt.c.cancel_cause == saved.cancel_cause,
-            attempt.c.recovery_required.is_(cancelled),
-            attempt.c.outcome.is_(None),
-        )
-        .values(
+        closure.values(
             status="finishing",
             outcome=receipt_document(outcome.receipt),
             outcome_payload=outcome.payload,
             outcome_payload_state=outcome.payload_state,
             updated_at=now,
-        )
-        .returning(attempt.c.id)
+        ).returning(attempt.c.id)
     )
     if finishing is None:
         raise AgentCompletionRefused()
@@ -628,6 +661,76 @@ async def record_attempt_completion(
         node.id,
         saved.id,
     )
+
+
+async def close_cancelled_attempt(
+    authority: ExpiryContext, current: HeartbeatContext, *, personal_codex: bool
+) -> None:
+    connection = authority.connection
+    saved, node, grant = current.attempt, current.node, current.grant
+    authority.locks.require_connection(connection)
+    authority.require_capacity(saved.runtime)
+    if (
+        current.run.id != authority.run_id
+        or current.run.namespace_id != authority.scope.namespace_id
+        or current.run.graph_id != authority.scope.graph_id
+        or current.run.graph_version_id != authority.scope.version_id
+        or current.run.status != "cancelled"
+        or saved.cancel_cause != "cancel"
+        or not node.top_level
+        or saved.recovery is None
+        or saved.recovery.worker is None
+    ):
+        return
+    recovery = saved.recovery.worker
+    runtime = recovery.normal_completion or recovery.termination
+    if runtime is None or grant.closed_at is None or saved.grant_history_count != 1:
+        return
+    kind = await connection.scalar(
+        select(node_instance.c.kind).where(node_instance.c.id == node.id)
+    )
+    if kind not in ("agent", "command"):
+        return
+    if (
+        runtime.scope == EvidenceScope.NO_RUNNER_STARTED
+        and recovery.last_observation is not None
+    ):
+        return
+    try:
+        digest = await _request_digest(authority, current, True)
+        _checked_grant(current, authority.clock(), cancelled=True)
+        _verified_evidence(
+            current,
+            None,
+            kind,
+            request_digest=digest,
+            personal_codex=personal_codex,
+            cancelled=isinstance(runtime, TerminationReceipt),
+        )
+        await _outputs(authority, current, None, kind)
+        now = normalise_timestamp(authority.clock())
+        closure = await _closed_attempt(authority, current, now, True)
+    except (AgentCompletionRefused, HeartbeatEvidenceRejected, ValidationError):
+        return
+    closed = await connection.scalar(
+        closure.values(
+            status="cancelled",
+            recovery_required=False,
+            lease_owner=None,
+            lease_until=None,
+            finished_at=now,
+            updated_at=now,
+        ).returning(attempt.c.id)
+    )
+    if closed is not None:
+        await authority.event(
+            "attempt.cancelled",
+            {"number": saved.number, "worker_id": grant.worker_id, "error_class": None},
+            now,
+            node.id,
+            saved.id,
+        )
+        await authority.mark(now)
 
 
 async def finish_agent(

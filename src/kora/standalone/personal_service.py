@@ -26,6 +26,7 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
@@ -167,6 +168,9 @@ class PersonalService:
             self.identifiers.new,
             deployment,
             webhook_keys=webhook_keys(webhook_secrets),
+            run_cancellation=RunCancellationRoutes(
+                database, self.identifiers, self.profile.limits, personal_codex=True
+            ),
             run_cost=RunCostRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),

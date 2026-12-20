@@ -510,6 +510,28 @@ class ConsoleRoutes:
 
         return read
 
+    async def cancellation_session(
+        self, request: Request
+    ) -> tuple[Callable[[], bool], bool] | Response:
+        if not self.same_origin(request) or "authorization" in request.headers:
+            return console_error(request, ApiErrorCode.FORBIDDEN)
+        active = (
+            self.mutation_session(request)
+            if request.method == "POST"
+            else self.session(request)
+        )
+        if isinstance(active, Response):
+            return active
+        access = await self.authorize_session(request)
+        if isinstance(access, Response):
+            return access
+        if active is None or active[1] is not access[0]:
+            return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+        key, session = active
+        return lambda: self.sessions.current(key) is session, isinstance(
+            session.credential, BrowserIdentity
+        )
+
     async def authorize_read(self, request: Request) -> Response | None:
         access = await self.authorize_session(request)
         return access if isinstance(access, Response) else None

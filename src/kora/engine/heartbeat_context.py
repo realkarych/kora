@@ -7,7 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.cel_eval.errors import Clock
 from kora.db.grant_history import GrantHistoryRejected, HistoryReadLimits
-from kora.db.tables import attempt, node_instance, run, worker, worker_incarnation
+from kora.db.tables import (
+    attempt,
+    attempt_dispatcher,
+    node_instance,
+    run,
+    worker,
+    worker_incarnation,
+)
 from kora.db.worker_heartbeats import (
     HEARTBEAT_VALUE_BYTES,
     heartbeat_attempt,
@@ -151,6 +158,82 @@ async def heartbeat_context(
         raise HistoryAccessRejected("not_found")
     saved = HeartbeatAttempt.model_validate(raw)
     require_heartbeat_lease(saved, body, principal, clock())
+    current = await _saved_context(
+        connection,
+        saved,
+        body.dispatcher_id,
+        tuple(item.namespace_id for item in principal.namespaces),
+        limits,
+        worker_bytes,
+        run_id,
+        principal.token_id,
+    )
+    require_heartbeat_lease(saved, body, principal, clock())
+    return current
+
+
+async def closed_heartbeat_context(
+    authority: ExpiryContext,
+    attempt_id: str,
+    limits: HistoryReadLimits,
+    worker_bytes: int,
+) -> HeartbeatContext | None:
+    authority.require_capacity()
+    namespaces = (authority.scope.namespace_id,)
+    raw = await heartbeat_attempt(
+        authority.connection,
+        attempt_id,
+        namespaces,
+        tuple(HeartbeatAttempt.model_fields),
+        limits,
+    )
+    if raw is None:
+        return None
+    saved = HeartbeatAttempt.model_validate(raw)
+    authority.require_capacity(saved.runtime)
+    if (
+        saved.execution_state != "stopped"
+        or saved.current_dispatcher_open is not False
+        or saved.grant_history_count != 1
+        or saved.verified_history_count != 1
+    ):
+        return None
+    grant = attempt_dispatcher.c
+    dispatcher = await authority.connection.scalar(
+        select(grant.id)
+        .where(
+            grant.attempt_id == saved.id,
+            grant.lease_epoch == saved.lease_epoch,
+            grant.closed_at.is_not(None),
+        )
+        .limit(1)
+    )
+    if dispatcher is None:
+        return None
+    return await _saved_context(
+        authority.connection,
+        saved,
+        dispatcher,
+        namespaces,
+        limits,
+        worker_bytes,
+        authority.run_id,
+        None,
+    )
+
+
+async def _saved_context(
+    connection: AsyncConnection,
+    saved: HeartbeatAttempt,
+    dispatcher_id: str,
+    namespaces: tuple[str, ...],
+    limits: HistoryReadLimits,
+    worker_bytes: int,
+    run_id: str | None,
+    token_id: str | None,
+) -> HeartbeatContext:
+    if saved.worker_id is None:
+        raise HistoryAccessRejected("stale")
     node = await claim_record(
         connection,
         ClaimNode,
@@ -163,27 +246,26 @@ async def heartbeat_context(
     parent = await claim_record(
         connection, ClaimRun, run, run.c.id == node.run_id, limits.run_row
     )
-    if parent is None or parent.namespace_id not in {
-        item.namespace_id for item in principal.namespaces
-    }:
+    if parent is None or parent.namespace_id not in namespaces:
         raise HistoryAccessRejected("not_found")
     registered = await claim_record(
         connection,
         ClaimWorker,
         worker,
-        worker.c.id == principal.owner,
+        worker.c.id == saved.worker_id,
         worker_bytes,
-        lock=run_id is not None,
+        lock=run_id is not None and token_id is not None,
     )
-    if registered is None or (registered.token_id, registered.runtime) != (
-        principal.token_id,
-        principal.runtime,
+    if (
+        registered is None
+        or registered.runtime != saved.runtime
+        or (token_id is not None and registered.token_id != token_id)
     ):
         raise HistoryAccessRejected("forbidden")
     rows = await heartbeat_dispatchers(
         connection,
-        attempt_id,
-        ((body.dispatcher_id, body.lease_epoch),),
+        saved.id,
+        ((dispatcher_id, saved.lease_epoch),),
         tuple(HeartbeatGrant.model_fields),
         limits,
     )
@@ -191,7 +273,7 @@ async def heartbeat_context(
         raise HistoryAccessRejected("stale")
     grant = HeartbeatGrant.model_validate(rows[0])
     if (grant.worker_id, grant.execution_domain_id) != (
-        principal.owner,
+        saved.worker_id,
         saved.execution_domain_id,
     ):
         raise HistoryAccessRejected("stale")
@@ -199,7 +281,7 @@ async def heartbeat_context(
         connection,
         ClaimIncarnation,
         worker_incarnation,
-        (worker_incarnation.c.worker_id == principal.owner)
+        (worker_incarnation.c.worker_id == saved.worker_id)
         & (worker_incarnation.c.incarnation_id == grant.incarnation_id),
         worker_bytes,
     )
@@ -215,14 +297,11 @@ async def heartbeat_context(
     ) != (grant.lease_epoch, grant.prefix_count, grant.prefix_digest):
         raise GrantHistoryRejected()
     sealed = await connection.scalar(
-        select(attempt.c.execution_request.is_not(None)).where(
-            attempt.c.id == attempt_id
-        )
+        select(attempt.c.execution_request.is_not(None)).where(attempt.c.id == saved.id)
     )
     deadline = saved.deadline_binding.value
     if (None if deadline is None else deadline.deadline().at) != saved.deadline:
         raise GrantHistoryRejected()
-    require_heartbeat_lease(saved, body, principal, clock())
     return HeartbeatContext(saved, node, parent, registered, grant, sealed is True)
 
 

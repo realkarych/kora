@@ -91,6 +91,12 @@ from kora.models.launchable_graphs import (
     SetDefaultCommand,
 )
 from kora.models.request_uploads import RequestUploadRequest
+from kora.models.run_cancellation import (
+    CancellationCursor,
+    CancellationPreview,
+    CancellationReceipt,
+    CancelRunRequest,
+)
 from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
@@ -151,6 +157,9 @@ LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
+CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
+CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
+CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
@@ -291,6 +300,18 @@ class GraphDetails:
 @dataclass(frozen=True, slots=True)
 class ListedRunEvents:
     response: RunEventPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class RunCancellationPreview:
+    response: CancellationPreview
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class CancelledRun:
+    response: CancellationReceipt
     document: JsonObject
 
 
@@ -966,6 +987,54 @@ class KoraClient:
             response_limit=1024,
             body=selection.model_dump(mode="json"),
             success=frozenset({201}),
+        )
+
+    async def preview_run_cancellation(
+        self, namespace: str, run_id: str, *, cursor: str | None = None
+    ) -> RunCancellationPreview:
+        validate_run_target(namespace, run_id)
+        if cursor is not None:
+            try:
+                CANCEL_CURSOR.validate_python(cursor)
+            except ValidationError:
+                raise ClientError(
+                    Failure.DESTINATION_POLICY, Outcome.NOT_SENT
+                ) from None
+
+        def decode(value: JsonObject) -> RunCancellationPreview:
+            response = CancellationPreview.model_validate(value)
+            position = (
+                f"{response.revision}.{response.offset}" if response.offset else None
+            )
+            if response.run_id != run_id or cursor != position:
+                raise ValueError("the cancellation preview identifies a different page")
+            return RunCancellationPreview(response, value)
+
+        return await self._request_json(
+            "GET",
+            CANCEL_PREVIEW_PATH.format(ns=namespace, run=run_id),
+            decode,
+            query=() if cursor is None else (("cursor", cursor),),
+            response_limit=16384,
+        )
+
+    async def cancel_run(
+        self, namespace: str, run_id: str, request: CancelRunRequest
+    ) -> CancelledRun:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> CancelledRun:
+            response = CancellationReceipt.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return CancelledRun(response, value)
+
+        return await self._request_json(
+            "POST",
+            CANCEL_RUN_PATH.format(ns=namespace, run=run_id),
+            decode,
+            body=request.model_dump(mode="json", exclude_none=True),
+            response_limit=16384,
         )
 
     async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:

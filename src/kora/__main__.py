@@ -1655,6 +1655,34 @@ def compose_application(
             environment, diagnostics, namespace, action, graph, trigger_name, as_json
         )
 
+    @app.command(name="cancel", help="Cancel a run or preview the affected work.")
+    def cancel(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        preview: bool = typer.Option(
+            False, "--preview", help="Inspect without cancelling."
+        ),
+        cursor: str | None = typer.Option(None, "--cursor", help="Continue a preview."),
+        revision: str | None = typer.Option(
+            None, "--revision", help="Require this preview revision."
+        ),
+        reason: str | None = typer.Option(None, "--reason"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.run_cancellation import cancel_command
+
+        cancel_command(
+            environment,
+            diagnostics,
+            run,
+            namespace,
+            preview,
+            cursor,
+            revision,
+            reason,
+            as_json,
+        )
+
     @app.command(name="cost", help="Inspect saved costs by attempt and model.")
     def cost(
         run: str,

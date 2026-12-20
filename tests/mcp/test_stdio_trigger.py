@@ -96,6 +96,7 @@ async def test_mcp_trigger(
     assert [tool["name"] for tool in tools] == [
         "kora_trigger",
         "kora_runs",
+        "kora_cancel",
         "kora_cost",
         "kora_result",
         "kora_artifacts",
