@@ -1,3 +1,5 @@
+import ast
+import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -207,6 +209,10 @@ def test_dockerfile_matches_linux_serving_barrier_and_repo_pins() -> None:
     )
     assert "&& \\\n    --network=none" not in dockerfile
     assert {"serve-team", "worker", "server-deps", "worker-deps"} <= stages.keys()
+    assert (
+        "uv build --python /kora/.venv/bin/python --no-build-isolation --offline"
+        in dockerfile
+    )
 
 
 def test_dockerfile_runtime_stages_are_non_root_lean_and_secret_free() -> None:
@@ -231,6 +237,11 @@ def test_dockerfile_runtime_stages_are_non_root_lean_and_secret_free() -> None:
         server_deps
     )
     assert "--group build" not in server_deps
+    for deps in (server_deps, worker_deps):
+        assert "--no-dev" in deps
+        assert (
+            "uv pip install --python /kora/.venv/bin/python --offline --no-deps" in deps
+        )
     assert "--extra" not in worker_deps
     assert "--extra" not in worker_stage
     assert "obstore" not in worker_stage
@@ -330,6 +341,65 @@ def test_compose_security_defaults_mounts_and_health_dependencies() -> None:
     assert "healthcheck" in server
 
 
+def test_server_image_and_compose_use_the_same_probe_and_read_only_ca() -> None:
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    services = _as_mapping(_load_compose(COMPOSE_FILE)["services"])
+    server = _as_mapping(services["serve-team"])
+    worker = _as_mapping(services["worker"])
+    ca_mount = {
+        "type": "bind",
+        "source": "${KORA_CA_BUNDLE_HOST_PATH:?}",
+        "target": "/etc/kora/tls/ca.crt",
+        "read_only": True,
+    }
+
+    stage = _parse_stages(dockerfile)["serve-team"]
+    command = _as_list(_as_mapping(server["healthcheck"])["test"])
+    server_mounts = _as_list(server["volumes"])
+    worker_mounts = _as_list(worker["volumes"])
+
+    assert command == ["CMD", "/kora/.venv/bin/python", "-I", "/kora/healthcheck.py"]
+    assert f"CMD {json.dumps(command[1:])}" in stage
+    assert "COPY <<'PY' /kora/healthcheck.py" in stage
+    assert ca_mount in server_mounts
+    assert ca_mount in worker_mounts
+
+
+def test_healthcheck_verifies_https_for_each_configured_listener() -> None:
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    services = _as_mapping(_load_compose(COMPOSE_FILE)["services"])
+    server = _as_mapping(services["serve-team"])
+    environment = _as_mapping(server["environment"])
+
+    probe = dockerfile.split("COPY <<'PY' /kora/healthcheck.py\n", 1)[1].split(
+        "\nPY\n", 1
+    )[0]
+    requests = [
+        node
+        for node in ast.walk(ast.parse(probe))
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "client.get"
+    ]
+
+    assert len(requests) == 1
+    assert environment[TEAM_ORIGIN_ENV] == "${KORA_TEAM_HTTPS_ORIGIN:?}"
+    assert environment[TEAM_WORKER_PORT_ENV] == "8444"
+    assert f'urlsplit(os.environ["{TEAM_ORIGIN_ENV}"])' in probe
+    assert "(8443, origin.hostname, origin.netloc)" in probe
+    assert f'worker_port = os.environ.get("{TEAM_WORKER_PORT_ENV}")' in probe
+    assert f'if os.environ.get("{TEAM_OIDC_ISSUER_ENV}") and worker_port:' in probe
+    assert '(int(worker_port), "serve-team", f"serve-team:{worker_port}")' in probe
+    assert 'ssl.create_default_context(cafile="/etc/kora/tls/ca.crt")' in probe
+    assert "context.hostname_checks_common_name = False" in probe
+    assert "verify=context, trust_env=False" in probe
+    assert 'f"https://127.0.0.1:{port}/healthz"' in probe
+    assert 'headers={"Host": authority}' in probe
+    assert 'extensions={"sni_hostname": hostname}' in probe
+    assert 'response.status_code != 200 or response.json() != {"status": "ok"}' in probe
+    assert "raise SystemExit(1)" in probe
+    for bypass in ("CERT_NONE", "check_hostname = False", "verify=False", "http://"):
+        assert bypass not in probe
+
+
 def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
     tmp_path: Path,
 ) -> None:
@@ -427,6 +497,7 @@ def test_readme_env_vars_and_cli_commands_match_source() -> None:
         | OPTIONAL_SERVER_GROUPS
         | EXPECTED_WORKER_ENV
         | FORBIDDEN_WORKER_ENV
+        | {"KORA_CA_BUNDLE_HOST_PATH"}
     )
 
     documented_env = set(re.findall(r"\bKORA_[A-Z0-9_]+(?<![_*])\b", readme))
@@ -442,6 +513,8 @@ def test_readme_env_vars_and_cli_commands_match_source() -> None:
 
     assert documented_env
     assert documented_env <= known_env
+    assert "KORA_CA_BUNDLE_HOST_PATH" in documented_env
+    assert "GET /healthz" in readme
     assert oidc_constants <= documented_env
     assert TEAM_OIDC_EXCHANGE_ENDPOINT_ENV == "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
     assert "kora database" not in readme
