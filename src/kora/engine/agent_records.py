@@ -29,6 +29,7 @@ from kora.db.run_input_reads import (
     acquire_run_input_on_connection,
 )
 from kora.db.tables import (
+    artifact_lineage,
     artifact_version,
     attempt,
     attempt_dispatcher,
@@ -799,15 +800,16 @@ async def publish_agent_records(
             or sha256(data).hexdigest() != artifacts[1].payload_digest
         ):
             raise AgentRecordsRefused()
+        lineage_source: ReportSource | None = None
         if publication.kind == "command":
             saved = await read_agent_records(
                 connection, claim.namespace_id, claim.run_id, rules, running=True
             )
-            source = await report_source(
+            lineage_source = await report_source(
                 connection, claim.namespace_id, claim.run_id, saved
             )
             _verify_report_source(
-                target, source, _digest(validation["script_revision"])
+                target, lineage_source, _digest(validation["script_revision"])
             )
         else:
             _usage(
@@ -823,11 +825,12 @@ async def publish_agent_records(
                 rules.billing,
             )
         now = clock.now()
+        artifact_ids = tuple(identifiers.new() for _ in artifacts)
         await connection.execute(
             insert(artifact_version).values(
                 [
                     {
-                        "id": identifiers.new(),
+                        "id": artifact_id,
                         "run_id": item.run_id,
                         "node_instance_id": target["node_id"],
                         "attempt_id": item.attempt_id,
@@ -846,10 +849,26 @@ async def publish_agent_records(
                         "created_at": now,
                         "updated_at": now,
                     }
-                    for item in artifacts
+                    for artifact_id, item in zip(artifact_ids, artifacts, strict=True)
                 ]
             )
         )
+        if lineage_source is not None and lineage_source.inputs:
+            await connection.execute(
+                insert(artifact_lineage).values(
+                    [
+                        {
+                            "artifact_version_id": artifact_ids[0],
+                            "input_name": item.name,
+                            "consumed_artifact_version_id": item.version_id,
+                            "relation": "consumed",
+                            "created_at": now,
+                            "updated_at": now,
+                        }
+                        for item in lineage_source.inputs
+                    ]
+                )
+            )
     except (
         CostReadRefused,
         GraphValueRejected,
