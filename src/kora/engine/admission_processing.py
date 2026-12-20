@@ -13,6 +13,7 @@ from kora.db.connection import (
     DatabaseWriterRejected,
     require_snapshot_time,
 )
+from kora.db.dependency_reads import BodyIteration
 from kora.db.identifiers import Clock, IdentifierGenerator
 from kora.db.run_input_parent import verify_run_input_parent
 from kora.engine.admission_preparation import (
@@ -100,7 +101,7 @@ class AdmissionProcessor:
             (
                 entry
                 for entry in source.readiness.nodes
-                if entry.path == candidate.node_path
+                if entry.instance_path == candidate.node_path
             ),
             None,
         )
@@ -176,12 +177,18 @@ class AdmissionProcessor:
         periodic_recheck: bool,
         deadline: float,
         stopped: Callable[[], bool] | None,
+        subgraphs: bool,
+        body: BodyIteration | None,
     ) -> AttemptAdmissionState:
         source: PreparedAdmissionSnapshot | None = None
         binding: ClaimSourceBinding | None = None
         prepared: PreparedAttemptAdmission | None = None
         timer = asyncio.timeout_at(deadline)
         try:
+            if (body is not None and not subgraphs) or (
+                subgraphs and (self.installed or self.installation.team_codex)
+            ):
+                return AttemptAdmissionState.REFUSED
             limits = self.limits
             if type(limits.claim_work) is not int or limits.claim_work <= 0:
                 raise AdmissionProcessingFailed()
@@ -192,6 +199,8 @@ class AdmissionProcessor:
                 observed_at=self.clock(),
                 periodic_recheck=periodic_recheck,
                 deadline=deadline,
+                subgraphs=subgraphs,
+                body=body,
                 agent_only=self.initial_root_only
                 and not self.installation.personal_codex,
             )
@@ -202,6 +211,7 @@ class AdmissionProcessor:
                 self.identifiers.new(),
                 source.acquired.price_table_id,
                 source.acquired.candidate.node_path,
+                body,
             )
             prepared = prepare_attempt_admission(
                 source.checked,
@@ -283,10 +293,15 @@ class AdmissionProcessor:
         periodic_recheck: bool,
         deadline: float,
         stopped: Callable[[], bool] | None = None,
+        subgraphs: bool = False,
+        body: BodyIteration | None = None,
+        discovery: bool = False,
     ) -> AttemptAdmissionState:
         outcome = "failed"
         try:
-            result = await self._process(node_id, periodic_recheck, deadline, stopped)
+            result = await self._process(
+                node_id, periodic_recheck, deadline, stopped, subgraphs, body
+            )
             outcome = result.value
             return result
         except asyncio.CancelledError as error:
@@ -298,8 +313,12 @@ class AdmissionProcessor:
             AttemptAdmissionStale,
             ClaimWireRejected,
             ScopeDeadlineExpired,
-        ):
-            if self.installed:
+        ) as error:
+            if (
+                self.installed
+                or subgraphs
+                or (discovery and isinstance(error, AdmissionPreparationUnavailable))
+            ):
                 outcome = AttemptAdmissionState.REFUSED.value
                 return AttemptAdmissionState.REFUSED
             raise_safe(AdmissionProcessingFailed())
