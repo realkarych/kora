@@ -10,6 +10,8 @@ ADR-0015 makes the graph the primary inspection view. Authors edit the graph in 
 
 The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx), a [known-run page](../web/src/RunPage.tsx), a [timeline](../web/src/RunTimeline.tsx) and an [event inspector](../web/src/EventInspector.tsx). These locate the implemented views. The wider navigation and decision flow below are design targets.
 
+In server mode, `GET /` redirects (`303`) to `/console/session`. When serving console HTML, the API injects `<meta name="kora-auth-mode" content="oidc" />` when team OIDC sign-in is active or `"local"` in personal mode. When signed out, team mode displays a **Sign in with OIDC** link to `/api/v1/auth/oidc/login`; personal mode keeps the `kora open` command and does not render that link. Static Vite previews omit the meta tag and default to `"local"`.
+
 ### Reviewing a team result
 
 The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.

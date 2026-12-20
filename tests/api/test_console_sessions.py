@@ -20,7 +20,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssets
-from kora.api.console_routes import CSRF, REDEMPTION, SESSION, ConsoleRoutes
+from kora.api.console_routes import (
+    CSRF,
+    REDEMPTION,
+    SESSION,
+    ConsoleRoutes,
+    auth_mode_document,
+)
 from kora.api.console_sessions import (
     CAPACITY,
     SESSION_LIFETIME,
@@ -802,3 +808,97 @@ async def test_console_session_capacity_and_shutdown_release() -> None:
     assert not sessions.sessions
     assert not sessions.reserved
     assert not sessions.links
+
+
+@pytest.mark.asyncio
+async def test_console_root_redirects_and_preserves_security_headers(
+    console: ConsoleExercise,
+) -> None:
+    root = await console.client.get("/")
+    with_query = await console.client.get("/?next=https://example.invalid")
+    wrong_host = await console.client.get("/", headers={"host": "127.0.0.1:8481"})
+    wrong_method = await console.client.post("/")
+
+    assert root.status_code == 303
+    assert root.headers["location"] == "/console/session"
+    assert root.headers["cache-control"] == "no-store"
+    assert root.headers["referrer-policy"] == "no-referrer"
+    assert root.headers["x-content-type-options"] == "nosniff"
+    assert root.headers["content-security-policy"].endswith("form-action 'none'")
+    assert with_query.status_code == 303
+    assert with_query.headers["location"] == "/console/session"
+    assert wrong_host.status_code == 403
+    assert wrong_method.status_code == 405
+    assert wrong_method.headers["allow"] == "GET"
+
+
+@pytest.mark.asyncio
+async def test_console_html_signals_local_auth_mode(
+    database: Database, api_capture: Capture
+) -> None:
+    html = b"<!doctype html><html><head><title>kora</title></head><body></body></html>"
+    clock = AuthorityClock()
+    authenticator = StaticTokenAuthenticator({}, database)
+    routes = ConsoleRoutes(
+        ORIGIN,
+        ConsoleAssets(html, {}),
+        ConsoleSessions(clock),
+        credential_digest,
+        authenticator.authenticate_digest,
+        database,
+    )
+    app = create_application(
+        authenticator, api_capture.diagnostics, clock, RequestIds(), console=routes
+    )
+    framework = app.application
+    assert isinstance(framework, FastAPI)
+
+    async with (
+        framework.router.lifespan_context(framework),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as client,
+    ):
+        response = await client.get("/console/session")
+        run_page = await client.get("/console/runs/default/run_" + "0" * 26)
+
+    expected = (
+        b"<!doctype html><html><head><title>kora</title>"
+        b'<meta name="kora-auth-mode" content="local" />\n  </head><body></body></html>'
+    )
+    assert response.status_code == 200
+    assert response.content == expected
+    assert run_page.status_code == 200
+    assert run_page.content == expected
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-security-policy"].endswith("form-action 'none'")
+    assert auth_mode_document(b"document", oidc=True) == b"document"
+    expected_upper = (
+        b'<HTML><HEAD><meta name="kora-auth-mode" content="oidc" />\n  </HEAD></HTML>'
+    )
+    assert (
+        auth_mode_document(b"<HTML><HEAD></HEAD></HTML>", oidc=True) == expected_upper
+    )
+
+
+@pytest.mark.asyncio
+async def test_root_returns_404_without_console(
+    database: Database, api_capture: Capture
+) -> None:
+    clock = AuthorityClock()
+    authenticator = StaticTokenAuthenticator({}, database)
+    app = create_application(
+        authenticator, api_capture.diagnostics, clock, RequestIds()
+    )
+    framework = app.application
+    assert isinstance(framework, FastAPI)
+
+    async with (
+        framework.router.lifespan_context(framework),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as client,
+    ):
+        response = await client.get("/")
+
+    assert response.status_code == 404

@@ -368,6 +368,8 @@ class OperatingTools:
             return usage_error(f"Call {TRIGGER_TOOL} with a namespace and a graph.")
         if not isinstance(namespace, str) or not isinstance(graph, str):
             return usage_error("The namespace and graph arguments must be strings.")
+        if any(value is None for value in arguments.values()):
+            return usage_error("Omit unused trigger arguments instead of passing null.")
         if key is not None and (
             not isinstance(key, str) or IDEMPOTENCY_KEY.fullmatch(key) is None
         ):
