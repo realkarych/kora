@@ -114,4 +114,4 @@ A dollar estimate is a soft limit. Account for reporting delay and the configure
 
 Snapshot the usage that was available at approval time and show its coverage. Later reports can improve totals without silently rewriting what the reviewer saw. Preserve the distinction between an empty history, a known zero, an unsettled execution and a provider that supplies no monetary rate. See [approval cost tests](../tests/engine/test_approval_cost.py).
 
-For the [product pilot](../README.md#does-kora-save-the-team-time), divide total human time in each group by its number of accepted results. Include graph setup, maintenance, review and corrections. If a group has zero accepted results, report that count and total effort without a ratio. Compare acceptance, regressions and spend under the same checks.
+For the [product pilot](README.md#does-kora-save-the-team-time), divide total human time in each group by its number of accepted results. Include graph setup, maintenance, review and corrections. If a group has zero accepted results, report that count and total effort without a ratio. Compare acceptance, regressions and spend under the same checks.
