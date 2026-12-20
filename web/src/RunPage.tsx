@@ -9,6 +9,12 @@ import GraphCatalog from './GraphCatalog'
 type Scope = { namespace: string; run: string }
 type Phase = 'active' | 'signing-out' | 'signed-out' | 'graph-session-ended' | 'failed'
 type Theme = 'system' | 'light' | 'dark'
+type AuthMode = 'local' | 'oidc'
+
+function readAuthMode(): AuthMode {
+  return document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
+    ? 'oidc' : 'local'
+}
 
 type Props = {
   scope?: Scope
@@ -19,6 +25,7 @@ type Props = {
 
 export default function RunPage({ scope, generation, navigation, navigate }: Props) {
   const [currentVisit, setCurrentVisit] = useState(generation)
+  const [authMode] = useState(readAuthMode)
   const [marker] = useState(csrfToken)
   const [phase, setPhase] = useState<Phase>(marker ? 'active' : 'signed-out')
   const [access, setAccess] = useState<SessionResult | null>(null)
@@ -198,7 +205,9 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       {(phase === 'signed-out' || phase === 'graph-session-ended') && <>
         <p>{scope ? 'Sign in to view this run’s events.' : 'Sign in to view your account.'}</p>
         {phase === 'graph-session-ended' && <p>If you submitted a run, check whether it started before trying again.</p>}
-        <code>{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>
+        {authMode === 'oidc'
+          ? <a className="sign-in-link" href="/api/v1/auth/oidc/login">Sign in with OIDC</a>
+          : <code>{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>}
       </>}
       {phase === 'signing-out' && 'Signing out…'}
       {phase === 'failed' && <>
