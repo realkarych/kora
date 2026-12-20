@@ -519,7 +519,7 @@ def local_runtime_partition(
     module_lanes = {
         LAUNCHER_MODULE: extra_lane,
         BOUND_NATIVE_LAUNCH_MODULE: extra_lane,
-        CLAUDE_LAUNCHER_MODULE: second if macos else first,
+        CLAUDE_LAUNCHER_MODULE: second,
         PI_NATIVE_LAUNCH_MODULE: first,
         INSTALLED_PI_READ_MODULE: MACOS_EXTRA_LAUNCH_LANE if macos else second,
         INSTALLED_PI_SEQUENCE_MODULE: MACOS_PI_SEQUENCE_LANE if macos else second,

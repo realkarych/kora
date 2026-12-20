@@ -180,19 +180,19 @@ LAUNCH_NODES = (
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
-        *LAUNCH_NODES[3:5],
+        LAUNCH_NODES[4],
         LAUNCH_NODES[8],
         *NATIVE_NEIGHBOURS,
-        CLAUDE_NEIGHBOUR,
     ),
     SECOND_LAUNCH: (
-        *LAUNCH_NODES[:3],
+        *LAUNCH_NODES[:4],
         LAUNCH_NODES[5],
         INSTALLED_PI_READ,
         LAUNCH_NODES[7],
         INSTALLED_PI_SUITE,
         *INSTALLATION_CASES,
         *ADMISSION_CASES,
+        CLAUDE_NEIGHBOUR,
     ),
 }
 MACOS_TOOL_CASES = tuple(
@@ -1004,9 +1004,11 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
         assert partition[FIRST_LAUNCH] == (
             *LINUX_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
             *native,
+        )
+        assert partition[SECOND_LAUNCH] == (
+            *LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
             *other_module,
         )
-        assert partition[SECOND_LAUNCH] == LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
     assert sorted(node for lane in partition.values() for node in lane) == sorted(nodes)
 
 
