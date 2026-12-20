@@ -12,6 +12,8 @@ The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx)
 
 In server mode, `GET /` redirects (`303`) to `/console/session`. When serving console HTML, the API injects `<meta name="kora-auth-mode" content="oidc" />` when team OIDC sign-in is active or `"local"` in personal mode. When signed out, team mode displays a **Sign in with OIDC** link to `/api/v1/auth/oidc/login`; personal mode keeps the `kora open` command and does not render that link. Static Vite previews omit the meta tag and default to `"local"`.
 
+The [browser clients](../web/src/api/runEvents.ts) use the console page’s own HTTPS origin. Only the exact `oidc` marker allows a team DNS name or IPv4 address. Personal mode, a missing marker and any other value require `127.0.0.1`. The separate bearer client for run events accepts only `http://127.0.0.1:<port>`. Explicit ports must be in the range 1–65535.
+
 ### Reviewing a team result
 
 The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.

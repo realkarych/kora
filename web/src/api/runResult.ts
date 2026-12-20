@@ -1,5 +1,5 @@
 import {
-  apiFailure, browserOriginPattern, exactMatch, hasExactKeys, instant, isRecord, localFailure,
+  apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure,
   readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
@@ -108,7 +108,7 @@ export async function readRunResult(
   namespace: string, run: string, signal: AbortSignal, onForbidden: () => void,
 ): Promise<ResultRead> {
   const origin = window.location.origin
-  if (!exactMatch(browserOriginPattern, origin) || !validRunEventsScope(namespace, run)) {
+  if (!allowedBrowserOrigin(origin) || !validRunEventsScope(namespace, run)) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
   }
   const budget = runBudget(signal, 5000)

@@ -1,7 +1,7 @@
 import { csrfToken } from './currentSession'
 import type { LaunchableGraph, LaunchableGraphDetails, LaunchableGraphs } from './generated/run-events'
 import {
-  apiFailure, browserOriginPattern, cursor, exactMatch, hasExactKeys, isRecord, localFailure,
+  apiFailure, allowedBrowserOrigin, cursor, exactMatch, hasExactKeys, isRecord, localFailure,
   namespacePattern, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
@@ -79,7 +79,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
   const budget = runBudget(signal, action.kind === 'start' ? 15000 : 5000)
   const exchange = { requestId: null, errorText: null }
   try {
-    if (!exactMatch(browserOriginPattern, origin) || !exactMatch(namespacePattern, namespace)
+    if (!allowedBrowserOrigin(origin) || !exactMatch(namespacePattern, namespace)
       || marker !== csrfToken() || (action.kind !== 'list' && !release(action.selected))) {
       throw new RunEventsFailure('destination_policy')
     }

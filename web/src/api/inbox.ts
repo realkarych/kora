@@ -1,5 +1,5 @@
 import { csrfToken } from './currentSession'
-import { apiFailure, browserOriginPattern, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
+import { apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
   readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 import { localMessages } from '../historyFailure'
@@ -107,7 +107,7 @@ export async function request(ns: string, action: Action, marker: string, signal
   let status: number | undefined
   try {
     if (csrfToken() !== marker) return { kind: 'expired' }
-    if (!exactMatch(browserOriginPattern, origin) || !exactMatch(namespacePattern, ns)
+    if (!allowedBrowserOrigin(origin) || !exactMatch(namespacePattern, ns)
       || (action.kind === 'list' ? action.cursor !== undefined && !key(action.cursor) : !key(action.id))) {
       throw new RunEventsFailure('destination_policy')
     }
