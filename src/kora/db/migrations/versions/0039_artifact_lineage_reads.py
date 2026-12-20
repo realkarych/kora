@@ -39,12 +39,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    connection = op.get_bind()
-    if connection.dialect.name not in (SQLITE, POSTGRESQL):
-        raise RuntimeError("unsupported artifact reads migration backend")
-    if not artifact_reads_available(connection):
-        raise RuntimeError("incompatible artifact reads schema")
-    for name, table_name, _ in reversed(ARTIFACT_READS_INDEXES):
-        op.drop_index(name, table_name=table_name)
-    if not artifact_reads_available(connection, previous=True):
-        raise RuntimeError("incompatible artifact reads predecessor")
+    raise RuntimeError("restore a compatible backup to downgrade artifact reads")

@@ -23,7 +23,7 @@ from tests.support.databases import sqlite_settings
 
 
 @pytest.mark.asyncio
-async def test_artifact_reads_migration_upgrades_downgrades_and_reupgrades(
+async def test_artifact_reads_migration_upgrades_and_refuses_downgrade(
     empty_database_settings: DatabaseSettings,
 ) -> None:
     settings = empty_database_settings
@@ -102,29 +102,34 @@ async def test_artifact_reads_migration_upgrades_downgrades_and_reupgrades(
                     **stamps,
                 )
             )
-        async with after.migration_connection() as migrator:
-            await migrator.run_sync(
-                lambda sync: command.downgrade(alembic_config(sync), "-1")
-            )
-        head_down = await database_is_at_head(after)
+        with pytest.raises(RuntimeError, match="restore a compatible backup"):
+            async with after.migration_connection() as migrator:
+                await migrator.run_sync(
+                    lambda sync: command.downgrade(alembic_config(sync), "-1")
+                )
+        post_head = await database_is_at_head(after)
         async with after.read_snapshot() as reader:
-            down_rev = await reader.run_sync(current_revision)
-            down_previous = await reader.run_sync(
-                lambda sync: artifact_reads_available(sync, previous=True)
+            post_rev = await reader.run_sync(current_revision)
+            post_available = await reader.run_sync(artifact_reads_available)
+            post_webhook = await reader.run_sync(webhook_binding_available)
+            post_artifact_indexes = await reader.run_sync(
+                lambda sync: {
+                    index["name"]
+                    for index in inspect(sync).get_indexes("artifact_version")
+                }
             )
-            down_webhook = await reader.run_sync(webhook_binding_available)
-            down_indexes = await reader.run_sync(
+            post_lineage_indexes = await reader.run_sync(
                 lambda sync: {
                     index["name"]
                     for index in inspect(sync).get_indexes("artifact_lineage")
                 }
             )
-            down_artifacts = (
+            post_artifacts = (
                 await reader.scalars(
                     select(artifact_version.c.id).order_by(artifact_version.c.id.asc())
                 )
             ).all()
-            down_edges = (
+            post_edges = (
                 await reader.execute(
                     select(
                         artifact_lineage.c.artifact_version_id,
@@ -136,15 +141,6 @@ async def test_artifact_reads_migration_upgrades_downgrades_and_reupgrades(
             ).all()
     finally:
         await after.close()
-
-    reupgraded = await upgrade_database(settings)
-    final_db = Database(settings)
-    try:
-        final_head = await database_is_at_head(final_db)
-        async with final_db.read_snapshot() as reader:
-            final_available = await reader.run_sync(artifact_reads_available)
-    finally:
-        await final_db.close()
 
     assert pre_rev == WEBHOOK_BINDING_REVISION
     assert pre_previous is True
@@ -161,20 +157,15 @@ async def test_artifact_reads_migration_upgrades_downgrades_and_reupgrades(
     assert up_rev == ARTIFACT_READS_REVISION
     assert up_available is True
     assert up_team is True
-    assert head_down is False
-    assert down_rev == WEBHOOK_BINDING_REVISION
-    assert down_previous is True
-    assert down_webhook is True
-    assert "ix_artifact_lineage_consumed" in down_indexes
-    assert sorted([up_id, down_id]) == list(down_artifacts)
-    assert down_edges == [(down_id, "groups", up_id, "consumed")]
-    assert (reupgraded.from_revision, reupgraded.to_revision, reupgraded.steps) == (
-        WEBHOOK_BINDING_REVISION,
-        ARTIFACT_READS_REVISION,
-        1,
-    )
-    assert final_head is True
-    assert final_available is True
+    assert post_head is True
+    assert post_rev == ARTIFACT_READS_REVISION
+    assert post_available is True
+    assert post_webhook is True
+    assert ARTIFACT_RUN_STATUS_INDEX in post_artifact_indexes
+    assert "ix_artifact_lineage_consumed" in post_lineage_indexes
+    assert ARTIFACT_LINEAGE_DOWNSTREAM_INDEX in post_lineage_indexes
+    assert sorted([up_id, down_id]) == list(post_artifacts)
+    assert post_edges == [(down_id, "groups", up_id, "consumed")]
 
 
 @pytest.mark.asyncio

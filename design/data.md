@@ -85,7 +85,7 @@ The next ordinary revision [`graph_default_0037`](../src/kora/db/migrations/vers
 
 Revision [`webhook_binding_0038`](../src/kora/db/migrations/versions/0038_webhook_binding.py) adds nullable `webhook_name` to `trigger_binding` and a unique index on graph ID and webhook name. Existing rows keep null names on both databases. Weekly schedules and saved releases retain their IDs, configuration and history.
 
-Revision [`artifact_reads_0039`](../src/kora/db/migrations/versions/0039_artifact_lineage_reads.py) adds two secondary read indexes on both databases: `ix_artifact_version_run_status_id` on `artifact_version (run_id, status, id)` for keyset-paginated run artifact lists, and `ix_artifact_lineage_consumed_input_artifact` on `artifact_lineage (consumed_artifact_version_id, input_name, artifact_version_id)` for downstream lineage traversal. Existing rows and `ix_artifact_lineage_consumed` remain untouched. Downgrading `artifact_reads_0039` drops only those two secondary indexes without removing data.
+Revision [`artifact_reads_0039`](../src/kora/db/migrations/versions/0039_artifact_lineage_reads.py) adds two secondary read indexes on both databases: `ix_artifact_version_run_status_id` on `artifact_version (run_id, status, id)` for keyset-paginated run artifact lists, and `ix_artifact_lineage_consumed_input_artifact` on `artifact_lineage (consumed_artifact_version_id, input_name, artifact_version_id)` for downstream lineage traversal. Existing rows and `ix_artifact_lineage_consumed` remain untouched.
 
 When a command node publishes its output artifacts in [`publish_agent_records`](../src/kora/engine/agent_records.py), it inserts `artifact_lineage` rows in the same transaction linking the published `report` artifact version to each consumed upstream artifact version with `relation = "consumed"` and its declared `input_name`.
 
@@ -96,7 +96,7 @@ test -f .kora-data/kora.db &&
     KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" /path/to/new/app/bin/kora db upgrade
 ```
 
-After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a saved result and its usage. A cancelled upgrade from 0035, 0036, 0037 or 0038 can be retried after the writer has stopped. To downgrade past `artifact_reads_0039`, restore the compatible backup.
+After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a saved result and its usage. A cancelled upgrade from 0035, 0036, 0037 or 0038 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
 
 The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
 
