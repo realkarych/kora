@@ -36,6 +36,7 @@ class RouteName(StrEnum):
     DELIVER_WEBHOOK = "/api/v1/hooks/{ns}/{graph}/{trigger_name}"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    RUN_ACTIONS = "/api/v1/namespaces/{ns}/runs/{run}/actions"
     BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
     BOUND_REVIEW = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
     BOUND_ANSWER = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
@@ -63,6 +64,7 @@ class RouteName(StrEnum):
     CONSOLE_ASSET = "/assets/{asset}"
     CONSOLE_EVENTS = "/console/api/v1/namespaces/{ns}/runs/{run}/events"
     CONSOLE_COST = "/console/api/v1/namespaces/{ns}/runs/{run}/cost"
+    CONSOLE_ACTIONS = "/console/api/v1/namespaces/{ns}/runs/{run}/actions"
     CONSOLE_RESULT = "/console/api/v1/namespaces/{ns}/runs/{run}/result"
     CONSOLE_GRAPHS = "/console/api/v1/namespaces/{ns}/launchable-graphs"
     CONSOLE_GRAPH = "/console/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
@@ -101,6 +103,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
+    RouteName.CONSOLE_ACTIONS: frozenset({"GET"}),
     RouteName.CONSOLE_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
@@ -129,6 +132,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.RUN_ACTIONS: frozenset({"GET"}),
     RouteName.BOUND_INBOX: frozenset({"GET"}),
     RouteName.BOUND_REVIEW: frozenset({"GET"}),
     RouteName.BOUND_ANSWER: frozenset({"POST"}),
@@ -173,6 +177,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         *WEBHOOK_MANAGEMENT,
         RouteName.RUN_EVENTS,
         RouteName.RUN_COST,
+        RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,
         RouteName.BOUND_REVIEW,
         RouteName.BOUND_ANSWER,

@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results, [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -29,6 +29,7 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
+| Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
 | Inspect an artifact | `GET /api/v1/namespaces/{ns}/artifacts/{art}` | Return metadata and, only with result access, a bounded JSON preview |
 | Traverse lineage | `GET /api/v1/namespaces/{ns}/artifacts/{art}/lineage` | Page through upstream or downstream edges between published artifacts in the same namespace |
@@ -224,6 +225,16 @@ Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
 A run outside the selected namespace returns 404. Reads have five seconds, 2,048 joined rows and 1 MiB of JSON. An attempt without model rows occupies one row. Exceeding the bounds returns a conflict. Invalid or unsupported legacy accounting data fails the read. The [offline tests](../tests/api/test_run_cost.py) reopen both metadata databases after a failed attempt, successful retry and discarded alternative, compare the clients and revoke access.
+
+### Inspect external actions
+
+Use `GET /api/v1/namespaces/{ns}/runs/{run}/actions`, `KoraClient.list_run_actions(namespace, run_id, limit=..., cursor=...)`, `kora actions run_ID [--namespace NS] [--limit N] [--cursor C] [--json]` or the operating MCP tool `kora_actions` with `namespace`, `run_id` and optional `limit` and `cursor`. Reading a page never contacts the provider or initiates publication.
+
+A current namespace read grant or team Viewer role is required. A run outside the selected namespace returns 404. The hidden `GET /console/api/v1/namespaces/{ns}/runs/{run}/actions` route requires a same-origin request and a live console session. It rejects Authorization headers and stays outside OpenAPI. Both paths return `Cache-Control: no-store`. The team worker listener exposes neither path.
+
+The [page](../src/kora/models/action_status.py) includes `run_id`, `observed_at`, `items` and `next_cursor`. Each read has five seconds and 1 MiB of JSON. Request 1–100 items (default 100) in ascending approval ID order. Continue with the returned cursor, same namespace, run and page size. Each page uses a fresh snapshot. Start again at the first page to refresh earlier actions.
+
+Each resolved, approved commit binding has one `draft_change_request` item, including on stopped runs. The item identifies the approval, node instance, step path, bound commit, last observed head and time of observation. `pending_dispatch` means the approval has no recorded dispatch outcome. Its timestamp and head come from the approval. Older approvals may lack dispatch evidence even if a draft exists. A pending or invalidated approval remains in the bound Inbox. Approval forms, comments, transcripts, credentials and provider response bodies are excluded.
 
 ### Inspect artifacts and lineage
 

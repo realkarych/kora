@@ -14,6 +14,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
@@ -734,6 +735,7 @@ def build_team_server_apps(
         identifiers.new,
         deployment,
         run_cost=RunCostRoute(database, clock),
+        run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),
         team=team,

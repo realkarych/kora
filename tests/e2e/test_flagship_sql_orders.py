@@ -17,6 +17,7 @@ from mcp.server import ServerRequestContext
 from sqlalchemy import select
 
 from examples.sql_orders.compare import Query
+from kora.api.action_status import RunActionsRoute
 from kora.api.application import create_application
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.exchange import ApiExchange
@@ -636,6 +637,7 @@ def _build_api(
         env.capture.diagnostics,
         clock,
         RequestIds(),
+        run_actions=RunActionsRoute(database, clock),
         bound_inbox=BoundInboxRoutes(
             database=database,
             clock=clock,
@@ -802,6 +804,7 @@ async def test_flagship_sql_orders_happy_path_publish_select_approve_and_draft_p
                     },
                 ),
             )
+            pending = await client.list_run_actions("default", "run_" + approval.run_id)
         outcome = await dispatch_draft_change_request(
             database,
             approval.scope.namespace_id,
@@ -868,6 +871,13 @@ async def test_flagship_sql_orders_happy_path_publish_select_approve_and_draft_p
         assert api.reader.in_flight_db == [0]
         assert dispatch_reader.calls == 1
         assert dispatch_reader.in_flight_db == [0]
+        (action,) = pending.response.items
+        assert action.status == "pending_dispatch"
+        assert action.approval_id == approval.approval_id
+        assert action.node_instance_id == "node_" + approval.node_id
+        assert action.step == "approve"
+        assert action.bound_commit_sha == filtered.ref.commit
+        assert action.confirmed_draft is None
         assert outcome.status == "created"
         assert outcome.reason == "draft_created"
         assert outcome.acknowledged_create is True

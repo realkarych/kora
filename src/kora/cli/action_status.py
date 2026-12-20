@@ -1,0 +1,75 @@
+from collections.abc import Mapping
+
+from kora.cli.app import CLI_COMPONENT
+from kora.cli.graphs import report
+from kora.client.settings import (
+    CLI_CREDENTIAL_VARIABLE,
+    read_client_settings,
+    read_namespace,
+)
+from kora.client.transport import ListedActions
+from kora.models.action_status import ExternalActionPage
+from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
+from kora.protocols.identity import instant_wire
+
+ACTIONS_FINISHED = CATALOG.register(
+    EventSpec(
+        "cli.actions.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "kora actions finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+
+def format_actions(page: ExternalActionPage) -> str:
+    lines: list[str] = []
+    for item in page.items:
+        lines.append(
+            f"{instant_wire(item.observed_at)} {item.step} {item.approval_id} "
+            f"{item.action_kind} {item.status}"
+        )
+        lines.append(
+            f"  Bound {item.bound_commit_sha}  "
+            f"Head {item.observed_head_sha or 'unknown'}"
+        )
+        if item.reason:
+            lines.append(f"  Reason {item.reason}")
+        if item.number is not None:
+            lines.append(f"  PR #{item.number} {item.url or ''}".rstrip())
+    if page.next_cursor is not None:
+        lines.append(f"Next cursor {page.next_cursor}")
+    return "\n".join(lines) if lines else "No external actions."
+
+
+def run_actions_cli(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    run_id: str,
+    namespace: str | None,
+    limit: str | None,
+    cursor: str | None,
+    as_json: bool,
+) -> None:
+    """Run `kora actions` against the configured HTTP API."""
+
+    async def call() -> ListedActions:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        resolved_namespace = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            return await client.list_run_actions(
+                resolved_namespace,
+                run_id,
+                limit=limit,
+                cursor=cursor,
+            )
+
+    report(
+        diagnostics,
+        ACTIONS_FINISHED,
+        call,
+        as_json,
+        lambda result: format_actions(result.response),
+        lambda result: result.document,
+    )

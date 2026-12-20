@@ -13,6 +13,7 @@ from pathlib import Path
 from ssl import SSLContext
 from tempfile import TemporaryDirectory
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
 from kora.api.artifact_routes import (
@@ -168,6 +169,7 @@ class PersonalService:
             deployment,
             webhook_keys=webhook_keys(webhook_secrets),
             run_cost=RunCostRoute(database, self.clock),
+            run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),
             run_artifacts=RunArtifactsRoute(database, self.clock),

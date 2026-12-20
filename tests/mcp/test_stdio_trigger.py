@@ -98,6 +98,7 @@ async def test_mcp_trigger(
         "kora_runs",
         "kora_cost",
         "kora_result",
+        "kora_actions",
         "kora_artifacts",
         "kora_artifact",
         "kora_lineage",

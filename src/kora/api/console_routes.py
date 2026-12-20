@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import Scope
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.authentication import authenticate_personal_or_service, request_info
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_session_page import SessionAccess, read_session_page
@@ -147,6 +148,7 @@ class ConsoleRoutes:
         run_result: RunResultRoute | None,
         inbox: str | None = None,
         run_cost: RunCostRoute | None = None,
+        run_actions: RunActionsRoute | None = None,
     ) -> None:
         async def current_session(request: Request) -> Response:
             if not self.same_origin(request):
@@ -221,11 +223,14 @@ class ConsoleRoutes:
                 response_model=LoginLinkReceipt if issuing else None,
                 openapi_extra={"requestBody": request_body} if issuing else None,
             )
+        if run_actions is not None and run_actions.database is not self.database:
+            raise ValueError("Console and actions must use the same database.")
         if run_cost is not None and run_cost.database is not self.database:
             raise ValueError("Console and cost must use the same database.")
         for name, route in (
             (RouteName.CONSOLE_EVENTS, run_events),
             (RouteName.CONSOLE_COST, run_cost),
+            (RouteName.CONSOLE_ACTIONS, run_actions),
             (RouteName.CONSOLE_RESULT, run_result),
         ):
             if route is not None:
@@ -496,11 +501,12 @@ class ConsoleRoutes:
         ] and request.headers.getlist("origin") in ([], [self.origin])
 
     def run_read(
-        self, route: RunEventRoute | RunResultRoute | RunCostRoute
+        self, route: RunEventRoute | RunResultRoute | RunCostRoute | RunActionsRoute
     ) -> Callable[[str, str, Request], Awaitable[Response]]:
         async def read(ns: str, run: str, request: Request) -> Response:
             if not self.same_origin(request) or (
-                isinstance(route, RunCostRoute) and "authorization" in request.headers
+                isinstance(route, (RunCostRoute, RunActionsRoute))
+                and "authorization" in request.headers
             ):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             current_exchange().authorize_run_read = partial(

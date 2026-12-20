@@ -15,6 +15,7 @@ from kora.client.transport import (
     GraphDetails,
     GraphListing,
     InboxResult,
+    ListedActions,
     ListedArtifactLineage,
     ListedArtifacts,
     ListedRunEvents,
@@ -56,6 +57,7 @@ WEBHOOK_TOOL = "kora_webhook"
 RUNS_TOOL = "kora_runs"
 COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
+ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
 ARTIFACT_TOOL = "kora_artifact"
 LINEAGE_TOOL = "kora_lineage"
@@ -133,7 +135,7 @@ class EventArguments(ResultArguments):
     cursor: StrictStr | None = None
 
 
-class ArtifactsArguments(ResultArguments):
+class RunPageArguments(ResultArguments):
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
 
@@ -185,11 +187,18 @@ class OperatingTools:
                     input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name=ACTIONS_TOOL,
+                    description=(
+                        "List one finite page of external action status for a run."
+                    ),
+                    input_schema=RunPageArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=ARTIFACTS_TOOL,
                     description=(
                         "List one finite page of published artifact metadata for a run."
                     ),
-                    input_schema=ArtifactsArguments.model_json_schema(),
+                    input_schema=RunPageArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=ARTIFACT_TOOL,
@@ -434,9 +443,26 @@ class OperatingTools:
                 RESULT_TOOL,
                 self.client.get_run_result(target.namespace, target.run_id),
             )
+        if params.name == ACTIONS_TOOL:
+            try:
+                listing = RunPageArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Call kora_actions with a namespace, run ID and optional "
+                    "page selectors."
+                )
+            return await self.invoke(
+                ACTIONS_TOOL,
+                self.client.list_run_actions(
+                    listing.namespace,
+                    listing.run_id,
+                    limit=None if listing.limit is None else str(listing.limit),
+                    cursor=listing.cursor,
+                ),
+            )
         if params.name == ARTIFACTS_TOOL:
             try:
-                listing = ArtifactsArguments.model_validate(arguments)
+                listing = RunPageArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(
                     "Call kora_artifacts with a namespace, run ID and optional "
@@ -530,6 +556,7 @@ class OperatingTools:
         tool: str,
         request: Awaitable[
             ListedRunEvents
+            | ListedActions
             | ListedArtifacts
             | SavedArtifactDetail
             | ListedArtifactLineage
