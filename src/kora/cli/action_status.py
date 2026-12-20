@@ -43,7 +43,7 @@ def format_actions(page: ExternalActionPage) -> str:
     return "\n".join(lines) if lines else "No external actions."
 
 
-def run_actions_cli(
+def actions_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
     run_id: str,

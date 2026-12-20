@@ -13,6 +13,11 @@ from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import insert
 
 from kora.api.application import create_application
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_routes import CSRF, SESSION
@@ -25,6 +30,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import team_membership
 from kora.db.team_authentication import TeamDirectory
+from kora.models.artifacts import ArtifactPage
 from kora.models.inbox import BoundInboxPage, BoundInboxReview
 from kora.models.run_result import RunResult
 from kora.plugins.authentication.oidc_identity import OidcClient
@@ -251,6 +257,46 @@ async def test_optional_catalog_and_html(
             if route is RouteName.CONSOLE_BOUND_ANSWER
             else mode != "disabled"
         )
+
+
+@pytest.mark.asyncio
+async def test_oidc_console_advertises_and_serves_artifacts_and_bound_inbox_together(
+    bound_console: BoundConsole,
+) -> None:
+    case = bound_console
+    app = create_application(
+        case.team.authenticator,
+        case.capture.diagnostics,
+        case.clock,
+        RequestIds(),
+        team=case.team,
+        bound_inbox=case.routes,
+        run_artifacts=RunArtifactsRoute(case.database, case.clock),
+        artifact_detail=ArtifactDetailRoute(case.database),
+        artifact_lineage=ArtifactLineageRoute(case.database, case.clock),
+    )
+    run = f"run_{case.run.run_id}"
+
+    async with case.signed_in(app) as browser:
+        pages = [
+            await browser.get(path)
+            for path in ("/console/session", f"/console/runs/default/{run}")
+        ]
+        inbox = await browser.get(BOUND, headers=SAME_ORIGIN)
+        artifacts = await browser.get(
+            f"/console/api/v1/namespaces/default/runs/{run}/artifacts",
+            headers=SAME_ORIGIN,
+        )
+
+    for page in pages:
+        assert page.status_code == 200
+        assert page.text.count('<meta name="kora-auth-mode" content="oidc" />') == 1
+        assert page.text.count('<meta name="kora-artifacts" content="enabled" />') == 1
+        assert page.text.count(MARKER) == 1
+    assert inbox.status_code == 200, inbox.text
+    assert artifacts.status_code == 200, artifacts.text
+    (artifact,) = ArtifactPage.model_validate_json(artifacts.content).items
+    assert artifact.id == f"art_{case.run.artifact_id}"
 
 
 @pytest.mark.asyncio

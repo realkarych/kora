@@ -1774,9 +1774,9 @@ def compose_application(
         cursor: str | None = typer.Option(None, "--cursor"),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
-        from kora.cli.action_status import run_actions_cli
+        from kora.cli.action_status import actions_command
 
-        run_actions_cli(
+        actions_command(
             environment, diagnostics, run, namespace, limit, cursor, as_json
         )
 
