@@ -121,6 +121,7 @@ from kora.db.types import (
     collated_text,
 )
 from kora.db.usage_source import UsageSourceText
+from kora.db.webhook_binding_v1 import WEBHOOK_NAME_INDEX, webhook_name_column
 from kora.db.worker_claim_poll_v1 import CANDIDATE_INDEX as CLAIM_CANDIDATE_INDEX
 from kora.db.worker_claim_poll_v1 import CANDIDATE_ROWS as CLAIM_CANDIDATE_ROWS
 from kora.db.worker_claim_poll_v1 import cursor_columns
@@ -460,7 +461,9 @@ trigger_binding: Table = Table(
     document("observation", nullable=True),
     document("evaluation_error", nullable=True),
     *audit_columns(),
+    webhook_name_column(),
     Index("ix_trigger_binding_next_fire_at", "next_fire_at"),
+    Index(WEBHOOK_NAME_INDEX, "graph_id", "webhook_name", unique=True),
 )
 
 run: Table = Table(

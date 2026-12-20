@@ -141,10 +141,10 @@ async def test_retention_snapshot_migration_preserves_legacy_rows(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0002",
-            "graph_default_0037",
-            35,
+            "webhook_binding_0038",
+            36,
         )
-        assert revision == "graph_default_0037"
+        assert revision == "webhook_binding_0038"
         assert after == before.history
         assert differences == []
         assert foreign_keys == before.foreign_keys
@@ -214,8 +214,8 @@ async def test_retention_snapshot_migration_recovers_compatible_schema(
                 ).scalar_one()
                 assert validated is True
 
-        assert report.to_revision == "graph_default_0037"
-        assert report.steps == 35
+        assert report.to_revision == "webhook_binding_0038"
+        assert report.steps == 36
         assert after == before.history
         assert differences == []
         assert snapshot == UnversionedRetention()
