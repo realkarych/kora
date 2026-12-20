@@ -117,7 +117,7 @@ async def test_grant_history_migration_preserves_active_legacy_rows(
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0028",
             "artifact_reads_0039",
-            10,
+            11,
         )
         assert after_attempt == before_attempt
         assert after_dispatcher == before_dispatcher
@@ -186,7 +186,7 @@ async def test_grant_history_upgrade_resumes_after_second_index_failure(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0028",
             "artifact_reads_0039",
-            10,
+            11,
         )
         assert differences == []
     finally:

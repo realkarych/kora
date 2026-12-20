@@ -88,7 +88,7 @@ async def test_graph_version_value_encoding_migration(
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0006",
             "artifact_reads_0039",
-            32,
+            33,
         )
         assert after == before.history
         assert versions == [None]
@@ -257,7 +257,7 @@ async def test_graph_value_migration_recovery_releases_resources(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0006",
             "artifact_reads_0039",
-            32,
+            33,
         )
         assert differences == []
         assert stage.database is not None

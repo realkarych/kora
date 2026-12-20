@@ -142,7 +142,7 @@ async def test_retention_snapshot_migration_preserves_legacy_rows(
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0002",
             "artifact_reads_0039",
-            36,
+            37,
         )
         assert revision == "artifact_reads_0039"
         assert after == before.history
@@ -215,7 +215,7 @@ async def test_retention_snapshot_migration_recovers_compatible_schema(
                 assert validated is True
 
         assert report.to_revision == "artifact_reads_0039"
-        assert report.steps == 36
+        assert report.steps == 37
         assert after == before.history
         assert differences == []
         assert snapshot == UnversionedRetention()

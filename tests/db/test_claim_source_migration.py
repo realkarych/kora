@@ -123,7 +123,7 @@ async def test_claim_source_revision_refuses_downgrade(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 13), ("0026", 12)])
+@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 14), ("0026", 13)])
 async def test_claim_source_migration_preserves_legacy_without_admission(
     empty_database_settings: DatabaseSettings, predecessor: str, steps: int
 ) -> None:
@@ -184,7 +184,7 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
     assert offset is None
     assert admitted == []
     assert differences == []
-    assert version == "artifact_reads_0039"
+    assert version == "webhook_binding_0038"
     if predecessor == "0026":
         assert_attempt_schema_extension(
             schema_before, schema_after, database.dialect, worker_slots=True

@@ -184,7 +184,7 @@ async def test_target_width_migration_preserves_order_and_existing_keys(
     assert (report.from_revision, report.to_revision, report.steps) == (
         REVISION,
         HEAD_REVISION,
-        20,
+        21,
     )
     assert (repeated.from_revision, repeated.to_revision, repeated.steps) == (
         HEAD_REVISION,

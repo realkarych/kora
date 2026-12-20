@@ -384,7 +384,7 @@ async def test_sqlite_ordinal_migration_rolls_back_first_index_on_second_conflic
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             "artifact_reads_0039",
-            22,
+            23,
         )
         assert before == after
         assert failed_custody == recovered_custody == original_custody

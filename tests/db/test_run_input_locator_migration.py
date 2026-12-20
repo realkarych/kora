@@ -195,7 +195,7 @@ async def test_run_input_locators_exclude_noncanonical_historical_keys(
 
         assert observed_encoding == encoding
         assert report.to_revision == HEAD_REVISION
-        assert report.steps == 18
+        assert report.steps == 19
         assert before == after
         assert len(after[0]) == len(keys) - 1
         assert len(after[1]) == len(keys) - 2
@@ -235,7 +235,7 @@ async def test_run_input_locator_migration_preserves_existing_schema_and_values(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            18,
+            19,
         )
         assert (repeat.from_revision, repeat.to_revision, repeat.steps) == (
             HEAD_REVISION,
@@ -317,7 +317,7 @@ async def test_run_input_locator_conflict_rolls_back_first_index_and_revision(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            18,
+            19,
         )
         assert recovered_indexes == original_indexes | INDEXES | {"ix_run_status_id"}
         assert before == after

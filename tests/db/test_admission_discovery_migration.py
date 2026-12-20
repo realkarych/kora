@@ -84,7 +84,7 @@ async def test_admission_discovery_migration_preserves_history_and_resumes(
         assert (upgraded.from_revision, upgraded.to_revision, upgraded.steps) == (
             "0029",
             "artifact_reads_0039",
-            9,
+            10,
         )
         assert repeated.steps == 0
         assert revision == "artifact_reads_0039"

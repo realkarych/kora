@@ -104,7 +104,7 @@ async def test_queue_index_upgrade_recovers_and_preserves_existing_history(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            20,
+            21,
         )
         assert state is QueueState.OLDER_PENDING
         assert before == after

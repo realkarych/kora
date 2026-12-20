@@ -231,7 +231,7 @@ async def test_preparation_migrates_native_sqlite_utf16_and_refuses_bad_text(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             "artifact_reads_0039",
-            31,
+            32,
         )
         assert dict(result.mappings().one()) == values
         assert settlement == GraphPreparationSettlement(
@@ -359,7 +359,7 @@ async def test_preparation_migration_rolls_back_stamp_and_releases_writer(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             "artifact_reads_0039",
-            31,
+            32,
         )
         assert repeated.steps == 0
         assert before == after

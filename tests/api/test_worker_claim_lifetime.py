@@ -394,7 +394,7 @@ async def test_lost_http_claim_recovers_original_grant_after_api_process_restart
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("revision", "steps"), [(RUN_EVENT_REVISION, 4), (FIRST_CLAIM_CATALOG_REVISION, 3)]
+    ("revision", "steps"), [(RUN_EVENT_REVISION, 5), (FIRST_CLAIM_CATALOG_REVISION, 4)]
 )
 async def test_lost_http_claim_survives_direct_catalog_upgrade(
     empty_database_settings: DatabaseSettings,
