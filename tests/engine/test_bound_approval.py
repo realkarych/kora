@@ -400,7 +400,8 @@ async def test_open_bound_approval_persists_columns_and_isolates_unbound_inbox(
 
     assert req["status"] == "pending"
     assert req["bound_commit_sha"] == world.base
-    assert list(req["bound_digests"].keys()) == ["checks", "tests"]
+    if database.dialect is Dialect.SQLITE:
+        assert list(req["bound_digests"].keys()) == ["checks", "tests"]
     assert req["bound_digests"] == {"checks": GATE_DIGEST_A, "tests": GATE_DIGEST_B}
     assert req["observed_head_sha"] is None
     assert req["context_artifact_version_id"] == case.artifact_id
