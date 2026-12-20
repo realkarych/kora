@@ -693,9 +693,9 @@ def function_violations(
 
 
 def blind_handler_violations(
-    source: SourceFile, tree: ast.Module
+    source: SourceFile, nodes: tuple[ast.AST, ...]
 ) -> Iterator[Violation]:
-    handlers = [node for node in ast.walk(tree) if is_blind_handler(node)]
+    handlers = [node for node in nodes if is_blind_handler(node)]
     allowed = ALLOWED_BLIND_HANDLERS.get(source.relative)
     if allowed is None:
         for handler in handlers:
@@ -896,19 +896,23 @@ def module_scope_statements(statements: list[ast.stmt]) -> Iterator[ast.stmt]:
             yield from module_scope_statements(block)
 
 
-def module_bindings(tree: ast.Module) -> Iterator[tuple[ast.AST, str]]:
+def module_bindings(
+    tree: ast.Module, nodes: tuple[ast.AST, ...]
+) -> Iterator[tuple[ast.AST, str]]:
     for statement in module_scope_statements(tree.body):
         for name in bound_names(statement):
             yield statement, name
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Global):
             for name in node.names:
                 yield node, name
 
 
-def hook_violations(source: SourceFile, tree: ast.Module) -> Iterator[Violation]:
+def hook_violations(
+    source: SourceFile, tree: ast.Module, nodes: tuple[ast.AST, ...]
+) -> Iterator[Violation]:
     allowed = ALLOWED_HOOKS.get(source.relative, frozenset())
-    for node, name in module_bindings(tree):
+    for node, name in module_bindings(tree, nodes):
         line = getattr(node, "lineno", 1)
         if name in COLLECTION_OVERRIDES:
             yield Violation(source.relative, line, f"collection override {name}")
@@ -917,7 +921,7 @@ def hook_violations(source: SourceFile, tree: ast.Module) -> Iterator[Violation]
 
 
 def adverse_fixture_violations(
-    source: SourceFile, tree: ast.Module
+    source: SourceFile, tree: ast.Module, nodes: tuple[ast.AST, ...]
 ) -> Iterator[Violation]:
     if source.relative == ADVERSE_HELPER:
         if ast.dump(tree) != ast.dump(ast.parse(ADVERSE_SOURCE)):
@@ -925,7 +929,7 @@ def adverse_fixture_violations(
         return
     if source.relative == ADVERSE_CONSUMER:
         return
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import | ast.ImportFrom):
             for qualified, _alias in imported_names(node):
                 if ADVERSE_NAMES.intersection(qualified.split(".")) or (
@@ -965,12 +969,14 @@ def public_docstrings(source: SourceFile, tree: ast.Module) -> set[ast.stmt]:
     return allowed
 
 
-def mock_violations(source: SourceFile, tree: ast.Module) -> Iterator[Violation]:
+def mock_violations(
+    source: SourceFile, tree: ast.Module, nodes: tuple[ast.AST, ...]
+) -> Iterator[Violation]:
     clients: set[str] = set()
     shadowed: set[str] = set()
     factories: set[ast.Name] = set()
     calls: list[ast.Call] = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import | ast.ImportFrom):
             for name, alias in imported_names(node):
                 local = alias or name.split(".")[-1]
@@ -1027,11 +1033,12 @@ def mock_violations(source: SourceFile, tree: ast.Module) -> Iterator[Violation]
 
 def python_violations(source: SourceFile, text: str) -> Iterator[Violation]:
     tree = ast.parse(text, filename=source.relative)
+    nodes = tuple(ast.walk(tree))
     yield from python_comment_violations(source, text)
     if "mock" in text or "create_autospec" in text:
-        yield from mock_violations(source, tree)
+        yield from mock_violations(source, tree, nodes)
     docstrings = public_docstrings(source, tree)
-    for node in ast.walk(tree):
+    for node in nodes:
         if is_string_statement(node) and node not in docstrings:
             yield Violation(source.relative, node.lineno, "string statement")
         if (
@@ -1050,10 +1057,10 @@ def python_violations(source: SourceFile, text: str) -> Iterator[Violation]:
             yield from call_violations(source, node)
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             yield from function_violations(source, node)
-    yield from blind_handler_violations(source, tree)
+    yield from blind_handler_violations(source, nodes)
     yield from warning_name_violations(source, tree)
-    yield from adverse_fixture_violations(source, tree)
-    yield from hook_violations(source, tree)
+    yield from adverse_fixture_violations(source, tree, nodes)
+    yield from hook_violations(source, tree, nodes)
 
 
 def strip_quotes(line: str) -> str:
@@ -2254,15 +2261,18 @@ def replacement_violations(root: Path) -> list[str]:
             continue
         tree = ast.parse(source.path.read_text(encoding="utf-8"))
         nodes = tuple(ast.walk(tree))
+        gate_nodes = nodes if source.relative == REPLACEMENT_GATE else ()
         parents = {
-            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
+            child: parent
+            for parent in gate_nodes
+            for child in ast.iter_child_nodes(parent)
         }
         unaliased = any(
             isinstance(node, ast.Import)
             and any(alias.name == "os" and alias.asname is None for alias in node.names)
             for node in tree.body
         )
-        rebound = any(binds_os(node) for node in nodes)
+        rebound = any(binds_os(node) for node in gate_nodes)
         getters = getter_names(nodes)
         for node in nodes:
             if source.relative == REPLACEMENT_GATE and gate_process_start(
@@ -2365,6 +2375,16 @@ GATE_PROCESS_STARTS: dict[str, str] = {
     "multiprocessing_from": "from multiprocessing.pool import Pool\n",
     "posixsubprocess": "import _posixsubprocess\n",
 }
+
+
+def test_approved_replacement_is_rejected_outside_the_gate(tmp_path: Path) -> None:
+    copy = "src/kora/runner/copy.py"
+    write(tmp_path, REPLACEMENT_GATE, GATE_APPROVED_SOURCE)
+    write(tmp_path, copy, GATE_APPROVED_SOURCE)
+
+    findings = replacement_violations(tmp_path)
+
+    assert findings == [Violation(copy, 3, "unapproved process replacement").describe()]
 
 
 def test_replacement_guard_refuses_exec_imports_from_posix_and_nt(

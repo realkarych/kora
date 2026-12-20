@@ -34,9 +34,9 @@ from scripts.ci.lane_plan import (
     assign,
     identity,
     junit_milliseconds,
-    lane_count,
     load_table,
     local_runtime_launch_lanes,
+    minimum_plan,
     module_of,
     recorded_table,
     table_text,
@@ -779,21 +779,6 @@ def planned_counts(text: str) -> dict[str, int]:
     return counts
 
 
-def environment_counts(
-    collections: Mapping[str, tuple[str, ...]], table: Table
-) -> dict[str, int]:
-    return {
-        key: lane_count(
-            general_nodes(collections[key]),
-            environment_durations(table, key),
-            maximum_lanes=general_lane_limit(key),
-        )
-        for key in (
-            environment_key(system, python) for system, python, _ in ENVIRONMENTS
-        )
-    }
-
-
 def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
     rows: dict[str, list[MatrixRow]] = {"linux": [], "macos": [], "macos_general": []}
     for system, python, databases in ENVIRONMENTS:
@@ -832,27 +817,26 @@ def compact(value: object) -> str:
 
 def plan_outputs(linux: Path, macos: Path, table: Table) -> dict[str, str]:
     collections = {
-        environment_key(system, python): validated_collection(
-            macos if system == "macos-15" else linux
-        )
-        for system, python, _ in ENVIRONMENTS
+        "ubuntu-24.04": general_nodes(validated_collection(linux)),
+        MACOS: general_nodes(validated_collection(macos)),
     }
-    counts = environment_counts(collections, table)
-    rows = matrix_rows(counts)
-    for key, count in counts.items():
-        nodes = general_nodes(collections[key])
-        plan = assign(
+    counts: dict[str, int] = {}
+    for system, python, _ in ENVIRONMENTS:
+        key = environment_key(system, python)
+        nodes = collections[system]
+        plan = minimum_plan(
             nodes,
             environment_durations(table, key),
-            count,
             maximum_lanes=general_lane_limit(key),
         )
+        counts[key] = len(plan)
         largest = max(child.milliseconds for lane in plan for child in lane)
         planned = sum(child.milliseconds for lane in plan for child in lane)
         sys.stderr.write(
             f"{key}: {len(nodes)} general tests, {planned / 1000:.1f} s planned in "
-            f"{count} lanes, largest child {largest / 1000:.1f} s\n"
+            f"{len(plan)} lanes, largest child {largest / 1000:.1f} s\n"
         )
+    rows = matrix_rows(counts)
     return {
         "linux": compact({"include": rows["linux"]}),
         "macos": compact({"include": rows["macos"]}),
@@ -972,7 +956,7 @@ def verify_general_lanes(
     reports: Mapping[str, Mapping[str, frozenset[str]]],
 ) -> frozenset[str]:
     key = environment_key(operating_system, python)
-    collections = [
+    collections = (
         frozenset(
             validated_collection(
                 root
@@ -981,10 +965,11 @@ def verify_general_lanes(
             )
         )
         for lane in general_lanes(count)
-    ]
-    if any(nodes != collections[0] for nodes in collections):
+    )
+    reference = next(collections)
+    if any(nodes != reference for nodes in collections):
         raise EvidenceFailure("general lanes collected different tests")
-    ordered = sorted(collections[0])
+    ordered = sorted(reference)
     complete = identities(ordered)
     scheduled = scheduled_modules(operating_system)
     if any(scheduled_owner(node, scheduled) for node in complete):

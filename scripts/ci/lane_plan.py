@@ -157,6 +157,13 @@ def assign(
     *,
     maximum_lanes: int = MAXIMUM_LANES,
 ) -> Plan:
+    items = packing_items(estimates(nodes, durations), target)
+    return assign_items(items, lanes, children, maximum_lanes)
+
+
+def assign_items(
+    items: list[Item], lanes: int, children: int, maximum_lanes: int
+) -> Plan:
     if (
         not 1 <= lanes <= maximum_lanes <= UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
         or children < 1
@@ -166,7 +173,7 @@ def assign(
     heap = [(0, slot) for slot in range(slots)]
     members: list[list[str]] = [[] for _ in range(slots)]
     loads = [0] * slots
-    for item in packing_items(estimates(nodes, durations), target):
+    for item in items:
         load, slot = heapq.heappop(heap)
         members[slot].extend(item.nodes)
         loads[slot] = load + item.estimate
@@ -182,21 +189,19 @@ def assign(
     )
 
 
-def lane_count(
+def minimum_plan(
     nodes: Iterable[str],
     durations: Durations,
     children: int = CHILDREN,
     target: int = TARGET_MILLISECONDS,
     *,
     maximum_lanes: int = MAXIMUM_LANES,
-) -> int:
-    selected = frozenset(nodes)
+) -> Plan:
+    items = packing_items(estimates(nodes, durations), target)
     for lanes in range(1, maximum_lanes + 1):
-        plan = assign(
-            selected, durations, lanes, children, target, maximum_lanes=maximum_lanes
-        )
+        plan = assign_items(items, lanes, children, maximum_lanes)
         if all(within_target(child, target) for lane in plan for child in lane):
-            return lanes
+            return plan
     raise PlanFailure(f"the collection needs more than {maximum_lanes} lanes")
 
 
