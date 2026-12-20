@@ -93,6 +93,12 @@ from kora.models.launchable_graphs import (
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import PAGE_BYTES, RunEventPage
+from kora.models.run_list import (
+    RUN_LIST_BYTES,
+    RUN_LIST_DEFAULT,
+    RunListPage,
+    RunListQuery,
+)
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.schedules import ScheduleCommand, ScheduleResponse
@@ -156,6 +162,7 @@ RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
+RUN_LIST_PATH: str = "/api/v1/namespaces/{ns}/runs"
 RUN_ARTIFACTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
 ARTIFACT_DETAIL_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}"
 ARTIFACT_LINEAGE_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
@@ -285,6 +292,12 @@ class GraphListing:
 @dataclass(frozen=True, slots=True)
 class GraphDetails:
     response: LaunchableGraphDetails
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ListedRuns:
+    response: RunListPage
     document: JsonObject
 
 
@@ -966,6 +979,67 @@ class KoraClient:
             response_limit=1024,
             body=selection.model_dump(mode="json"),
             success=frozenset({201}),
+        )
+
+    async def list_runs(
+        self,
+        namespace: str,
+        *,
+        graph: str | None = None,
+        target: str | None = None,
+        status: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: str | int | None = None,
+        cursor: str | None = None,
+    ) -> ListedRuns:
+        """Read one namespace page in descending creation time and run ID order."""
+        if not NAMESPACE.fullmatch(namespace):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        values = {
+            "graph": graph,
+            "target": target,
+            "status": status,
+            "since": since,
+            "until": until,
+            "limit": None if limit is None else str(limit),
+            "cursor": cursor,
+        }
+
+        def decode(value: JsonObject) -> ListedRuns:
+            page = RunListPage.model_validate(value)
+            query = RunListQuery.model_validate(
+                {**values, "limit": RUN_LIST_DEFAULT if limit is None else int(limit)}
+            )
+            if len(page.items) > query.limit or (
+                cursor is not None and page.next_cursor == cursor
+            ):
+                raise ValueError("Invalid run page boundary.")
+            if len({row.run_id for row in page.items}) != len(page.items) or any(
+                (a.created_at, a.run_id) <= (b.created_at, b.run_id)
+                for a, b in pairwise(page.items)
+            ):
+                raise ValueError("Invalid run page order.")
+            start, end = query.start, query.end
+            if any(
+                (graph is not None and item.graph != graph)
+                or (target is not None and item.target_key != target)
+                or (status is not None and item.status != status)
+                or (start is not None and item.created_at < start)
+                or (end is not None and item.created_at >= end)
+                for item in page.items
+            ):
+                raise ValueError("The run page does not match the request.")
+            return ListedRuns(page, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_LIST_PATH.format(ns=namespace),
+            decode,
+            response_limit=RUN_LIST_BYTES,
+            query=tuple(
+                (name, value) for name, value in values.items() if value is not None
+            ),
         )
 
     async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:

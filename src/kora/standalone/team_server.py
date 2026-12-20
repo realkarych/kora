@@ -32,6 +32,7 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.api.routes import RouteName
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.serving import (
     LOOPBACK,
@@ -738,6 +739,7 @@ def build_team_server_apps(
         clock,
         identifiers.new,
         deployment,
+        run_list=RunListRoute(database, clock),
         run_cost=RunCostRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),

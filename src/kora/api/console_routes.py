@@ -40,6 +40,7 @@ from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import TriggerHandler
 from kora.db.connection import Database
@@ -157,6 +158,7 @@ class ConsoleRoutes:
         run_artifacts: RunArtifactsRoute | None = None,
         artifact_detail: ArtifactDetailRoute | None = None,
         artifact_lineage: ArtifactLineageRoute | None = None,
+        run_list: RunListRoute | None = None,
     ) -> None:
         readers = (run_artifacts, artifact_detail, artifact_lineage)
         if any(
@@ -245,6 +247,21 @@ class ConsoleRoutes:
                 include_in_schema=schema,
                 response_model=LoginLinkReceipt if issuing else None,
                 openapi_extra={"requestBody": request_body} if issuing else None,
+            )
+        if run_list is not None:
+            if run_list.database is not self.database:
+                raise ValueError("Console and run list must use the same database.")
+
+            async def runs(ns: str, request: Request) -> Response:
+                if not self.prepare_read(request):
+                    return console_error(request, ApiErrorCode.FORBIDDEN)
+                return await run_list(ns, request)
+
+            framework.add_api_route(
+                RouteName.CONSOLE_RUN_LIST.value,
+                runs,
+                methods=list(CONSOLE_ROUTES[RouteName.CONSOLE_RUN_LIST]),
+                include_in_schema=False,
             )
         if run_cost is not None and run_cost.database is not self.database:
             raise ValueError("Console and cost must use the same database.")
