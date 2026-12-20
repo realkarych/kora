@@ -12,6 +12,7 @@ from kora.observability.errors import raise_safe
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 from kora.scheduler.discovery import Discovery
 from kora.scheduler.pending_head import PendingHeadObserver
+from kora.scheduler.subgraphs import SubgraphScheduler
 from kora.scheduler.tick import LIFECYCLE, Tick, emit
 
 
@@ -84,6 +85,34 @@ def bounded_claim_scheduler(
         or (capacity != 1 and (team is not None or admission.installation.team_codex))
     ):
         raise ValueError("a bounded admission profile is required")
+    return Scheduler(_claim_tick(admission, read_seconds, page_size, team, None))
+
+
+def subgraph_tick(
+    admission: AdmissionProcessor,
+    read_output: Callable[[str], Awaitable[bytes]],
+    *,
+    read_seconds: float = 10.0,
+    page_size: int = 100,
+) -> Tick:
+    if admission.installed or admission.installation.team_codex:
+        raise ValueError("subgraph scheduling requires ordinary admission")
+    return _claim_tick(
+        admission,
+        read_seconds,
+        page_size,
+        None,
+        SubgraphScheduler(admission, read_output),
+    )
+
+
+def _claim_tick(
+    admission: AdmissionProcessor,
+    read_seconds: float,
+    page_size: int,
+    team: TeamExecution | None,
+    subgraphs: SubgraphScheduler | None,
+) -> Tick:
     database, limits = admission.database, admission.limits
     clock, identifiers = admission.clock, admission.identifiers
     source = limits.preparation.snapshot
@@ -91,24 +120,23 @@ def bounded_claim_scheduler(
     graph = GraphSnapshotLimits(
         source.graph, source.graph_native_bytes, source.owner_text_bytes
     )
-    return Scheduler(
-        Tick(
-            Discovery(database, page_size),
+    return Tick(
+        Discovery(database, page_size),
+        clock,
+        read_seconds,
+        PendingPromotion(database, graph, limits.promotion, clock, identifiers),
+        admission,
+        StagingMaintenance(
+            database,
+            limits.promotion,
+            limits.sources.attempt_row,
             clock,
-            read_seconds,
-            PendingPromotion(database, graph, limits.promotion, clock, identifiers),
-            admission,
-            StagingMaintenance(
-                database,
-                limits.promotion,
-                limits.sources.attempt_row,
-                clock,
-                identifiers,
-                admission.selection.runtime,
-                personal_codex=admission.installation.personal_codex,
-                team=team if admission.installation.team_codex else None,
-                sources=limits.sources,
-            ),
-            pending_heads=pending_heads,
-        )
+            identifiers,
+            admission.selection.runtime,
+            personal_codex=admission.installation.personal_codex,
+            team=team if admission.installation.team_codex else None,
+            sources=limits.sources,
+        ),
+        pending_heads=pending_heads,
+        subgraphs=subgraphs,
     )

@@ -497,8 +497,18 @@ async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
             await author.deploy(
                 "default", DeployRequest(graph=name, ir=OpaqueObject(ir), resources=())
             )
-        for index in range(8):
-            await publish(author, name=f"report_{index}")
+        names = (
+            "report_a",
+            "report9",
+            "report_",
+            "reporta",
+            "report",
+            "report10",
+            "report_0",
+            "report0",
+        )
+        for name in names:
+            await publish(author, name=name)
 
     async with client_for(app) as client:
         small = await walk_catalog(client, 11, limit=2)
@@ -517,7 +527,7 @@ async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
         assert walk[-1].next_cursor is None
         assert [item.graph for page in walk for item in page.items] == [
             "c",
-            *(f"report_{i}" for i in range(8)),
+            *sorted(names),
         ]
     assert all(response.status_code == 404 for response in hidden)
     assert available.json()["params_schema"] == {"type": ["object", "array"]}

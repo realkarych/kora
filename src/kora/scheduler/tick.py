@@ -16,6 +16,7 @@ from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_dia
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 from kora.scheduler.discovery import Discovery
 from kora.scheduler.pending_head import PendingHeadObserver
+from kora.scheduler.subgraphs import SubgraphScheduler
 
 COMPONENT: str = CATALOG.register_component("scheduler")
 LIFECYCLE = CATALOG.register(
@@ -53,6 +54,7 @@ class Tick:
     admission: AdmissionProcessor
     maintenance: StagingMaintenance
     pending_heads: PendingHeadObserver | None = None
+    subgraphs: SubgraphScheduler | None = None
 
     def deadline(self) -> float:
         return asyncio.get_running_loop().time() + self.read_seconds
@@ -114,10 +116,20 @@ class Tick:
                     emit(TRANSITION, "promoted")
                     changed = True
             elif sweep is self.discovery.running:
+                if self.subgraphs is not None:
+                    changed |= await self.subgraphs.process(
+                        run_id, deadline=deadline, stopped=stopped
+                    )
+                    deadline = self.deadline()
                 changed |= await self.maintenance.expire_running(
                     run_id, deadline=deadline, stopped=stopped
                 )
             else:
+                if self.subgraphs is not None:
+                    changed |= await self.subgraphs.process(
+                        run_id, deadline=deadline, stopped=stopped, terminal=True
+                    )
+                    deadline = self.deadline()
                 changed |= await self.maintenance.settle_marked(
                     run_id, deadline=deadline, stopped=stopped
                 )
@@ -136,6 +148,7 @@ class Tick:
             outcome = await self.admission.process(
                 node_id,
                 periodic_recheck=True,
+                discovery=self.subgraphs is not None,
                 deadline=self.deadline(),
                 stopped=stopped,
             )

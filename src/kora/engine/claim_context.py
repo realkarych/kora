@@ -9,6 +9,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.claim_sources import ClaimSourceBinding, ClaimSourceReadLimits
+from kora.db.dependency_reads import LOCAL_NAME, BodyIteration
 from kora.db.run_input_reads import RunInputBinding
 from kora.db.tables import attempt, node_instance, run, worker, worker_incarnation
 from kora.db.worker_claims import claim_row
@@ -125,9 +126,12 @@ class ClaimTarget:
     attempt: ClaimAttempt
     node: ClaimNode
     run: ClaimRun
+    body: BodyIteration | None = None
 
     def binding(self) -> ClaimSourceBinding:
-        if self.attempt.price_table_id is None or not self.node.top_level:
+        if self.attempt.price_table_id is None or self.node.top_level != (
+            self.body is None
+        ):
             raise ClaimSourcesRejected()
         return ClaimSourceBinding(
             RunInputBinding(
@@ -140,6 +144,7 @@ class ClaimTarget:
             self.attempt.id,
             self.attempt.price_table_id,
             self.node.node_path,
+            self.body,
         )
 
 
@@ -191,7 +196,53 @@ async def claim_target(
         run.c.id == node.run_id,
         limits.run_row,
     )
-    return None if parent is None else ClaimTarget(physical, node, parent)
+    if parent is None:
+        return None
+    body = None
+    if not node.top_level:
+        wrapper, _, suffix = node.node_path.partition("@")
+        number, _, name = suffix.partition(".")
+        if (
+            not LOCAL_NAME.fullmatch(wrapper)
+            or not LOCAL_NAME.fullmatch(name)
+            or not number.isascii()
+            or not number.isdigit()
+            or not 1 <= len(number) <= 3
+        ):
+            return None
+        fields = node_instance.c
+        owner = await connection.scalar(
+            select(fields.id).where(
+                fields.run_id == parent.id,
+                fields.node_path == wrapper,
+                fields.kind == "subgraph",
+                fields.top_level.is_(True),
+                fields.subgraph_attempt == int(number),
+                fields.started_at.is_not(None),
+            )
+        )
+        if not isinstance(owner, str):
+            return None
+        body = BodyIteration(owner, wrapper, int(number))
+        if (
+            not body.valid()
+            or body.path(name) != node.node_path
+            or not await connection.scalar(
+                select(fields.id).where(
+                    fields.id == node.id,
+                    fields.subgraph_attempt == body.number,
+                    fields.kind.in_(("agent", "command")),
+                )
+            )
+        ):
+            return None
+    return ClaimTarget(physical, node, parent, body)
+
+
+async def claim_parent(
+    connection: AsyncConnection, run_id: str, maximum: int
+) -> ClaimRun | None:
+    return await claim_record(connection, ClaimRun, run, run.c.id == run_id, maximum)
 
 
 async def claim_worker(

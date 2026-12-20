@@ -87,6 +87,7 @@ from kora.db.maintenance import (
     sqlite_record_worker,
 )
 from kora.db.maintenance import PostgreSQLDurabilityError as PostgreSQLDurabilityError
+from kora.db.shared_migration import SHARED_LEASE, SharedMigrationLease
 from kora.db.transactions import (
     CommitChecks,
     WriterTransactionError,
@@ -1106,7 +1107,10 @@ def sqlite_engine(
 
 
 def keep_migration_connection_on_cancellation(context: ExceptionContext) -> None:
-    if context.connection is not None and context.connection.info.get(MIGRATION_LEASE):
+    if context.connection is not None and (
+        context.connection.info.get(MIGRATION_LEASE)
+        or context.connection.info.get(SHARED_LEASE)
+    ):
         keep_connection_on_cancellation(context)
 
 
@@ -1423,6 +1427,8 @@ class Database:
         _local_sqlite_writer: LocalSQLiteWriterScope | None = None,
         _private: PrivateSqliteOperations | None = None,
     ) -> None:
+        self._installed_schema: str | None = None
+        self._quarantined = False
         self._private = _private
         if _local_sqlite_writer is not None and (
             settings.dialect is not Dialect.SQLITE
@@ -1527,6 +1533,12 @@ class Database:
         self._require_ordinary_database()
         return self._snapshot_admission.capacity
 
+    def require_installed_schema(self, revision: str) -> None:
+        if self.dialect is Dialect.POSTGRESQL:
+            if not revision or self._installed_schema not in (None, revision):
+                raise DatabaseConfigurationError("invalid installed schema revision")
+            self._installed_schema = revision
+
     def _require_ordinary_database(self) -> None:
         if self._local_sqlite_writer is not None or self._private is not None:
             raise CustodyUnavailable
@@ -1556,7 +1568,7 @@ class Database:
         return self._in_flight
 
     def _enter_unit(self) -> None:
-        if self._lifecycle is not Lifecycle.OPEN:
+        if self._quarantined or self._lifecycle is not Lifecycle.OPEN:
             raise DatabaseClosedError("the database is closed")
         self._in_flight += 1
         self._idle.clear()
@@ -1573,7 +1585,7 @@ class Database:
             await complete(self._dispose())
 
     def _refuse_when_closed(self) -> None:
-        if self._lifecycle is Lifecycle.CLOSED:
+        if self._quarantined or self._lifecycle is Lifecycle.CLOSED:
             raise DatabaseClosedError("the database closed before the unit finished")
 
     @overload
@@ -2471,6 +2483,19 @@ class Database:
             if not isinstance(cause, asyncio.CancelledError):
                 raise
 
+    async def _settle_shared_lease(self, lease: SharedMigrationLease) -> None:
+        try:
+            await lease.release()
+        except BaseException:
+            try:
+                await lease.retire()
+            except BaseException:
+                self._quarantined = True
+                self._snapshot_admission.close_admission()
+                raise
+            if not lease.uncertain:
+                raise
+
     @asynccontextmanager
     async def _unit(
         self,
@@ -2490,8 +2515,20 @@ class Database:
             else await self._checkout_writer_before(admission.deadline)
         )
         cancelled = False
+        lease = None
         try:
             self._require_snapshot_current(deadline)
+            if transactional and self._installed_schema:
+                cutoff = admission.deadline if admission is not None else deadline
+                lease = SharedMigrationLease(
+                    connection, MIGRATION_LOCK_ID, self._installed_schema
+                )
+
+                def check() -> None:
+                    self._require_snapshot_current(cutoff)
+
+                await self._run_snapshot_phase(cutoff, lambda: lease.acquire(check))
+                check()
             if admission is not None:
                 await self._prepare_writer_entry(connection, admission.deadline)
             elif transactional:
@@ -2524,17 +2561,26 @@ class Database:
                 await self._rollback_writer_entry(connection, error)
             raise
         finally:
-            before_handoff = admission is not None and not admission.handed_off
-            if before_handoff and engine is not self._reader:
-                await self._release_sqlite_writer_entry(connection, cancelled=cancelled)
-            else:
-                await self._release_unit(
-                    engine,
-                    connection,
-                    verify_generation=deadline is not None
-                    or (admission is not None and engine is self._reader),
-                    preserve_cancellation=cancelled and (snapshot or before_handoff),
-                )
+            try:
+                if lease is not None:
+                    await complete(self._settle_shared_lease(lease))
+            finally:
+                before_handoff = admission is not None and not admission.handed_off
+                if lease is not None and self._quarantined:
+                    await complete(connection.close())
+                elif before_handoff and engine is not self._reader:
+                    await self._release_sqlite_writer_entry(
+                        connection, cancelled=cancelled
+                    )
+                else:
+                    await self._release_unit(
+                        engine,
+                        connection,
+                        verify_generation=deadline is not None
+                        or (admission is not None and engine is self._reader),
+                        preserve_cancellation=cancelled
+                        and (snapshot or before_handoff),
+                    )
         if deadline is not None:
             self._snapshot_admission.require_current(engine, deadline)
 

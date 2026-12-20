@@ -3,7 +3,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import cast
 
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -28,6 +28,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     require_snapshot_time,
 )
+from kora.db.dependency_reads import current_body
 from kora.db.first_claim_basis import FirstClaimBasis, require_sqlite_claim_catalog
 from kora.db.graph_resource_owner_reads import AcquiredGraphResourceOwners
 from kora.db.graph_version_reads import AcquiredGraphVersion
@@ -36,10 +37,13 @@ from kora.db.run_input_reads import (
     RunInputReadLimits,
     acquire_run_input_on_connection,
 )
+from kora.db.tables import attempt, graph_version, node_instance
 from kora.engine.attempt_inputs import read_attempt_inputs, split_attempt_inputs
+from kora.engine.attempt_publication import inputs_current
 from kora.engine.claim_material import (
     PreparedClaimMaterial,
     RuntimeSelector,
+    claim_scope,
     prepare_claim_material,
 )
 from kora.engine.claim_sources import DecodedClaimSources, decode_claim_sources
@@ -159,6 +163,54 @@ class PreparedClaimSnapshot:
     sources: DecodedClaimSources
     policy_revision: int | None
     team: TeamExecution | None = None
+    consumed: tuple[tuple[str, str], ...] = ()
+    has_subgraph: bool = False
+
+
+async def claim_inputs_current(
+    connection: AsyncConnection,
+    snapshot: PreparedClaimSnapshot,
+    *,
+    cleanup: bool = False,
+) -> bool:
+    binding = snapshot.sources.binding
+    body, run_id = binding.body, binding.run.run_id
+    material = snapshot.material
+    if body is not None or snapshot.has_subgraph:
+        node = node_instance.c
+        owner = (
+            select(node.id)
+            .join(attempt, attempt.c.node_instance_id == node.id)
+            .where(
+                node.id == binding.node_id,
+                node.run_id == run_id,
+                node.node_path == binding.node_path,
+                node.top_level.is_(body is None),
+                node.subgraph_attempt == (body.number if body is not None else 1),
+                node.current_attempt_id == binding.attempt_id,
+                node.consumed_versions
+                == (dict(snapshot.consumed) if body is not None else {}),
+                attempt.c.id == binding.attempt_id,
+                attempt.c.input_bindings == snapshot.sources.values["input_bindings"],
+                select(graph_version.c.id)
+                .where(
+                    graph_version.c.id == binding.run.version_id,
+                    graph_version.c.graph_id == binding.run.graph_id,
+                    graph_version.c.execution_contract_digest
+                    == material.identity.contract_digest,
+                )
+                .exists(),
+            )
+        )
+        if not cleanup:
+            owner = owner.where(current_body(run_id, body))
+        if not await connection.scalar(owner):
+            return False
+        if cleanup:
+            return True
+    return await inputs_current(
+        connection, run_id, material.published_inputs, material.gate, body
+    )
 
 
 async def acquire_claim_snapshot_sources(
@@ -303,6 +355,10 @@ def _prepare_claim_snapshot(
     )
     raw = ObjectReader(checked.canonical_ir).object()
     nodes = cast(JsonObject, cast(JsonObject, raw["graph"])["nodes"])
+    has_subgraph = any(
+        isinstance(node, dict) and node.get("kind") == "subgraph"
+        for node in nodes.values()
+    )
     if (
         team is not None
         and team.namespace_id is not None
@@ -314,7 +370,12 @@ def _prepare_claim_snapshot(
         )
     ):
         raise ClaimSourcesRejected()
-    node = nodes.get(binding.node_path)
+    if binding.body is not None:
+        body, _ = claim_scope(cast(JsonObject, raw["graph"]), binding.body)
+        nodes = cast(JsonObject, body["nodes"])
+    node = nodes.get(
+        binding.node_path.rpartition(".")[2] if binding.body else binding.node_path
+    )
     if not isinstance(node, dict):
         raise ClaimSourcesRejected()
     artifacts, parameters = split_attempt_inputs(
@@ -330,6 +391,7 @@ def _prepare_claim_snapshot(
         selection,
         basis,
         team=team,
+        body=binding.body,
     )
     if acquired.policy is not None:
         policy_revision = acquired.policy.revision
@@ -366,7 +428,14 @@ def _prepare_claim_snapshot(
         ):
             raise ClaimSourcesRejected()
         policy_revision = None
-    return PreparedClaimSnapshot(material, policy, sources, policy_revision, team)
+    consumed = tuple(
+        (entry.name, entry.artifact_version_id)
+        for entry in inputs.entries
+        if entry.artifact_version_id is not None
+    )
+    return PreparedClaimSnapshot(
+        material, policy, sources, policy_revision, team, consumed, has_subgraph
+    )
 
 
 def prepare_claim_snapshot(

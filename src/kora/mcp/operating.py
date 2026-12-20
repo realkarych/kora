@@ -14,17 +14,23 @@ from kora.client.transport import (
     GraphDetails,
     GraphListing,
     InboxResult,
+    ListedArtifactLineage,
+    ListedArtifacts,
     ListedRunEvents,
+    SavedArtifactDetail,
     SavedRunCost,
     SavedRunResult,
     ScheduleResult,
     TriggeredRun,
+    WebhookResult,
 )
 from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
+from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
+from kora.models.webhooks import WebhookCommand
 from kora.observability import ProcessDiagnostics
 from kora.protocols.inbox import (
     BoundApprovalFilter,
@@ -35,9 +41,13 @@ from kora.protocols.inbox import (
 
 SCHEDULE_TOOL = "kora_schedule"
 TRIGGER_TOOL = "kora_trigger"
+WEBHOOK_TOOL = "kora_webhook"
 RUNS_TOOL = "kora_runs"
 COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
+ARTIFACTS_TOOL = "kora_artifacts"
+ARTIFACT_TOOL = "kora_artifact"
+LINEAGE_TOOL = "kora_lineage"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
 TRIGGER_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -112,6 +122,22 @@ class EventArguments(ResultArguments):
     cursor: StrictStr | None = None
 
 
+class ArtifactsArguments(ResultArguments):
+    limit: StrictInt | None = None
+    cursor: StrictStr | None = None
+
+
+class ArtifactArguments(WireRecord):
+    namespace: StrictStr
+    artifact_id: StrictStr
+
+
+class LineageArguments(ArtifactArguments):
+    direction: LineageDirection
+    limit: StrictInt | None = None
+    cursor: StrictStr | None = None
+
+
 class OperatingTools:
     def __init__(self, client: KoraClient, diagnostics: ProcessDiagnostics) -> None:
         self.client = client
@@ -148,6 +174,29 @@ class OperatingTools:
                     input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name=ARTIFACTS_TOOL,
+                    description=(
+                        "List one finite page of published artifact metadata for a run."
+                    ),
+                    input_schema=ArtifactsArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=ARTIFACT_TOOL,
+                    description=(
+                        "Read metadata and an optional bounded preview for one "
+                        "published artifact."
+                    ),
+                    input_schema=ArtifactArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=LINEAGE_TOOL,
+                    description=(
+                        "Read one finite page of upstream or downstream lineage edges "
+                        "for a published artifact."
+                    ),
+                    input_schema=LineageArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=LAUNCHABLE_TOOL,
                     description=(
                         "List active versions by name. Pass graph alone with namespace "
@@ -164,6 +213,11 @@ class OperatingTools:
                         "params. Show, pause and resume use namespace and graph."
                     ),
                     input_schema=ScheduleCommand.model_json_schema(),
+                ),
+                types.Tool(
+                    name=WEBHOOK_TOOL,
+                    description="Set, show, pause or resume a named webhook binding.",
+                    input_schema=WebhookCommand.model_json_schema(),
                 ),
                 types.Tool(
                     name="kora_inbox",
@@ -204,6 +258,12 @@ class OperatingTools:
             except ValidationError:
                 return usage_error("Invalid weekly schedule arguments.")
             return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
+        if params.name == WEBHOOK_TOOL:
+            try:
+                hook = WebhookCommand.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid webhook arguments.")
+            return await self.invoke(WEBHOOK_TOOL, self.client.webhook(hook))
         if params.name == "kora_inbox":
             try:
                 page = InboxArguments.model_validate(arguments)
@@ -311,6 +371,52 @@ class OperatingTools:
                 RESULT_TOOL,
                 self.client.get_run_result(target.namespace, target.run_id),
             )
+        if params.name == ARTIFACTS_TOOL:
+            try:
+                listing = ArtifactsArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Call kora_artifacts with a namespace, run ID and optional "
+                    "page selectors."
+                )
+            return await self.invoke(
+                ARTIFACTS_TOOL,
+                self.client.list_run_artifacts(
+                    listing.namespace,
+                    listing.run_id,
+                    limit=None if listing.limit is None else str(listing.limit),
+                    cursor=listing.cursor,
+                ),
+            )
+        if params.name == ARTIFACT_TOOL:
+            try:
+                detail = ArtifactArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Call kora_artifact with a namespace and artifact ID."
+                )
+            return await self.invoke(
+                ARTIFACT_TOOL,
+                self.client.get_artifact(detail.namespace, detail.artifact_id),
+            )
+        if params.name == LINEAGE_TOOL:
+            try:
+                traversal = LineageArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Call kora_lineage with namespace, artifact_id, direction and "
+                    "optional page selectors."
+                )
+            return await self.invoke(
+                LINEAGE_TOOL,
+                self.client.get_artifact_lineage(
+                    traversal.namespace,
+                    traversal.artifact_id,
+                    direction=traversal.direction,
+                    limit=None if traversal.limit is None else str(traversal.limit),
+                    cursor=traversal.cursor,
+                ),
+            )
         if params.name == RUNS_TOOL:
             try:
                 events = EventArguments.model_validate(arguments)
@@ -336,6 +442,8 @@ class OperatingTools:
             return usage_error(f"Call {TRIGGER_TOOL} with a namespace and a graph.")
         if not isinstance(namespace, str) or not isinstance(graph, str):
             return usage_error("The namespace and graph arguments must be strings.")
+        if any(value is None for value in arguments.values()):
+            return usage_error("Omit unused trigger arguments instead of passing null.")
         if key is not None and (
             not isinstance(key, str) or IDEMPOTENCY_KEY.fullmatch(key) is None
         ):
@@ -359,6 +467,9 @@ class OperatingTools:
         tool: str,
         request: Awaitable[
             ListedRunEvents
+            | ListedArtifacts
+            | SavedArtifactDetail
+            | ListedArtifactLineage
             | TriggeredRun
             | SavedRunCost
             | SavedRunResult
@@ -369,6 +480,7 @@ class OperatingTools:
             | GraphListing
             | GraphDetails
             | ScheduleResult
+            | WebhookResult
         ],
     ) -> types.CallToolResult:
         try:

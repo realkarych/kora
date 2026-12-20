@@ -1,3 +1,4 @@
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Literal
@@ -10,6 +11,11 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
@@ -32,6 +38,7 @@ from kora.api.routes import (
     CONSOLE_ROUTES,
     PROTECTED_ROUTES,
     RECOGNIZED_METHODS,
+    WEBHOOK_MANAGEMENT,
     ActiveCatalog,
     RouteName,
 )
@@ -41,6 +48,8 @@ from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
 from kora.api.schedule_routes import ScheduleRoutes
 from kora.api.team_routes import TeamRoutes
+from kora.api.webhook_auth import WebhookKey
+from kora.api.webhook_routes import WebhookRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
@@ -48,6 +57,13 @@ from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
+from kora.models.artifacts import (
+    ArtifactDetail,
+    ArtifactPage,
+    ArtifactsQuery,
+    LineagePage,
+    LineageQuery,
+)
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
 from kora.models.graphs import DeployRequest, DeployResponse, Sha256Hex
 from kora.models.launchable_graphs import (
@@ -134,8 +150,13 @@ class ApiDispatch:
             return
         exchange = current_exchange()
         matched = self.catalog.match(scope)
+        webhook = matched is not None and (
+            matched.name in WEBHOOK_MANAGEMENT
+            or matched.name is RouteName.DELIVER_WEBHOOK
+        )
         if matched is not None and (
-            matched.name in CONSOLE_ROUTES
+            webhook
+            or matched.name in CONSOLE_ROUTES
             or (
                 self.console is not None
                 and self.console.authenticate_browser is not None
@@ -148,14 +169,26 @@ class ApiDispatch:
             exchange.response_policy = BROWSER_HEADERS
             if not console.admit(scope, matched.name):
                 matched = None
-            elif not console.correct_host(request):
+            elif not console.correct_host(request) or (
+                webhook
+                and (request.client is None or request.client.host != "127.0.0.1")
+            ):
                 exchange.route = matched.name.value
                 rejected = console_error(request, ApiErrorCode.FORBIDDEN)
                 await rejected(scope, receive, send)
                 return
         if matched is not None:
             exchange.route = matched.name.value
-            if matched.name is RouteName.RUN_COST and not exchange.response_policy:
+            if (
+                matched.name
+                in (
+                    RouteName.RUN_COST,
+                    RouteName.RUN_ARTIFACTS,
+                    RouteName.ARTIFACT_DETAIL,
+                    RouteName.ARTIFACT_LINEAGE,
+                )
+                and not exchange.response_policy
+            ):
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
             elif matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
@@ -211,12 +244,16 @@ class ApiDispatch:
                     RouteName.WEEKLY,
                     RouteName.PAUSE_WEEKLY,
                     RouteName.RESUME_WEEKLY,
+                    *WEBHOOK_MANAGEMENT,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_COST,
                     RouteName.BOUND_INBOX,
                     RouteName.BOUND_REVIEW,
                     RouteName.BOUND_ANSWER,
+                    RouteName.RUN_ARTIFACTS,
+                    RouteName.ARTIFACT_DETAIL,
+                    RouteName.ARTIFACT_LINEAGE,
                     RouteName.INBOX,
                     RouteName.REVIEW,
                     RouteName.ANSWER,
@@ -309,6 +346,9 @@ def create_application(
     run_events: RunEventRoute | None = None,
     run_cost: RunCostRoute | None = None,
     run_result: RunResultRoute | None = None,
+    run_artifacts: RunArtifactsRoute | None = None,
+    artifact_detail: ArtifactDetailRoute | None = None,
+    artifact_lineage: ArtifactLineageRoute | None = None,
     worker_registration: WorkerRegistrationRoute | None = None,
     worker_claims: WorkerClaimsRoute | None = None,
     worker_history: WorkerHistoryRoute | None = None,
@@ -322,6 +362,7 @@ def create_application(
     team: TeamRoutes | None = None,
     inbox: InboxRoutes | None = None,
     bound_inbox: BoundInboxRoutes | None = None,
+    webhook_keys: WebhookKey | None = None,
 ) -> ApiExchange:
     if inbox is not None and (team is None or inbox.console is not team.console):
         raise ValueError("Inbox requires the team console.")
@@ -338,7 +379,15 @@ def create_application(
             or team.console.sessions.clock is not clock
             or any(
                 route is not None and route.database is not team.console.database
-                for route in (deployment, run_events, run_cost, run_result)
+                for route in (
+                    deployment,
+                    run_events,
+                    run_cost,
+                    run_result,
+                    run_artifacts,
+                    artifact_detail,
+                    artifact_lineage,
+                )
             )
             or (deployment is not None and deployment.selection.personal_codex)
             or any(
@@ -362,6 +411,15 @@ def create_application(
         or (deployment is not None and deployment.team_execution is not None)
     ):
         raise ValueError("Team authentication requires explicit team routes.")
+    if webhook_keys is not None and (
+        console is None
+        or deployment is None
+        or console.database is not deployment.database
+        or not re.fullmatch(
+            r"https://127\.0\.0\.1(?::[1-9][0-9]{0,4})?", console.origin
+        )
+    ):
+        raise ValueError("Webhooks require the local HTTPS console and graph services.")
     private = worker_registration.private if worker_registration is not None else None
     if private is not None and any(
         value is not None
@@ -369,6 +427,9 @@ def create_application(
             deployment,
             run_cost,
             run_result,
+            run_artifacts,
+            artifact_detail,
+            artifact_lineage,
             worker_claims,
             worker_history,
             worker_usage,
@@ -492,6 +553,15 @@ def create_application(
         ScheduleRoutes(deployment, clock, team is not None, authenticator).register(
             framework
         )
+        if webhook_keys is not None:
+            WebhookRoutes(
+                deployment,
+                clock,
+                team is not None,
+                authenticator,
+                webhook_keys,
+                diagnostics,
+            ).register(framework)
         if console is not None:
             console.register_graphs(framework, launchable, trigger)
         graph_errors: dict[int | str, dict[str, object]] = {
@@ -592,6 +662,65 @@ def create_application(
             responses={
                 status: {"model": ApiErrorEnvelope}
                 for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
+    if run_artifacts is not None:
+        properties = ArtifactsQuery.model_json_schema()["properties"]
+        framework.add_api_route(
+            RouteName.RUN_ARTIFACTS.value,
+            run_artifacts,
+            methods=["GET"],
+            operation_id="list_run_artifacts",
+            response_model=ArtifactPage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "query",
+                        "schema": properties[name],
+                    }
+                    for name in ArtifactsQuery.model_fields
+                ]
+            },
+        )
+    if artifact_detail is not None:
+        framework.add_api_route(
+            RouteName.ARTIFACT_DETAIL.value,
+            artifact_detail,
+            methods=["GET"],
+            operation_id="get_artifact",
+            response_model=ArtifactDetail,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
+    if artifact_lineage is not None:
+        properties = LineageQuery.model_json_schema()["properties"]
+        framework.add_api_route(
+            RouteName.ARTIFACT_LINEAGE.value,
+            artifact_lineage,
+            methods=["GET"],
+            operation_id="get_artifact_lineage",
+            response_model=LineagePage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "query",
+                        "required": field.is_required(),
+                        "schema": properties[name],
+                    }
+                    for name, field in LineageQuery.model_fields.items()
+                ]
             },
         )
     if worker_history is not None:

@@ -4,7 +4,15 @@ import math
 from dataclasses import dataclass
 from typing import Annotated, Literal, Never, Self, TypeAlias, cast
 
-from pydantic import AfterValidator, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    MISSING,
+    AfterValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 from kora.db.identifiers import is_identifier
 from kora.ir.json import JsonObject, JsonValue
@@ -139,9 +147,19 @@ class SkippedStart(StartRecord):
 StartOutcome: TypeAlias = AcceptedStart | SkippedStart
 
 
-class StartReceipt(ManualStartIdentity):
+class StartOrigin(StartRecord):
+    kind: Literal["manual", "cron", "webhook"]
+    binding_id: StoredIdentifier | MISSING = MISSING
+
+    @model_validator(mode="after")
+    def check_binding(self) -> Self:
+        if (self.kind == "webhook") != (self.binding_id is not MISSING):
+            refuse()
+        return self
+
+
+class StartReceipt(ManualStartIdentity, StartOrigin):
     version: Annotated[StrictInt, Field(ge=1, le=1)]
-    kind: Literal["manual", "cron"]
     response: Annotated[StartOutcome, Field(discriminator="outcome")]
 
 

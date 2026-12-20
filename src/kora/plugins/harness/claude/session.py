@@ -8,7 +8,7 @@ SESSION_FINISHED: Final[EventSpec] = CATALOG.register(
         "harness.claude.session_finished",
         COMPONENT,
         Level.INFO,
-        "a scripted Claude session finished",
+        "a Claude session finished",
         {"outcome": FieldKind.STRING},
     )
 )

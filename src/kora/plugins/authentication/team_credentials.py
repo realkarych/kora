@@ -6,6 +6,7 @@ from typing import Final
 
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator, is_identifier
+from kora.db.migrations import require_installed_schema
 from kora.db.team_authentication import (
     Membership,
     TeamDirectory,
@@ -85,6 +86,7 @@ class TeamCredentials:
     name: str = "team"
 
     def __init__(self, database: Database, directory: TeamDirectory) -> None:
+        require_installed_schema(database)
         self._database = database
         self._directory = directory
         self._errors = authentication_errors(database)

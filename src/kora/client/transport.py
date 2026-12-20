@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import pairwise
 from pathlib import Path
 from types import TracebackType
 from typing import Self, TypeVar, cast
@@ -53,6 +54,19 @@ from kora.ir.json import (
     JsonShapeError,
     parse_json_object,
 )
+from kora.ir.structured_output import (
+    StructuredOutputValidationError,
+    parse_structured_output,
+    structured_output_digest,
+)
+from kora.models.artifacts import (
+    ARTIFACT_DETAIL_BYTES,
+    ARTIFACT_PAGE_BYTES,
+    ArtifactDetail,
+    ArtifactPage,
+    LineageDirection,
+    LineagePage,
+)
 from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
@@ -82,6 +96,7 @@ from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.schedules import ScheduleCommand, ScheduleResponse
+from kora.models.webhooks import WebhookCommand, WebhookResponse
 from kora.models.worker_claims import (
     WorkerClaimRequest,
     WorkerClaimResponse,
@@ -110,6 +125,7 @@ GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-versio
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
 TRIGGERS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
+WEBHOOK_PATH: str = TRIGGERS_PATH + "/webhooks/{trigger_name}"
 WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
 PAUSE_WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
 RESUME_WEEKLY_PATH: str = (
@@ -124,6 +140,9 @@ RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
+RUN_ARTIFACTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
+ARTIFACT_DETAIL_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}"
+ARTIFACT_LINEAGE_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
 GRANT_HISTORY_PATH: str = "/api/v1/attempts/{att}/grants"
 IDEMPOTENCY_KEY = re.compile(r"[!-~]{1,255}")
 USAGE_PATH: str = "/api/v1/attempts/{att}/usage"
@@ -196,6 +215,12 @@ class ScheduleResult:
 
 
 @dataclass(frozen=True, slots=True)
+class WebhookResult:
+    response: WebhookResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
 class GraphDefault:
     response: LaunchableGraph
     document: JsonObject
@@ -243,10 +268,6 @@ class ListedRunEvents:
     document: JsonObject
 
 
-def listed_run_events(value: JsonObject) -> ListedRunEvents:
-    return ListedRunEvents(RunEventPage.model_validate(value), value)
-
-
 @dataclass(frozen=True, slots=True)
 class SavedRunCost:
     response: RunCostTree
@@ -259,9 +280,34 @@ class SavedRunResult:
     document: JsonObject
 
 
+@dataclass(frozen=True, slots=True)
+class ListedArtifacts:
+    response: ArtifactPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class SavedArtifactDetail:
+    response: ArtifactDetail
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ListedArtifactLineage:
+    response: LineagePage
+    document: JsonObject
+
+
 def validate_run_target(namespace: str, run_id: str) -> None:
     if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
         r"[a-zA-Z0-9_-]{1,255}", run_id
+    ):
+        raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+
+def validate_artifact_target(namespace: str, artifact_id: str) -> None:
+    if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
+        r"[a-zA-Z0-9_-]{1,255}", artifact_id
     ):
         raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -567,11 +613,21 @@ class KoraClient:
                 return InboxResult(InboxPage.model_validate(value), value)
             if answer is None:
                 review = InboxReview.model_validate(value)
+                try:
+                    output = parse_structured_output(dict(review.result.output))
+                    digest = structured_output_digest(output)
+                except StructuredOutputValidationError:
+                    raise ValueError("invalid review output") from None
                 if (
                     review.item.id != item
                     or review.item.revision() != review.revision
                     or review.result.run_id != review.item.run_id
                     or review.result.graph_version_id != review.item.graph_version_id
+                    or review.result.attempt_id != review.item.attempt_id
+                    or review.result.node_path != review.item.agent
+                    or digest != review.item.result_digest
+                    or sha256(review.cost.model_dump_json().encode()).hexdigest()
+                    != review.item.cost_digest
                 ):
                     raise ValueError("mismatched review")
                 return InboxResult(review, value)
@@ -688,11 +744,28 @@ class KoraClient:
     ) -> GraphListing:
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphListing:
+            page = LaunchableGraphs.model_validate(value)
+            if cursor is not None and page.next_cursor == cursor:
+                raise ValueError("the graph page repeats the requested cursor")
+            if (
+                limit is not None
+                and re.fullmatch(r"[1-9][0-9]?|100", limit)
+                and len(page.items) > int(limit)
+            ):
+                raise ValueError("the graph page exceeds the requested limit")
+            if any(a.graph >= b.graph for a, b in pairwise(page.items)):
+                raise ValueError("graph names must be strictly increasing")
+            if len({item.graph_version_id for item in page.items}) != len(page.items):
+                raise ValueError("the graph page repeats a version ID")
+            return GraphListing(page, value)
+
         values = (("limit", limit), ("cursor", cursor))
         return await self._request_json(
             "GET",
             LAUNCHABLE_GRAPHS_PATH.format(ns=namespace),
-            lambda value: GraphListing(LaunchableGraphs.model_validate(value), value),
+            decode,
             response_limit=GRAPH_RESPONSE_BYTES,
             query=tuple((key, value) for key, value in values if value is not None),
         )
@@ -713,6 +786,40 @@ class KoraClient:
             decode,
             response_limit=GRAPH_RESPONSE_BYTES,
         )
+
+    async def webhook(self, command: WebhookCommand) -> WebhookResult:
+        if not all(
+            NAMESPACE.fullmatch(name)
+            for name in (command.namespace, command.graph, command.trigger_name)
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> WebhookResult:
+            response = WebhookResponse.model_validate(value)
+            if response.items:
+                item = response.items[0]
+                if item.name != command.trigger_name:
+                    raise ValueError("The response identifies a different webhook.")
+                if command.action in ("pause", "resume") and item.paused != (
+                    command.action == "pause"
+                ):
+                    raise ValueError("The webhook state contradicts the action.")
+            return WebhookResult(response, value)
+
+        path = WEBHOOK_PATH.format(
+            ns=command.namespace, graph=command.graph, trigger_name=command.trigger_name
+        )
+        if command.action == "show":
+            path += "/status"
+            method = "GET"
+        elif command.action in ("pause", "resume"):
+            path += "/" + command.action
+            method = "POST"
+        elif command.action == "set":
+            method = "PUT"
+        else:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        return await self._request_json(method, path, decode, response_limit=16384)
 
     async def schedule(self, command: ScheduleCommand) -> ScheduleResult:
         if not all(
@@ -866,6 +973,84 @@ class KoraClient:
             response_limit=RESULT_BYTES,
         )
 
+    async def list_run_artifacts(
+        self,
+        namespace: str,
+        run_id: str,
+        *,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> ListedArtifacts:
+        """Read one keyset-paginated page of published artifact metadata for a run."""
+        validate_run_target(namespace, run_id)
+        values = (("limit", limit), ("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedArtifacts:
+            response = ArtifactPage.model_validate(value)
+            if any(item.run_id != run_id for item in response.items):
+                raise ValueError("the response identifies a different run")
+            return ListedArtifacts(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_ARTIFACTS_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=ARTIFACT_PAGE_BYTES,
+            query=tuple((name, value) for name, value in values if value is not None),
+        )
+
+    async def get_artifact(
+        self, namespace: str, artifact_id: str
+    ) -> SavedArtifactDetail:
+        """Read metadata and an optional bounded preview for one published artifact."""
+        validate_artifact_target(namespace, artifact_id)
+
+        def decode(value: JsonObject) -> SavedArtifactDetail:
+            response = ArtifactDetail.model_validate(value)
+            if response.id != artifact_id:
+                raise ValueError("the response identifies a different artifact")
+            return SavedArtifactDetail(response, value)
+
+        return await self._request_json(
+            "GET",
+            ARTIFACT_DETAIL_PATH.format(
+                ns=quote(namespace, safe=""), art=quote(artifact_id, safe="")
+            ),
+            decode,
+            response_limit=ARTIFACT_DETAIL_BYTES,
+        )
+
+    async def get_artifact_lineage(
+        self,
+        namespace: str,
+        artifact_id: str,
+        *,
+        direction: LineageDirection,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> ListedArtifactLineage:
+        """Read one keyset-paginated page of upstream or downstream lineage edges."""
+        validate_artifact_target(namespace, artifact_id)
+        values = (("direction", direction), ("limit", limit), ("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedArtifactLineage:
+            response = LineagePage.model_validate(value)
+            if response.artifact_id != artifact_id or response.direction != direction:
+                raise ValueError("the response does not match the lineage request")
+            return ListedArtifactLineage(response, value)
+
+        return await self._request_json(
+            "GET",
+            ARTIFACT_LINEAGE_PATH.format(
+                ns=quote(namespace, safe=""), art=quote(artifact_id, safe="")
+            ),
+            decode,
+            response_limit=ARTIFACT_PAGE_BYTES,
+            query=tuple((name, value) for name, value in values if value is not None),
+        )
+
     async def list_run_events(
         self,
         namespace: str,
@@ -876,6 +1061,13 @@ class KoraClient:
         follow: bool = False,
     ) -> ListedRunEvents:
         validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> ListedRunEvents:
+            page = RunEventPage.model_validate(value)
+            if any(event.run_id != run_id for event in page.items):
+                raise ValueError("the response identifies a different run")
+            return ListedRunEvents(page, value)
+
         values = (
             ("limit", limit),
             ("cursor", cursor),
@@ -886,7 +1078,7 @@ class KoraClient:
             RUN_EVENTS_PATH.format(
                 ns=quote(namespace, safe=""), run=quote(run_id, safe="")
             ),
-            listed_run_events,
+            decode,
             response_limit=PAGE_BYTES,
             query=tuple((name, value) for name, value in values if value is not None),
         )
