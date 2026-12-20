@@ -187,18 +187,9 @@ async def test_attempt_group_discards_provisional_selection(
     database: Database, ending: str
 ) -> None:
     group = await populate_group(database, count=205)
-    saved = await members(database, group)
-    final = saved[-2].attempt_id
     marker = "Z" * 26
-    if ending == "bad_id":
-        async with database.transaction() as writer:
-            await writer.execute(
-                update(attempt).where(attempt.c.id == final).values(id=marker)
-            )
     probes = 2 if database.dialect is Dialect.SQLITE else 0
     limited = ending in ("quota", "suppressed")
-    cost = group.parent_rows + probes + (100 if limited else len(saved))
-    initial = cost if limited else 100_000
     failure: type[Exception]
     if ending == "quota":
         failure = PhysicalWorkLimit
@@ -208,11 +199,19 @@ async def test_attempt_group_discards_provisional_selection(
         failure = PhysicalWorkRejected
 
     async with owned_reader(database.settings) as reader:
+        saved = await members(reader, group)
+        final = saved[-2].attempt_id
+        if ending == "bad_id":
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(attempt).where(attempt.c.id == final).values(id=marker)
+                )
+        cost = group.parent_rows + probes + (100 if limited else len(saved))
+        initial = cost if limited else 100_000
         ledger = ConnectionLedger(reader)
         rollbacks: list[object] = []
         event.listen(reader.reader_engine.sync_engine, "rollback", rollbacks.append)
         handle: object = None
-        budget = allowance(initial)
 
         @asynccontextmanager
         async def original() -> AsyncGenerator[VerifiedAttemptGroup]:
@@ -250,9 +249,14 @@ async def test_attempt_group_discards_provisional_selection(
             "attempt-group",
             lambda: datetime.now(UTC),
         ) as capture:
+            budget = allowance(initial)
+
             with pytest.raises(failure) as refused:
                 await read_attempt_group(original(), limit=1)
             records = json.dumps(capture.finish())
+
+        if isinstance(refused.value, DatabaseSnapshotRejected):
+            assert refused.value.reason is DatabaseSnapshotFailure.UNAVAILABLE
         sensitive = (
             marker,
             group.nodes[0],
@@ -264,6 +268,7 @@ async def test_attempt_group_discards_provisional_selection(
         assert_private(refused.value, sensitive)
         assert all(value not in records for value in sensitive)
         assert budget.remaining == initial - cost
+        assert ledger.opened == 0
         assert ledger.outstanding == reader.units_in_flight() == 0
         assert ledger.checkouts == 1
         if ending != "restore":
