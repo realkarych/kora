@@ -130,6 +130,11 @@ class McpServerName(StrEnum):
     OPERATING = "operating"
 
 
+class LineageDirectionOption(StrEnum):
+    UPSTREAM = "upstream"
+    DOWNSTREAM = "downstream"
+
+
 DOCTOR_DATABASE_DEADLINE_SECONDS: float = 5.0
 Outcome = TypeVar("Outcome")
 
@@ -1465,6 +1470,58 @@ def compose_application(
 
         events_command(
             environment, diagnostics, run, namespace, limit, cursor, follow, as_json
+        )
+
+    @app.command(name="artifacts", help="List published artifact metadata for a run.")
+    def artifacts(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(None, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.artifacts import run_artifacts_cli
+
+        run_artifacts_cli(
+            environment, diagnostics, run, namespace, limit, cursor, as_json
+        )
+
+    @app.command(
+        name="artifact", help="Inspect metadata and bounded preview for an artifact."
+    )
+    def artifact(
+        artifact_id: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.artifacts import artifact_detail_cli
+
+        artifact_detail_cli(environment, diagnostics, artifact_id, namespace, as_json)
+
+    @app.command(
+        name="lineage", help="Traverse upstream or downstream artifact lineage."
+    )
+    def lineage(
+        artifact_id: str,
+        direction: Annotated[LineageDirectionOption, typer.Option("--direction")],
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(None, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.artifacts import artifact_lineage_cli
+
+        artifact_lineage_cli(
+            environment,
+            diagnostics,
+            artifact_id,
+            "upstream"
+            if direction is LineageDirectionOption.UPSTREAM
+            else "downstream",
+            namespace,
+            limit,
+            cursor,
+            as_json,
         )
 
     @app.command(
