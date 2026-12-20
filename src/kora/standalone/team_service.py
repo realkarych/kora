@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.application import create_application
 from kora.api.artifact_routes import (
@@ -144,6 +145,7 @@ class TeamService:
             webhook_keys=webhook_keys(webhook_secrets),
             run_list=RunListRoute(self.database, self.clock),
             run_cost=RunCostRoute(self.database, self.clock),
+            run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),
             run_artifacts=RunArtifactsRoute(self.database, self.clock),

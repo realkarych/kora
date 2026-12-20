@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import Scope
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.artifact_routes import (
     ArtifactDetailRoute,
     ArtifactLineageRoute,
@@ -159,6 +160,7 @@ class ConsoleRoutes:
         run_result: RunResultRoute | None,
         inbox: str | None = None,
         run_cost: RunCostRoute | None = None,
+        run_actions: RunActionsRoute | None = None,
         run_artifacts: RunArtifactsRoute | None = None,
         artifact_detail: ArtifactDetailRoute | None = None,
         artifact_lineage: ArtifactLineageRoute | None = None,
@@ -269,11 +271,14 @@ class ConsoleRoutes:
                 methods=list(CONSOLE_ROUTES[RouteName.CONSOLE_RUN_LIST]),
                 include_in_schema=False,
             )
+        if run_actions is not None and run_actions.database is not self.database:
+            raise ValueError("Console and actions must use the same database.")
         if run_cost is not None and run_cost.database is not self.database:
             raise ValueError("Console and cost must use the same database.")
         for name, route in (
             (RouteName.CONSOLE_EVENTS, run_events),
             (RouteName.CONSOLE_COST, run_cost),
+            (RouteName.CONSOLE_ACTIONS, run_actions),
             (RouteName.CONSOLE_RESULT, run_result),
             (RouteName.CONSOLE_RUN_ARTIFACTS, run_artifacts),
             (RouteName.CONSOLE_ARTIFACT_DETAIL, artifact_detail),
@@ -545,7 +550,12 @@ class ConsoleRoutes:
         ] and request.headers.getlist("origin") in ([], [self.origin])
 
     def run_read(
-        self, route: RunEventRoute | RunResultRoute | RunCostRoute | RunArtifactsRoute
+        self,
+        route: RunEventRoute
+        | RunResultRoute
+        | RunCostRoute
+        | RunActionsRoute
+        | RunArtifactsRoute,
     ) -> Callable[[str, str, Request], Awaitable[Response]]:
         async def read(ns: str, run: str, request: Request) -> Response:
             if not self.prepare_read(

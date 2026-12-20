@@ -59,6 +59,7 @@ from kora.ir.structured_output import (
     parse_structured_output,
     structured_output_digest,
 )
+from kora.models.action_status import ExternalActionPage
 from kora.models.artifacts import (
     ARTIFACT_DETAIL_BYTES,
     ARTIFACT_PAGE_BYTES,
@@ -162,6 +163,7 @@ BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
 RUN_LIST_PATH: str = "/api/v1/namespaces/{ns}/runs"
+RUN_ACTIONS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/actions"
 RUN_ARTIFACTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
 ARTIFACT_DETAIL_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}"
 ARTIFACT_LINEAGE_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
@@ -320,6 +322,12 @@ class SavedRunResult:
 
 @dataclass(frozen=True, slots=True)
 class AdminResult:
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ListedActions:
+    response: ExternalActionPage
     document: JsonObject
 
 
@@ -1077,6 +1085,34 @@ class KoraClient:
             ),
             decode,
             response_limit=RESULT_BYTES,
+        )
+
+    async def list_run_actions(
+        self,
+        namespace: str,
+        run_id: str,
+        *,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> ListedActions:
+        """Read one keyset-paginated page of external action status for a run."""
+        validate_run_target(namespace, run_id)
+        values = (("limit", limit), ("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedActions:
+            response = ExternalActionPage.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return ListedActions(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_ACTIONS_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=PAGE_BYTES,
+            query=tuple((name, value) for name, value in values if value is not None),
         )
 
     async def list_run_artifacts(

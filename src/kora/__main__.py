@@ -1738,6 +1738,20 @@ def compose_application(
             environment, diagnostics, run, namespace, limit, cursor, follow, as_json
         )
 
+    @app.command(name="actions", help="List external action status for a run.")
+    def actions(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(None, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.action_status import run_actions_cli
+
+        run_actions_cli(
+            environment, diagnostics, run, namespace, limit, cursor, as_json
+        )
+
     @app.command(name="artifacts", help="List published artifact metadata for a run.")
     def artifacts(
         run: str,

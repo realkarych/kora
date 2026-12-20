@@ -1238,3 +1238,67 @@ def test_team_server_and_worker_import_cleanly_without_obstore() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+async def test_action_reads_only_on_team_user_listener(
+    tmp_path: Path,
+    database: Database,
+    api_capture: Capture,
+    client: object,
+    preparer: DeploymentPreparer,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
+
+    from kora.api.console_assets import ConsoleAssets
+    from kora.api.routes import RouteName
+    from kora.plugins.authentication.oidc_identity import OidcClient
+    from kora.standalone.agent_artifacts import AgentArtifacts
+    from kora.standalone.team_authentication import team_routes
+    from tests.db.seed import Seeder
+
+    assert isinstance(client, OidcClient)
+    tls = _write_tls_material(tmp_path)
+    env = _base_server_env(tmp_path, tls, 8443)
+    settings = read_team_server_settings(
+        env, host="127.0.0.1", port=8443, worker_port=8444
+    )
+    clock = AuthorityClock()
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            settings.origin,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(
+                client, redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value
+            ),
+            transport,
+        )
+
+        apps = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            AgentArtifacts(tmp_path / "storage"),
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+
+    assert apps.worker is not None
+    for exchange, expected in (
+        (apps.primary, {RouteName.RUN_ACTIONS, RouteName.CONSOLE_ACTIONS}),
+        (apps.worker, set[RouteName]()),
+    ):
+        framework = exchange.application
+        assert isinstance(framework, FastAPI)
+        assert {
+            route.path
+            for route in framework.routes
+            if isinstance(route, APIRoute) and route.path.endswith("/actions")
+        } == expected
