@@ -113,3 +113,31 @@ def test_claim_deadline_selects_exact_minimum_and_parent_ties(
 def test_claim_timeout_refuses_invalid_units_and_spelling(value: str) -> None:
     with pytest.raises(DeadlineRecordRejected):
         prepare_claim_timeout(value)
+
+
+@pytest.mark.parametrize(
+    ("run", "node", "scope"),
+    [("1s", "1s", "run"), ("3s", "500ms", "subgraph"), ("3s", "200ms", "attempt")],
+)
+def test_wrapper_deadline_uses_original_start_and_outer_scope_wins_ties(
+    run: str, node: str, scope: str
+) -> None:
+    now = START + timedelta(milliseconds=500)
+    wrapper = ("loop", START, prepare_claim_timeout("1s"))
+
+    result = first_claim_deadline(
+        "run",
+        "attempt",
+        START,
+        now,
+        prepare_claim_timeout(run),
+        prepare_claim_timeout(node),
+        timedelta(0),
+        subgraph=wrapper,
+    )
+
+    assert result is not None
+    assert result.scope_kind == scope
+    assert result.at == START + timedelta(
+        milliseconds=700 if scope == "attempt" else 1000
+    )
