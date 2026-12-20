@@ -2,7 +2,7 @@
 
 ## Local checks
 
-Start from [the compiler example](../README.md#try-the-compiler). For development use the pinned [Python version](../.python-version), [Node version](../web/.node-version), pnpm version in the [web manifest](../web/package.json) and the checked-in lockfiles. Select dependencies for the component you are changing. From the repository root, these commands exercise the documentation readers and Python checks with the development environment installed.
+Start from [the compiler example](graph.md#try-the-compiler). For development use the pinned [Python version](../.python-version), [Node version](../web/.node-version), pnpm version in the [web manifest](../web/package.json) and the checked-in lockfiles. Select dependencies for the component you are changing. From the repository root, these commands exercise the documentation readers and Python checks with the development environment installed.
 
 ```sh
 uv sync --locked --all-extras --group build
@@ -144,7 +144,7 @@ Configure a trusted local MCP client to launch the installed `kora` executable t
 
    Wait for `api.serving_bound` in the new directory's `service.log`. Reconnect the operating client with the original MCP credential. Compare the saved result, attempt ID and usage with the first read.
 
-The synthetic issue is a rehearsal. For [personal acceptance](../README.md#personal-use), choose a real task, write down how to check the result in advance and repeat this workflow on a clean Mac with a live agent.
+The synthetic issue is a rehearsal. For [personal acceptance](README.md#personal-use), choose a real task, write down how to check the result in advance and repeat this workflow on a clean Mac with a live agent.
 
 To schedule a checked report, follow the [Friday walkthrough](../examples/friday-report/README.md). The operating client can inspect the schedule. The operator sets and pauses it with the CLI.
 

@@ -4,7 +4,19 @@
 
 Version the graph, test cases and checks together in Git. Supply task data at run time. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
 
-ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](../README.md#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
+ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
+
+### Try the compiler
+
+From the repository root on macOS or Linux with `uv` installed, compile [examples/walking-skeleton/graph.py](../examples/walking-skeleton/graph.py) (`--no-install-project` skips the native SQLite build):
+
+```sh
+uv sync --locked --no-dev --no-install-project --inexact
+PYTHONPATH=src uv run --no-sync python -m kora compile \
+  examples/walking-skeleton/graph.py --format json
+```
+
+Expect JSON with three nodes named `agent`, `gate` and `approve`. Compilation parses the file statically and does not run an agent.
 
 The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The compiler emits JSON. The [deployment clients](interfaces.md#publish-a-graph-from-git) also read compiled YAML locally. The control plane independently validates the JSON it receives and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
 
