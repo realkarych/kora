@@ -230,28 +230,66 @@ def maximal_recovery() -> HeartbeatRecovery:
             ),
             normal_completion=NormalCompletionQuiescence(
                 kind="normal_completion",
+                attempt_id=MAX_TEXT,
+                execution_domain_id=MAX_TEXT,
+                record_ref=MAX_TEXT,
+                observed_at=MAX_INSTANT,
+                scope=EvidenceScope.SUBREAPER_LEADER_GROUP_ENV_SWEEP,
+            ),
+            termination=TerminationReceipt(
+                kind="termination",
+                attempt_id=MAX_TEXT,
+                execution_domain_id=MAX_TEXT,
+                retirement_id=MAX_TEXT,
+                stopped_at=MAX_INSTANT,
+                evidence_ref=MAX_TEXT,
+                scope=EvidenceScope.SUBREAPER_LEADER_GROUP_ENV_SWEEP,
+            ),
+        ),
+    )
+
+
+def maximal_container_recovery() -> HeartbeatRecovery:
+    container = ContainerTerminationEvidence(
+        container_id="c" * 64,
+        labels=ContainerLabels(
+            domain="d" * 64,
+            attempt="a" * 64,
+            request_digest="sha256:" + "1" * 64,
+            nonce="n" * 64,
+        ),
+        image_digest="sha256:" + "2" * 64,
+        restart_count=0,
+        started_at=MAX_INSTANT,
+        confirmed_started_at=MAX_INSTANT,
+        status="exited",
+        pid=0,
+        cgroup_absent=True,
+        oom_killed=False,
+    )
+    return HeartbeatRecovery(
+        reason=MAX_TEXT,
+        worker=WorkerRecovery(
+            last_observation=RuntimeStatus(
+                state="exited",
+                exit_code=MIN_EXIT_CODE,
+                phase="awaiting_authorization",
+                observed_at=MAX_INSTANT,
+            ),
+            observation_grant=ObservationGrant(
+                worker_id=MAX_TEXT,
+                incarnation_id=MAX_TEXT,
+                dispatcher_id=MAX_TEXT,
+                lease_epoch=MAX_COUNT,
+            ),
+            normal_completion=NormalCompletionQuiescence(
+                kind="normal_completion",
                 attempt_id="a" * 64,
                 execution_domain_id="d" * 64,
                 record_ref=MAX_TEXT,
                 observed_at=MAX_INSTANT,
                 scope=EvidenceScope.CONTAINER_CGROUP_V2,
-                container=ContainerTerminationEvidence(
-                    container_id="c" * 64,
-                    labels=ContainerLabels(
-                        domain="d" * 64,
-                        attempt="a" * 64,
-                        request_digest="sha256:" + "1" * 64,
-                        nonce="n" * 64,
-                    ),
-                    image_digest="sha256:" + "2" * 64,
-                    restart_count=0,
-                    started_at=MAX_INSTANT,
-                    confirmed_started_at=MAX_INSTANT,
-                    status="exited",
-                    pid=0,
-                    cgroup_absent=True,
-                    oom_killed=False,
-                ),
+                container=container,
             ),
             termination=TerminationReceipt(
                 kind="termination",
@@ -261,23 +299,7 @@ def maximal_recovery() -> HeartbeatRecovery:
                 stopped_at=MAX_INSTANT,
                 evidence_ref=MAX_TEXT,
                 scope=EvidenceScope.CONTAINER_CGROUP_V2,
-                container=ContainerTerminationEvidence(
-                    container_id="c" * 64,
-                    labels=ContainerLabels(
-                        domain="d" * 64,
-                        attempt="a" * 64,
-                        request_digest="sha256:" + "1" * 64,
-                        nonce="n" * 64,
-                    ),
-                    image_digest="sha256:" + "2" * 64,
-                    restart_count=0,
-                    started_at=MAX_INSTANT,
-                    confirmed_started_at=MAX_INSTANT,
-                    status="exited",
-                    pid=0,
-                    cgroup_absent=True,
-                    oom_killed=False,
-                ),
+                container=container,
             ),
         ),
     )
