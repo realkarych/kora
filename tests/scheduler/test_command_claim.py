@@ -250,7 +250,12 @@ async def test_admission_rechecks_the_publication_under_the_run_lock(
     def pause(
         connection: Connection, cursor: DBAPICursor, statement: str, *arguments: object
     ) -> None:
-        if "artifact_version" in statement and not acquired.is_set():
+        if (
+            statement.lstrip().upper().startswith("SELECT")
+            and "pg_catalog" not in statement
+            and "artifact_version" in statement
+            and not acquired.is_set()
+        ):
             acquired.set()
             await_(resume.wait())
 

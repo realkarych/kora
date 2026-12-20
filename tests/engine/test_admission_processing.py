@@ -10,6 +10,7 @@ from kora.db.tables import attempt
 from kora.engine.admission_processing import AdmissionProcessingFailed
 from kora.engine.attempt_admission import AttemptAdmissionState
 from kora.engine.claim_sources import decode_claim_sources
+from kora.scheduler.loop import subgraph_tick
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, client_for
 from tests.db.closing import ConnectionLedger
@@ -85,3 +86,22 @@ async def test_admission_processing_commits_public_sources_once(
     assert str(refused.value) == "admission candidate processing failed"
     assert refused.value.__cause__ is refused.value.__context__ is None
     assert ledger.outstanding == database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_subgraph_tick_still_admits_an_ordinary_graph(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    case = await snapshot_case(database, preparer, api_capture)
+    owner = processor(database, case)
+
+    async def read_output(identity: str) -> bytes:
+        pytest.fail("an ordinary root has no branch inputs")
+
+    tick = subgraph_tick(owner, read_output)
+
+    changed = await tick(lambda: False)
+    _, rows, _ = await case.promotion.snapshot(database)
+
+    assert changed
+    assert {row["id"]: row["status"] for row in rows}[case.node_id] == "queued"

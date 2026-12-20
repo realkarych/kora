@@ -12,6 +12,7 @@ from kora.cli.app import CLI_COMPONENT
 from kora.cli.parameters import trigger_parameters
 from kora.client import ApiError, ClientError
 from kora.client.documents import GraphDocumentError, read_graph_deployment
+from kora.client.errors import Outcome
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     ClientConfigurationError,
@@ -102,6 +103,8 @@ def report(
     as_json: bool,
     summary: Callable[[Result], str],
     document: Callable[[Result], JsonObject],
+    *,
+    unknown_hint: str | None = None,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
@@ -122,6 +125,8 @@ def report(
             typer.echo(json.dumps(error.envelope()))
         else:
             _stderr(f"kora: {error.code}: {error}")
+            if error.outcome is Outcome.UNKNOWN and unknown_hint is not None:
+                _stderr(unknown_hint)
         raise typer.Exit(EXIT_FAILURE) from None
     logger.emit(finished, outcome="ok", code="none")
     typer.echo(json.dumps(document(result)) if as_json else summary(result))
@@ -234,4 +239,10 @@ def trigger_command(
         as_json,
         _trigger_summary,
         lambda triggered: triggered.document,
+        unknown_hint="Kora may already have accepted this start. "
+        + (
+            "If you retry, use the same key and arguments."
+            if key is not None
+            else "Without an idempotency key, retrying can create another run."
+        ),
     )

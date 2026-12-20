@@ -3,6 +3,7 @@ from graphlib import TopologicalSorter
 
 from pydantic import MISSING
 
+from kora.db.dependency_reads import BodyIteration
 from kora.db.graph_value_json import GraphValueRejected, TextBudget
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_resource_references import GraphResourceScope
@@ -11,8 +12,9 @@ from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.ir.config import BranchConfig
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
+from kora.ir.graph_links import validate_graph_links
 from kora.ir.json import JsonObject
-from kora.ir.topology import BranchNode, Graph
+from kora.ir.topology import BranchNode, Graph, Subgraph, SubgraphNode
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 
@@ -40,6 +42,8 @@ class ReadinessInput:
     type_name: str
     path: str | None
     optional: bool
+    invariant: bool = False
+    producer_kind: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -51,6 +55,12 @@ class ReadinessNode:
     required_predecessors: tuple[str, ...]
     inputs: tuple[ReadinessInput, ...]
     targets: tuple[str, ...] = ()
+    body: BodyIteration | None = None
+    invariant: bool = False
+
+    @property
+    def instance_path(self) -> str:
+        return self.path if self.body is None else self.body.path(self.path)
 
     def declared_inputs(self) -> JsonObject:
         return {
@@ -109,7 +119,10 @@ def branch_targets(config: BranchConfig) -> tuple[str, str]:
 
 
 def graph_readiness(
-    scope: GraphResourceScope, pin: GraphVersionPin, graph: Graph
+    scope: GraphResourceScope,
+    pin: GraphVersionPin,
+    graph: Graph | Subgraph,
+    body: BodyIteration | None = None,
 ) -> PreparedReadiness:
     nodes = graph.nodes
     prepared: dict[str, ReadinessNode] = {}
@@ -133,6 +146,12 @@ def graph_readiness(
                     source.type,
                     None if source.path is MISSING else source.path,
                     source.optional is True,
+                    body is not None
+                    and source.from_ in nodes
+                    and nodes[source.from_].attempt_invariant is True,
+                    nodes[source.from_].kind
+                    if body and source.from_ in nodes
+                    else None,
                 )
             )
             if source.from_ != "$params":
@@ -146,7 +165,15 @@ def graph_readiness(
             tuple(sorted(predecessors)),
             tuple(sorted(required_predecessors)),
             tuple(inputs),
-            branch_targets(node.config) if isinstance(node, BranchNode) else (),
+            tuple(
+                target
+                for target in branch_targets(node.config)
+                if body is None or target != "$fail_attempt"
+            )
+            if isinstance(node, BranchNode)
+            else (),
+            body,
+            body is not None and node.attempt_invariant is True,
         )
     owners: set[str] = set()
     for owner in prepared.values():
@@ -187,6 +214,85 @@ def graph_readiness(
             for name in ordered
         ),
     )
+
+
+def validate_ordinary_body(wrapper: SubgraphNode, definition: Subgraph) -> None:
+    if (
+        wrapper.limits is not MISSING
+        or wrapper.retry is not MISSING
+        or wrapper.inputs is not MISSING
+        or wrapper.outputs is not MISSING
+    ):
+        raise ReadinessRejected()
+
+    if (
+        definition.inputs is not MISSING
+        or definition.outputs is not MISSING
+        or (
+            definition.limits is not MISSING
+            and any(
+                item is not MISSING
+                for item in (
+                    definition.limits.max_events,
+                    definition.limits.budget_usd,
+                    definition.limits.stall_after,
+                )
+            )
+        )
+    ):
+        raise ReadinessRejected()
+    for node in definition.nodes.values():
+        if node.kind not in ("branch", "command", "agent"):
+            raise ReadinessRejected()
+        if isinstance(node, BranchNode):
+            branch_targets(node.config)
+            if node.inputs is MISSING or len(node.inputs) != 1:
+                raise ReadinessRejected()
+            source = next(iter(node.inputs.values()))
+            if (
+                source.type != "StructuredOutput"
+                or source.from_ is MISSING
+                or source.from_ not in definition.nodes
+                or source.path is not MISSING
+                or source.output is MISSING
+            ):
+                raise ReadinessRejected()
+
+
+def ordinary_readiness(
+    checked: CheckedExecutionContract, maximum: int, body: BodyIteration | None
+) -> PreparedReadiness:
+    document = read_document(checked.canonical_ir, TextBudget(maximum))
+    graph = document.graph
+    if graph.subgraphs is MISSING or not validate_graph_links(document).links_valid:
+        raise ReadinessRejected()
+    wrappers = {
+        name: node
+        for name, node in graph.nodes.items()
+        if isinstance(node, SubgraphNode)
+    }
+    if not wrappers or any(
+        node.kind not in ("agent", "command", "subgraph")
+        for node in graph.nodes.values()
+    ):
+        raise ReadinessRejected()
+    for wrapper in wrappers.values():
+        definition = graph.subgraphs.get(wrapper.config.body)
+        if definition is None:
+            raise ReadinessRejected()
+        validate_ordinary_body(wrapper, definition)
+    if body is None:
+        return graph_readiness(checked.scope, checked.pin, graph)
+    if not body.valid() or body.wrapper not in wrappers:
+        raise ReadinessRejected()
+    definition = graph.subgraphs[wrappers[body.wrapper].config.body]
+    retry = definition.retry
+    maximum_attempts = (
+        1 if retry is MISSING or retry.max_attempts is MISSING else retry.max_attempts
+    )
+    if body.number > maximum_attempts:
+        raise ReadinessRejected()
+    return graph_readiness(checked.scope, checked.pin, definition, body)
 
 
 def prepare_readiness(

@@ -471,3 +471,51 @@ async def test_team_login_requires_exact_origin_a_bound_callback_and_enabled_own
     assert "Max-Age=300" in redirect.headers["set-cookie"]
     assert CODE not in diagnostics
     assert SUBJECT not in diagnostics
+
+
+@pytest.mark.asyncio
+async def test_team_console_redirects_root_and_signals_oidc_auth_mode(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+) -> None:
+    html = b"<!doctype html><html><head><title>kora</title></head><body></body></html>"
+    clock = AuthorityClock()
+    transport = create_autospec(AsyncClient, instance=True)
+    team = team_routes(
+        ORIGIN,
+        ConsoleAssets(html, {}),
+        database,
+        clock,
+        replace(client, redirect_uri=ORIGIN + CALLBACK),
+        transport,
+    )
+    app = create_application(
+        team.authenticator, api_capture.diagnostics, clock, RequestIds(), team=team
+    )
+
+    async with (
+        lifespan(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as browser,
+    ):
+        root = await browser.get("/")
+        session_page = await browser.get("/console/session")
+        wrong_host = await browser.get("/", headers={"host": "127.0.0.1:8481"})
+
+    expected = (
+        b"<!doctype html><html><head><title>kora</title>"
+        b'<meta name="kora-auth-mode" content="oidc" />\n  </head><body></body></html>'
+    )
+    assert root.status_code == 303
+    assert root.headers["location"] == "/console/session"
+    assert root.headers["cache-control"] == "no-store"
+    assert root.headers["content-security-policy"].endswith("form-action 'none'")
+    assert session_page.status_code == 200
+    assert session_page.content == expected
+    assert session_page.headers["cache-control"] == "no-store"
+    assert session_page.headers["content-security-policy"].endswith(
+        "form-action 'none'"
+    )
+    assert wrong_host.status_code == 403

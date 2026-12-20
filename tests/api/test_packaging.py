@@ -1310,8 +1310,17 @@ async def test_console_tls_profile_serves_packaged_run_history(
     finally:
         stdout, trailing = await terminate_installed_api(process)
 
+    expected_document = (
+        (static / "index.html")
+        .read_bytes()
+        .replace(
+            b"</head>",
+            b'<meta name="kora-auth-mode" content="local" />\n  </head>',
+            1,
+        )
+    )
     assert document.status_code == 200
-    assert document.content == (static / "index.html").read_bytes()
+    assert document.content == expected_document
     assert "font-src 'self'" in document.headers["content-security-policy"]
     assert all(response.status_code == 404 for response in unknown)
     assert wrong_method.status_code == 405

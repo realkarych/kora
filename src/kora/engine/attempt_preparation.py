@@ -59,7 +59,12 @@ def _compatible(
         document, {"local": installation.runtime}, secret_policy
     ).valid:
         raise ClaimWireRejected()
-    for node in document.graph.nodes.values():
+    bodies = document.graph.subgraphs
+    for node in (
+        node
+        for graph in (document.graph, *(() if bodies is MISSING else bodies.values()))
+        for node in graph.nodes.values()
+    ):
         config = node.config
         if not isinstance(config, AgentConfig | CommandConfig):
             continue
@@ -89,11 +94,17 @@ def prepare_attempt_admission(
     try:
         scope, pin = checked.scope, checked.pin
         node = next(
-            (node for node in readiness.nodes if node.path == binding.node_path), None
+            (
+                node
+                for node in readiness.nodes
+                if node.instance_path == binding.node_path
+            ),
+            None,
         )
         if (
             not readiness.matches(scope, pin)
             or node is None
+            or node.body != binding.body
             or node.kind not in ("agent", "command")
             or (isinstance(params, ReadRunInput) and params.binding != binding.run)
             or policy.namespace_id != scope.namespace_id
@@ -137,6 +148,7 @@ def prepare_attempt_admission(
             inputs.claim_map() | parameters,
             price,
             selection,
+            body=binding.body,
         )
         if material.published_inputs != tuple(available.values()):
             raise ClaimWireRejected()
@@ -172,6 +184,7 @@ def prepare_attempt_admission(
             prepare_claim_timeout(material.attempt_timeout),
             material.published_inputs,
             material.gate,
+            material.body_timeout,
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation

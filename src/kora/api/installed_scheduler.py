@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from kora.db.connection import Database
 from kora.db.identifiers import Clock, IdentifierGenerator
+from kora.db.migrations import require_installed_schema
 from kora.engine.admission_preparation import (
     AdmissionPreparationLimits,
     admission_preparation_reservation,
@@ -68,6 +69,7 @@ def installed_root_admission(
     selection: DeploymentSelection,
     capabilities: RuntimeCapabilities,
 ) -> AdmissionProcessor:
+    require_installed_schema(database)
     return AdmissionProcessor(
         database,
         initial_admission_limits(

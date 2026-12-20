@@ -15,6 +15,7 @@ from kora.engine.attempt_preparation_budget import AttemptPreparationLimits
 from kora.engine.claim_material import ClaimRuntimeSelection
 from kora.engine.graph_execution_contract import (
     CheckedExecutionContract,
+    ExecutionContractReadLimits,
     check_detached_execution_contract,
 )
 from kora.engine.locks import TransitionLocks
@@ -82,6 +83,7 @@ async def attempt_admission_case(
     promotion: PromotionCase | None = None,
     node_path: str = "agent",
     readiness: PreparedReadiness | None = None,
+    graph_limits: ExecutionContractReadLimits = LIMITS,
 ) -> AttemptAdmissionCase:
     if promotion is None:
         promotion = await promotion_case(database, root_trigger_rule=root_trigger_rule)
@@ -120,7 +122,7 @@ async def attempt_admission_case(
             scope.namespace_id,
             scope.graph_id,
             scope.version_id,
-            max_encoded_bytes=LIMITS.identity.max_encoded_bytes,
+            max_encoded_bytes=graph_limits.identity.max_encoded_bytes,
         )
         references = await reader.scalar(
             select(graph_version.c.resources).where(
@@ -129,7 +131,12 @@ async def attempt_admission_case(
         )
     assert acquired is not None
     checked = check_detached_execution_contract(
-        acquired, promotion.pin, scope, cast(JsonObject, references), (), limits=LIMITS
+        acquired,
+        promotion.pin,
+        scope,
+        cast(JsonObject, references),
+        (),
+        limits=graph_limits,
     )
     params = await read_run_input(
         database, binding.run, RunInputField.PARAMS, INPUT_LIMITS

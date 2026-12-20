@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database, DatabaseClosedError, Dialect
 from kora.db.identifiers import is_identifier
+from kora.db.shared_migration import MigrationLeaseUnavailable
 from kora.db.tables import api_token
 from kora.db.token_statements import REVOKED as REVOKED
 from kora.db.token_statements import revoke_token_statement
@@ -73,7 +74,10 @@ def authentication_errors(database: Database) -> tuple[type[Exception], ...]:
 
 
 def authentication_unavailable(error: Exception) -> bool:
-    if isinstance(error, OSError | DatabaseClosedError | DatabaseTimeout):
+    if isinstance(
+        error,
+        OSError | DatabaseClosedError | DatabaseTimeout | MigrationLeaseUnavailable,
+    ):
         return True
     if isinstance(error, DBAPIError):
         if error.connection_invalidated:

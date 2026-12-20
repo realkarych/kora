@@ -1,11 +1,19 @@
 import ast
 import tokenize
+from collections.abc import Mapping
 from dataclasses import dataclass
 from io import StringIO
 from typing import TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
 
+from kora.dsl.pydantic_schema import (
+    SUPPORTED_PYDANTIC_IMPORTS,
+    SUPPORTED_TYPING_IMPORTS,
+    ModelSpec,
+    lower_ast_model,
+    parse_model_classes,
+)
 from kora.dsl.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
@@ -326,6 +334,31 @@ def literal_schema(schema: ast.expr) -> JsonObject:
         ) from None
 
 
+def schema_argument(
+    schema: ast.expr, models: Mapping[str, ModelSpec], *, include_dialect: bool
+) -> JsonObject:
+    if isinstance(schema, ast.Name):
+        if schema.id in models:
+            return lower_ast_model(
+                schema.id, models, line=schema.lineno, include_dialect=include_dialect
+            )
+        raise SourceRefusal(
+            "Declare a literal JSON schema object or BaseModel subclass.", schema.lineno
+        )
+    if (
+        isinstance(schema, ast.Call)
+        and isinstance(schema.func, ast.Name)
+        and schema.func.id in models
+    ):
+        raise SourceRefusal(
+            "Pass a BaseModel subclass, not an instance.", schema.lineno
+        )
+    result = literal_schema(schema)
+    if include_dialect:
+        result.setdefault("$schema", SCHEMA_DIALECT)
+    return result
+
+
 def report_call(
     statement: ast.stmt,
     reserved_names: frozenset[str],
@@ -466,7 +499,9 @@ def branch_statement(
 
 
 def parameter_agent(
-    statement: ast.stmt, reserved_names: frozenset[str]
+    statement: ast.stmt,
+    reserved_names: frozenset[str],
+    models: Mapping[str, ModelSpec],
 ) -> ParameterAgent:
     binding, source = assignment(statement, reserved_names)
     call = node_call(source, "agent", source.lineno)
@@ -480,26 +515,32 @@ def parameter_agent(
         and literal(inputs.values[0], inputs.lineno) == "$params"
     ):
         raise SourceRefusal("Bind data to $params.", inputs.lineno, "DSL003")
-    output_schema = literal_schema(config["output_schema"])
-    output_schema.setdefault("$schema", SCHEMA_DIALECT)
+    output_schema = schema_argument(
+        config["output_schema"], models, include_dialect=True
+    )
     return ParameterAgent(
         binding, agent(call, config, commit_reference=False), output_schema
     )
 
 
 def parameter_graph(
-    function: ast.FunctionDef, decorator: ast.Call, reserved_names: frozenset[str]
+    function: ast.FunctionDef,
+    decorator: ast.Call,
+    reserved_names: frozenset[str],
+    models: Mapping[str, ModelSpec],
 ) -> ParameterGraph:
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
     fixed_value(graph["runtime"], "local")
     params: JsonObject = (
-        literal_schema(graph["params"]) if "params" in graph else {"type": "object"}
+        schema_argument(graph["params"], models, include_dialect=False)
+        if "params" in graph
+        else {"type": "object"}
     )
     if not permits_parameter_object(params):
         raise SourceRefusal(
             "The parameter schema must allow an object.", graph["params"].lineno
         )
-    initial = parameter_agent(function.body[0], reserved_names)
+    initial = parameter_agent(function.body[0], reserved_names, models)
     binding, producer = initial.binding, initial.agent
     agents: tuple[ParameterAgent, ...] = (initial,)
     join = None
@@ -529,7 +570,7 @@ def parameter_graph(
             )
         review = InboxStep(producer.name, name, question)
     elif len(function.body) == 3:
-        sibling = parameter_agent(function.body[1], reserved_names | {binding})
+        sibling = parameter_agent(function.body[1], reserved_names | {binding}, models)
         if sibling.agent.name == producer.name:
             raise SourceRefusal(
                 "Node IDs must be distinct.", sibling.agent.line, "DSL002"
@@ -717,65 +758,119 @@ def fixed_value(value: ast.expr, expected: str) -> None:
         )
 
 
-def graph_function(module: ast.Module) -> tuple[ast.FunctionDef, bool, bool]:
+def graph_function(
+    module: ast.Module,
+) -> tuple[ast.FunctionDef, bool, bool, dict[str, ModelSpec], frozenset[str]]:
+    import_statements: list[ast.ImportFrom] = []
+    index = 0
+    while index < len(module.body) and isinstance(module.body[index], ast.ImportFrom):
+        import_statements.append(cast("ast.ImportFrom", module.body[index]))
+        index += 1
+    body_statements = module.body[index:]
+    if not import_statements:
+        raise SourceRefusal(
+            "Use only the supported unaliased Python DSL imports.",
+            module.body[0].lineno if module.body else None,
+        )
+    if not body_statements:
+        raise SourceRefusal("Declare one graph function after the imports.")
+    trailing = body_statements[-1]
     branching = (
-        len(module.body) == 3
-        and isinstance(module.body[2], ast.FunctionDef)
-        and len(module.body[2].body) == 4
+        isinstance(trailing, ast.FunctionDef)
+        and len(trailing.body) == 4
         and any(
-            isinstance(item, ast.ImportFrom)
-            and item.module == "kora"
+            item.module == "kora"
             and any(alias.name == "branch" for alias in item.names)
-            for item in module.body[:2]
+            for item in import_statements
         )
     )
-    parameterized = (
-        len(module.body) == 3
-        and isinstance(module.body[2], ast.FunctionDef)
-        and len(module.body[2].body) in (1, 2, 3)
+    parameterized = isinstance(trailing, ast.FunctionDef) and len(trailing.body) in (
+        1,
+        2,
+        3,
     )
-    allowed = {
+    required = {
         "kora": {"graph", "node"} if parameterized else {"approval", "graph", "node"},
         "kora.artifacts": {"StructuredOutput"},
     }
     if branching:
-        allowed["kora"] = {"branch", "graph", "node"}
+        required["kora"] = {"branch", "graph", "node"}
+    optional_modules: dict[str, frozenset[str]] = {
+        "pydantic": SUPPORTED_PYDANTIC_IMPORTS,
+        "typing": SUPPORTED_TYPING_IMPORTS,
+    }
     commit_reference = False
-    for statement in module.body[:2]:
-        if isinstance(statement, ast.ImportFrom) and statement.level == 0:
-            names = allowed.pop(statement.module or "", None)
-            imported = {alias.name for alias in statement.names}
-            if (
-                names is not None
-                and len(statement.names) == len(names)
-                and (
-                    imported == names
-                    or (
-                        not parameterized
-                        and not branching
-                        and statement.module == "kora.artifacts"
-                        and imported == {"VcsRef"}
-                    )
+    pydantic_names: set[str] = set()
+    typing_names: set[str] = set()
+    for statement in import_statements:
+        if statement.level != 0 or any(
+            alias.asname is not None for alias in statement.names
+        ):
+            raise SourceRefusal(
+                "Use only the supported unaliased Python DSL imports.",
+                statement.lineno,
+            )
+        module_name = statement.module or ""
+        imported = {alias.name for alias in statement.names}
+        if module_name in required:
+            names = required.pop(module_name)
+            if len(statement.names) == len(names) and (
+                imported == names
+                or (
+                    not parameterized
+                    and not branching
+                    and module_name == "kora.artifacts"
+                    and imported == {"VcsRef"}
                 )
-                and all(alias.asname is None for alias in statement.names)
             ):
                 if imported == {"VcsRef"}:
                     commit_reference = True
                 continue
+        elif module_name in optional_modules:
+            allowed_names = optional_modules.pop(module_name)
+            if (
+                imported
+                and len(statement.names) == len(imported)
+                and imported <= allowed_names
+            ):
+                if module_name == "pydantic":
+                    pydantic_names.update(imported)
+                else:
+                    typing_names.update(imported)
+                continue
         raise SourceRefusal(
             "Use only the supported unaliased Python DSL imports.", statement.lineno
         )
-    if len(module.body) < 3:
+    if required:
         raise SourceRefusal("Declare one graph function after the imports.")
-    function = module.body[2]
-    if not isinstance(function, ast.FunctionDef):
-        raise SourceRefusal("Declare one synchronous graph function.", function.lineno)
-    if len(module.body) > 3:
+    if not isinstance(trailing, ast.FunctionDef):
+        raise SourceRefusal("Declare one synchronous graph function.", trailing.lineno)
+    model_statements = body_statements[:-1]
+    if model_statements and not pydantic_names and not typing_names:
+        if isinstance(model_statements[0], ast.ClassDef):
+            raise SourceRefusal(
+                "Import BaseModel from pydantic before declaring models.",
+                model_statements[0].lineno,
+            )
         raise SourceRefusal(
             "Declare exactly one graph function after the imports.",
-            module.body[3].lineno,
+            model_statements[0].lineno,
         )
-    return function, commit_reference, branching
+    extra_reserved = frozenset(pydantic_names | typing_names)
+    branch_names: frozenset[str] = frozenset({"branch"}) if branching else frozenset()
+    reserved_names: frozenset[str] = (
+        RESERVED_NAMES
+        | {"VcsRef" if commit_reference else "StructuredOutput"}
+        | branch_names
+        | extra_reserved
+    )
+    models = parse_model_classes(
+        model_statements,
+        reserved_names=reserved_names,
+        pydantic_names=frozenset(pydantic_names),
+        typing_names=frozenset(typing_names),
+    )
+    return trailing, commit_reference, branching, models, extra_reserved
 
 
 def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
@@ -788,10 +883,15 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
         raise SourceRefusal(
             "Python source exceeds the parser's structural limit."
         ) from None
-    function, commit_reference, branching = graph_function(module)
-    reserved_names = RESERVED_NAMES | {
-        "VcsRef" if commit_reference else "StructuredOutput"
-    }
+    function, commit_reference, branching, models, extra_reserved = graph_function(
+        module
+    )
+    reserved_names = (
+        RESERVED_NAMES
+        | {"VcsRef" if commit_reference else "StructuredOutput"}
+        | extra_reserved
+        | frozenset(models)
+    )
     if branching:
         reserved_names = reserved_names | {"branch"}
     args = function.args
@@ -827,7 +927,7 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
     if branching or len(function.body) in (1, 2, 3):
-        return parameter_graph(function, decorator, reserved_names)
+        return parameter_graph(function, decorator, reserved_names, models)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
     fixed_value(config["runtime"], "local")
     fixed_value(config["vcs"], "git")
