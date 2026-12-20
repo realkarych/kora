@@ -1153,7 +1153,7 @@ async def doctor_checks(
     diagnostics: ProcessDiagnostics,
     state_root: str | None,
 ) -> DoctorReport:
-    from kora.cli.app import kora_version
+    from kora.cli.app import UNINSTALLED_VERSION, kora_version
 
     checks: list[CheckResult] = []
 
@@ -1167,7 +1167,12 @@ async def doctor_checks(
             **({} if check.subject is None else {"harness": check.subject}),
         )
 
-    record(CheckResult.passed(CheckName.VERSION, kora_version()))
+    installed_version = kora_version()
+    record(
+        CheckResult.failed(CheckName.VERSION, UNINSTALLED_VERSION)
+        if installed_version == UNINSTALLED_VERSION
+        else CheckResult.passed(CheckName.VERSION, installed_version)
+    )
     record(cel_check())
     record(await database_check(environment, settings))
     for check in await asyncio.to_thread(
