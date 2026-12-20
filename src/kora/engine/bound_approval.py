@@ -861,6 +861,7 @@ async def observe_pending_head(
     if vcs_error is None and not is_commit_sha(observed_head):
         raise BoundApprovalInvalid("VCS head_sha returned an invalid commit SHA")
     async with database.transaction() as writer:
+        await writer.execute(select(1))
         if writer.dialect.name == POSTGRESQL and not (
             await writable_postgres_transaction(writer)
         ):
