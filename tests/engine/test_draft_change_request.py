@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import Connection, event, select, update
 
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import CONFORMANCE_COMPONENT, context_for, utc_now
@@ -52,11 +52,13 @@ from kora.protocols.vcs import (
     ChangeRequestResult,
     ChangeRequestSearch,
 )
+from tests.db.closing import until
 from tests.db.seed import DIGEST, START, FakeClock, Seeder, fixed_randomness
 from tests.engine.promotion_support import READ_LIMITS
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.github_exercises import (
     exercise_for,
 )
+from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.vcs.git_support import git as git_cmd
 from tests.support.configured_conformance import vcs_configuration
 from tests.support.github_host import (
@@ -1901,3 +1903,223 @@ async def test_precreate_timeout_allows_retry_after_fresh_checks(
         assert after.draft_action.status == "created"
         assert harness.server.cases[scenario].counts() == (1, 1)
         assert harness.server.cases[scenario].list_reads == 1
+
+
+async def _retry_from_history(
+    database: Database, seeded: SeededApproval, harness: Harness
+) -> DraftChangeRequestOutcome:
+    return await dispatch_draft_change_request(
+        database,
+        seeded.scope.namespace_id,
+        seeded.approval_id,
+        harness.provider,
+        harness.provider,
+        _dispatch_for(harness.case, harness.published),
+        harness.context,
+        harness.create_context,
+        recovery_search=_search_for(harness.recovery_search, harness.published),
+        recovery_context=harness.recovery_context,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancellation_at_marker_commit_releases_only_the_saved_marker(
+    database: Database, tmp_path: Path
+) -> None:
+    scenario = ChangeRequestCase.CREATE
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        engine = database.writer_engine.sync_engine
+        marker_writer: Connection | None = None
+        commits = 0
+
+        def record_update(
+            connection: Connection, cursor: object, statement: str, *args: object
+        ) -> None:
+            nonlocal marker_writer
+            if statement.startswith("UPDATE wait SET") and "observation=" in statement:
+                marker_writer = connection
+
+        def cancel_at_commit(connection: Connection) -> None:
+            nonlocal commits
+            if connection is marker_writer:
+                commits += 1
+                if commits == 1:
+                    creator.cancel("marker commit")
+
+        event.listen(engine, "after_cursor_execute", record_update)
+        event.listen(engine, "commit", cancel_at_commit)
+
+        try:
+            creator = asyncio.create_task(
+                dispatch_draft_change_request(
+                    database,
+                    seeded.scope.namespace_id,
+                    seeded.approval_id,
+                    harness.provider,
+                    harness.provider,
+                    dispatch,
+                    harness.context,
+                    harness.create_context,
+                )
+            )
+            with pytest.raises(asyncio.CancelledError, match="marker commit"):
+                await creator
+        finally:
+            event.remove(engine, "after_cursor_execute", record_update)
+            event.remove(engine, "commit", cancel_at_commit)
+        units = database.units_in_flight()
+        await database.close()
+        restored = Database(database.settings)
+        try:
+            before = await _observation(restored, seeded)
+            first = await _retry_from_history(restored, seeded, harness)
+            second = await _retry_from_history(restored, seeded, harness)
+            after = await _observation(restored, seeded)
+        finally:
+            await restored.close()
+
+        assert commits == 2
+        assert units == 0
+        assert before.draft_action is not None
+        assert before.draft_action.status == "unknown"
+        assert before.draft_action.create_attempted
+        assert not before.draft_action.create_in_progress
+        assert first.status == second.status == "unknown"
+        assert before == after
+        assert harness.server.posts == 0
+        assert harness.server.cases[scenario].list_reads == 2
+
+
+@pytest.mark.asyncio
+async def test_cancellation_waits_for_final_save_after_provider_acknowledgement(
+    database: Database, tmp_path: Path
+) -> None:
+    scenario = ChangeRequestCase.CREATE
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        acknowledged = asyncio.Event()
+        release = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        class PausedResponse(FakeChangeRequests):
+            async def create_change_request(
+                self, request: ChangeRequestDispatch, ctx: ProtocolContext
+            ) -> ChangeRequestResult:
+                result = await harness.provider.create_change_request(request, ctx)
+                acknowledged.set()
+                await release.wait()
+                return result
+
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            creator = tasks.create_task(
+                dispatch_draft_change_request(
+                    database,
+                    seeded.scope.namespace_id,
+                    seeded.approval_id,
+                    harness.provider,
+                    PausedResponse(),
+                    dispatch,
+                    harness.context,
+                    harness.create_context,
+                )
+            )
+            await acknowledged.wait()
+            async with database.transaction() as writer:
+                await writer.execute(select(1))
+                await TransitionLocks(writer).acquire_run(seeded.run_id)
+                release.set()
+                await until(lambda: database.units_in_flight() == 2)
+                creator.cancel("final save")
+                asyncio.get_running_loop().call_soon(cancelled.set)
+                await cancelled.wait()
+                still_saving = not creator.done()
+                creator.cancel("repeated cancellation")
+            with pytest.raises(asyncio.CancelledError, match="final save"):
+                await creator
+        units = database.units_in_flight()
+        await database.close()
+        restored = Database(database.settings)
+        try:
+            saved = await _observation(restored, seeded)
+            with pytest.raises(DraftChangeRequestConflict, match="already settled"):
+                await _retry_from_history(restored, seeded, harness)
+            after = await _observation(restored, seeded)
+        finally:
+            await restored.close()
+
+        assert still_saving
+        assert units == 0
+        assert saved.draft_action is not None
+        assert not saved.draft_action.create_in_progress
+        assert saved.draft_action.status == "created"
+        assert saved.draft_action.acknowledged_create
+        assert saved.draft_action.number == NUMBER
+        assert saved == after
+        assert harness.server.cases[scenario].counts() == (1, 1)
+        assert harness.server.cases[scenario].list_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_contender_cannot_release_an_identical_live_marker(
+    database: Database, tmp_path: Path
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        context = replace(harness.context, clock=AuthorityClock())
+        reading, resume_head = asyncio.Event(), asyncio.Event()
+        creating, resume_create = asyncio.Event(), asyncio.Event()
+        stale = FakeHeadReader(started=reading, release=resume_head)
+        fact = _draft_fact(
+            dispatch.call.intent.repository_id,
+            harness.published.head,
+            harness.published.base,
+        )
+        requests = FakeChangeRequests(
+            create_started=creating,
+            create_release=resume_create,
+            create_result=ChangeRequestResult("created", (fact.identity,), fact, True),
+        )
+
+        async def issue(reader: FakeHeadReader) -> DraftChangeRequestOutcome:
+            return await dispatch_draft_change_request(
+                database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                reader,
+                requests,
+                dispatch,
+                context,
+                harness.create_context,
+            )
+
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            contender = tasks.create_task(issue(stale))
+            await reading.wait()
+            creator = tasks.create_task(issue(FakeHeadReader()))
+            await creating.wait()
+            owned = await _observation(database, seeded)
+            async with database.transaction() as writer:
+                await writer.execute(select(1))
+                await TransitionLocks(writer).acquire_run(seeded.run_id)
+                resume_head.set()
+                await until(lambda: database.units_in_flight() == 2)
+                contender.cancel("contender")
+            with pytest.raises(asyncio.CancelledError, match="contender"):
+                await contender
+            during = await _observation(database, seeded)
+            resume_create.set()
+            result = await creator
+        saved = await _observation(database, seeded)
+
+        assert owned.draft_action is not None
+        assert owned.draft_action.create_in_progress
+        assert owned == during
+        assert result.status == "created"
+        assert saved.draft_action is not None
+        assert saved.draft_action.status == "created"
+        assert requests.create_calls == [dispatch]
+        assert database.units_in_flight() == 0

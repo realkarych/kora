@@ -9,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.completion import complete, finish_releasing
 from kora.db.connection import Database
 from kora.db.cost_reads import payload_projection
 from kora.db.identifiers import is_identifier
@@ -811,7 +812,9 @@ async def _save_action(
             or (action.create_in_progress and _inactive_run_reason(loaded) is not None)
         ):
             raise DraftChangeRequestConflict("approval changed during draft dispatch")
-        updated = snapshot.observation.model_copy(update={"draft_action": action})
+        updated = PendingHeadObservation.model_validate(
+            {**snapshot.observation.model_dump(mode="json"), "draft_action": action}
+        )
         saved = await writer.scalar(
             update(wait)
             .where(
@@ -939,8 +942,17 @@ async def dispatch_draft_change_request(
         attempted=True,
         in_progress=True,
     )
-    snapshot = await _save_action(database, namespace_id, snapshot, pending)
-    final = pending.model_copy(update={"create_in_progress": False})
+    released = DraftActionObservation.model_validate(
+        {**pending.model_dump(), "create_in_progress": False}
+    )
+
+    async def release_marker(owned: _DispatchSnapshot) -> None:
+        await _save_action(database, namespace_id, owned, released)
+
+    snapshot = await finish_releasing(
+        _save_action(database, namespace_id, snapshot, pending), release_marker
+    )
+    final = released
     try:
         result = await _create_verified(
             snapshot,
@@ -954,7 +966,7 @@ async def dispatch_draft_change_request(
             snapshot, digest, result, vcs_context.clock.now(), attempted=True
         )
     finally:
-        await _save_action(database, namespace_id, snapshot, final)
+        await complete(_save_action(database, namespace_id, snapshot, final))
     return result
 
 
