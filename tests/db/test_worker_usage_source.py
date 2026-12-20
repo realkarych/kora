@@ -213,7 +213,7 @@ async def test_usage_migration_preserves_source_and_available_floor(
         repeat = await upgrade_database(empty_database_settings)
 
         assert report.from_revision == "0023"
-        assert report.to_revision == "graph_default_0037"
+        assert report.to_revision == "artifact_reads_0039"
         assert repeat.steps == 0
         assert decoded == originals
         assert {row["id"]: row["source"] for row in rows} == originals

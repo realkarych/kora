@@ -4,7 +4,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.cost_reads import bounded_text
-from kora.db.dependency_reads import selected_target
+from kora.db.dependency_reads import BodyIteration, current_body, selected_target
 from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.db.types import DIGEST_LENGTH
@@ -20,6 +20,7 @@ class PublishedInput:
     type_name: str
     version_id: str
     contract_digest: str
+    invariant: bool = False
 
 
 async def published_input(
@@ -29,8 +30,11 @@ async def published_input(
     producer_kind: str,
     output: str,
     type_name: str,
+    body: BodyIteration | None = None,
+    invariant: bool = False,
 ) -> PublishedInput | None:
     node, active, artifact = node_instance.c, attempt.c, artifact_version.c
+    number = 1 if body is None or invariant else body.number
     statement = (
         select(
             bounded_text(connection, artifact.id, IDENTIFIER_LENGTH),
@@ -55,10 +59,12 @@ async def published_input(
         )
         .where(
             node.run_id == run_id,
-            node.node_path == producer,
+            current_body(run_id, body),
+            node.node_path
+            == (producer if body is None else f"{body.wrapper}@{number}.{producer}"),
             node.kind == producer_kind,
-            node.top_level.is_(True),
-            node.subgraph_attempt == 1,
+            node.top_level.is_(body is None),
+            node.subgraph_attempt == number,
             node.status == "succeeded",
             active.status == "succeeded",
             artifact.output_name == output,
@@ -77,7 +83,9 @@ async def published_input(
         or not isinstance(digest, str)
     ):
         return None
-    return PublishedInput(producer, producer_kind, output, type_name, version, digest)
+    return PublishedInput(
+        producer, producer_kind, output, type_name, version, digest, invariant
+    )
 
 
 async def read_published_inputs(
@@ -100,6 +108,8 @@ async def read_published_inputs(
             kinds[entry.producer],
             entry.output,
             entry.type_name,
+            node.body,
+            entry.invariant,
         )
         if saved is not None:
             published[entry.name] = saved
@@ -113,6 +123,7 @@ class BranchGate:
     owner: str
     target: str
     input_name: str
+    branch_input: tuple[str, str, str, bool] | None = None
 
 
 async def inputs_current(
@@ -120,15 +131,32 @@ async def inputs_current(
     run_id: str,
     inputs: tuple[PublishedInput, ...],
     gate: BranchGate | None = None,
+    body: BodyIteration | None = None,
 ) -> bool:
+    branch_inputs = inputs
+    if body is not None and gate is not None:
+        if gate.branch_input is None:
+            return False
+        name, kind, output, invariant = gate.branch_input
+        published = await published_input(
+            connection, run_id, name, kind, output, "StructuredOutput", body, invariant
+        )
+        if published is None:
+            return False
+        branch_inputs = (published,)
     if gate is not None and (
-        len(inputs) != 1
+        len(branch_inputs) != 1
         or await selected_target(
             connection,
             run_id,
             gate.owner,
             (gate.target,),
-            consumed={gate.input_name: inputs[0].version_id},
+            consumed={gate.input_name: branch_inputs[0].version_id},
+            source=(branch_inputs[0].producer, branch_inputs[0].output)
+            if body
+            else None,
+            body=body,
+            invariant=branch_inputs[0].invariant,
         )
         != gate.target
     ):
@@ -142,6 +170,8 @@ async def inputs_current(
                 item.producer_kind,
                 item.output,
                 item.type_name,
+                body,
+                item.invariant,
             )
             != item
         ):

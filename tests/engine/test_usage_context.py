@@ -15,7 +15,7 @@ from tests.engine.worker_usage_support import submit_usage, usage_case, usage_sn
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "fake"])
+@pytest.mark.parametrize("harness", ["codex", "fake", "pi"])
 async def test_usage_mapping_is_selected_from_checked_node(
     database: Database, harness: str
 ) -> None:
@@ -126,6 +126,20 @@ async def test_codex_subscription_replay_preserves_one_observation(
 async def test_fake_cannot_report_subscription(database: Database) -> None:
     case = await usage_case(database, harness="fake")
     rows = (usage(billing_class="subscription"),)
+
+    with pytest.raises(UsageRejected) as refused:
+        await submit_usage(database, case, rows)
+
+    assert refused.value.reason is UsageRefusal.MAPPING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("billing_class", ["subscription", "managed"])
+async def test_pi_cannot_report_non_api_key_billing(
+    database: Database, billing_class: str
+) -> None:
+    case = await usage_case(database, harness="pi")
+    rows = (usage(billing_class=billing_class),)
 
     with pytest.raises(UsageRejected) as refused:
         await submit_usage(database, case, rows)

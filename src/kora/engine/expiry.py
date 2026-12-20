@@ -4,6 +4,7 @@ from typing import Literal
 from sqlalchemy import case, func, literal_column, select, update
 
 from kora.db.deadline_discovery_v1 import CANCEL_ROWS
+from kora.db.dependency_reads import BodyIteration
 from kora.db.tables import (
     approval_request,
     attempt,
@@ -12,7 +13,7 @@ from kora.db.tables import (
     run,
     wait,
 )
-from kora.db.types import POSTGRESQL, as_json_value, normalise_timestamp
+from kora.db.types import POSTGRESQL, JsonObject, as_json_value, normalise_timestamp
 from kora.engine.deadline_records import (
     MAX_DEADLINE_RECORD_BYTES,
     RecordedDeadlineBinding,
@@ -28,6 +29,7 @@ from kora.engine.expiry_context import (
     set_json_field,
 )
 from kora.engine.expiry_reads import (
+    ExpiryRun,
     admit_attempt_read,
     read_expiry_run,
     timeout_reached,
@@ -37,7 +39,11 @@ TERMINAL_NODES = ("succeeded", "failed", "cancelled", "skipped", "upstream_faile
 
 
 async def request_cancellation(
-    context: ExpiryContext, now: datetime, attempt_id: str | None = None
+    context: ExpiryContext,
+    now: datetime,
+    attempt_id: str | None = None,
+    *,
+    cause: Literal["timeout", "cancel"] = "timeout",
 ) -> None:
     if attempt_id is not None:
         node_id = await context.connection.scalar(
@@ -46,7 +52,7 @@ async def request_cancellation(
             .where(attempt.c.id == attempt_id, node_instance.c.run_id == context.run_id)
         )
         if node_id is not None:
-            await _cancel_node_attempts(context, now, node_id, attempt_id)
+            await _cancel_node_attempts(context, now, node_id, attempt_id, cause)
         return
     nodes = select(node_instance.c.id).where(node_instance.c.run_id == context.run_id)
     owned_nodes = nodes
@@ -58,15 +64,20 @@ async def request_cancellation(
         if not owners:
             return
         for node_id in owners:
-            await _cancel_node_attempts(context, now, node_id, attempt_id)
+            await _cancel_node_attempts(context, now, node_id, attempt_id, cause)
             if attempt_id is None:
                 await close_expired_waits(context, now, node_id)
         nodes = owned_nodes.where(node_instance.c.id > owners[-1])
 
 
 async def _cancel_node_attempts(
-    context: ExpiryContext, now: datetime, node_id: str, attempt_id: str | None
+    context: ExpiryContext,
+    now: datetime,
+    node_id: str,
+    attempt_id: str | None,
+    cause: Literal["timeout", "cancel"],
 ) -> None:
+    reason = "deadline_expired" if cause == "timeout" else "cancel"
     granted = (
         select(attempt_dispatcher.c.id)
         .where(attempt_dispatcher.c.attempt_id == attempt.c.id)
@@ -109,7 +120,7 @@ async def _cancel_node_attempts(
                 .where(attempt.c.id == row.id)
                 .values(
                     desired_state="cancel",
-                    cancel_cause=func.coalesce(attempt.c.cancel_cause, "timeout"),
+                    cancel_cause=func.coalesce(attempt.c.cancel_cause, cause),
                     recovery_required=attempt.c.recovery_required | uncertain,
                     recovery_version=attempt.c.recovery_version
                     + case((uncertain, 1), else_=0),
@@ -120,7 +131,7 @@ async def _cancel_node_attempts(
                                 context.connection,
                                 attempt.c.recovery,
                                 "reason",
-                                json_scalar(context.connection, "deadline_expired"),
+                                json_scalar(context.connection, reason),
                             ),
                         ),
                         else_=attempt.c.recovery,
@@ -131,7 +142,7 @@ async def _cancel_node_attempts(
             if row.uncertain and not row.recovery_required:
                 await context.event(
                     "attempt.recovery_required",
-                    {"number": row.number, "reasons": ["deadline_expired"]},
+                    {"number": row.number, "reasons": [reason]},
                     now,
                     row.node_instance_id,
                     row.id,
@@ -226,6 +237,54 @@ async def observe_attempt_expiry(
             if observed_at < deadline.at:
                 return ExpiryState.ACTIVE
             return await _observe_run_expiry(context, observed_at)
+        if deadline.scope_kind == "subgraph":
+            wrapper = node_instance.alias("wrapper")
+            owner, node = wrapper.c, node_instance.c
+            row = (
+                await context.connection.execute(
+                    select(
+                        owner.node_path,
+                        owner.subgraph_attempt,
+                        owner.deadline_expired_at,
+                        node.node_path,
+                    )
+                    .select_from(
+                        node_instance.join(
+                            attempt, attempt.c.node_instance_id == node.id
+                        ).join(wrapper, owner.run_id == node.run_id)
+                    )
+                    .where(
+                        attempt.c.id == attempt_id,
+                        node.run_id == context.run_id,
+                        node.current_attempt_id == attempt_id,
+                        node.top_level.is_(False),
+                        owner.id == deadline.scope_id,
+                        owner.kind == "subgraph",
+                        owner.top_level.is_(True),
+                        (owner.status == "running")
+                        | owner.deadline_expired_at.is_not(None),
+                        owner.subgraph_attempt == node.subgraph_attempt,
+                    )
+                )
+            ).one_or_none()
+            if row is None:
+                return ExpiryState.REFUSED
+            body = BodyIteration(deadline.scope_id, row[0], row[1])
+            if not body.owns(row[3]):
+                return ExpiryState.REFUSED
+            if row[2] is not None:
+                return ExpiryState.EXPIRED
+            now = normalise_timestamp(context.clock())
+            if now < deadline.at:
+                return ExpiryState.ACTIVE
+            await context.connection.execute(
+                update(node_instance)
+                .where(node.id == body.wrapper_id)
+                .values(deadline_expired_at=now, updated_at=now)
+            )
+            await request_cancellation(context, now, attempt_id)
+            await context.mark(now)
+            return ExpiryState.EXPIRED
         if deadline.scope_kind != "attempt" or deadline.scope_id != attempt_id:
             return ExpiryState.REFUSED
         now = normalise_timestamp(context.clock())
@@ -384,48 +443,56 @@ async def expire_run(context: ExpiryContext) -> ExpiryState:
             return ExpiryState.REFUSED
         if saved.status != "running":
             return ExpiryState.EXPIRED
-        now = normalise_timestamp(context.clock())
-        await _cancel_expired_run(context, saved.deadline_expired_at)
-        while True:
-            with await context.connection.execute(
-                select(node_instance.c.id, node_instance.c.node_path)
-                .where(
-                    node_instance.c.run_id == context.run_id,
-                    node_instance.c.status.not_in(TERMINAL_NODES),
-                )
-                .order_by(node_instance.c.id)
-                .limit(100)
-            ) as result:
-                rows = result.all()
-            if not rows:
-                break
-            for row in rows:
-                await context.connection.execute(
-                    update(node_instance)
-                    .where(node_instance.c.id == row.id)
-                    .values(status="cancelled", updated_at=now)
-                )
-                await context.event(
-                    "node.cancelled",
-                    {"node_path": row.node_path, "reason": "timeout"},
-                    now,
-                    row.id,
-                )
-        await context.connection.execute(
-            update(run)
-            .where(run.c.id == context.run_id)
-            .values(
-                status="failed", finished_at=now, updated_at=now, needs_scheduling=True
-            )
-        )
-        await context.event(
-            "run.failed",
-            {
-                "trigger": as_json_value(saved.trigger.model_dump(mode="json")),
-                "graph_version": context.scope.version_id,
-                "rerun_of": saved.rerun_of_run_id,
-                "deadline": {"scope": "run", "reason": "timeout"},
-            },
-            now,
-        )
+        await finish_cancelled_run(context, saved, timeout=True)
         return ExpiryState.EXPIRED
+
+
+async def finish_cancelled_run(
+    context: ExpiryContext, saved: ExpiryRun, *, timeout: bool
+) -> None:
+    context.require_capacity()
+    now = normalise_timestamp(context.clock())
+    reason = "timeout" if timeout else "cancel"
+    status = "failed" if timeout else "cancelled"
+    if timeout:
+        await _cancel_expired_run(context, saved.deadline_expired_at)
+    else:
+        await request_cancellation(context, now, cause="cancel")
+    while True:
+        with await context.connection.execute(
+            select(node_instance.c.id, node_instance.c.node_path)
+            .where(
+                node_instance.c.run_id == context.run_id,
+                node_instance.c.status.not_in(TERMINAL_NODES),
+            )
+            .order_by(node_instance.c.id)
+            .limit(100)
+        ) as result:
+            rows = result.all()
+        if not rows:
+            break
+        for row in rows:
+            await context.connection.execute(
+                update(node_instance)
+                .where(node_instance.c.id == row.id)
+                .values(status="cancelled", updated_at=now)
+            )
+            await context.event(
+                "node.cancelled",
+                {"node_path": row.node_path, "reason": reason},
+                now,
+                row.id,
+            )
+    await context.connection.execute(
+        update(run)
+        .where(run.c.id == context.run_id)
+        .values(status=status, finished_at=now, updated_at=now, needs_scheduling=True)
+    )
+    payload: JsonObject = {
+        "trigger": as_json_value(saved.trigger.model_dump(mode="json")),
+        "graph_version": context.scope.version_id,
+        "rerun_of": saved.rerun_of_run_id,
+    }
+    if timeout:
+        payload["deadline"] = {"scope": "run", "reason": "timeout"}
+    await context.event(f"run.{status}", payload, now)

@@ -9,6 +9,7 @@ from typing import cast
 
 from pydantic import ValidationError
 
+from kora.client.yaml_document import read_yaml_document
 from kora.ir.vcs_ref_json import finite_float, refuse_constant, unique_object
 from kora.models.graphs import DeployRequest
 
@@ -20,6 +21,7 @@ class DocumentProblem(StrEnum):
     UNREADABLE = "unreadable"
     TOO_LARGE = "too_large"
     NOT_JSON = "not_json"
+    NOT_YAML = "not_yaml"
     NOT_A_GRAPH = "not_a_graph"
 
 
@@ -53,7 +55,22 @@ def _regular_file_bytes(path: Path) -> bytes:
         os.close(descriptor)
 
 
-def _parsed(path: Path) -> object:
+def _decode(data: bytes, yaml: bool) -> object:
+    text = data.decode("utf-8")
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=unique_object,
+            parse_constant=refuse_constant,
+            parse_float=finite_float,
+        )
+    except json.JSONDecodeError:
+        if not yaml:
+            raise
+    return read_yaml_document(text)
+
+
+def _parsed(path: Path, yaml: bool) -> object:
     try:
         data = _regular_file_bytes(path)
     except (OSError, ValueError):
@@ -61,14 +78,24 @@ def _parsed(path: Path) -> object:
     if len(data) > MAX_DOCUMENT_BYTES:
         raise GraphDocumentError(DocumentProblem.TOO_LARGE)
     try:
-        return json.loads(
-            data.decode("utf-8"),
-            object_pairs_hook=unique_object,
-            parse_constant=refuse_constant,
-            parse_float=finite_float,
-        )
+        return _decode(data, yaml)
     except (ValueError, RecursionError):
-        raise GraphDocumentError(DocumentProblem.NOT_JSON) from None
+        problem = DocumentProblem.NOT_YAML if yaml else DocumentProblem.NOT_JSON
+        raise GraphDocumentError(problem) from None
+
+
+def _check_request_size(request: DeployRequest) -> None:
+    try:
+        body = json.dumps(
+            request.model_dump(mode="json"),
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except (ValueError, RecursionError):
+        raise GraphDocumentError(DocumentProblem.NOT_A_GRAPH) from None
+    if len(body) > MAX_DOCUMENT_BYTES:
+        raise GraphDocumentError(DocumentProblem.TOO_LARGE)
 
 
 def _object(value: object) -> dict[str, object]:
@@ -78,7 +105,8 @@ def _object(value: object) -> dict[str, object]:
 
 
 def read_graph_deployment(path: Path) -> GraphDeployment:
-    document = _object(_parsed(path))
+    yaml = path.suffix.lower() in (".yaml", ".yml")
+    document = _object(_parsed(path, yaml))
     graph = _object(document.get("graph"))
     identifier = graph.get("id")
     namespace = graph.get("namespace")
@@ -90,4 +118,6 @@ def read_graph_deployment(path: Path) -> GraphDeployment:
         )
     except ValidationError:
         raise GraphDocumentError(DocumentProblem.NOT_A_GRAPH) from None
+    if yaml:
+        _check_request_size(request)
     return GraphDeployment(namespace, request)

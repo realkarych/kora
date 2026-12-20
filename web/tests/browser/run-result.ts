@@ -88,6 +88,12 @@ function refusal(status: number, code: string) {
   } } }
 }
 
+export function nestedOutput(kind: 'object' | 'array', depth: number) {
+  let child: unknown = kind
+  for (let level = 1; level < depth; level++) child = kind === 'array' ? [child] : { child }
+  return { child }
+}
+
 export async function runResultChecks(directory: string) {
   const owner = new Ownership()
   owner.origin = origin
@@ -201,6 +207,16 @@ export async function runResultChecks(directory: string) {
     assert.deepEqual(JSON.parse(await output.innerText()), inert)
     assert.equal(await summary.locator('img, table').count(), 0)
 
+    for (const kind of ['object', 'array'] as const) {
+      const nested = nestedOutput(kind, 16)
+      respond = route => route.fulfill({ json: { ...saved, output: nested } })
+
+      await reload.click()
+      await output.getByText(`"${kind}"`).waitFor()
+
+      assert.deepEqual(JSON.parse(await output.innerText()), nested)
+    }
+
     const before = reads
     finished = false
     respond = route => route.fulfill({ contentType: 'application/json',
@@ -225,6 +241,8 @@ export async function runResultChecks(directory: string) {
     const oversized = { ...saved, output: { large: 'x'.repeat(1024 * 1024) } }
     const expectedAborts = [held]
     for (const invalid of [single, oversized,
+      { ...saved, output: nestedOutput('object', 17) },
+      { ...saved, output: nestedOutput('array', 17) },
       { ...saved, usage: [{ ...saved.usage[0], source: { raw: 'private' } }] }]) {
       respond = route => route.fulfill({ json: invalid })
       const response = page.waitForResponse(origin + path + first + '/result')

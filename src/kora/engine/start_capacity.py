@@ -91,6 +91,10 @@ def resolve_manual_overlap(authored: Overlap | MISSING) -> Overlap:
     return "allow" if authored is MISSING else authored
 
 
+def resolve_webhook_overlap(authored: Overlap | MISSING) -> Overlap:
+    return "queue" if authored is MISSING else authored
+
+
 def manual_start_scopes(namespace_id: str, graph_id: str) -> tuple[Scope, ...]:
     return (
         Scope(ScopeKind.GLOBAL),

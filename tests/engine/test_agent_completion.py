@@ -65,12 +65,18 @@ async def claimed(
 
 @asynccontextmanager
 async def closed_grant(
-    database: Database, case: ClaimCase, grant: ClaimSystem, *, fault: str = ""
+    database: Database,
+    case: ClaimCase,
+    grant: ClaimSystem,
+    *,
+    fault: str = "",
+    seal: bool = True,
+    ordinary: bool = False,
 ) -> AsyncGenerator[tuple[ExpiryContext, HeartbeatContext]]:
     now = case.clock.now()
     closure = self_closure(grant)
     runtime: NormalCompletionQuiescence | TerminationReceipt | None = None
-    if fault == "not_started":
+    if fault in ("not_started", "fake_runtime"):
         runtime = TerminationReceipt(
             kind="termination",
             attempt_id=grant.attempt_id,
@@ -78,7 +84,9 @@ async def closed_grant(
             evidence_ref="registry:result",
             retirement_id="retired",
             stopped_at=now,
-            scope=EvidenceScope.NO_RUNNER_STARTED,
+            scope=EvidenceScope.FAKE_RUNTIME
+            if fault == "fake_runtime"
+            else EvidenceScope.NO_RUNNER_STARTED,
         )
     elif fault != "no_shutdown":
         runtime = NormalCompletionQuiescence(
@@ -88,7 +96,7 @@ async def closed_grant(
             record_ref="registry:result",
             observed_at=now,
             scope=EvidenceScope.LEADER_GROUP_ENV_SWEEP
-            if fault in ("open_dispatcher", "unverified")
+            if ordinary or fault in ("open_dispatcher", "unverified")
             else EvidenceScope.LEADER_GROUP,
         )
     evidence = ClosureEvidence(
@@ -119,11 +127,12 @@ async def closed_grant(
             await case.context(connection), attempt_bytes=HEARTBEAT_LIMITS.attempt_row
         )
         await authority.locks.acquire_scopes(authority.capacity_scopes("local"))
-        await connection.execute(
-            update(attempt)
-            .where(attempt.c.id == grant.attempt_id)
-            .values(execution_request=sealed_request())
-        )
+        if seal:
+            await connection.execute(
+                update(attempt)
+                .where(attempt.c.id == grant.attempt_id)
+                .values(execution_request=sealed_request())
+            )
         await heartbeat_attempt(
             authority,
             grant.attempt_id,
@@ -131,7 +140,7 @@ async def closed_grant(
             case.principal,
             HEARTBEAT_LIMITS,
             WORKER_BYTES,
-            personal_codex=fault != "ordinary_heartbeat",
+            personal_codex=not ordinary and fault != "ordinary_heartbeat",
         )
         current = await heartbeat_context(
             connection,

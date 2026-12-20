@@ -51,7 +51,7 @@ class BodyRejected(ValueError):
         self.reason = reason
 
 
-async def read_json_body(request: Request, model: type[Body], max_bytes: int) -> Body:
+async def read_bytes(request: Request, max_bytes: int) -> bytes:
     body = bytearray()
     try:
         async for chunk in request.stream():
@@ -60,8 +60,12 @@ async def read_json_body(request: Request, model: type[Body], max_bytes: int) ->
             body.extend(chunk)
     except ClientDisconnect:
         raise BodyRejected(RequestRejection.INCOMPLETE_BODY) from None
+    return bytes(body)
+
+
+def decode_json_body(body: bytes) -> object:
     try:
-        text = bytes(body).decode("utf-8")
+        text = body.decode("utf-8")
     except UnicodeDecodeError:
         raise BodyRejected(RequestRejection.INVALID_ENCODING) from None
     try:
@@ -73,6 +77,11 @@ async def read_json_body(request: Request, model: type[Body], max_bytes: int) ->
         )
     except (ValueError, RecursionError):
         raise BodyRejected(RequestRejection.MALFORMED_JSON) from None
+    return parsed
+
+
+async def read_json_body(request: Request, model: type[Body], max_bytes: int) -> Body:
+    parsed = decode_json_body(await read_bytes(request, max_bytes))
     try:
         return model.model_validate(parsed)
     except ValidationError:
