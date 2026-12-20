@@ -359,6 +359,15 @@ class BoundInboxRoutes:
                 records, next_cursor = await list_bound_approvals(
                     reader, namespace_id, cursor=cursor, status=status_filter
                 )
+                if principal.team_grants:
+                    accounts = GraphAccounts()
+                    runs = dict.fromkeys(
+                        (record.scope.graph_id, record.run_id) for record in records
+                    )
+                    for graph_id, run_id in runs:
+                        await accounts.require_current(
+                            reader, namespace_id, graph_id, run_id
+                        )
                 if expiry is not None and expiry <= self.clock.now():
                     return refusal(Code.FORBIDDEN)
                 return _json_response(
@@ -371,6 +380,10 @@ class BoundInboxRoutes:
             if record is None:
                 return refusal(Code.NOT_FOUND)
             if not post:
+                if principal.team_grants:
+                    await GraphAccounts().require_current(
+                        reader, namespace_id, record.scope.graph_id, record.run_id
+                    )
                 if expiry is not None and expiry <= self.clock.now():
                     return refusal(Code.FORBIDDEN)
                 return _json_response(

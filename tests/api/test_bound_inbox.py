@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from mcp import types
 from mcp.server import ServerRequestContext
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.application import create_application
 from kora.api.bound_inbox import BoundInboxRoutes
@@ -22,8 +23,16 @@ from kora.client import ApiError, KoraClient
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import CONFORMANCE_COMPONENT, utc_now
 from kora.db.connection import Database
-from kora.db.tables import api_token, approval_request, node_instance, run, wait
+from kora.db.tables import (
+    api_token,
+    approval_request,
+    node_instance,
+    run,
+    run_account,
+    wait,
+)
 from kora.engine.bound_approval import HeadReader
+from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import parse_json_object
 from kora.ir.vcs_ref import VcsRef
 from kora.mcp.operating import OperatingTools
@@ -73,6 +82,23 @@ class _TrackingReader:
         self.calls += 1
         self.in_flight_db.append(self.database.units_in_flight())
         return await self.inner.head_sha(ref, ctx)
+
+
+async def pin_graph_account(writer: AsyncConnection, case: BoundCase) -> None:
+    scope = case.scope
+    now = case.clock.now()
+    revision = await GraphAccounts().set_enabled(
+        writer, scope.namespace_id, scope.graph_id, True, now
+    )
+    await writer.execute(
+        run_account.insert().values(
+            run_id=case.run_id,
+            graph_id=scope.graph_id,
+            revision=revision,
+            created_at=now,
+            updated_at=now,
+        )
+    )
 
 
 async def _seed_tokens(database: Database, case: BoundCase) -> str:
@@ -707,6 +733,7 @@ async def test_bound_inbox_team_grant_authorizes_and_revokes(
     clock = AuthorityClock(case.clock.moment)
     expires_at = clock.moment + timedelta(hours=1)
     async with database.transaction() as writer:
+        await pin_graph_account(writer, case)
         await writer.execute(
             team_identity.insert().values(
                 id=owner_id,

@@ -67,6 +67,42 @@ async def assert_pending(database: Database) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reenabled", [False, True], ids=["disabled", "superseded"])
+@pytest.mark.parametrize("credential", ["oidc", "cli-link", "bearer"])
+async def test_reads_require_the_runs_pinned_graph_account(
+    bound_console: BoundConsole, reenabled: bool, credential: str
+) -> None:
+    case = bound_console
+    scope = case.run.scope
+    async with case.signed_in(case.application(case.routes)) as browser:
+        review = await case.open_review(browser)
+        path, headers = BOUND, SAME_ORIGIN
+        if credential == "cli-link":
+            await link_session(browser)
+        elif credential == "bearer":
+            token = await issue_cli(browser)
+            path, headers = PUBLIC, {"authorization": "Bearer " + token.token}
+        async with case.database.transaction() as writer:
+            accounts = GraphAccounts()
+            await accounts.set_enabled(
+                writer, scope.namespace_id, scope.graph_id, False, case.clock.now()
+            )
+            if reenabled:
+                await accounts.set_enabled(
+                    writer, scope.namespace_id, scope.graph_id, True, case.clock.now()
+                )
+
+        listing = await browser.get(path, headers=headers)
+        detail = await browser.get(f"{path}/{review.item.id}", headers=headers)
+
+        for response in (listing, detail):
+            assert response.status_code == 403
+            assert response.headers["cache-control"] == "no-store"
+            assert review.item.id not in response.text
+            assert review.revision not in response.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("linked", [False, True], ids=["oidc", "cli-link"])
 async def test_session_records_the_verified_actor_and_answers_once(
     bound_console: BoundConsole, linked: bool
