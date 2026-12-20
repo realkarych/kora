@@ -5,12 +5,12 @@ from sqlalchemy.exc import IntegrityError
 
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.graph_catalog import read_graph_entries
-from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.graph_deployment_reads import StoredGraphVersion
 from kora.db.migrations import database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.tables import graph_default
 from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
+from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 from tests.db.seed import Seeder
 from tests.db.test_graph_read_admission import insert_admission
 from tests.db.test_ordinary_sqlite_upgrade import prepare_revision
@@ -59,8 +59,8 @@ async def test_old_graph_keeps_its_latest_version_and_accepted_run(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         TEAM_AUTHORIZATION_REVISION,
-        GRAPH_DEFAULT_REVISION,
-        1,
+        WEBHOOK_BINDING_REVISION,
+        2,
     )
     assert ready
     assert current == history

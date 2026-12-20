@@ -123,7 +123,7 @@ async def test_claim_source_revision_refuses_downgrade(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 12), ("0026", 11)])
+@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 13), ("0026", 12)])
 async def test_claim_source_migration_preserves_legacy_without_admission(
     empty_database_settings: DatabaseSettings, predecessor: str, steps: int
 ) -> None:
@@ -167,7 +167,7 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
         async with database.migration_connection() as writer:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade graph defaults$",
+                match="^restore a compatible backup to downgrade webhook bindings$",
             ):
                 await writer.run_sync(downgrade)
         async with database.read_transaction() as reader:
@@ -177,14 +177,14 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         predecessor,
-        "graph_default_0037",
+        "webhook_binding_0038",
         steps,
     )
     assert after == before
     assert offset is None
     assert admitted == []
     assert differences == []
-    assert version == "graph_default_0037"
+    assert version == "webhook_binding_0038"
     if predecessor == "0026":
         assert_attempt_schema_extension(
             schema_before, schema_after, database.dialect, worker_slots=True

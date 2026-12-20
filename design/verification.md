@@ -18,6 +18,10 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
 
+### Migration contention
+
+Run `uv run --no-sync pytest tests/db/test_shared_migration.py tests/db/test_postgres_migration_settings.py tests/db/test_transactions.py` against both local databases. Check cancellation and reopen, an incomplete upgrade, and simultaneous PostgreSQL readers and writers. Queue an exclusive request behind both, observe it in the server lock table and verify immediate refusal of new work both before and after the exclusive grant.
+
 ### Claude Code in the installed local runner
 
 Run the [local launcher tests](../tests/plugins/runtime/local/test_claude_runtime_launcher.py) with the wheel and its Claude extra installed. They use the Claude Agent SDK, a recorded CLI peer and a disposable file credential. The peer checks the rendered prompt by digest. The tests compare the live observation with the saved result after supervisor exit, then release the attempt. The adapter [refuses](../tests/plugins/harness/claude/test_adapter.py) a foreign harness, incompatible version or resume handle before launch. [Cancellation checks](../tests/plugins/harness/claude/test_session_lifecycle.py) exercise the SDK separately. These checks make no calls to Anthropic.
@@ -113,6 +117,22 @@ Expect three passing [phases](../tests/team_authorization/compose.py).
 The exit handler removes only this project's containers, network, volumes and locally built image, then checks for remaining project resources. Pulled images and shared build caches stay in place. A forced kill or daemon loss can prevent cleanup. Use the printed project name to identify any leftovers before removing them.
 
 The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
+
+### Local webhook checks
+
+Exercise the [signed delivery](interfaces.md#receive-a-local-webhook) with synthetic keys and a local server. Use both metadata databases for the [migration](../tests/db/test_webhook_binding_migration.py), [HTTP and key checks](../tests/api/test_webhooks.py), [team HTTPS clients](../tests/team_authorization/test_webhooks.py) and [start and replay checks](../tests/engine/test_webhook_start.py). The [personal scenario](../tests/api/test_webhook_scenario.py) uses a recorded response, closes the SQLite service and reads the saved output after reopening it. It also checks that the delivery signature cannot read the output. No external webhook service, provider credential or subscription is required.
+
+### Docker supervisor restart on Linux
+
+Run this [opt-in probe](../tests/plugins/runtime/docker/lifecycle.py) on the Linux host of an empty, disposable Docker Engine with a private Unix socket, Engine API 1.45, pidfds and a visible cgroup v2 hierarchy. Use the default Docker or systemd cgroup layout. Preload the Python 3.11.18 Bookworm image from the [team build](../deploy/team/Dockerfile) into the containerd image store. Its image ID must match the pinned index digest. The probe never pulls an image. Pass the local socket path explicitly.
+
+```sh
+python3 -I tests/plugins/runtime/docker/lifecycle.py /run/docker.sock
+```
+
+Expect `Docker lifecycle verified`. The test kills its first supervisor once the candidate has a child in another session. A fresh process checks the full container ID, labels, image and unchanged start state. It refuses a different attempt, domain or container and stops the original job. The host verifies both process exits with pidfds, cgroup removal and continuity of a second disposable job. Both candidates ignore SIGTERM and have no external network or control mounts. Only the Engine and host supply evidence. Cleanup checks that each owned container and its anonymous workspace volume are gone.
+
+This covers [process recovery and cancellation](architecture.md#deployment-choices) with test-only host state. Worker recovery, sealed transfer, publication, secret isolation, runtime conformance and team acceptance remain open.
 
 ### Offline team worker
 
