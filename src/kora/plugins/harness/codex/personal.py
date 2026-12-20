@@ -45,7 +45,7 @@ from kora.runner.channels import ChannelError, ChannelFailure
 from kora.runner.filesystem import FilesystemError
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
 
-DARWIN_ARM64 = "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532"
+DARWIN_ARM64 = "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"
 FRAME_BYTES = 2**21
 T = TypeVar("T")
 
@@ -60,7 +60,7 @@ class _ShutdownUnconfirmed(PersonalTurnError):
 
 def verified_copy(source: Path, root: Path) -> Path:
     target = root / "codex"
-    expected_size = 294045600
+    expected_size = 298985840
     digest = hashlib.sha256()
     fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as binary, target.open("xb") as copied:

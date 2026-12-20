@@ -18,7 +18,7 @@ from kora.plugins.harness.codex.selected_startup import (
 )
 from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
 
-IDENTITY = StartupIdentity("0.178.0", "linux", Path("/fixture/codex"), "kora-test", "1")
+IDENTITY = StartupIdentity("0.179.0", "linux", Path("/fixture/codex"), "kora-test", "1")
 HOOK_FINGERPRINT = "sha256:" + "a" * 64
 SELECTED = SelectedEnvironment(
     "exec-fixture",
@@ -53,7 +53,7 @@ INITIALIZE = Exchange(
         "capabilities": {"experimentalApi": True},
     },
     {
-        "userAgent": "kora-test/0.178.0 (fixture)",
+        "userAgent": "kora-test/0.179.0 (fixture)",
         "platformFamily": "unix",
         "platformOs": "linux",
         "codexHome": "/fixture/codex",

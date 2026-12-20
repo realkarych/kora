@@ -18,7 +18,7 @@ from tests.plugins.harness.codex.probe import Stdio, report_connection_failure
 from tests.plugins.harness.codex.wire_fixture import future_deadline, wire
 
 EXPECTED_HOME = Path("/fixture/codex")
-VERSION = "0.178.0"
+VERSION = "0.179.0"
 CLIENT = "kora-startup-test"
 CLIENT_VERSION = "1"
 PRIVATE_AGENT = "peer agent canary"

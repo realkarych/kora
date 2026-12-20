@@ -14,10 +14,10 @@ def test_codex_declarations_match_sections_12_and_14() -> None:
 
     assert harness.name == "codex"
     assert harness.egress_hosts == ("api.openai.com",)
-    assert str(versions) == "==0.178.0"
-    assert "0.178.0" in versions
-    assert "0.177.0" not in versions
-    assert "0.179.0" not in versions
+    assert str(versions) == "==0.179.0"
+    assert "0.179.0" in versions
+    assert "0.178.0" not in versions
+    assert "0.180.0" not in versions
     assert capabilities.resume is False
     assert capabilities.reports_usage_per_turn is True
     assert capabilities.policy_coverage == frozenset({"shell", "file_edit"})

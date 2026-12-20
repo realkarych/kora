@@ -286,7 +286,7 @@ async def test_already_read_premature_completion_sends_no_turn_request() -> None
 async def test_fixture_refuses_a_completion_during_pre_turn_setup() -> None:
     async with wire() as connection:
         identity = StartupIdentity(
-            "0.178.0", "linux", Path("/codex"), "kora-probe", "0.1.0"
+            "0.179.0", "linux", Path("/codex"), "kora-probe", "0.1.0"
         )
         stdio = Stdio(connection.rpc, future_deadline(), identity)
         setup = connection.start(stdio.call("thread/start", {}))

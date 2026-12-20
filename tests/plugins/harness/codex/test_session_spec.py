@@ -54,7 +54,7 @@ def test_codex_session_spec_preserves_sealed_inputs(
     spec = adapter.build_session_spec(config, workspace, None, inputs=inputs)
 
     assert spec.harness == "codex"
-    assert spec.adapter_version == "0.178.0"
+    assert spec.adapter_version == "0.179.0"
     assert spec.prompt == "conformance"
     assert spec.price_table_id == CONFORMANCE_PRICE_TABLE.id
     assert spec.price_table == CONFORMANCE_PRICE_TABLE.model_dump(mode="json")
