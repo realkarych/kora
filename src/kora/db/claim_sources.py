@@ -29,6 +29,7 @@ from kora.db.claim_sources_v1 import (
     SQLITE_ADMISSION_KEY,
     SQLITE_KEY,
 )
+from kora.db.dependency_reads import BodyIteration
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_parent import sqlite_storage_width, verify_run_input_parent
 from kora.db.run_input_reads import RunInputBinding
@@ -68,6 +69,7 @@ class ClaimSourceBinding:
     attempt_id: str
     price_table_id: str
     node_path: str
+    body: BodyIteration | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -84,6 +86,7 @@ class ClaimSourceBinding:
                 )
             )
             or type(self.node_path) is not str
+            or (self.body is not None and not self.body.owns(self.node_path))
             or len(self.node_path) > PATH_LENGTH
             or "\0" in self.node_path
         ):
