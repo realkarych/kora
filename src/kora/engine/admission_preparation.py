@@ -11,6 +11,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
     require_snapshot_time,
 )
+from kora.db.dependency_reads import BodyIteration
 from kora.db.native_values import NAMESPACE_POLICY_NATIVE_LIMIT
 from kora.db.types import DIGEST_LENGTH
 from kora.engine.admission_snapshot import (
@@ -30,7 +31,11 @@ from kora.engine.graph_snapshot import AcquiredGraphSnapshot
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.namespace_policy import NamespacePolicyConfiguration
-from kora.engine.readiness import PreparedReadiness, prepare_readiness
+from kora.engine.readiness import (
+    PreparedReadiness,
+    ordinary_readiness,
+    prepare_readiness,
+)
 from kora.engine.run_input_values import decode_run_input_value
 from kora.ir.cost import PriceRevision
 from kora.ir.diagnostic_collection import MAX_DIAGNOSTIC_BYTES
@@ -159,7 +164,7 @@ def admission_preparation_reservation(
     return AdmissionPreparationReservation(retained, work)
 
 
-def _checked(
+def checked_admission_graph(
     acquired: AcquiredGraphSnapshot, limits: AdmissionSnapshotLimits
 ) -> CheckedExecutionContract:
     graph = acquired.graph
@@ -179,15 +184,21 @@ def _prepare(
     acquired: AcquiredAdmissionSnapshot,
     limits: AdmissionPreparationLimits,
     reservation: AdmissionPreparationReservation,
+    subgraphs: bool,
+    body: BodyIteration | None,
 ) -> PreparedAdmissionSnapshot:
-    checked = _checked(acquired.graph, limits.snapshot)
+    checked = checked_admission_graph(acquired.graph, limits.snapshot)
     cap_checked = (
         checked
         if acquired.cap_graph is acquired.graph
-        else _checked(acquired.cap_graph, limits.snapshot)
+        else checked_admission_graph(acquired.cap_graph, limits.snapshot)
     )
     maximum = limits.snapshot.graph.resources.logical.ir_bytes
-    readiness = prepare_readiness(checked, max_ir_bytes=maximum)
+    readiness = (
+        ordinary_readiness(checked, maximum, body)
+        if subgraphs
+        else prepare_readiness(checked, max_ir_bytes=maximum)
+    )
     caps = prepare_graph_caps(cap_checked, max_ir_bytes=maximum)
     decode_run_input_value(acquired.params, max_bytes=limits.snapshot.inputs.params)
     encoding = acquired.graph.physical.encoding
@@ -220,6 +231,8 @@ async def prepare_admission_snapshot(
     periodic_recheck: bool,
     deadline: float,
     agent_only: bool = False,
+    subgraphs: bool = False,
+    body: BodyIteration | None = None,
 ) -> PreparedAdmissionSnapshot:
     acquired: AcquiredAdmissionSnapshot | None = None
     prepared: PreparedAdmissionSnapshot | None = None
@@ -239,8 +252,9 @@ async def prepare_admission_snapshot(
             periodic_recheck=periodic_recheck,
             deadline=deadline,
             agent_only=agent_only,
+            body=body,
         )
-        prepared = _prepare(acquired, limits, reservation)
+        prepared = _prepare(acquired, limits, reservation, subgraphs, body)
         await asyncio.sleep(0)
         require_snapshot_time(deadline)
         completed = True

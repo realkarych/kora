@@ -27,6 +27,12 @@ Each [run deadline check](../src/kora/engine/expiry_reads.py) reads the admissio
 
 ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
 
+### Subgraph iterations
+
+The [retry policy reader](../src/kora/engine/graph_retry_policies.py) reconstructs the saved section from the pinned graph. Existing `kora.disabled-retry-policies.v1` records retain their one-attempt limit. The opt-in `kora.subgraph-retry-policies.v2` interpretation permits up to 100 fresh attempts on a referenced top-level body. Only `attempt_failed` can request repetition, subject to `non_retryable`. Node, wrapper, infrastructure and provider retries remain disabled. The worker receives the existing disabled node policy. There is no schema migration or public deployment change.
+
+The wrapper's `node_instance` holds the current `subgraph_attempt`, original start and latched expiry. Each new iteration creates fresh local paths such as `loop@2.find`. A successful invariant stays at its first path. A wrapper has no physical attempt. Branch selections contain local target names, with an empty selection for the reserved failure action. The branch also records the exact consumed version. A physical attempt retains its immutable input bindings. On successful body completion, its outputs link to those inputs through `artifact_lineage`, using `reused_invariant` for an earlier invariant version and `consumed` for same-iteration inputs.
+
 ### Schedule records
 
 The existing `trigger_binding` row for a [weekly schedule](interfaces.md#schedule-a-weekly-report) uses the graph ID as its binding ID and `cron` as its kind. Version 1 of `spec` binds the namespace, graph, initiating identity, personal or team mode, schedule settings, original canonical parameter JSON as text and request digest. The text preserves numeric kinds on both databases. It is private configuration retained while paused and replaced on a settings change. Each change increments `binding_revision`. A paused row has a null `next_fire_at`.

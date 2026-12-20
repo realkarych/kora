@@ -16,6 +16,7 @@ from kora.engine.graph_retry_policies import (
 from kora.ir.json import JsonObject, JsonValue
 from tests.engine.graph_output_cases import LIMIT, child, output_document
 from tests.engine.graph_retry_cases import retry_document
+from tests.engine.subgraph_support import loop_ir
 
 
 def test_disabled_policies_preserve_exact_sources_and_declarations() -> None:
@@ -290,3 +291,53 @@ def test_constructor_refuses_noncanonical_source() -> None:
         build_graph_retry_policies(noncanonical, max_encoded_bytes=LIMIT)
 
     assert failure.value.reason is GraphValueFailure.INVALID
+
+
+def test_only_the_versioned_body_can_repeat() -> None:
+    source = render_object(loop_ir(2, "10m"), TextBudget(LIMIT))
+
+    encoded = build_graph_retry_policies(
+        source, max_encoded_bytes=LIMIT, subgraph_retries=True
+    )
+    saved = ObjectReader(encoded).object()
+    checked = read_graph_retry_policies(source, saved, max_encoded_bytes=LIMIT)
+
+    assert saved["interpretation"] == "kora.subgraph-retry-policies.v2"
+    assert checked == encoded
+    assert child(saved, "subgraphs", "trial", "retry")["max_attempts"] == 2
+    assert (
+        child(saved, "subgraphs", "trial", "nodes", "find", "retry")["max_attempts"]
+        == 1
+    )
+    with pytest.raises(GraphValueRejected):
+        build_graph_retry_policies(source, max_encoded_bytes=LIMIT)
+    with pytest.raises(GraphValueRejected):
+        read_graph_retry_policies(
+            source,
+            saved | {"interpretation": "kora.disabled-retry-policies.v1"},
+            max_encoded_bytes=LIMIT,
+        )
+
+
+@pytest.mark.parametrize(
+    "field", ["node", "wrapper", "predicate", "runtime", "strategy"]
+)
+def test_versioned_policy_refuses_other_retries(field: str) -> None:
+    raw = loop_ir(2, "10m")
+    trial = child(raw, "graph", "subgraphs", "trial")
+    if field == "node":
+        child(trial, "nodes", "find")["retry"] = {"max_attempts": 2}
+    elif field == "wrapper":
+        child(raw, "graph", "nodes", "loop")["retry"] = {"max_attempts": 2}
+    elif field == "runtime":
+        child(raw, "runtime")["infrastructure_retry"] = {"max_attempts": 2}
+    else:
+        child(trial, "retry")[field] = "resume" if field == "strategy" else "true"
+    source = render_object(raw, TextBudget(LIMIT))
+
+    with pytest.raises(GraphValueRejected) as refused:
+        build_graph_retry_policies(
+            source, max_encoded_bytes=LIMIT, subgraph_retries=True
+        )
+
+    assert refused.value.reason is GraphValueFailure.VERSION
