@@ -8,6 +8,8 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.common import BoundaryModel, Pending
 from kora.protocols.evidence import (
     ClosureEvidence,
+    ContainerLabels,
+    ContainerTerminationEvidence,
     DispatcherClosure,
     DispatcherQuiescence,
     EvidenceScope,
@@ -181,6 +183,29 @@ def closed_documents() -> dict[type[BoundaryModel], dict[str, object]]:
         SessionSpec: SESSION_SPEC,
         SessionResult: session_result(),
         Handle: documents.handle(),
+        ContainerLabels: {
+            "domain": documents.DOMAIN,
+            "attempt": documents.ATTEMPT,
+            "request_digest": f"sha256:{documents.SHA}",
+            "nonce": "nonce-1",
+        },
+        ContainerTerminationEvidence: {
+            "container_id": "c" * 64,
+            "labels": {
+                "domain": documents.DOMAIN,
+                "attempt": documents.ATTEMPT,
+                "request_digest": f"sha256:{documents.SHA}",
+                "nonce": "nonce-1",
+            },
+            "image_digest": f"sha256:{'d' * 64}",
+            "restart_count": 0,
+            "started_at": documents.AT,
+            "confirmed_started_at": documents.AT,
+            "status": "exited",
+            "pid": 0,
+            "cgroup_absent": True,
+            "oom_killed": False,
+        },
         DispatcherQuiescence: documents.quiescence(),
         TerminationReceipt: documents.termination(),
         NormalCompletionQuiescence: documents.normal_completion(),
@@ -484,8 +509,163 @@ def test_evidence_scopes_are_the_closed_local_set() -> None:
         "leader_group+env_sweep",
         "leader_group",
         "env_sweep",
+        "container+cgroup_v2",
         "no_runner_started",
         "fake_runtime",
     }
     with pytest.raises(ValidationError):
         TerminationReceipt.model_validate(documents.termination(scope="cgroup"))
+
+
+def _container_evidence(**changes: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "container_id": "c" * 64,
+        "labels": {
+            "domain": documents.DOMAIN,
+            "attempt": documents.ATTEMPT,
+            "request_digest": f"sha256:{'a' * 64}",
+            "nonce": "nonce-1",
+        },
+        "image_digest": f"sha256:{'b' * 64}",
+        "restart_count": 0,
+        "started_at": documents.AT,
+        "confirmed_started_at": documents.AT,
+        "status": "exited",
+        "pid": 0,
+        "cgroup_absent": True,
+        "oom_killed": False,
+    }
+    return {**base, **changes}
+
+
+@pytest.mark.parametrize("oom_killed", [False, True])
+def test_container_cgroup_v2_accepts_verified_evidence_and_preserves_oom_killed(
+    oom_killed: bool,
+) -> None:
+    container = _container_evidence(oom_killed=oom_killed)
+    term_doc = documents.termination(
+        scope=EvidenceScope.CONTAINER_CGROUP_V2.value, container=container
+    )
+    normal_doc = documents.normal_completion(
+        scope=EvidenceScope.CONTAINER_CGROUP_V2.value, container=container
+    )
+
+    termination = TerminationReceipt.model_validate(term_doc)
+    normal = NormalCompletionQuiescence.model_validate(normal_doc)
+
+    assert termination.container is not None
+    assert termination.container.oom_killed is oom_killed
+    assert normal.container is not None
+    assert normal.container.oom_killed is oom_killed
+    assert (
+        TerminationReceipt.model_validate_json(termination.model_dump_json())
+        == termination
+    )
+    assert encoded_size(termination) == len(
+        canonical_bytes(termination.model_dump(mode="json"))
+    )
+    assert encoded_size(normal) == len(canonical_bytes(normal.model_dump(mode="json")))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"container_id": "c" * 63},
+        {"container_id": "C" * 64},
+        {"container_id": f"sha256:{'c' * 64}"},
+        {"image_digest": "python:3.11"},
+        {"image_digest": f"repo@sha256:{'b' * 64}"},
+        {"image_digest": "b" * 64},
+        {"restart_count": 1},
+        {"restart_count": False},
+        {"pid": 123},
+        {"pid": False},
+        {"status": "running"},
+        {"status": "dead"},
+        {"cgroup_absent": False},
+        {"cgroup_absent": 1},
+        {"confirmed_started_at": "2026-10-25T12:00:01.000000Z"},
+        {"oom_killed": None},
+        {"oom_killed": 1},
+        {"oom_killed": "true"},
+        {
+            "labels": {
+                "domain": "foreign-domain",
+                "attempt": documents.ATTEMPT,
+                "request_digest": f"sha256:{'a' * 64}",
+                "nonce": "nonce-1",
+            }
+        },
+        {
+            "labels": {
+                "domain": documents.DOMAIN,
+                "attempt": "foreign-attempt",
+                "request_digest": f"sha256:{'a' * 64}",
+                "nonce": "nonce-1",
+            }
+        },
+        {
+            "labels": {
+                "domain": documents.DOMAIN,
+                "attempt": documents.ATTEMPT,
+                "request_digest": "floating:latest",
+                "nonce": "nonce-1",
+            }
+        },
+        {
+            "labels": {
+                "domain": documents.DOMAIN,
+                "attempt": documents.ATTEMPT,
+                "request_digest": f"sha256:{'a' * 64}",
+                "nonce": "",
+            }
+        },
+        {
+            "labels": {
+                "domain": documents.DOMAIN,
+                "attempt": documents.ATTEMPT,
+                "request_digest": f"sha256:{'a' * 64}",
+                "nonce": "nonce-1",
+                "extra": "bad",
+            }
+        },
+    ],
+)
+def test_container_cgroup_v2_refuses_invalid_termination_evidence(
+    change: dict[str, object],
+) -> None:
+    document = documents.termination(
+        scope=EvidenceScope.CONTAINER_CGROUP_V2.value,
+        container=_container_evidence(**change),
+    )
+
+    with pytest.raises(ValidationError):
+        TerminationReceipt.model_validate(document)
+
+
+def test_container_evidence_requires_matching_scope() -> None:
+    missing_container = documents.termination(
+        scope=EvidenceScope.CONTAINER_CGROUP_V2.value
+    )
+    missing_oom = _container_evidence()
+    missing_oom.pop("oom_killed")
+    wrong_scope = documents.termination(
+        scope=EvidenceScope.LEADER_GROUP.value, container=_container_evidence()
+    )
+    normal_missing = documents.normal_completion(
+        scope=EvidenceScope.CONTAINER_CGROUP_V2.value
+    )
+
+    for model, candidate in (
+        (TerminationReceipt, missing_container),
+        (
+            TerminationReceipt,
+            documents.termination(
+                scope=EvidenceScope.CONTAINER_CGROUP_V2.value, container=missing_oom
+            ),
+        ),
+        (TerminationReceipt, wrong_scope),
+        (NormalCompletionQuiescence, normal_missing),
+    ):
+        with pytest.raises(ValidationError):
+            model.model_validate(candidate)
