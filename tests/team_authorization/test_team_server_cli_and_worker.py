@@ -2,7 +2,6 @@ import asyncio
 import datetime
 import ipaddress
 import json
-import os
 import secrets
 import socket
 import sqlite3
@@ -871,38 +870,35 @@ def test_open_team_server_refuses_bad_tls_without_leaking_paths(
     assert str(tls.encrypted_key_file) not in json.dumps(records)
 
 
-def test_cli_serve_team_and_worker_help_and_refusals(
-    tmp_path: Path,
-    api_capture: Capture,
-) -> None:
+def test_cli_serve_team_and_worker_help_and_refusals(api_capture: Capture) -> None:
     runner = CliRunner()
     app = compose_application({}, api_capture.diagnostics)
 
+    errors: list[str] = []
+    forbidden_errors: list[str] = []
+    credentials = {
+        WORKER_AUTH_VARIABLE: BEARER,
+        "KORA_WORKER_ID": "worker-1",
+        "KORA_WORKER_EXECUTION_DOMAIN_ID": "01J00000000000000000000001",
+    }
+    forbidden = {
+        **credentials,
+        "KORA_URL": "https://127.0.0.1:8443",
+        S3_SIGNING_KEY_ENV: "top-secret-s3-value",
+    }
+    original = forbidden.copy()
+
     serve_help = runner.invoke(app, ["serve-team", "--help"])
     worker_help = runner.invoke(app, ["worker", "--help"])
-    errors: list[str] = []
     worker_exit = run_worker_command(
-        {
-            "KORA_URL": "http://127.0.0.1:8443",
-            WORKER_AUTH_VARIABLE: BEARER,
-            "KORA_WORKER_ID": "worker-1",
-            "KORA_WORKER_EXECUTION_DOMAIN_ID": "01J00000000000000000000001",
-        },
+        {**credentials, "KORA_URL": "http://127.0.0.1:8443"},
         api_capture.diagnostics,
         errors.append,
     )
-    forbidden_errors: list[str] = []
     forbidden_exit = run_worker_command(
-        {
-            "KORA_URL": "https://127.0.0.1:8443",
-            WORKER_AUTH_VARIABLE: BEARER,
-            "KORA_WORKER_ID": "worker-1",
-            "KORA_WORKER_EXECUTION_DOMAIN_ID": "01J00000000000000000000001",
-            S3_SIGNING_KEY_ENV: "top-secret-s3-value",
-        },
-        api_capture.diagnostics,
-        forbidden_errors.append,
+        forbidden, api_capture.diagnostics, forbidden_errors.append
     )
+    records = api_capture.finish()
 
     assert serve_help.exit_code == 0
     assert "--worker-port" in serve_help.output
@@ -910,16 +906,22 @@ def test_cli_serve_team_and_worker_help_and_refusals(
     assert worker_help.exit_code == 0
     assert "--worker-id" in worker_help.output
     assert "--once" in worker_help.output
+    assert "code 78" in " ".join(worker_help.output.split())
     assert worker_exit == WORKER_EXIT_CONFIG
     assert errors == ["kora: worker startup refused (https_required)\n"]
     assert forbidden_exit == WORKER_EXIT_CONFIG
     assert forbidden_errors == [
         "kora: worker startup refused (forbidden_worker_credentials)\n"
     ]
-    assert "top-secret-s3-value" not in "".join(forbidden_errors)
-    assert BEARER not in "".join(errors)
-    assert not (tmp_path / "unexpected").exists()
-    assert os.environ.get("KORA_TEAM_S3_SECRET_ACCESS_KEY") is None
+    assert forbidden == original
+    assert [
+        record["reason"]
+        for record in records
+        if record["event"] == "team_worker_http.refused"
+    ] == ["https_required", "forbidden_worker_credentials"]
+    output = "".join(errors + forbidden_errors) + json.dumps(records)
+    assert "top-secret-s3-value" not in output
+    assert BEARER not in output
 
 
 def test_worker_runtime_unavailable_and_secret_admission_refusals(

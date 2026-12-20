@@ -1398,7 +1398,7 @@ def compose_application(
 
     @app.command(
         name="worker",
-        help="Run a decoupled HTTPS team worker without database or S3 access.",
+        help="Check HTTPS worker settings. Exit with code 78 if no executor is set.",
     )
     def worker_command(
         url: Annotated[str | None, typer.Option("--url")] = None,
