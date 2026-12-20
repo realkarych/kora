@@ -117,6 +117,8 @@ A list page examines up to `limit` graph names (1–100, default 100) and checks
 
 ### Schedule a weekly report
 
+The [Friday report walkthrough](../examples/friday-report/README.md) shows how to check a manual run with MCP, schedule the verified version through the personal CLI and compare the saved result in both clients. You can replay the entire example offline.
+
 Use the exact active version from `kora launchable-graphs weekly_report`. The following example submits the **same** message every Friday at 09:00 in Moscow. Supply the fixed inputs you want to repeat. A new deployment leaves this schedule unchanged. The service must be running with its scheduler and the matching execution profile.
 
 ```sh

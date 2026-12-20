@@ -1,0 +1,6 @@
+{
+  "topics": [
+    {"topic": "billing", "customers": 2, "message_ids": ["M2", "M5"]},
+    {"topic": "delivery", "customers": 1, "message_ids": ["M1", "M3", "M4"]}
+  ]
+}
