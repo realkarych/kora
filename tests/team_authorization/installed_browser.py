@@ -34,7 +34,7 @@ from kora.protocols.history import GrantHistorySnapshot
 from kora.protocols.identity import GrantBinding
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_service import TeamService
-from kora.standalone.team_worker import TeamTurn, TeamWorker
+from kora.standalone.team_worker import CancelledTurn, TeamTurn, TeamWorker
 from tests.api.console_browser_children import adopt_fixture_children, run_node
 from tests.api.console_browser_fixture import browser_environment, send_json
 from tests.api.test_console_sessions import LOGOUT
@@ -79,7 +79,7 @@ class PinnedSupervisor(RecordedSupervisor):
         deadline: float,
         stop: asyncio.Event,
         authorize: Callable[[], Awaitable[None]],
-    ) -> TeamTurn:
+    ) -> TeamTurn | CancelledTurn:
         rendered = ObjectReader(payload.decode(), allow_whitespace=True).object()[
             "rendered"
         ]

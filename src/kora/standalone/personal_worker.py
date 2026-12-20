@@ -40,6 +40,7 @@ from kora.standalone.report_result import ReportResult, UnavailableReport
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
+    retire_refused_seal,
     retire_unstarted,
 )
 
@@ -89,10 +90,7 @@ class PersonalWorker:
         try:
             await client.transition(attempt, "seal", payload)
         except ApiError as error:
-            if error.status != 409 or error.code != ApiErrorCode.CONFLICT:
-                raise
-            lease = await client.heartbeat_attempt(attempt, heartbeat)
-            if not await retire_unstarted(client, claim, lease, self, self.clock):
+            if not await retire_refused_seal(error, client, claim, self, self.clock):
                 raise
             self.channel.retire(claim)
             return

@@ -108,6 +108,7 @@ from kora.standalone.team_storage import (
     open_team_artifacts,
     read_team_storage_settings,
 )
+from kora.standalone.team_worker import TeamTurn
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
@@ -262,6 +263,7 @@ class _FixtureExecutor:
             stop=stop,
             authorize=noop,
         )
+        assert isinstance(turn, TeamTurn)
         prepared = prepare_codex_artifacts(
             turn.session,
             model=turn.model,
@@ -649,7 +651,16 @@ async def test_team_worker_authority_current_tracks_revocation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "timing", ["normal", "before_launch", "after_heartbeat", "no_registry"]
+    "timing",
+    [
+        "normal",
+        "before_launch",
+        "before_seal",
+        "after_seal",
+        "after_heartbeat",
+        "no_registry",
+        "no_registry_before_seal",
+    ],
 )
 async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
     timing: str,
@@ -707,8 +718,9 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         apps.controller.activate()
         tls_context = build_team_tls_context(bound_settings)
         worker_env = {WORKER_AUTH_VARIABLE: case.credential.token}
+        no_registry = timing in ("no_registry", "no_registry_before_seal")
         executor = _FixtureExecutor(
-            case, registry=None if timing == "no_registry" else tmp_path / "registry"
+            case, registry=None if no_registry else tmp_path / "registry"
         )
         path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
         receipts: list[str] = []
@@ -721,14 +733,20 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             receipts.append(response.json()["status"])
 
         class Control(KoraClient):
+            heartbeats = 0
+
             async def heartbeat_attempt(
                 self, attempt_id: str, heartbeat: WorkerHeartbeat
             ) -> HeartbeatResponse:
+                self.heartbeats += 1
+                if timing == "after_seal" and self.heartbeats == 2:
+                    await cancel()
                 response = await super().heartbeat_attempt(attempt_id, heartbeat)
-                if (
-                    timing == "after_heartbeat"
+                if not receipts and (
+                    timing in ("before_seal", "no_registry_before_seal")
+                    and self.heartbeats == 1
+                    or timing == "after_heartbeat"
                     and heartbeat.evidence is not None
-                    and not receipts
                 ):
                     await cancel()
                 return response
@@ -772,7 +790,12 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             first = await loop.execute_claim(claim_response)
             completed = first
             current = await browser.get(path + "-preview", headers=operator)
-            if timing in ("before_launch", "after_heartbeat"):
+            if timing in (
+                "before_launch",
+                "before_seal",
+                "after_seal",
+                "after_heartbeat",
+            ):
                 run_id = await case.start(browser, operator, version, key="next")
                 async with asyncio.timeout(30):
                     following = await loop.claim()
@@ -793,10 +816,8 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
                 "cancelled" if timing == "after_heartbeat" else "cancellation_requested"
             ]
             assert current.json()["run_status"] == "cancelled"
-            assert current.json()["outstanding_attempts"] == int(
-                timing == "no_registry"
-            )
-        if timing == "no_registry":
+            assert current.json()["outstanding_attempts"] == int(no_registry)
+        if no_registry:
             assert executor.called == 0
             assert result_response.status_code == 404
             apps.controller.drain()

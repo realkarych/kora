@@ -42,6 +42,8 @@ from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
+    check_grant,
+    retire_refused_seal,
     retire_unstarted,
 )
 
@@ -358,13 +360,7 @@ class TeamHttpWorkerLoop:
         digest_hex = sha256(payload).hexdigest()
         attempt_id = claim.attempt_id
 
-        lease = await self.control.heartbeat_attempt(
-            attempt_id,
-            WorkerHeartbeat(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-            ),
-        )
+        lease = await check_grant(self.control, claim)
         if await retire_unstarted(
             self.control, claim, lease, self.executor, self.clock
         ):
@@ -378,21 +374,36 @@ class TeamHttpWorkerLoop:
         if self.stop.is_set():
             return None
 
-        seal_response = await self.worker_http.seal(
-            attempt_id,
-            WorkerAgentSealRequest(
-                worker_id=grant.worker_id,
-                incarnation_id=grant.incarnation_id,
-                execution_domain_id=grant.execution_domain_id,
-                dispatcher_id=grant.dispatcher_id,
-                lease_epoch=grant.lease_epoch,
-                request_digest=digest_hex,
-            ),
-        )
+        try:
+            seal_response = await self.worker_http.seal(
+                attempt_id,
+                WorkerAgentSealRequest(
+                    worker_id=grant.worker_id,
+                    incarnation_id=grant.incarnation_id,
+                    execution_domain_id=grant.execution_domain_id,
+                    dispatcher_id=grant.dispatcher_id,
+                    lease_epoch=grant.lease_epoch,
+                    request_digest=digest_hex,
+                ),
+            )
+        except ApiError as error:
+            if await retire_refused_seal(
+                error, self.control, claim, self.executor, self.clock
+            ):
+                return None
+            raise
         if (
             seal_response.attempt_id != attempt_id
             or seal_response.request_digest != digest_hex
         ):
+            raise WorkerExecutionRefused()
+
+        lease = await check_grant(self.control, claim)
+        if await retire_unstarted(
+            self.control, claim, lease, self.executor, self.clock
+        ):
+            return None
+        if lease.desired_state != "run" or lease.mode != "execute":
             raise WorkerExecutionRefused()
 
         now = self.clock.now()

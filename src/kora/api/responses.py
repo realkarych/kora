@@ -10,11 +10,14 @@ from kora.api.errors import (
 )
 from kora.api.exchange import current_exchange
 from kora.api.routes import ActiveRoute
-from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, CancelledGrantEnvelope
 
 
 def error_response(
-    envelope: ApiErrorEnvelope, *, method: str, matched: ActiveRoute | None = None
+    envelope: ApiErrorEnvelope | CancelledGrantEnvelope,
+    *,
+    method: str,
+    matched: ActiveRoute | None = None,
 ) -> Response:
     code = envelope.error.code
     if code == ApiErrorCode.METHOD_NOT_ALLOWED:

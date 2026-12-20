@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Update, and_, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.dependency_reads import BodyIteration
 from kora.db.graph_version_reads import acquire_graph_version
@@ -12,6 +13,8 @@ from kora.db.tables import (
     attempt,
     attempt_dispatcher,
     node_instance,
+    run,
+    worker,
 )
 from kora.db.types import normalise_timestamp
 from kora.engine.approval_cost import ApprovalCostUnavailable
@@ -62,6 +65,7 @@ from kora.engine.run_settlement import (
 from kora.ir import ErrorClass
 from kora.ir.inbox import inbox_step
 from kora.observability.errors import raise_safe
+from kora.protocols.authentication import Principal
 from kora.protocols.evidence import (
     ClosureEvidence,
     EvidenceScope,
@@ -81,6 +85,70 @@ _SOURCE_DIGEST = TypeAdapter(Sha256)
 class AgentCompletionRefused(ValueError):
     def __init__(self) -> None:
         super().__init__("agent completion is unavailable")
+
+
+async def cancelled_completion_matches(
+    reader: AsyncConnection,
+    principal: Principal,
+    attempt_id: str,
+    namespaces: tuple[str, ...],
+    *,
+    worker_id: str,
+    incarnation_id: str,
+    execution_domain_id: str,
+    lease_epoch: int,
+    dispatcher_id: str,
+    request_digest: str,
+) -> bool:
+    work, grant = attempt.c, attempt_dispatcher.c
+    statement = (
+        select(bounded_json(work.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES))
+        .select_from(
+            attempt.join(node_instance, node_instance.c.id == work.node_instance_id)
+            .join(run, run.c.id == node_instance.c.run_id)
+            .join(attempt_dispatcher, grant.attempt_id == work.id)
+            .join(worker, worker.c.id == work.worker_id)
+        )
+        .where(
+            work.id == attempt_id,
+            run.c.namespace_id.in_(namespaces),
+            run.c.status == "cancelled",
+            node_instance.c.current_attempt_id == work.id,
+            node_instance.c.status == "cancelled",
+            work.status == "cancelled",
+            work.desired_state == "cancel",
+            work.execution_state == "stopped",
+            work.current_dispatcher_open.is_(False),
+            work.recovery_required.is_(False),
+            work.lease_owner.is_(None),
+            work.lease_until.is_(None),
+            work.runtime == principal.runtime,
+            worker.c.token_id == principal.token_id,
+            work.worker_id == worker_id,
+            work.execution_domain_id == execution_domain_id,
+            work.lease_epoch == lease_epoch,
+            grant.id == dispatcher_id,
+            grant.worker_id == worker_id,
+            grant.incarnation_id == incarnation_id,
+            grant.lease_epoch == lease_epoch,
+            grant.execution_domain_id == execution_domain_id,
+            grant.closed_at.is_not(None),
+            grant.evidence.is_not(None),
+            work.grant_history_count == 1,
+            work.verified_history_count == 1,
+            work.verified_history_epoch == lease_epoch,
+            work.verified_history_digest == grant.prefix_digest,
+        )
+    )
+    raw = await reader.scalar(statement)
+    if raw is None:
+        return False
+    saved = ClaimRequestDescriptor.model_validate(raw)
+    return (
+        saved.digest
+        == saved.storage_ref.address.payload_digest
+        == "sha256:" + request_digest
+    )
 
 
 def _checked_grant(

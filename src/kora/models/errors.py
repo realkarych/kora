@@ -86,7 +86,6 @@ class ConflictDetails(WireRecord):
     reason: Literal[
         "lock_timeout",
         "grant_history_conflict",
-        "grant_cancelled",
         "usage_conflict",
         "usage_regression",
         "read_budget_exceeded",
@@ -251,3 +250,22 @@ class ApiError(WireRecord):
 
 class ApiErrorEnvelope(WireRecord):
     error: ApiError
+
+
+class CancelledGrantDetails(WireRecord):
+    reason: Literal["grant_cancelled"] = "grant_cancelled"
+
+
+class CancelledGrantError(WireRecord):
+    code: Literal[ApiErrorCode.CONFLICT] = ApiErrorCode.CONFLICT
+    message: Literal["The run cancelled this worker grant."] = (
+        "The run cancelled this worker grant."
+    )
+    location: None = None
+    retryable: Literal[False] = False
+    details: CancelledGrantDetails = CancelledGrantDetails()
+    request_id: StrictStr
+
+
+class CancelledGrantEnvelope(WireRecord):
+    error: CancelledGrantError

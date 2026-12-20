@@ -833,13 +833,13 @@ async def commit_manual_start(
     ) -> StartAcceptance:
         locks = TransitionLocks(connection)
         await locks.acquire_run(run_id)
+        await locks.acquire_scopes(
+            manual_start_scopes(identity.namespace_id, identity.graph_id)
+        )
         if facts.team is not None and not await facts.team.available_for(
             connection, identity.namespace_id, lock=True
         ):
             raise GraphAccountRejected()
-        await locks.acquire_scopes(
-            manual_start_scopes(identity.namespace_id, identity.graph_id)
-        )
         if webhook is not None:
             await _require_webhook(
                 connection, request, key, webhook, facts.team, lock=True
