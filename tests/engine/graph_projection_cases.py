@@ -103,7 +103,9 @@ def projection_sites(document: GraphDocument) -> tuple[CheckedCelSite, ...]:
     return sites
 
 
-def projection_inputs(raw: JsonObject) -> tuple[str, JsonObject]:
+def projection_inputs(
+    raw: JsonObject, *, subgraph_retries: bool = False
+) -> tuple[str, JsonObject]:
     ir_text, types = inventory_arguments(raw)
     document = GraphDocument.model_validate(raw)
     facts = stage_graph_cel_facts(projection_sites(document), LIMIT)
@@ -116,6 +118,8 @@ def projection_inputs(raw: JsonObject) -> tuple[str, JsonObject]:
         ).object(),
         "cel_expressions": ObjectReader(facts.text).object(),
         "retry_policies": ObjectReader(
-            build_graph_retry_policies(ir_text, max_encoded_bytes=LIMIT)
+            build_graph_retry_policies(
+                ir_text, max_encoded_bytes=LIMIT, subgraph_retries=subgraph_retries
+            )
         ).object(),
     }

@@ -90,8 +90,16 @@ export function validResult(value: unknown, run: string): value is RunResult {
     && typeof graph_version_id === 'string' && exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graph_version_id)
     && typeof attempt_id === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, attempt_id)
     && typeof node_path === 'string' && exactMatch(/^[!-~]{1,1024}$/u, node_path)
-    && isRecord(value.output) && Array.isArray(value.usage) && value.usage.length <= 64
+    && isRecord(value.output) && withinOutputDepth(value.output)
+    && Array.isArray(value.usage) && value.usage.length <= 64
     && value.usage.every(usage) && coverage(value.usage_coverage) && validJsonUnicode(value)
+}
+
+function withinOutputDepth(value: unknown, depth = 1): boolean {
+  if (value === null || typeof value !== 'object') return true
+  if (depth > 16) return false
+  const children: unknown[] = Array.isArray(value) ? value : Object.values(value)
+  return children.every(child => withinOutputDepth(child, depth + 1))
 }
 
 export type ResultRead = ReadFailure | { kind: 'ready'; result: RunResult; json: string; full: boolean }

@@ -14,6 +14,7 @@ from kora.db.claim_sources import (
     ClaimSourceReadLimits,
     verify_claim_source_binding,
 )
+from kora.db.dependency_reads import current_body
 from kora.db.native_values import native_value_bound
 from kora.db.tables import attempt, namespace, node_instance, price_table, wait
 from kora.db.transactions import raise_private_metadata_error
@@ -35,6 +36,7 @@ from kora.engine.dependency_rules import DependencyOutcome
 from kora.engine.dependency_settlement import read_dependencies
 from kora.engine.expiry import observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
+from kora.engine.expiry_reads import timeout_reached
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.readiness import ReadinessNode
@@ -68,6 +70,7 @@ class PreparedAttemptAdmission:
     attempt_timeout: ClaimTimeout
     published_inputs: tuple[PublishedInput, ...] = ()
     gate: BranchGate | None = None
+    body_timeout: str | None = None
 
 
 class AttemptAdmissionState(StrEnum):
@@ -144,7 +147,8 @@ async def _eligible(
             context.scope.version_id,
             context.run_id,
         )
-        or prepared.node.path != binding.node_path
+        or prepared.node.instance_path != binding.node_path
+        or prepared.node.body != binding.body
         or prepared.node.kind not in ("agent", "command")
         or (
             connection.dialect.name == POSTGRESQL
@@ -172,8 +176,10 @@ async def _eligible(
             node_instance.c.status.in_(states),
             node_instance.c.kind == prepared.node.kind,
             node_instance.c.trigger_rule == prepared.node.trigger_rule,
-            node_instance.c.top_level.is_(True),
-            node_instance.c.subgraph_attempt == 1,
+            current_body(context.run_id, binding.body),
+            node_instance.c.top_level.is_(binding.body is None),
+            node_instance.c.subgraph_attempt
+            == (1 if binding.body is None else binding.body.number),
             node_instance.c.attempt_count == 0,
             node_instance.c.current_attempt_id.is_(None),
             node_instance.c.started_at.is_(None),
@@ -208,7 +214,11 @@ async def _dependencies_match(
         absent_producers=prepared.absent_producers,
     )
     return decision.outcome is DependencyOutcome.SATISFIED and await inputs_current(
-        context.connection, context.run_id, prepared.published_inputs, prepared.gate
+        context.connection,
+        context.run_id,
+        prepared.published_inputs,
+        prepared.gate,
+        prepared.binding.body,
     )
 
 
@@ -240,6 +250,22 @@ async def _admit(
     if expiry is not ExpiryState.ACTIVE:
         return AttemptAdmissionState(expiry.value)
     binding, connection = prepared.binding, context.connection
+    if binding.body is not None:
+        started = await connection.scalar(
+            select(node_instance.c.started_at).where(
+                node_instance.c.id == binding.body.wrapper_id
+            )
+        )
+        if not isinstance(started, datetime):
+            return AttemptAdmissionState.REFUSED
+        if timeout_reached(started, now, prepared.body_timeout):
+            await connection.execute(
+                update(node_instance)
+                .where(node_instance.c.id == binding.body.wrapper_id)
+                .values(deadline_expired_at=now, updated_at=now)
+            )
+            await context.mark(now)
+            return AttemptAdmissionState.EXPIRED
     if observation is not None:
         now = normalise_timestamp(context.clock())
         expiry = await observe_run_expiry(context, observed_at=now)
@@ -312,6 +338,14 @@ async def _admit(
         .where(node_instance.c.id == binding.node_id)
         .values(
             status="queued",
+            consumed_versions={
+                entry.name: value.version_id
+                for entry in prepared.node.inputs
+                for value in prepared.published_inputs
+                if entry.producer == value.producer and entry.output == value.output
+            }
+            if binding.body
+            else {},
             current_attempt_id=binding.attempt_id,
             attempt_count=1,
             updated_at=now,

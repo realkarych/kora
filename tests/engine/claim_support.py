@@ -154,8 +154,8 @@ class ClaimCase:
             result = await self.apply(writer, prepared)
         return result
 
-    async def replay(self, database: Database) -> ClaimDecision:
-        poller = WorkerClaimPoll(
+    def poller(self, database: Database) -> WorkerClaimPoll:
+        return WorkerClaimPoll(
             database,
             {
                 "local": replace(
@@ -167,8 +167,11 @@ class ClaimCase:
                 SNAPSHOT_LIMITS, HISTORY_LIMITS, READ_LIMITS, WORKER_BYTES, 10
             ),
             UNCERTAINTY,
+            subgraphs=self.binding.body is not None,
         )
-        delivery = await poller.replay(self.query, self.principal)
+
+    async def replay(self, database: Database) -> ClaimDecision:
+        delivery = await self.poller(database).replay(self.query, self.principal)
         return ClaimDecision(ClaimOutcome.REPLAYED, delivery)
 
 

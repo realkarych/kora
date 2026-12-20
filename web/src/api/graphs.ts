@@ -32,8 +32,11 @@ function page(value: unknown, position: string | null): value is LaunchableGraph
   if (!Array.isArray(items) || items.length > 100
     || (next_cursor !== null && (!cursor(next_cursor) || next_cursor === position))) return false
   let previous = ''
+  const versionIds = new Set<string>()
   for (const item of items as unknown[]) {
-    if (!release(item) || !hasExactKeys(item, releaseKeys) || item.graph <= previous) return false
+    if (!release(item) || !hasExactKeys(item, releaseKeys) || item.graph <= previous
+      || versionIds.has(item.graph_version_id)) return false
+    versionIds.add(item.graph_version_id)
     previous = item.graph
   }
   return true

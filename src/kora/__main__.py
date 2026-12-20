@@ -130,6 +130,11 @@ class McpServerName(StrEnum):
     OPERATING = "operating"
 
 
+class LineageDirectionOption(StrEnum):
+    UPSTREAM = "upstream"
+    DOWNSTREAM = "downstream"
+
+
 DOCTOR_DATABASE_DEADLINE_SECONDS: float = 5.0
 Outcome = TypeVar("Outcome")
 
@@ -914,6 +919,9 @@ def serve_api(
 
     log = diagnostics.logger(COMPONENT)
     personal = environment.get("KORA_PERSONAL_CODEX")
+    hook_directory = environment.get("KORA_API_WEBHOOK_SECRETS")
+    if hook_directory is not None and personal is None:
+        return refuse(log, ServingRefusal.CONSOLE_CONFIGURATION, EXIT_CONFIGURATION)
     if personal is not None:
         from kora.standalone.personal_service import personal_https, serve_personal
 
@@ -930,6 +938,7 @@ def serve_api(
             log,
             serving_deployment_preparer(clock),
             https=https,
+            webhook_secrets=Path(hook_directory) if hook_directory else None,
         )
 
     try:
@@ -1427,7 +1436,10 @@ def compose_application(
 
         compile_command(diagnostics, path, output_format)
 
-    @app.command(name="deploy", help="Deploy a compiled graph without command files.")
+    @app.command(
+        name="deploy",
+        help="Deploy a compiled graph in JSON or YAML without command files.",
+    )
     def deploy(
         path: Path,
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
@@ -1582,6 +1594,20 @@ def compose_application(
             as_json,
         )
 
+    @app.command(name="webhook", help="Set, show, pause or resume a webhook binding.")
+    def webhook(
+        action: str,
+        graph: str,
+        trigger_name: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.webhook import webhook_command
+
+        webhook_command(
+            environment, diagnostics, namespace, action, graph, trigger_name, as_json
+        )
+
     @app.command(name="cost", help="Inspect saved costs by attempt and model.")
     def cost(
         run: str,
@@ -1619,6 +1645,58 @@ def compose_application(
 
         events_command(
             environment, diagnostics, run, namespace, limit, cursor, follow, as_json
+        )
+
+    @app.command(name="artifacts", help="List published artifact metadata for a run.")
+    def artifacts(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(None, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.artifacts import run_artifacts_cli
+
+        run_artifacts_cli(
+            environment, diagnostics, run, namespace, limit, cursor, as_json
+        )
+
+    @app.command(
+        name="artifact", help="Inspect metadata and bounded preview for an artifact."
+    )
+    def artifact(
+        artifact_id: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.artifacts import artifact_detail_cli
+
+        artifact_detail_cli(environment, diagnostics, artifact_id, namespace, as_json)
+
+    @app.command(
+        name="lineage", help="Traverse upstream or downstream artifact lineage."
+    )
+    def lineage(
+        artifact_id: str,
+        direction: Annotated[LineageDirectionOption, typer.Option("--direction")],
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(None, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.artifacts import artifact_lineage_cli
+
+        artifact_lineage_cli(
+            environment,
+            diagnostics,
+            artifact_id,
+            "upstream"
+            if direction is LineageDirectionOption.UPSTREAM
+            else "downstream",
+            namespace,
+            limit,
+            cursor,
+            as_json,
         )
 
     @app.command(
