@@ -63,7 +63,7 @@ The graph model also supports branching, retries (planned beyond the first slice
 
 ## Status
 
-- **Works today (installed local Mac service):** Python graph compiler (`kora compile`), versioned graph deployment, local tool-free Codex runs with checked Python report steps, failure-inclusive cost accounting, web run inspector, and CLI/HTTP/MCP APIs on SQLite and local storage.
+- **Works today (installed local Mac service):** Python graph compiler (`kora compile`), versioned graph deployment, local tool-free Codex runs with checked Python report steps, [signed local webhooks](design/interfaces.md#receive-a-local-webhook), failure-inclusive cost accounting, web run inspector, and CLI/HTTP/MCP APIs on SQLite and local storage.
 - **Verified in test/offline profiles:** team Inbox review for single-step Codex summaries, PostgreSQL and versioned S3 storage checks, and local Claude Code and Pi launcher checks.
 - **In active development (team production):** end-to-end Git/`VcsRef` execution and bound approval deployment, isolated Docker workers (isolating untrusted agent and test execution from host and secrets), full Git publishing across all supported coding agents, production team wiring (PostgreSQL, S3-compatible storage, OIDC, per-graph service accounts), retries, and [native regression evals and capability pinning](design/evals.md).
 

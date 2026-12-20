@@ -118,6 +118,10 @@ The exit handler removes only this project's containers, network, volumes and lo
 
 The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
 
+### Local webhook checks
+
+Exercise the [signed delivery](interfaces.md#receive-a-local-webhook) with synthetic keys and a local server. Use both metadata databases for the [migration](../tests/db/test_webhook_binding_migration.py), [HTTP and key checks](../tests/api/test_webhooks.py), [team HTTPS clients](../tests/team_authorization/test_webhooks.py) and [start and replay checks](../tests/engine/test_webhook_start.py). The [personal scenario](../tests/api/test_webhook_scenario.py) uses a recorded response, closes the SQLite service and reads the saved output after reopening it. It also checks that the delivery signature cannot read the output. No external webhook service, provider credential or subscription is required.
+
 ### Docker supervisor restart on Linux
 
 Run this [opt-in probe](../tests/plugins/runtime/docker/lifecycle.py) on the Linux host of an empty, disposable Docker Engine with a private Unix socket, Engine API 1.45, pidfds and a visible cgroup v2 hierarchy. Use the default Docker or systemd cgroup layout. Preload the Python 3.11.18 Bookworm image from the [team build](../deploy/team/Dockerfile) into the containerd image store. Its image ID must match the pinned index digest. The probe never pulls an image. Pass the local socket path explicitly.

@@ -1,4 +1,4 @@
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateTable
@@ -57,6 +57,10 @@ _POSTGRES = text("""
     """)
 
 
-async def graph_default_available(connection: AsyncConnection) -> bool:
+def graph_default_matches(connection: Connection) -> bool:
     statement = _SQLITE if connection.dialect.name == SQLITE else _POSTGRES
-    return await connection.scalar(statement) == 1
+    return connection.scalar(statement) == 1
+
+
+async def graph_default_available(connection: AsyncConnection) -> bool:
+    return await connection.run_sync(graph_default_matches)

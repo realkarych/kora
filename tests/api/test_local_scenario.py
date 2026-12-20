@@ -55,6 +55,18 @@ def test_personal_console_requires_explicit_complete_loopback_tls(
     enabled = {**default, **tls, "KORA_API_CONSOLE": "1"}
     invalid = [
         ({**default, **tls}, ServingRefusal.CONSOLE_CONFIGURATION),
+        (
+            {**default, "KORA_API_WEBHOOK_SECRETS": str(tmp_path)},
+            ServingRefusal.CONSOLE_CONFIGURATION,
+        ),
+        (
+            {**enabled, "KORA_API_WEBHOOK_SECRETS": "relative"},
+            ServingRefusal.CONSOLE_CONFIGURATION,
+        ),
+        (
+            {**enabled, "KORA_API_WEBHOOK_SECRETS": str(tmp_path / "missing")},
+            ServingRefusal.CONSOLE_CONFIGURATION,
+        ),
         ({**enabled, "KORA_API_CONSOLE": "0"}, ServingRefusal.CONSOLE_CONFIGURATION),
         ({**default, "KORA_API_CONSOLE": "1"}, ServingRefusal.TLS_CONFIGURATION),
         ({**enabled, "KORA_API_TLS_KEY_FILE": ""}, ServingRefusal.TLS_CONFIGURATION),
