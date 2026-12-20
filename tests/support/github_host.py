@@ -39,6 +39,7 @@ SOCKET_SECONDS: Final[float] = 5.0
 
 class ChangeRequestCase(StrEnum):
     CREATE = "create"
+    CREATE_READY = "create_ready"
     PREEXISTING = "preexisting"
     MERGED = "merged"
     MALFORMED_MERGE_TIME = "malformed_merge_time"
@@ -56,6 +57,8 @@ class ChangeRequestCase(StrEnum):
     OTHER_REPOSITORY_AT_DISPATCH = "other_repository_at_dispatch"
     OTHER_OPENER = "other_opener"
     COMPETING_WRITER = "competing_writer"
+    DRAFT_IGNORED = "draft_ignored"
+    DRAFT_MISSING = "draft_missing"
 
 
 Role = Literal["precreate", "dispatch", "recovery"]
@@ -157,10 +160,11 @@ class PullRequest:
     login: str | None = None
     different_opener: bool = False
     merged_at: str = "2026-10-20T12:00:00Z"
+    draft: bool | None = True
 
     def view(self) -> JsonObject:
         human = self.state != "open" or self.different_opener
-        return {
+        body: JsonObject = {
             "number": self.number,
             "state": "closed" if self.state == "merged" else self.state,
             "merged_at": self.merged_at if self.state == "merged" else None,
@@ -173,6 +177,9 @@ class PullRequest:
             "head": self.ref(HEAD_BRANCH, self.head),
             "base": self.ref(BASE_BRANCH, self.base),
         }
+        if self.draft is not None:
+            body["draft"] = self.draft
+        return body
 
     @staticmethod
     def ref(branch: str, revision: str) -> JsonObject:
@@ -186,6 +193,7 @@ class ExerciseState:
     posts: int = 0
     list_reads: int = 0
     repository_reads: list[Role] = field(default_factory=list[Role])
+    posted_drafts: list[bool] = field(default_factory=list[bool])
 
     def counts(self) -> tuple[int, int]:
         return self.posts, len(self.records)
@@ -263,6 +271,7 @@ class GitHubState:
                     merged_at=""
                     if case is ChangeRequestCase.MALFORMED_MERGE_TIME
                     else "2026-10-20T12:00:00Z",
+                    draft=False,
                 )
             )
         if case is ChangeRequestCase.MULTIPLE:
@@ -354,23 +363,26 @@ class GitHubState:
             self.record(active)
             if role != "dispatch":
                 return refused(403)
+            draft = payload.get("draft")
             if (
                 path != API_RESOURCE + "/pulls"
                 or payload.get("base") != BASE_BRANCH
                 or payload.get("head") not in (HEAD_BRANCH, f"{OWNER}:{HEAD_BRANCH}")
                 or payload.get("title") != REQUEST_TITLE
                 or payload.get("body") != REQUEST_BODY
+                or not isinstance(draft, bool)
                 or active.case is ChangeRequestCase.REFUSED
             ):
                 return refused(422)
+            active.posted_drafts.append(draft)
             if active.case is not ChangeRequestCase.COMPETING_WRITER:
-                return self.commit(active)
+                return self.commit(active, draft=draft)
             self.dispatch_pending.set()
 
         assert self.competing_settled.wait(SOCKET_SECONDS)
         return None
 
-    def commit(self, active: ExerciseState) -> Reply | None:
+    def commit(self, active: ExerciseState, draft: bool = True) -> Reply | None:
         moved = {
             ChangeRequestCase.MOVED_HEAD: (HEAD_BRANCH, self.published.head),
             ChangeRequestCase.MOVED_BASE: (BASE_BRANCH, self.published.base),
@@ -378,6 +390,11 @@ class GitHubState:
         if moved is not None:
             branch, original = moved
             self.published.move_ref(branch, self.published.alternate, original)
+        recorded_draft: bool | None = draft
+        if active.case is ChangeRequestCase.DRAFT_IGNORED:
+            recorded_draft = not draft
+        elif active.case is ChangeRequestCase.DRAFT_MISSING:
+            recorded_draft = None
         try:
             created = PullRequest(
                 NUMBER + len(active.records),
@@ -389,6 +406,7 @@ class GitHubState:
                     else None
                 ),
                 different_opener=active.case is ChangeRequestCase.OTHER_OPENER,
+                draft=recorded_draft,
             )
             active.records.append(created)
             self.record(active)

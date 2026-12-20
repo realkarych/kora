@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from collections import Counter
@@ -8,12 +9,18 @@ from pathlib import Path
 import pytest
 
 from examples.sql_orders.compare import (
+    MAX_SELECT_BYTES,
     Comparison,
     Query,
     Scan,
     benchmark,
+    benchmark_payload,
+    comparison_payload,
     evaluate,
     report,
+    report_json,
+    select_report,
+    select_winner,
 )
 
 SCRIPT = Path(__file__).resolve().parents[2] / "examples/sql_orders/compare.py"
@@ -151,3 +158,190 @@ def test_standalone_check_is_reproducible_and_accepts_no_external_sql(
     assert refused.stdout == ""
     assert refused.stderr == "This example accepts no arguments.\n"
     assert not list(tmp_path.iterdir())
+
+
+def test_json_mode_and_select_cli_are_deterministic(tmp_path: Path) -> None:
+    command = [sys.executable, "-I", "-Werror", str(SCRIPT)]
+    baseline, join, filtered = benchmark()
+    checks, winner = evaluate(baseline, [join, filtered])
+    expected = benchmark_payload(baseline, checks, winner)
+
+    first = subprocess.run(
+        [*command, "--json"],
+        cwd=tmp_path,
+        env={},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    repeated = subprocess.run(
+        [*command, "--json"],
+        cwd=tmp_path,
+        env={},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    selected = subprocess.run(
+        [*command, "--select"],
+        cwd=tmp_path,
+        env={},
+        input=json.dumps(expected["candidates"]),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    empty_selected = subprocess.run(
+        [*command, "--select"],
+        cwd=tmp_path,
+        env={},
+        input=json.dumps([expected["candidates"][0]]),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert first.returncode == repeated.returncode == 0
+    assert first.stderr == repeated.stderr == ""
+    assert first.stdout == repeated.stdout
+    assert json.loads(first.stdout) == expected
+    assert [c["bytes_read"] for c in expected["candidates"]] == [54, 72]
+    assert expected["baseline"]["bytes_read"] == 100
+    assert expected["winner"] is not None
+    assert expected["winner"]["query"] == "EARLIER_FILTER"
+    assert selected.returncode == 0
+    assert selected.stderr == ""
+    assert json.loads(selected.stdout) == {
+        "candidates": expected["candidates"],
+        "winner": expected["winner"],
+    }
+    assert empty_selected.returncode == 1
+    assert empty_selected.stderr == ""
+    assert json.loads(empty_selected.stdout)["winner"] is None
+
+
+def test_report_json_single_candidate_outcomes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rejected = report_json(Query.NEW_JOIN.value.encode())
+    rejected_out = capsys.readouterr()
+    accepted = report_json(Query.EARLIER_FILTER.value.encode())
+    accepted_out = capsys.readouterr()
+    invalid = report_json(b"SELECT 1")
+    invalid_out = capsys.readouterr()
+
+    assert rejected == 1
+    assert rejected_out.err == ""
+    assert json.loads(rejected_out.out)["winner"] is None
+    assert accepted == 0
+    assert accepted_out.err == ""
+    assert json.loads(accepted_out.out)["winner"]["query"] == "EARLIER_FILTER"
+    assert invalid == 2
+    assert invalid_out.out == ""
+    assert invalid_out.err == "Order benchmark failed.\n"
+
+
+def test_select_winner_tie_breaking_duplicates_and_empty() -> None:
+    original, _, filtered = benchmark()
+    first_check = Comparison(replace(filtered, bytes_read=70), 0, 0, True)
+    second_check = Comparison(
+        replace(filtered, query=Query.NEW_JOIN, bytes_read=70), 0, 0, True
+    )
+    first = comparison_payload(original, first_check)
+    second = comparison_payload(original, second_check)
+    expected = min((first, second), key=lambda r: (r["bytes_read"], r["revision"]))
+    smaller = {**second, "bytes_read": 60}
+    name_tie_a = {**first, "query": "ALPHA"}
+    name_tie_b = {**first, "query": "BETA"}
+
+    forward = select_winner([first, second])
+    reverse = select_winner([second, first])
+    by_bytes = select_winner([first, smaller])
+    by_name = select_winner([name_tie_b, name_tie_a])
+    duplicate = select_winner([first, dict(first)])
+    empty = select_winner([])
+
+    assert forward == reverse == expected
+    assert by_bytes == smaller
+    assert by_name == name_tie_a
+    assert duplicate == first
+    assert empty is None
+
+
+@pytest.mark.parametrize(
+    ("updates", "remove", "message"),
+    [
+        ({"extra_field": 1}, None, "Unexpected candidate result fields"),
+        ({}, "rows", "Unexpected candidate result fields"),
+        ({"snapshot": "short"}, None, "Invalid snapshot"),
+        ({"revision": "A" * 64}, None, "Invalid revision"),
+        ({"query": "ORIGINAL"}, None, "Invalid candidate query"),
+        ({"query": "bad name"}, None, "Invalid candidate query"),
+        ({"bytes_read": True}, None, "Invalid bytes_read"),
+        ({"baseline_bytes_read": 0}, None, "Invalid baseline_bytes_read"),
+        ({"rows": -1}, None, "Invalid rows"),
+        ({"missing": False}, None, "Invalid missing"),
+        ({"extra": -2}, None, "Invalid extra"),
+        ({"qualifies": 1}, None, "Invalid qualification flag"),
+        ({"missing": 1, "qualifies": True}, None, "Inconsistent qualification"),
+        ({"bytes_read": 81, "qualifies": True}, None, "Inconsistent qualification"),
+        ({"qualifies": False}, None, "Inconsistent qualification"),
+    ],
+)
+def test_select_winner_rejects_invalid_candidate_records(
+    updates: dict[str, object], remove: str | None, message: str
+) -> None:
+    original, _, filtered = benchmark()
+    bad: dict[str, object] = dict(
+        comparison_payload(original, Comparison(filtered, 0, 0, True))
+    )
+    if remove is not None:
+        bad.pop(remove)
+    bad.update(updates)
+
+    with pytest.raises(ValueError, match=message):
+        select_winner([bad])
+
+
+def test_select_winner_rejects_inconsistent_baselines_and_conflicts() -> None:
+    original, _, filtered = benchmark()
+    valid = comparison_payload(original, Comparison(filtered, 0, 0, True))
+    other_snapshot = {**valid, "snapshot": "0" * 64}
+    other_baseline = {**valid, "baseline_bytes_read": 101}
+    conflict = {**valid, "bytes_read": 70}
+
+    with pytest.raises(ValueError, match="Inconsistent baseline"):
+        select_winner([valid, other_snapshot])
+    with pytest.raises(ValueError, match="Inconsistent baseline"):
+        select_winner([valid, other_baseline])
+    with pytest.raises(ValueError, match="Conflicting candidate result"):
+        select_winner([valid, conflict])
+    with pytest.raises(ValueError, match="Candidate results must be a sequence"):
+        select_winner("[]")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not-json",
+        b"{}",
+        b"\xff",
+        b'[{"a":1,"a":2}]',
+        b"[NaN]",
+        b"[" * 10000 + b"]" * 10000,
+        b"[" + b" " * MAX_SELECT_BYTES + b"]",
+    ],
+)
+def test_select_report_refuses_malformed_or_oversized_inputs(
+    raw: bytes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = select_report(raw)
+    output = capsys.readouterr()
+
+    assert status == 2
+    assert output.out == ""
+    assert output.err == "Order winner selection failed.\n"

@@ -40,6 +40,10 @@ OPERATION_SECONDS: Final[float] = 15.0
 PAGE_SIZE: Final[int] = 100
 
 
+def is_strict_bool(value: object) -> bool:
+    return isinstance(value, bool)
+
+
 def useful_seconds(context: ProtocolContext, access: Access) -> float:
     if context.deadline is None or access == "historical":
         return OPERATION_SECONDS
@@ -70,7 +74,11 @@ class GitHubChangeRequests:
         return tuple(dict.fromkeys(known))
 
     def classify(
-        self, items: list[JsonValue], call: ChangeRequestCall, created: bool = False
+        self,
+        items: list[JsonValue],
+        call: ChangeRequestCall,
+        created: bool = False,
+        expected_draft: bool | None = None,
     ) -> ChangeRequestResult:
         identities = self.identities(items)
         if not identities:
@@ -87,7 +95,8 @@ class GitHubChangeRequests:
                 return ChangeRequestResult("observed", identities, fact)
             principal = call.grant.issued.principal
             if (
-                fact.opener.identity() == principal.identity()
+                (expected_draft is None or fact.draft == expected_draft)
+                and fact.opener.identity() == principal.identity()
                 and not contains_registered(call.grant.scope, (principal.display_name,))
             ):
                 return ChangeRequestResult(
@@ -196,7 +205,8 @@ class GitHubChangeRequests:
         token = admit_call(call, context, self.config, "create")
         content = (request.title, request.body)
         if (
-            not request.title
+            not is_strict_bool(request.draft)
+            or not request.title
             or not fits_utf8(request.title, 512)
             or not fits_utf8(request.body, 65_536)
             or any("\x00" in text for text in content)
@@ -222,10 +232,16 @@ class GitHubChangeRequests:
                         "base": intent.base_branch,
                         "title": request.title,
                         "body": request.body,
+                        "draft": request.draft,
                     },
                 )
                 if response.status == 201:
-                    return self.classify([response.value], call, created=True)
+                    return self.classify(
+                        [response.value],
+                        call,
+                        created=True,
+                        expected_draft=request.draft,
+                    )
                 return ChangeRequestResult("unresolved")
         except (GitHubTransportError, TimeoutError):
             acknowledged = exchange is not None and exchange.acknowledged_create

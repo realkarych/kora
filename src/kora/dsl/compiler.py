@@ -3,7 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal, decode_source, read_source
-from kora.dsl.syntax import GraphSyntax, ParameterGraph, graph_syntax
+from kora.dsl.syntax import CandidateGraph, GraphSyntax, ParameterGraph, graph_syntax
 from kora.ir.deployment_checks import check_authored_document
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.document import GraphDocument
@@ -111,11 +111,114 @@ def chain_nodes(syntax: GraphSyntax) -> JsonObject:
     }
 
 
-def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
-    if isinstance(syntax, ParameterGraph):
-        types: tuple[str, ...] = ("AgentSession", "StructuredOutput")
+def _input_entries(
+    items: tuple[tuple[str, str, str, str], ...],
+) -> JsonObject:
+    return {
+        name: {"type": type_name, "from": source, "output": output}
+        for name, type_name, source, output in items
+    }
+
+
+def candidate_nodes(syntax: CandidateGraph) -> JsonObject:
+    nodes: JsonObject = {}
+    base_workspace: JsonObject = {"repo": syntax.repo, "rev": syntax.rev}
+    for item in syntax.candidates:
+        agent = item.agent
+        agent_config: JsonObject = {
+            "harness": agent.harness,
+            "prompt": agent.prompt,
+            "workspace": base_workspace,
+            "trust_repo_config": False,
+        }
+        agent_outputs: JsonObject = {
+            "session": {"type": "AgentSession"},
+            "change": {"type": "VcsRef"},
+        }
+        if item.output_schema is not None:
+            agent_config["output_schema"] = item.output_schema
+            agent_outputs["summary"] = {"type": "StructuredOutput"}
+        agent_node: JsonObject = {
+            "kind": "agent",
+            "source": location(agent.line),
+            "config": agent_config,
+            "outputs": agent_outputs,
+        }
+        if item.uses_params:
+            agent_node["inputs"] = {
+                "data": {"type": "StructuredOutput", "from": "$params"}
+            }
+        nodes[agent.name] = agent_node
+    for bench in syntax.benchmarks:
+        nodes[bench.name] = {
+            "kind": "command",
+            "source": location(bench.line),
+            "depends_on": [bench.candidate_name],
+            "inputs": {
+                "change": {
+                    "type": "VcsRef",
+                    "from": bench.candidate_name,
+                    "output": "change",
+                }
+            },
+            "config": {
+                "cmd": list(bench.arguments),
+                "output_file": bench.output_file,
+                "workspace": {"repo": syntax.repo, "from_ref": "inputs.change"},
+            },
+            "outputs": {
+                "result": {"type": "CommandResult"},
+                "report": {"type": "StructuredOutput"},
+            },
+        }
+    selector = syntax.selector
+    nodes[selector.name] = {
+        "kind": "command",
+        "source": location(selector.line),
+        "depends_on": [bench.name for bench in syntax.benchmarks],
+        "inputs": _input_entries(selector.inputs),
+        "config": {
+            "cmd": list(selector.arguments),
+            "output_file": selector.output_file,
+            "workspace": base_workspace,
+        },
+        "outputs": {
+            "result": {"type": "CommandResult"},
+            "winner": {"type": "StructuredOutput"},
+        },
+    }
+    approval = syntax.approval
+    nodes[approval.name] = {
+        "kind": "human_input",
+        "source": location(approval.line),
+        "inputs": _input_entries(approval.inputs),
+        "config": {
+            "channel": "vcs",
+            "on_expiry": "fail",
+            "timeout": approval.timeout,
+            "binds": {
+                "vcs_ref": approval.vcs_ref,
+                "gate_digests": list(approval.gate_digests),
+            },
+        },
+        "outputs": {"response": {"type": "StructuredOutput"}},
+    }
+    return nodes
+
+
+def lower(
+    syntax: GraphSyntax | ParameterGraph | CandidateGraph, source: bytes
+) -> GraphDocument:
+    runtime: JsonObject = {"runtime": "local", "vcs": "git"}
+    if isinstance(syntax, CandidateGraph):
+        types: tuple[str, ...] = (*BUILTIN_TYPES, "VcsRef")
         params: JsonObject = syntax.params
-        nodes: JsonObject = {}
+        nodes: JsonObject = candidate_nodes(syntax)
+        runtime["approval_channels"] = {"vcs": {"provider": "github", "draft": True}}
+    elif isinstance(syntax, ParameterGraph):
+        types = ("AgentSession", "StructuredOutput")
+        params = syntax.params
+        nodes = {}
         for producer in syntax.agents:
             agent = producer.agent
             nodes[agent.name] = {
@@ -175,7 +278,7 @@ def lower(syntax: GraphSyntax | ParameterGraph, source: bytes) -> GraphDocument:
                 "triggers": [{"kind": "manual"}],
                 "nodes": nodes,
             },
-            "runtime": {"runtime": "local", "vcs": "git"},
+            "runtime": runtime,
         }
     )
 

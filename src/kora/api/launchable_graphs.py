@@ -180,7 +180,9 @@ async def describe(
             checked.parameter_evaluation is None
             or declares_agent_secrets(document)
             or not installation_findings(document, selection).valid
-            or not approval_installation_findings(document).valid
+            or not approval_installation_findings(
+                document, reads_heads=selection.reads_heads
+            ).valid
         ):
             return ApiErrorCode.NOT_FOUND
         schema = parameter_schema_text(document, TextBudget(GRAPH_RESPONSE_BYTES))

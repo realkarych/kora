@@ -29,6 +29,7 @@ from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.text import PLACEHOLDERS, utf8_length
 
 MAX_TOKENS = 256
+MAX_CANDIDATE_TOKENS = 1024
 MAX_NESTING = 16
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
@@ -105,9 +106,62 @@ class ParameterGraph:
     review: InboxStep | None
 
 
-def preflight(source: str) -> None:
+@dataclass(frozen=True, slots=True)
+class CandidateAgent:
+    binding: str
+    agent: Agent
+    output_schema: JsonObject | None
+    uses_params: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateBenchmark:
+    binding: str
+    name: str
+    arguments: tuple[str, ...]
+    candidate_name: str
+    output_file: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateSelector:
+    binding: str
+    name: str
+    arguments: tuple[str, ...]
+    inputs: tuple[tuple[str, str, str, str], ...]
+    output_file: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateApproval:
+    name: str
+    timeout: str
+    inputs: tuple[tuple[str, str, str, str], ...]
+    vcs_ref: str
+    gate_digests: tuple[str, ...]
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateGraph:
+    name: str
+    namespace: str
+    repo: str
+    rev: str
+    params: JsonObject
+    candidates: tuple[CandidateAgent, ...]
+    benchmarks: tuple[CandidateBenchmark, ...]
+    selector: CandidateSelector
+    approval: CandidateApproval
+    line: int
+
+
+def preflight(source: str) -> int | None:
     closing: list[str] = []
     count = 0
+    overflow_line: int | None = None
     try:
         for token in tokenize.generate_tokens(StringIO(source).readline):
             kind, spelling = token.type, token.string
@@ -115,8 +169,10 @@ def preflight(source: str) -> None:
             if kind in (tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER):
                 continue
             count += 1
-            if count > MAX_TOKENS:
-                raise SourceRefusal("Python source exceeds the 256-token limit.", line)
+            if count == MAX_TOKENS + 1:
+                overflow_line = line
+            if count > MAX_CANDIDATE_TOKENS:
+                raise SourceRefusal("Python source exceeds the 1024-token limit.", line)
             if kind == tokenize.STRING:
                 if not spelling.startswith(("'", '"')) or "\\" in spelling:
                     raise SourceRefusal(
@@ -155,6 +211,7 @@ def preflight(source: str) -> None:
         ) from None
     if closing:
         raise SourceRefusal("Python source must have balanced delimiters.")
+    return overflow_line
 
 
 def is_name(value: ast.expr | None, spelling: str) -> bool:
@@ -758,9 +815,476 @@ def fixed_value(value: ast.expr, expected: str) -> None:
         )
 
 
+def _command_args(value: ast.expr, line: int) -> tuple[str, ...]:
+    if not isinstance(value, ast.List) or not value.elts:
+        raise SourceRefusal(
+            "Declare a nonempty list of command argument strings.", value.lineno
+        )
+    return tuple(literal(item, line) for item in value.elts)
+
+
+def _bound_output_ref(
+    value: ast.expr,
+    agents: Mapping[str, CandidateAgent],
+    benchmarks: Mapping[str, CandidateBenchmark],
+    selector: CandidateSelector | None,
+) -> tuple[str, str, str]:
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+        binding = value.value.id
+        if binding in agents and value.attr == "change":
+            return ("VcsRef", agents[binding].agent.name, "change")
+        if binding in benchmarks and value.attr == "report":
+            return ("StructuredOutput", benchmarks[binding].name, "report")
+        if (
+            selector is not None
+            and binding == selector.binding
+            and value.attr == "winner"
+        ):
+            return ("StructuredOutput", selector.name, "winner")
+    if isinstance(value, ast.Name):
+        if value.id in benchmarks:
+            return ("CommandResult", benchmarks[value.id].name, "result")
+        if selector is not None and value.id == selector.binding:
+            return ("CommandResult", selector.name, "result")
+    raise SourceRefusal(
+        "Bind a declared candidate change, benchmark report, or command result.",
+        value.lineno,
+        "DSL003",
+    )
+
+
+def _candidate_agent(
+    statement: ast.stmt,
+    reserved_names: frozenset[str],
+    models: Mapping[str, ModelSpec],
+) -> CandidateAgent:
+    binding, source = assignment(statement, reserved_names)
+    call = node_call(source, "agent", statement.lineno)
+    config = fields(
+        call,
+        {"harness", "prompt", "output", "trust_repo_config"},
+        optional=("inputs", "output_schema"),
+    )
+    fixed_value(config["harness"], "claude")
+    trust = config["trust_repo_config"]
+    if not isinstance(trust, ast.Constant) or trust.value is not False:
+        raise SourceRefusal("Set trust_repo_config to False.", trust.lineno)
+    output = config["output"]
+    if not isinstance(output, ast.Dict):
+        raise SourceRefusal(
+            "Declare candidate outputs as a dict literal.", output.lineno, "DSL003"
+        )
+    output_map = {
+        literal(key, output.lineno): item
+        for key, item in zip(output.keys, output.values, strict=True)
+    }
+    if len(output_map) != len(output.keys):
+        raise SourceRefusal("Use each output key once.", output.lineno, "DSL003")
+    has_summary = "summary" in output_map
+    if set(output_map) not in ({"change"}, {"change", "summary"}):
+        raise SourceRefusal(
+            "Declare change as VcsRef and optional summary as StructuredOutput.",
+            output.lineno,
+            "DSL003",
+        )
+    if not is_name(output_map["change"], "VcsRef"):
+        raise SourceRefusal(
+            "Declare the agent change as VcsRef.", output_map["change"].lineno, "DSL003"
+        )
+    if has_summary and not is_name(output_map["summary"], "StructuredOutput"):
+        raise SourceRefusal(
+            "Declare the agent summary as StructuredOutput.",
+            output_map["summary"].lineno,
+            "DSL003",
+        )
+    output_schema: JsonObject | None = None
+    if has_summary:
+        if "output_schema" not in config:
+            raise SourceRefusal(
+                "Declare output_schema for candidate summary output.", call.lineno
+            )
+        output_schema = schema_argument(
+            config["output_schema"], models, include_dialect=True
+        )
+        if output_schema.get("type") != "object":
+            raise SourceRefusal(
+                "Candidate output_schema must allow an object.",
+                config["output_schema"].lineno,
+            )
+    elif "output_schema" in config:
+        raise SourceRefusal(
+            "Declare summary output when setting output_schema.",
+            config["output_schema"].lineno,
+        )
+    uses_params = False
+    if "inputs" in config:
+        inputs = config["inputs"]
+        if (
+            isinstance(inputs, ast.Dict)
+            and len(inputs.keys) == 1
+            and literal(inputs.keys[0], inputs.lineno) == "data"
+            and literal(inputs.values[0], inputs.lineno) == "$params"
+        ):
+            uses_params = True
+        else:
+            raise SourceRefusal(
+                "Bind candidate inputs data to $params.", inputs.lineno, "DSL003"
+            )
+    return CandidateAgent(
+        binding,
+        Agent(
+            ir_literal(call.args[0], NODE_ID),
+            "claude",
+            literal(config["prompt"], call.lineno),
+            call.lineno,
+        ),
+        output_schema,
+        uses_params,
+    )
+
+
+def _candidate_benchmark(
+    statement: ast.stmt,
+    reserved_names: frozenset[str],
+    agents: Mapping[str, CandidateAgent],
+) -> CandidateBenchmark:
+    binding, source = assignment(statement, reserved_names)
+    call = node_call(source, "command", statement.lineno, require_inputs=True)
+    inputs = bound_fields(source, {"change"})
+    change = inputs["change"]
+    if (
+        not isinstance(change, ast.Attribute)
+        or change.attr != "change"
+        or not isinstance(change.value, ast.Name)
+        or change.value.id not in agents
+    ):
+        raise SourceRefusal(
+            "Bind each benchmark change input to a declared candidate.",
+            change.lineno,
+            "DSL003",
+        )
+    candidate_binding = change.value.id
+    config = fields(call, {"cmd", "workspace", "output", "output_file"})
+    require_change_reference(config["workspace"], candidate_binding)
+    output = config["output"]
+    if not declares_output(output, "report", "StructuredOutput"):
+        raise SourceRefusal(
+            "Declare the benchmark report as StructuredOutput.", output.lineno
+        )
+    output_file = literal(config["output_file"], config["output_file"].lineno)
+    if not output_file.strip():
+        raise SourceRefusal(
+            "Declare a nonempty benchmark output_file.", config["output_file"].lineno
+        )
+    return CandidateBenchmark(
+        binding,
+        ir_literal(call.args[0], NODE_ID),
+        _command_args(config["cmd"], call.lineno),
+        agents[candidate_binding].agent.name,
+        output_file,
+        call.lineno,
+    )
+
+
+def _candidate_selector(
+    statement: ast.stmt,
+    reserved_names: frozenset[str],
+    agents: Mapping[str, CandidateAgent],
+    benchmarks: Mapping[str, CandidateBenchmark],
+) -> CandidateSelector:
+    binding, source = assignment(statement, reserved_names)
+    call = node_call(source, "command", statement.lineno, require_inputs=True)
+    if source.args or not source.keywords:
+        raise SourceRefusal("Bind selector inputs by keyword.", source.lineno, "DSL003")
+    config = fields(call, {"cmd", "output", "output_file"})
+    output = config["output"]
+    if not declares_output(output, "winner", "StructuredOutput"):
+        raise SourceRefusal(
+            "Declare the selector winner as StructuredOutput.", output.lineno
+        )
+    output_file = literal(config["output_file"], config["output_file"].lineno)
+    if not output_file.strip():
+        raise SourceRefusal(
+            "Declare a nonempty selector output_file.", config["output_file"].lineno
+        )
+    resolved: list[tuple[str, str, str, str]] = []
+    seen_keys: set[str] = set()
+    seen_changes: set[str] = set()
+    seen_reports: set[str] = set()
+    seen_gates: set[str] = set()
+    for keyword in source.keywords:
+        if keyword.arg is None or keyword.arg in seen_keys:
+            raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
+        seen_keys.add(keyword.arg)
+        key = ir_value(keyword.arg, NODE_ID, keyword.lineno)
+        type_name, from_node, out_name = _bound_output_ref(
+            keyword.value, agents, benchmarks, None
+        )
+        if type_name == "VcsRef":
+            if from_node in seen_changes:
+                raise SourceRefusal(
+                    "Bind each candidate change once.", keyword.lineno, "DSL003"
+                )
+            seen_changes.add(from_node)
+        elif type_name == "StructuredOutput":
+            if from_node in seen_reports:
+                raise SourceRefusal(
+                    "Bind each benchmark report once.", keyword.lineno, "DSL003"
+                )
+            seen_reports.add(from_node)
+        else:
+            if from_node in seen_gates:
+                raise SourceRefusal(
+                    "Bind each benchmark result once.", keyword.lineno, "DSL003"
+                )
+            seen_gates.add(from_node)
+        resolved.append((key, type_name, from_node, out_name))
+    expected_candidates = {item.agent.name for item in agents.values()}
+    expected_benchmarks = {item.name for item in benchmarks.values()}
+    if (
+        seen_changes != expected_candidates
+        or seen_reports != expected_benchmarks
+        or seen_gates != expected_benchmarks
+    ):
+        raise SourceRefusal(
+            "Bind all candidate changes, benchmark reports, and benchmark results.",
+            source.lineno,
+            "DSL003",
+        )
+    return CandidateSelector(
+        binding,
+        ir_literal(call.args[0], NODE_ID),
+        _command_args(config["cmd"], call.lineno),
+        tuple(resolved),
+        output_file,
+        call.lineno,
+    )
+
+
+def _candidate_approval(
+    statement: ast.stmt,
+    agents: Mapping[str, CandidateAgent],
+    benchmarks: Mapping[str, CandidateBenchmark],
+    selector: CandidateSelector,
+) -> CandidateApproval:
+    if (
+        not isinstance(statement, ast.Expr)
+        or not isinstance(statement.value, ast.Call)
+        or not isinstance(statement.value.func, ast.Call)
+        or not is_name(statement.value.func.func, "approval")
+        or len(statement.value.func.args) != 1
+    ):
+        raise SourceRefusal(
+            "Declare a bound VCS approval with draft=True.", statement.lineno
+        )
+    bind = statement.value
+    call = statement.value.func
+    if bind.args or not bind.keywords:
+        raise SourceRefusal("Bind approval inputs by keyword.", bind.lineno, "DSL003")
+    config = fields(call, {"channel", "timeout", "on_expiry", "binds", "draft"})
+    fixed_value(config["channel"], "vcs")
+    fixed_value(config["on_expiry"], "fail")
+    draft = config["draft"]
+    if not isinstance(draft, ast.Constant) or draft.value is not True:
+        raise SourceRefusal("Set draft=True for VCS approval.", draft.lineno)
+    resolved: list[tuple[str, str, str, str]] = []
+    seen_keys: set[str] = set()
+    seen_changes: set[str] = set()
+    seen_gates: set[str] = set()
+    expected_gate_paths: set[str] = {"inputs.gate"}
+    has_winner = False
+    has_gate = False
+    for keyword in bind.keywords:
+        if keyword.arg is None or keyword.arg in seen_keys:
+            raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
+        seen_keys.add(keyword.arg)
+        key = ir_value(keyword.arg, NODE_ID, keyword.lineno)
+        type_name, from_node, out_name = _bound_output_ref(
+            keyword.value, agents, benchmarks, selector
+        )
+        if key == "winner":
+            if (
+                type_name != "StructuredOutput"
+                or from_node != selector.name
+                or out_name != "winner"
+            ):
+                raise SourceRefusal(
+                    "Bind winner to the selector winner output.",
+                    keyword.lineno,
+                    "DSL003",
+                )
+            has_winner = True
+        elif key == "gate":
+            if (
+                type_name != "CommandResult"
+                or from_node != selector.name
+                or out_name != "result"
+            ):
+                raise SourceRefusal(
+                    "Bind gate to the selector command result.",
+                    keyword.lineno,
+                    "DSL003",
+                )
+            has_gate = True
+        elif type_name == "VcsRef":
+            if from_node in seen_changes:
+                raise SourceRefusal(
+                    "Bind each candidate change once.", keyword.lineno, "DSL003"
+                )
+            seen_changes.add(from_node)
+        elif type_name == "CommandResult" and from_node != selector.name:
+            if from_node in seen_gates:
+                raise SourceRefusal(
+                    "Bind each benchmark result once.", keyword.lineno, "DSL003"
+                )
+            seen_gates.add(from_node)
+            expected_gate_paths.add(f"inputs.{key}")
+        else:
+            raise SourceRefusal(
+                "Unsupported approval input binding.", keyword.lineno, "DSL003"
+            )
+        resolved.append((key, type_name, from_node, out_name))
+    expected_candidates = {item.agent.name for item in agents.values()}
+    expected_benchmarks = {item.name for item in benchmarks.values()}
+    if (
+        not has_winner
+        or not has_gate
+        or seen_changes != expected_candidates
+        or seen_gates != expected_benchmarks
+    ):
+        raise SourceRefusal(
+            "Bind winner, selector gate, all candidate changes, and benchmark results.",
+            bind.lineno,
+            "DSL003",
+        )
+    binds = config["binds"]
+    if not isinstance(binds, ast.Dict) or len(binds.keys) != 2:
+        raise SourceRefusal(
+            "Bind vcs_ref and gate_digests on the approval.", binds.lineno, "DSL003"
+        )
+    bind_map = {
+        literal(k, binds.lineno): v
+        for k, v in zip(binds.keys, binds.values, strict=True)
+    }
+    vcs_ref = bind_map.get("vcs_ref")
+    gate_digests = bind_map.get("gate_digests")
+    if (
+        vcs_ref is None
+        or literal(vcs_ref, vcs_ref.lineno) != "inputs.winner.change"
+        or not isinstance(gate_digests, ast.List)
+    ):
+        raise SourceRefusal(
+            "Bind vcs_ref to inputs.winner.change and list all gate_digests.",
+            binds.lineno,
+            "DSL003",
+        )
+    digest_values = tuple(literal(item, item.lineno) for item in gate_digests.elts)
+    if (
+        len(digest_values) != len(expected_gate_paths)
+        or set(digest_values) != expected_gate_paths
+    ):
+        raise SourceRefusal(
+            "Include every selector and benchmark gate digest exactly once.",
+            gate_digests.lineno,
+            "DSL003",
+        )
+    return CandidateApproval(
+        ir_literal(call.args[0], NODE_ID),
+        ir_literal(config["timeout"], DURATION),
+        tuple(resolved),
+        "inputs.winner.change",
+        digest_values,
+        call.lineno,
+    )
+
+
+def candidate_graph(
+    function: ast.FunctionDef,
+    decorator: ast.Call,
+    reserved_names: frozenset[str],
+    models: Mapping[str, ModelSpec],
+) -> CandidateGraph:
+    config = fields(
+        decorator,
+        {"namespace", "repo", "rev", "runtime", "vcs"},
+        "DSL016",
+        optional=("params",),
+    )
+    fixed_value(config["runtime"], "local")
+    fixed_value(config["vcs"], "git")
+    params: JsonObject = (
+        schema_argument(config["params"], models, include_dialect=False)
+        if "params" in config
+        else {"type": "object", "properties": {}, "additionalProperties": False}
+    )
+    if not permits_parameter_object(params):
+        raise SourceRefusal(
+            "The parameter schema must allow an object.", config["params"].lineno
+        )
+    body = function.body
+    if len(body) < 6 or len(body) % 2 != 0:
+        raise SourceRefusal(
+            "Declare candidate agents, benchmarks, one selector, and approval.",
+            function.lineno,
+        )
+    count = (len(body) - 2) // 2
+    used_bindings = set(reserved_names)
+    used_node_ids: set[str] = set()
+    agents: dict[str, CandidateAgent] = {}
+    for statement in body[:count]:
+        item = _candidate_agent(statement, frozenset(used_bindings), models)
+        if item.agent.name in used_node_ids:
+            raise SourceRefusal("Node IDs must be distinct.", item.agent.line, "DSL002")
+        used_bindings.add(item.binding)
+        used_node_ids.add(item.agent.name)
+        agents[item.binding] = item
+    benchmarks: dict[str, CandidateBenchmark] = {}
+    benchmarked_candidates: set[str] = set()
+    for statement in body[count : 2 * count]:
+        item = _candidate_benchmark(statement, frozenset(used_bindings), agents)
+        if item.name in used_node_ids:
+            raise SourceRefusal("Node IDs must be distinct.", item.line, "DSL002")
+        if item.candidate_name in benchmarked_candidates:
+            raise SourceRefusal(
+                "Declare one benchmark command per candidate.", item.line, "DSL003"
+            )
+        benchmarked_candidates.add(item.candidate_name)
+        used_bindings.add(item.binding)
+        used_node_ids.add(item.name)
+        benchmarks[item.binding] = item
+    selector = _candidate_selector(
+        body[2 * count], frozenset(used_bindings), agents, benchmarks
+    )
+    if selector.name in used_node_ids:
+        raise SourceRefusal("Node IDs must be distinct.", selector.line, "DSL002")
+    used_node_ids.add(selector.name)
+    approval_node = _candidate_approval(body[-1], agents, benchmarks, selector)
+    if approval_node.name in used_node_ids:
+        raise SourceRefusal("Node IDs must be distinct.", approval_node.line, "DSL002")
+    return CandidateGraph(
+        ir_value(function.name, NODE_ID, function.lineno),
+        ir_literal(config["namespace"], NODE_ID),
+        literal(config["repo"], decorator.lineno),
+        literal(config["rev"], decorator.lineno),
+        params,
+        tuple(agents.values()),
+        tuple(benchmarks.values()),
+        selector,
+        approval_node,
+        function.lineno,
+    )
+
+
+def _artifact_names(*, commit_reference: bool, candidate_mode: bool) -> frozenset[str]:
+    if candidate_mode:
+        return frozenset({"StructuredOutput", "VcsRef"})
+    return frozenset({"VcsRef" if commit_reference else "StructuredOutput"})
+
+
 def graph_function(
     module: ast.Module,
-) -> tuple[ast.FunctionDef, bool, bool, dict[str, ModelSpec], frozenset[str]]:
+    overflow_line: int | None = None,
+) -> tuple[ast.FunctionDef, bool, bool, bool, dict[str, ModelSpec], frozenset[str]]:
     import_statements: list[ast.ImportFrom] = []
     index = 0
     while index < len(module.body) and isinstance(module.body[index], ast.ImportFrom):
@@ -800,6 +1324,7 @@ def graph_function(
         "typing": SUPPORTED_TYPING_IMPORTS,
     }
     commit_reference = False
+    candidate_mode = False
     pydantic_names: set[str] = set()
     typing_names: set[str] = set()
     for statement in import_statements:
@@ -826,6 +1351,18 @@ def graph_function(
                 if imported == {"VcsRef"}:
                     commit_reference = True
                 continue
+            if (
+                not candidate_mode
+                and not parameterized
+                and not branching
+                and module_name == "kora.artifacts"
+                and len(statement.names) == 2
+                and all(alias.asname is None for alias in statement.names)
+                and imported == {"StructuredOutput", "VcsRef"}
+            ):
+                candidate_mode = True
+                commit_reference = True
+                continue
         elif module_name in optional_modules:
             allowed_names = optional_modules.pop(module_name)
             if (
@@ -841,6 +1378,8 @@ def graph_function(
         raise SourceRefusal(
             "Use only the supported unaliased Python DSL imports.", statement.lineno
         )
+    if not candidate_mode and overflow_line is not None:
+        raise SourceRefusal("Python source exceeds the 256-token limit.", overflow_line)
     if required:
         raise SourceRefusal("Declare one graph function after the imports.")
     if not isinstance(trailing, ast.FunctionDef):
@@ -858,11 +1397,11 @@ def graph_function(
         )
     extra_reserved = frozenset(pydantic_names | typing_names)
     branch_names: frozenset[str] = frozenset({"branch"}) if branching else frozenset()
+    artifact_names = _artifact_names(
+        commit_reference=commit_reference, candidate_mode=candidate_mode
+    )
     reserved_names: frozenset[str] = (
-        RESERVED_NAMES
-        | {"VcsRef" if commit_reference else "StructuredOutput"}
-        | branch_names
-        | extra_reserved
+        RESERVED_NAMES | artifact_names | branch_names | extra_reserved
     )
     models = parse_model_classes(
         model_statements,
@@ -870,11 +1409,18 @@ def graph_function(
         pydantic_names=frozenset(pydantic_names),
         typing_names=frozenset(typing_names),
     )
-    return trailing, commit_reference, branching, models, extra_reserved
+    return (
+        trailing,
+        commit_reference,
+        branching,
+        candidate_mode,
+        models,
+        extra_reserved,
+    )
 
 
-def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
-    preflight(source)
+def graph_syntax(source: str) -> GraphSyntax | ParameterGraph | CandidateGraph:
+    overflow_line = preflight(source)
     try:
         module = ast.parse(source, filename="<graph-source>")
     except SyntaxError as error:
@@ -883,14 +1429,19 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
         raise SourceRefusal(
             "Python source exceeds the parser's structural limit."
         ) from None
-    function, commit_reference, branching, models, extra_reserved = graph_function(
-        module
+    (
+        function,
+        commit_reference,
+        branching,
+        candidate_mode,
+        models,
+        extra_reserved,
+    ) = graph_function(module, overflow_line)
+    artifact_names = _artifact_names(
+        commit_reference=commit_reference, candidate_mode=candidate_mode
     )
     reserved_names = (
-        RESERVED_NAMES
-        | {"VcsRef" if commit_reference else "StructuredOutput"}
-        | extra_reserved
-        | frozenset(models)
+        RESERVED_NAMES | artifact_names | extra_reserved | frozenset(models)
     )
     if branching:
         reserved_names = reserved_names | {"branch"}
@@ -928,6 +1479,8 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph:
         )
     if branching or len(function.body) in (1, 2, 3):
         return parameter_graph(function, decorator, reserved_names, models)
+    if candidate_mode:
+        return candidate_graph(function, decorator, reserved_names, models)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
     fixed_value(config["runtime"], "local")
     fixed_value(config["vcs"], "git")

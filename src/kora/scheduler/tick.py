@@ -15,6 +15,7 @@ from kora.engine.staging_maintenance import StagingMaintenance
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 from kora.scheduler.discovery import Discovery
+from kora.scheduler.pending_head import PendingHeadObserver
 from kora.scheduler.subgraphs import SubgraphScheduler
 
 COMPONENT: str = CATALOG.register_component("scheduler")
@@ -52,6 +53,7 @@ class Tick:
     promotion: PendingPromotion
     admission: AdmissionProcessor
     maintenance: StagingMaintenance
+    pending_heads: PendingHeadObserver | None = None
     subgraphs: SubgraphScheduler | None = None
 
     def deadline(self) -> float:
@@ -156,6 +158,24 @@ class Tick:
             changed |= outcome is AttemptAdmissionState.EXPIRED
         return changed or page.ceiling is not None
 
+    async def pending_head_page(self, stopped: Callable[[], bool]) -> bool:
+        observer = self.pending_heads
+        if observer is None or stopped():
+            return False
+        page = await self.discovery.read(
+            self.discovery.pending_heads.next_page, self.deadline()
+        )
+        if page is None:
+            return False
+        result = await observer.process_page(page, stopped)
+        if result.deferred:
+            self.discovery.pending_heads.rewind_to(
+                result.rewind_cursor, result.rewind_ceiling
+            )
+        if result.changed:
+            emit(TRANSITION, "invalidated")
+        return result.changed
+
     async def __call__(self, stopped: Callable[[], bool]) -> bool:
         changed = False
         for sweep in (self.discovery.leases, self.discovery.deadlines):
@@ -165,6 +185,10 @@ class Tick:
             if page is not None:
                 changed |= page[1]
             await asyncio.sleep(0)
+        if stopped():
+            return changed
+        changed |= await self.pending_head_page(stopped)
+        await asyncio.sleep(0)
         for sweep in (
             self.discovery.running,
             self.discovery.marked,

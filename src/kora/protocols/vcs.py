@@ -497,6 +497,7 @@ class ChangeRequestDispatch:
     call: ChangeRequestCall
     title: str
     body: str
+    draft: bool = True
 
 
 @dataclass(frozen=True)
@@ -513,6 +514,7 @@ class ChangeRequestFact:
     base: str
     opener: PrincipalRef
     url: str
+    draft: bool
 
 
 @dataclass(frozen=True)

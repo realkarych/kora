@@ -251,6 +251,18 @@ The CLI and MCP check the requested item ID and recompute the revision from the 
 
 Read the evidence and obtain the person's decision before responding. Send a JSON object with the exact `revision`, `decision` (`approve` or `reject`) and optional `comments` of at most 2,048 characters. The request limit is 16 KiB and responses are bounded at 2 MiB. Changed evidence, expiry and duplicate answers return HTTP 409 with `API006`. Verify the run before acting again after an interrupted submission. See [approval binding](trust.md#approving-the-actual-result).
 
+### Review a commit-bound approval
+
+Commit-bound approvals (with `bound_commit_sha` and optional `gate_digests`) use the separate v2 Inbox surface under `/api/v1/namespaces/{ns}/inbox/bound` so unbound v1 team Inbox responses remain unchanged. Each operation requires a user principal with both `approve` and `transcripts` access in the requested namespace (plus live team membership and pinned graph-account checks when using team credentials).
+
+| HTTP | CLI | Operating MCP | Response |
+| --- | --- | --- | --- |
+| `GET /api/v1/namespaces/{ns}/inbox/bound` | `kora bound-inbox --namespace default [--status pending\|approved\|rejected\|expired\|invalidated\|all] [--cursor ID] --json` | `kora_bound_inbox(namespace="default", status=..., cursor=...)` | Up to 25 commit-bound approvals in ID order (`pending` by default) |
+| `GET /api/v1/namespaces/{ns}/inbox/bound/{item}` | `kora bound-inbox ID --namespace default --json` | `kora_bound_inbox(namespace="default", item=ID)` | Approval item, canonical `revision`, `cost`, `observed_head_sha`, `target_ref` and any invalidation `error` (`error_class` and `reason`) |
+| `POST /api/v1/namespaces/{ns}/inbox/bound/{item}/respond` | `kora bound-respond ID --namespace default --revision SHA --decision approve\|reject [--comments TEXT] --json` | `kora_bound_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments=...)` | Approval ID, `decision`, terminal approval `status`, `node_status`, `bound_commit_sha` and `observed_head_sha` |
+
+When a `ReadsHeads` VCS reader is configured, `POST .../respond` reads `head_sha` outside database transactions before acquiring the run writer lock. A moved head (`candidate_moved`) or missing reference (`artifact_invalid` / `vcs_ref_missing`) durably sets `approval_request.status = "invalidated"`, cancels the wait, fails the waiting node, marks the run for scheduling and returns HTTP 409 (`API006`). An unreachable VCS returns HTTP 503 (`API011`) without approving. The request limit is 16 KiB, response limit is 2 MiB and responses send `Cache-Control: no-store`.
+
 ### Open a saved run on a personal Mac
 
 The [personal installation](verification.md#run-the-feedback-graph-on-a-mac) defaults to loopback HTTP with the console disabled. To enable the console, restart in the same state directory with a certificate for `127.0.0.1` that your browser trusts and its matching private key. Use a fixed port matching the HTTPS origin.

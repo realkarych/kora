@@ -9,6 +9,9 @@ from kora.client import ApiError, ClientError, KoraClient
 from kora.client.transport import (
     IDEMPOTENCY_KEY,
     AdminResult,
+    BoundInboxPageResult,
+    BoundInboxReceiptResult,
+    BoundInboxReviewResult,
     GraphDetails,
     GraphListing,
     InboxResult,
@@ -36,7 +39,12 @@ from kora.models.team_admin import (
 )
 from kora.models.webhooks import WebhookCommand
 from kora.observability import ProcessDiagnostics
-from kora.protocols.inbox import InboxAnswer, Key
+from kora.protocols.inbox import (
+    BoundApprovalFilter,
+    BoundInboxAnswer,
+    InboxAnswer,
+    Key,
+)
 
 SCHEDULE_TOOL = "kora_schedule"
 ADMIN_MEMBERS_TOOL = "kora_admin_members"
@@ -91,6 +99,18 @@ class InboxArguments(WireRecord):
 
 
 class AnswerArguments(InboxAnswer):
+    namespace: StrictStr
+    item: Key
+
+
+class BoundInboxArguments(WireRecord):
+    namespace: StrictStr
+    item: Key | None = None
+    cursor: Key | None = None
+    status: BoundApprovalFilter | None = None
+
+
+class BoundAnswerArguments(BoundInboxAnswer):
     namespace: StrictStr
     item: Key
 
@@ -223,6 +243,18 @@ class OperatingTools:
                     input_schema=AnswerArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name="kora_bound_inbox",
+                    description="List commit-bound approvals or inspect one approval "
+                    "by item ID, including invalidation reason and observed head.",
+                    input_schema=BoundInboxArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name="kora_bound_respond",
+                    description="Submit the user's explicit approval or rejection "
+                    "for an exact commit-bound approval revision.",
+                    input_schema=BoundAnswerArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=ADMIN_MEMBERS_TOOL,
                     description="List, set, or remove namespace memberships.",
                     input_schema=AdminMembersCommand.model_json_schema(),
@@ -321,6 +353,48 @@ class OperatingTools:
             return await self.invoke(
                 params.name,
                 self.client.inbox(reply.namespace, reply.item, answer=answer),
+            )
+        if params.name == "kora_bound_inbox":
+            try:
+                bound_page = BoundInboxArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass a namespace and optionally an item, cursor, or status."
+                )
+            if bound_page.item is not None:
+                if bound_page.cursor is not None or bound_page.status is not None:
+                    return usage_error("Cursor and status apply only to the list.")
+                return await self.invoke(
+                    params.name,
+                    self.client.get_bound_inbox_item(
+                        bound_page.namespace, bound_page.item
+                    ),
+                )
+            return await self.invoke(
+                params.name,
+                self.client.list_bound_inbox(
+                    bound_page.namespace,
+                    cursor=bound_page.cursor,
+                    status=bound_page.status,
+                ),
+            )
+        if params.name == "kora_bound_respond":
+            try:
+                bound_reply = BoundAnswerArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass namespace, item, revision, decision and optional comments."
+                )
+            bound_answer = BoundInboxAnswer(
+                revision=bound_reply.revision,
+                decision=bound_reply.decision,
+                comments=bound_reply.comments,
+            )
+            return await self.invoke(
+                params.name,
+                self.client.respond_bound_inbox(
+                    bound_reply.namespace, bound_reply.item, bound_answer
+                ),
             )
         if params.name == LAUNCHABLE_TOOL:
             try:
@@ -463,6 +537,9 @@ class OperatingTools:
             | SavedRunCost
             | SavedRunResult
             | InboxResult
+            | BoundInboxPageResult
+            | BoundInboxReviewResult
+            | BoundInboxReceiptResult
             | GraphListing
             | GraphDetails
             | ScheduleResult
