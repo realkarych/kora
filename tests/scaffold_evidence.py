@@ -515,7 +515,7 @@ def local_runtime_partition(
             "macOS launcher collection lacks the installed Pi Read test"
         )
     first, second = LOCAL_RUNTIME_LAUNCH_LANES
-    extra_lane = MACOS_EXTRA_LAUNCH_LANE if macos else first
+    extra_lane = MACOS_EXTRA_LAUNCH_LANE if macos else second
     module_lanes = {
         LAUNCHER_MODULE: extra_lane,
         BOUND_NATIVE_LAUNCH_MODULE: extra_lane,
@@ -526,9 +526,7 @@ def local_runtime_partition(
         PI_SUITE_MODULE: second,
         PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else first,
     }
-    pi_launch_lanes = dict.fromkeys(
-        PI_LAUNCH_EXCEPTIONS, MACOS_EXTRA_LAUNCH_LANE if macos else second
-    )
+    pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, extra_lane)
     first_lane_cases: set[str] = set()
     if macos:
         pi_launch_lanes.update(
