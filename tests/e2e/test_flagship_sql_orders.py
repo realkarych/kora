@@ -70,6 +70,7 @@ from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObjectField
 from kora.ir.vcs_ref import VcsRef
 from kora.mcp.operating import OperatingTools
+from kora.models.action_status import ExternalActionItem
 from kora.models.inbox import BoundInboxPage, BoundInboxReceipt, BoundInboxReview
 from kora.observability import Level, LoggingSettings
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
@@ -115,10 +116,13 @@ from tests.support.github_host import (
     CREDENTIAL_MARKER,
     HEAD_BRANCH,
     HOST_TEXT_MARKER,
+    NUMBER,
     REPOSITORY_ID,
+    WEB_RESOURCE,
     ChangeRequestCase,
     GitHubState,
     PublishedGit,
+    PullRequest,
     github_host,
     host_configuration,
 )
@@ -650,6 +654,24 @@ def _build_api(
     return _ApiBundle(app=app, clock=clock, reader=tracker)
 
 
+async def _read_action(
+    database: Database, approval: _ApprovalCase, env: _FlagshipEnv
+) -> ExternalActionItem:
+    api = _build_api(database, approval, env)
+    async with (
+        lifespan(api.app),
+        KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=api.app) as client,
+    ):
+        page = await client.list_run_actions("default", "run_" + approval.run_id)
+        detail = await client.get_bound_inbox_item("default", approval.approval_id)
+    assert BoundInboxReview.model_validate(detail.document).item.status == "approved"
+    assert "intent_digest" not in str(page.document)
+    assert CREDENTIAL_MARKER not in str(page.document)
+    assert HOST_TEXT_MARKER not in str(page.document)
+    (item,) = page.response.items
+    return item
+
+
 def _github_dispatch_ref(published: VcsRef) -> VcsRef:
     assert published.pushed_by.kind == "local_service"
     return published.model_copy(
@@ -819,6 +841,7 @@ async def test_flagship_sql_orders_happy_path_publish_select_approve_and_draft_p
             recovery_search=recovery,
             recovery_context=recovery_context,
         )
+        created = await _read_action(database, approval, env)
         events = _finished_events(env.capture)
 
         baseline = full_report["baseline"]
@@ -878,6 +901,14 @@ async def test_flagship_sql_orders_happy_path_publish_select_approve_and_draft_p
         assert action.step == "approve"
         assert action.bound_commit_sha == filtered.ref.commit
         assert action.confirmed_draft is None
+        assert created.status == "created"
+        assert created.confirmed_draft is True
+        assert (
+            created.observed_head_sha == created.bound_commit_sha == filtered.ref.commit
+        )
+        assert created.external_id == str(REPOSITORY_ID)
+        assert created.number == NUMBER
+        assert created.url == f"{WEB_RESOURCE}/pull/{NUMBER}"
         assert outcome.status == "created"
         assert outcome.reason == "draft_created"
         assert outcome.acknowledged_create is True
@@ -1071,8 +1102,9 @@ async def test_flagship_sql_orders_moved_candidate_scheduler_invalidates_and_blo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True])
 async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
-    database: Database, tmp_path: Path
+    database: Database, tmp_path: Path, restart: bool
 ) -> None:
     scenario = ChangeRequestCase.RESPONSE_LOSS
     with _flagship_env(tmp_path, scenario) as env:
@@ -1109,11 +1141,51 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
             create_context,
             precreate_search=precreate,
             precreate_context=precreate_context,
-            recovery_search=recovery,
-            recovery_context=recovery_context,
+            recovery_search=None if restart else recovery,
+            recovery_context=None if restart else recovery_context,
         )
+        if restart:
+            await database.close()
+            restored = Database(database.settings)
+            try:
+                unknown = await _read_action(restored, approval, env)
+                assert unknown.status == "unknown"
+                assert unknown.confirmed_draft is None
+                assert unknown.url is None
+                assert outcome.status == "unknown"
+                outcome = await dispatch_draft_change_request(
+                    restored,
+                    approval.scope.namespace_id,
+                    approval.approval_id,
+                    env.provider,
+                    env.provider,
+                    dispatch,
+                    env.context,
+                    create_context,
+                    precreate_search=precreate,
+                    precreate_context=precreate_context,
+                    recovery_search=recovery,
+                    recovery_context=recovery_context,
+                )
+            finally:
+                await restored.close()
+            reopened = Database(database.settings)
+            try:
+                action = await _read_action(reopened, approval, env)
+            finally:
+                await reopened.close()
+        else:
+            action = await _read_action(database, approval, env)
         events = _finished_events(env.capture)
 
+        assert action.status == "reconciled"
+        assert action.confirmed_draft is True
+        assert action.reason == "reconciled_after_unknown"
+        assert action.url == f"{WEB_RESOURCE}/pull/{NUMBER}"
+        assert action.number == NUMBER
+        assert (
+            action.bound_commit_sha == action.observed_head_sha == filtered.ref.commit
+        )
         assert receipt.response.status == "approved"
         assert api.reader.calls == 1
         assert api.reader.in_flight_db == [0]
@@ -1132,7 +1204,74 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
         assert env.host_state.cases[scenario].counts() == (1, 1)
         assert [
             (e.get("status"), e.get("reason"), e.get("draft_confirmed")) for e in events
-        ] == [("observed", "reconciled_after_unknown", True)]
+        ] == ([("unknown", "create_outcome_unknown", False)] if restart else []) + [
+            ("observed", "reconciled_after_unknown", True)
+        ]
         serialized = repr(outcome) + json.dumps(events)
         assert CREDENTIAL_MARKER not in serialized
         assert HOST_TEXT_MARKER not in serialized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [False, True])
+async def test_flagship_draft_outcome_without_creation(
+    database: Database, tmp_path: Path, moved: bool
+) -> None:
+    scenario = ChangeRequestCase.CREATE
+    with _flagship_env(tmp_path, scenario) as env:
+        _, filtered, _, _, gate_digests = await _publish_and_select(env)
+        ref = _github_dispatch_ref(filtered.ref)
+        approval = await _seed_and_open_approval(database, ref, gate_digests)
+        api = _build_api(database, approval, env)
+        case = env.exercise(ref.commit)
+        dispatch, create_context = env.dispatch_for(case, ref)
+        precreate, precreate_context = env.precreate_for(case, ref)
+        async with (
+            lifespan(api.app),
+            KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=api.app) as client,
+        ):
+            detail = await client.get_bound_inbox_item("default", approval.approval_id)
+            review = BoundInboxReview.model_validate(detail.document)
+            await client.respond_bound_inbox(
+                "default",
+                approval.approval_id,
+                BoundInboxAnswer(revision=review.revision, decision="approve"),
+            )
+        if moved:
+            head = _move_remote_head(env, ref.commit)
+        else:
+            head = ref.commit
+            existing = env.host_state.initial_state(scenario)
+            existing.records.append(
+                PullRequest(NUMBER, ref.commit, ref.base_commit, "open")
+            )
+            env.host_state.cases[scenario] = existing
+
+        outcome = await dispatch_draft_change_request(
+            database,
+            approval.scope.namespace_id,
+            approval.approval_id,
+            env.provider,
+            env.provider,
+            dispatch,
+            env.context,
+            create_context,
+            precreate_search=precreate,
+            precreate_context=precreate_context,
+        )
+        item = await _read_action(database, approval, env)
+
+        assert env.host_state.posts == 0
+        assert item.bound_commit_sha == filtered.ref.commit
+        assert item.observed_head_sha == head
+        assert item.status == outcome.status
+        if moved:
+            assert item.status == "refused"
+            assert item.reason == item.error_class == "candidate_moved"
+            assert item.confirmed_draft is False
+            assert item.url is None
+        else:
+            assert item.status == "observed"
+            assert item.reason == "preexisting_draft"
+            assert item.confirmed_draft is True
+            assert item.url == f"{WEB_RESOURCE}/pull/{NUMBER}"

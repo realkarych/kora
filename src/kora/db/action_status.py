@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import Text, case, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.cost_reads import bounded_text
+from kora.db.cost_reads import bounded_text, payload_projection
 from kora.db.tables import approval_request, node_instance, run, wait
 
 
@@ -16,6 +16,7 @@ class ActionRecord:
     bound_commit_sha: str
     observed_head_sha: str | None
     approved_at: datetime
+    draft_action: str | None
 
 
 async def read_actions(
@@ -26,6 +27,11 @@ async def read_actions(
     limit: int,
 ) -> tuple[ActionRecord, ...]:
     request, timer, node, parent = approval_request.c, wait.c, node_instance.c, run.c
+    observation, _ = payload_projection(connection, timer.observation, 65_536)
+    draft = timer.observation.op("->")(literal("draft_action"))
+    binding = timer.observation.op("->>", return_type=Text())(
+        literal("bound_commit_sha")
+    )
     statement = (
         select(
             bounded_text(connection, request.id, 26),
@@ -34,6 +40,15 @@ async def read_actions(
             bounded_text(connection, request.bound_commit_sha, 64),
             bounded_text(connection, request.observed_head_sha, 64),
             request.updated_at,
+            case(
+                (timer.observation.is_not(None) & observation.is_(None), ""),
+                (draft.is_(None), None),
+                (
+                    binding == request.bound_commit_sha,
+                    func.coalesce(bounded_text(connection, draft, 4096), ""),
+                ),
+                else_="",
+            ),
         )
         .select_from(
             approval_request.join(wait, request.wait_id == timer.id)

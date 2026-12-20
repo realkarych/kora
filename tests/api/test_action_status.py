@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, select, update
 
 from kora.api.action_status import RunActionsRoute
 from kora.api.application import create_application
@@ -85,6 +85,45 @@ async def seed_actions(database: Database) -> tuple[str, str, str, list[str]]:
     return namespace, "run_" + run, "run_" + empty, sorted(ids)
 
 
+async def save_created_action(
+    database: Database, ids: list[str], *, failure: str | None = None
+) -> None:
+    action: JsonObject = {
+        "approval_id": ids[0],
+        "bound_commit_sha": SHA,
+        "intent_digest": "f" * 64,
+        "create_attempted": True,
+        "acknowledged_create": True,
+        "status": "created",
+        "observed_head_sha": SHA,
+        "external_id": "1",
+        "number": 42,
+        "url": "https://github.com/acme/repo/pull/42",
+        "reason": "draft_created",
+        "error_class": None,
+        "observed_at": START.isoformat(),
+    }
+    if failure == "oversized":
+        action["url"] = "private-" + "x" * 8192
+    if failure == "malformed":
+        action["url"] = "https://github.com/acme/repo/pull/42?private-token"
+    if failure == "foreign":
+        action["approval_id"] = ids[1]
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(wait)
+            .where(
+                wait.c.id
+                == (
+                    select(approval_request.c.wait_id)
+                    .where(approval_request.c.id == ids[0])
+                    .scalar_subquery()
+                )
+            )
+            .values(observation={"bound_commit_sha": SHA, "draft_action": action})
+        )
+
+
 def application(database: Database, capture: Capture) -> ApiExchange:
     clock = AuthorityClock()
     return create_application(
@@ -147,6 +186,7 @@ async def test_clients_read_the_same_action_page(
     database: Database, api_capture: Capture
 ) -> None:
     _, run, _, ids = await seed_actions(database)
+    await save_created_action(database, ids)
     app = application(database, api_capture)
     tool: JsonObject = {
         "name": "kora_actions",
@@ -198,6 +238,9 @@ async def test_clients_read_the_same_action_page(
     assert ids[0] not in str(failure["structuredContent"])
     assert ids[0].encode() in human.stdout
     assert b"pending_dispatch" in human.stdout
+    assert b"https://github.com/acme/repo/pull/42" in human.stdout
+    assert page.response.items[0].status == "created"
+    assert "intent_digest" not in str(page.document)
     assert (
         page.document
         == json.loads(cli.stdout)
@@ -211,6 +254,7 @@ async def test_actions_require_current_viewer_and_same_origin_session(
     api_capture: Capture,
 ) -> None:
     namespace, run, _, ids = await seed_actions(database)
+    await save_created_action(database, ids)
     async with database.transaction() as writer:
         other = await Seeder(writer).namespace("other")
     authentication = LocalTeamAuthenticator(database)
@@ -264,6 +308,8 @@ async def test_actions_require_current_viewer_and_same_origin_session(
     assert "/console" + PATH not in framework.openapi()["paths"]
     assert public.status_code == mirror.status_code == 200
     assert public.json() == mirror.json()
+    assert mirror.json()["items"][0]["confirmed_draft"] is True
+    assert "intent_digest" not in mirror.text
     assert anonymous.status_code == unauthenticated.status_code == 401
     assert outside.status_code == 404
     assert (
@@ -350,3 +396,22 @@ async def test_action_disconnect_releases_snapshot(
 
     assert call.status == 503
     assert ledger.outstanding == database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["oversized", "foreign", "malformed"])
+async def test_corrupt_action_evidence_fails_closed(
+    database: Database, api_capture: Capture, failure: str
+) -> None:
+    _, run, _, ids = await seed_actions(database)
+    app = application(database, api_capture)
+    path = PATH.format(ns="default", run=run)
+    await save_created_action(database, ids, failure=failure)
+
+    async with client_for(app) as client:
+        response = await client.get(path, headers=authorization())
+
+    assert response.status_code == 500
+    assert "private-" not in response.text
+    assert ids[0] not in response.text
+    assert database.units_in_flight() == 0
