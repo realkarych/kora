@@ -31,6 +31,7 @@ from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
 from kora.api.routes import RouteName
+from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_list_route import RunListRoute
@@ -741,6 +742,7 @@ def build_team_server_apps(
         identifiers.new,
         deployment,
         run_list=RunListRoute(database, clock),
+        run_cancellation=RunCancellationRoutes(database, identifiers, limits),
         run_cost=RunCostRoute(database, clock),
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),

@@ -22,6 +22,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_list_route import RunListRoute
@@ -144,6 +145,9 @@ class TeamService:
             deployment,
             webhook_keys=webhook_keys(webhook_secrets),
             run_list=RunListRoute(self.database, self.clock),
+            run_cancellation=RunCancellationRoutes(
+                self.database, self.identifiers, self.profile.limits
+            ),
             run_cost=RunCostRoute(self.database, self.clock),
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),

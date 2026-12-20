@@ -82,6 +82,12 @@ The [dependency reader](../src/kora/db/dependency_reads.py) resolves a selected 
 
 Run cancellation stops new work. The earliest run, wrapper or attempt deadline wins, with outer scopes first on a tie. Reaching the wrapper deadline fails it and cancels unfinished children. An undispatched attempt can release its reservation once the engine proves it never had a grant. A dispatched attempt keeps capacity until closure is verified. A retry waits for physical cleanup. The [startup lease sweep](../src/kora/scheduler/tick.py) marks uncertain execution for recovery. Replaying an active receipt returns its original grant. After a lease expires, the same domain can obtain a recovery grant for that attempt. Multiple dispatchers or incomplete shutdown evidence keep recovery outstanding.
 
+## Operator cancellation
+
+The [run cancellation transaction](../src/kora/engine/run_cancellation.py) takes the run lock, checks live namespace grants and compares the [preview revision](interfaces.md#cancel-a-run). It acquires capacity locks before changing state. The request event and logical cancellation commit together. A deadline that comes due before commit takes precedence. The scheduler still owns target release.
+
+A grant, an execution handle or an uncertain runtime keeps the reservation charged. For an installed top-level attempt, Kora checks closure evidence whether the worker’s final heartbeat arrived just before cancellation or arrives afterwards. The engine checks the original live lease, single dispatcher, verified grant history, request binding and runtime evidence before closing the attempt. It preserves usage and closure evidence without publishing late output or inventing a worker result. Incomplete evidence or multiple dispatchers leave the attempt in recovery.
+
 ## Implementation anchors
 
 - [Run promotion](../src/kora/engine/run_promotion.py), [attempt claims](../src/kora/engine/attempt_claims.py), [lease recovery](../src/kora/engine/lease_recovery.py), [completion](../src/kora/engine/completion.py) and [retry policies](../src/kora/engine/graph_retry_policies.py).

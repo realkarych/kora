@@ -17,10 +17,12 @@ from kora.db.connection import (
 )
 from kora.db.grant_history import HistoryReadLimits
 from kora.db.identifiers import IdentifierGenerator
+from kora.engine.agent_completion import close_cancelled_attempt
 from kora.engine.attempt_heartbeats import heartbeat_attempt
 from kora.engine.claim_context import ClaimRun
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.heartbeat_context import heartbeat_context
 from kora.engine.heartbeat_evidence import HeartbeatEvidenceRejected
 from kora.engine.heartbeat_preparation import heartbeat_parent, lock_heartbeat_worker
 from kora.engine.locks import TransitionLocks
@@ -111,6 +113,30 @@ class WorkerHeartbeatRoute:
                 self.worker_bytes,
                 personal_codex=self.personal_codex,
             )
+            if (
+                response.desired_state == "cancel"
+                and response.grant_history_verified is not None
+            ):
+                current = await heartbeat_context(
+                    writer,
+                    att,
+                    body,
+                    principal,
+                    self.clock.now,
+                    self.limits,
+                    self.worker_bytes,
+                    run_id=parent.id,
+                )
+                if (
+                    current.run.status == "cancelled"
+                    and current.attempt.execution_state == "stopped"
+                ):
+                    await locks.acquire_scopes(
+                        authority.capacity_scopes(current.attempt.runtime)
+                    )
+                    await close_cancelled_attempt(
+                        authority, current, personal_codex=self.personal_codex
+                    )
         return response
 
     async def __call__(self, att: str, body: WorkerHeartbeat) -> Response:

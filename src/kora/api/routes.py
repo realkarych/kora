@@ -36,6 +36,10 @@ class RouteName(StrEnum):
     DELIVER_WEBHOOK = "/api/v1/hooks/{ns}/{graph}/{trigger_name}"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_LIST = "/api/v1/namespaces/{ns}/runs"
+    CANCEL_PREVIEW = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
+    CANCEL_RUN = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
+    CONSOLE_CANCEL_PREVIEW = "/console" + CANCEL_PREVIEW
+    CONSOLE_CANCEL_RUN = "/console" + CANCEL_RUN
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
     RUN_ACTIONS = "/api/v1/namespaces/{ns}/runs/{run}/actions"
     BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
@@ -111,6 +115,8 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
     RouteName.CONSOLE_RUN_LIST: frozenset({"GET"}),
+    RouteName.CONSOLE_CANCEL_PREVIEW: frozenset({"GET"}),
+    RouteName.CONSOLE_CANCEL_RUN: frozenset({"POST"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
     RouteName.CONSOLE_ACTIONS: frozenset({"GET"}),
     RouteName.CONSOLE_BOUND_INBOX: frozenset({"GET"}),
@@ -147,6 +153,8 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_LIST: frozenset({"GET"}),
+    RouteName.CANCEL_PREVIEW: frozenset({"GET"}),
+    RouteName.CANCEL_RUN: frozenset({"POST"}),
     RouteName.RUN_COST: frozenset({"GET"}),
     RouteName.RUN_ACTIONS: frozenset({"GET"}),
     RouteName.BOUND_INBOX: frozenset({"GET"}),
@@ -193,6 +201,8 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         *WEBHOOK_MANAGEMENT,
         RouteName.RUN_EVENTS,
         RouteName.RUN_LIST,
+        RouteName.CANCEL_PREVIEW,
+        RouteName.CANCEL_RUN,
         RouteName.RUN_COST,
         RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,

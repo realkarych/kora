@@ -3,7 +3,7 @@ from typing import Literal, cast
 
 from mcp import types
 from mcp.server import ServerRequestContext
-from pydantic import StrictInt, StrictStr, ValidationError
+from pydantic import StrictBool, StrictInt, StrictStr, ValidationError
 
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.transport import (
@@ -12,6 +12,7 @@ from kora.client.transport import (
     BoundInboxPageResult,
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
+    CancelledRun,
     GraphDetails,
     GraphListing,
     InboxResult,
@@ -20,6 +21,7 @@ from kora.client.transport import (
     ListedArtifacts,
     ListedRunEvents,
     ListedRuns,
+    RunCancellationPreview,
     SavedArtifactDetail,
     SavedRunCost,
     SavedRunResult,
@@ -32,6 +34,11 @@ from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_er
 from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
+from kora.models.run_cancellation import (
+    CancellationCursor,
+    CancellationReason,
+    CancelRunRequest,
+)
 from kora.models.run_list import RunListQuery
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
@@ -43,6 +50,7 @@ from kora.models.team_admin import (
 )
 from kora.models.webhooks import WebhookCommand
 from kora.observability import ProcessDiagnostics
+from kora.protocols.identity import Sha256
 from kora.protocols.inbox import (
     BoundApprovalFilter,
     BoundInboxAnswer,
@@ -58,6 +66,7 @@ ADMIN_TOKENS_TOOL = "kora_admin_tokens"
 TRIGGER_TOOL = "kora_trigger"
 WEBHOOK_TOOL = "kora_webhook"
 RUNS_TOOL = "kora_runs"
+CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
 ACTIONS_TOOL = "kora_actions"
@@ -130,6 +139,13 @@ class GraphArguments(WireRecord):
 class ResultArguments(WireRecord):
     namespace: StrictStr
     run_id: StrictStr
+
+
+class CancelArguments(ResultArguments):
+    preview: StrictBool = True
+    revision: Sha256 | None = None
+    reason: CancellationReason | None = None
+    cursor: CancellationCursor | None = None
 
 
 class EventArguments(ResultArguments):
@@ -208,6 +224,15 @@ class OperatingTools:
                         "apply only to list mode."
                     ),
                     input_schema=runs_schema(),
+                ),
+                types.Tool(
+                    name=CANCEL_TOOL,
+                    description=(
+                        "Preview a run cancellation. Continue with cursor. "
+                        "To confirm, pass preview=false and the exact revision. "
+                        "Running attempts may still require verified cleanup."
+                    ),
+                    input_schema=CancelArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=COST_TOOL,
@@ -462,6 +487,36 @@ class OperatingTools:
                     cursor=selected.cursor,
                 ),
             )
+        if params.name == CANCEL_TOOL:
+            try:
+                cancel = CancelArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass a namespace, run ID and valid cancellation options."
+                )
+            if cancel.preview:
+                if cancel.reason is not None or cancel.revision is not None:
+                    return usage_error(
+                        "Reason and revision apply only when cancelling."
+                    )
+                return await self.invoke(
+                    CANCEL_TOOL,
+                    self.client.preview_run_cancellation(
+                        cancel.namespace, cancel.run_id, cursor=cancel.cursor
+                    ),
+                )
+            if cancel.cursor is not None or cancel.revision is None:
+                return usage_error(
+                    "Cancel with the exact preview revision and no cursor."
+                )
+            return await self.invoke(
+                CANCEL_TOOL,
+                self.client.cancel_run(
+                    cancel.namespace,
+                    cancel.run_id,
+                    CancelRunRequest(revision=cancel.revision, reason=cancel.reason),
+                ),
+            )
         if params.name in (COST_TOOL, RESULT_TOOL):
             try:
                 target = ResultArguments.model_validate(arguments)
@@ -617,6 +672,8 @@ class OperatingTools:
             | SavedArtifactDetail
             | ListedArtifactLineage
             | TriggeredRun
+            | CancelledRun
+            | RunCancellationPreview
             | SavedRunCost
             | SavedRunResult
             | InboxResult

@@ -193,6 +193,12 @@ def test_client_operations_resolves_inbox_and_keeps_other_methods_honest() -> No
 
     operations = client_operations(SOURCE_ROOT)
 
+    assert operations["preview_run_cancellation"] == {
+        ("GET", "/api/v1/namespaces/{}/runs/{}/cancel-preview")
+    }
+    assert operations["cancel_run"] == {
+        ("POST", "/api/v1/namespaces/{}/runs/{}/cancel")
+    }
     assert operations["inbox"] == expected_inbox
     assert operations["schedule"] == expected_schedule
     assert operations["deploy"] == {DEPLOY}

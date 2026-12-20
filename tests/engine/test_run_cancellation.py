@@ -1,0 +1,298 @@
+import asyncio
+from dataclasses import replace
+
+import pytest
+from sqlalchemy import insert, select, update
+
+from kora.api.installed_worker import installed_worker_profile
+from kora.cel_eval.thread import Evaluator
+from kora.db.connection import Database, DatabaseSettings
+from kora.db.reads import has_physical_attempt, namespace_outstanding_usage
+from kora.db.tables import approval_request, attempt, event, node_instance, run, wait
+from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
+from kora.db.tokens import revoke_token
+from kora.engine.agent_completion import close_cancelled_attempt
+from kora.engine.run_cancellation import RunCancellation, StaleCancellation
+from kora.protocols.authentication import NamespaceGrant, Principal
+from tests.api.claim_support import admit_expiry_run
+from tests.api.deployment_cases import NAMESPACE, evaluator
+from tests.api.run_read_support import token
+from tests.db.seed import Seeder
+from tests.engine.claim_support import ClaimCase, claim_case
+from tests.engine.test_agent_completion import closed_grant
+from tests.plugins.authentication.team import membership
+from tests.team_authorization.test_team_browser import person
+from tests.team_authorization.test_team_clients import grant
+
+__all__ = ["evaluator"]
+
+
+async def cancellation(database: Database, case: ClaimCase) -> RunCancellation:
+    parent = case.binding.run
+    key = await token(database, parent.namespace_id)
+    user = Principal(
+        kind="user",
+        owner="saved-actor",
+        token_id=key,
+        runtime=None,
+        namespaces=(
+            NamespaceGrant(namespace_id=parent.namespace_id, transcripts=False),
+        ),
+        approve=False,
+        platform=False,
+    )
+    profile = installed_worker_profile("2000", heartbeat=True)
+    assert profile is not None
+    return RunCancellation(
+        user, NAMESPACE, parent.run_id, case.clock.now, case.identifiers, profile.limits
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_undispatched_closes_waits_and_preserves_history(
+    database: Database, evaluator: Evaluator
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    action = await cancellation(database, case)
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        waiting = await seed.node(action.run_id, "review", "waiting")
+        previous = await seed.node(action.run_id, "previous", "succeeded")
+        await seed.attempt(previous, "succeeded")
+        key = seed.new_id()
+        await writer.execute(
+            insert(wait).values(
+                id=key,
+                node_instance_id=waiting,
+                kind="approval",
+                status="open",
+                **seed.stamps(),
+            )
+        )
+        await writer.execute(
+            insert(approval_request).values(
+                id=seed.new_id(),
+                wait_id=key,
+                node_instance_id=waiting,
+                channel="inbox",
+                status="pending",
+                form={},
+                run_cost={},
+                delivery={"revision": 1},
+                **seed.stamps(),
+            )
+        )
+
+    async with database.read_snapshot() as reader:
+        preview = await action.preview(reader, 0, 50)
+    async with database.transaction() as writer:
+        outstanding = await action.apply(writer, preview.revision, "superseded")
+    async with database.read_transaction() as reader:
+        states = {
+            key: state
+            for key, state in await reader.execute(
+                select(node_instance.c.id, node_instance.c.status)
+            )
+        }
+        remaining = await namespace_outstanding_usage(
+            reader, case.binding.run.namespace_id
+        )
+        closed = await reader.scalar(select(wait.c.status))
+        approval = (
+            await reader.execute(
+                select(approval_request.c.status, approval_request.c.delivery)
+            )
+        ).one()
+        attempts = list(await reader.scalars(select(attempt.c.status)))
+
+    assert preview.cancellable
+    assert preview.nodes == 2
+    assert preview.attempts == 1
+    assert set(preview.node_ids) == {case.binding.node_id, waiting}
+    assert preview.attempt_ids == (case.binding.attempt_id,)
+    assert outstanding == remaining == 0
+    assert states == {
+        previous: "succeeded",
+        waiting: "cancelled",
+        case.binding.node_id: "cancelled",
+    }
+    assert sorted(attempts) == ["cancelled", "succeeded"]
+    assert closed == "cancelled"
+    assert tuple(approval) == ("cancelled", {"desired_state": "closed", "revision": 2})
+
+
+@pytest.mark.asyncio
+async def test_granted_cancel_persists_until_verified_closure(
+    database_settings: DatabaseSettings, evaluator: Evaluator
+) -> None:
+    database = Database(database_settings)
+    try:
+        case = await claim_case(database, evaluator)
+        await admit_expiry_run(database, case, "1h")
+        action = await cancellation(database, case)
+        grant = (await case.claim(database)).delivery
+        assert grant is not None
+        async with database.read_snapshot() as reader:
+            preview = await action.preview(reader, 0, 50)
+
+        async def apply() -> int:
+            async with database.transaction() as writer:
+                return await action.apply(writer, preview.revision, "stop")
+
+        counts = await asyncio.gather(apply(), apply())
+    finally:
+        await database.close()
+    reopened = Database(database_settings)
+    try:
+        async with reopened.read_transaction() as reader:
+            saved = (
+                await reader.execute(
+                    select(
+                        attempt.c.status,
+                        attempt.c.desired_state,
+                        attempt.c.cancel_cause,
+                        attempt.c.recovery_required,
+                    )
+                )
+            ).one()
+            held = await has_physical_attempt(reader, action.run_id)
+            charged = await namespace_outstanding_usage(
+                reader, case.binding.run.namespace_id
+            )
+        async with closed_grant(
+            reopened, case, grant.system, fault="not_started", seal=False
+        ) as (authority, current):
+            await close_cancelled_attempt(authority, current, personal_codex=True)
+        async with reopened.transaction() as writer:
+            repeated = await action.apply(writer, preview.revision, None)
+        async with reopened.read_transaction() as reader:
+            released = not await has_physical_attempt(reader, action.run_id)
+            kinds = list(await reader.scalars(select(event.c.kind)))
+    finally:
+        await reopened.close()
+
+    assert counts == [1, 1]
+    assert tuple(saved) == ("claimed", "cancel", "cancel", True)
+    assert held
+    assert charged == 1
+    assert repeated == 0
+    assert released
+    assert (
+        kinds.count("run.cancellation_requested") == kinds.count("run.cancelled") == 1
+    )
+    assert kinds.count("attempt.cancelled") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["target", "status", "deadline", "token", "session"])
+async def test_cancel_rechecks_before_mutation(
+    database: Database, evaluator: Evaluator, change: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    action = await cancellation(database, case)
+    async with database.read_snapshot() as reader:
+        preview = await action.preview(reader, 0, 50)
+    async with database.transaction() as writer:
+        if change == "target":
+            await writer.execute(update(run).values(target_key="new"))
+        elif change == "status":
+            await writer.execute(update(node_instance).values(status="running"))
+        elif change == "deadline":
+            case.clock.advance(3600)
+        elif change == "token":
+            await revoke_token(writer, action.principal.token_id)
+        else:
+            action = replace(action, session_active=lambda: False)
+    failure = (
+        TeamAuthorityInvalid if change in ("session", "token") else StaleCancellation
+    )
+
+    with pytest.raises(failure):
+        async with database.transaction() as writer:
+            await action.apply(writer, preview.revision, None)
+    async with database.read_transaction() as reader:
+        status = await reader.scalar(select(run.c.status))
+        intent = await reader.scalar(select(attempt.c.desired_state))
+
+    assert status == "running"
+    assert intent == "run"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "outstanding"),
+    [
+        ("", 0),
+        ("unverified", 1),
+        ("open_dispatcher", 1),
+        ("no_shutdown", 1),
+        ("lease", 1),
+    ],
+)
+async def test_cancel_after_worker_heartbeat_before_publication(
+    database: Database, evaluator: Evaluator, fault: str, outstanding: int
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    action = replace(await cancellation(database, case), personal_codex=True)
+    grant = (await case.claim(database)).delivery
+    assert grant is not None
+    async with closed_grant(database, case, grant.system, fault=fault):
+        pass
+    async with database.read_snapshot() as reader:
+        preview = await action.preview(reader, 0, 50)
+
+    async with database.transaction() as writer:
+        remaining = await action.apply(writer, preview.revision, None)
+    async with database.read_transaction() as reader:
+        held = await has_physical_attempt(reader, action.run_id)
+        events = list(await reader.scalars(select(event.c.kind)))
+        outcome = await reader.scalar(select(attempt.c.outcome))
+
+    assert remaining == outstanding
+    assert held == bool(outstanding)
+    assert events.count("attempt.cancelled") == 1 - outstanding
+    assert outcome is None
+
+
+@pytest.mark.asyncio
+async def test_stale_team_principal_cannot_cancel_after_operator_revocation(
+    database: Database, evaluator: Evaluator
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    directory = TeamDirectory()
+    owner = await person(database, directory)
+    namespace = case.binding.run.namespace_id
+    await grant(database, directory, owner, namespace)
+    action = replace(
+        await cancellation(database, case),
+        principal=Principal(
+            kind="user",
+            owner=owner,
+            token_id=case.identifiers.new(),
+            namespaces=(),
+            team_grants=(membership(namespace, viewer=True, operator=True),),
+            approve=False,
+            runtime=None,
+            platform=False,
+        ),
+        session_active=lambda: True,
+        browser_identity=True,
+    )
+    async with database.read_snapshot() as reader:
+        preview = await action.preview(reader, 0, 50)
+    async with database.transaction() as writer:
+        await writer.execute(update(directory.membership).values(operator=False))
+
+    with pytest.raises(TeamAuthorityInvalid):
+        async with database.transaction() as writer:
+            await action.apply(writer, preview.revision, None)
+    async with database.read_transaction() as reader:
+        status = await reader.scalar(select(run.c.status))
+        intent = await reader.scalar(select(attempt.c.desired_state))
+
+    assert status == "running"
+    assert intent == "run"

@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -29,6 +29,8 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
+| Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
+| Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
@@ -228,6 +230,25 @@ The [list](../src/kora/models/run_list.py) accepts optional `graph`, `target` an
 Each page has `items`, `observed_at` and `next_cursor`. Pass a non-null continuation as `cursor` with the same namespace, filters and `limit` (1–100, default 50). Each request takes a fresh snapshot and resumes strictly after the last creation time and run ID in descending order. Each summary gives the graph, pinned version ID, run ID, status, target key and creation, start and finish times. The creation event supplies the initiator's kind and owner. The pinned graph account ID and revision are separate. Missing evidence and unsupported target keys are null. Inputs, credentials, prompts and transcripts are excluded.
 
 The public read requires a bearer token. The hidden `GET /console/api/v1/namespaces/{ns}/runs` mirror requires a same-origin live session and rejects Authorization headers. Both recheck namespace read access (team Viewer) on every page, forbid caching and enforce a five-second read deadline and a 1 MiB response limit. The team worker listener exposes neither route.
+
+### Cancel a run
+
+Use a current personal namespace grant or both Viewer and Operator in team mode. Preview and apply require the same access. The operation covers the whole run. It preserves completed work, published artifacts and usage.
+
+| Action | CLI | Operating MCP |
+| --- | --- | --- |
+| Inspect impact | `kora cancel run_ID --namespace default --preview --json` | `kora_cancel(namespace="default", run_id="run_ID", preview=true)` |
+| Confirm that preview | `kora cancel run_ID --namespace default --revision SHA --reason "Superseded" --json` | `kora_cancel(namespace="default", run_id="run_ID", preview=false, revision=SHA, reason="Superseded")` |
+
+The CLI also accepts `kora cancel run_ID` as an explicit request to cancel the current state. It fetches a fresh preview once and submits that revision. Supply `--revision` to bind the action to a previously reviewed preview. MCP defaults to preview and requires the exact revision for apply. The Python client provides `preview_run_cancellation(namespace, run_id, cursor=...)` and `cancel_run(namespace, run_id, CancelRunRequest(revision=..., reason=...))`.
+
+The [preview](../src/kora/models/run_cancellation.py) reports `run_status`, `cancellable`, exact totals for unfinished nodes (`affected_nodes`) and active attempts that would receive a new stop request (`affected_attempts`). It also counts all nonterminal attempts as `outstanding_attempts`, including those already stopping. Each page contains up to 50 identities, ordered by node ID and then attempt ID in separate `node_ids` and `attempt_ids` arrays. Pass `next_cursor` back as the only GET query parameter `cursor`, CLI `--cursor` or MCP `cursor`. A null cursor ends the list. The SHA-256 revision covers the operator, namespace, run, target, pinned graph version, execution state and open waits across all pages. A changed revision invalidates the cursor.
+
+POST accepts a JSON object of at most 16 KiB containing the 64 lowercase hexadecimal digits of `revision` and an optional `reason` of 1–2,048 characters. Kora records the operator, revision and reason in the cancellation event. Keep secrets out of the reason. The API returns 403 for lost permission and 409 (`API006`) for stale or ineligible work, including an expired run deadline. Inspect a fresh preview before deciding again.
+
+A successful POST returns `run_id`, `status` and `outstanding_attempts`. A pending run with no nodes settles immediately as `cancelled`. An active run stops scheduling, cancels unfinished nodes and closes open waits. Its logical status becomes `cancelled`. The receipt says `cancellation_requested` while physical attempts still hold capacity. A request does not guarantee immediate interruption. After uncertain delivery, preview again. Applying again to an already cancelled run returns its current cleanup status without another event or a changed reason. Unverified work remains charged across restarts. See [execution and recovery](execution.md#operator-cancellation).
+
+Both endpoints prohibit caching. The personal console and team OIDC primary expose the same handlers under `/console/api/v1` outside OpenAPI. They require a live same-origin session and reject Authorization headers. POST also checks the exact Origin and session CSRF token. Worker listeners expose neither operation.
 
 ### Inspect recorded run cost
 
