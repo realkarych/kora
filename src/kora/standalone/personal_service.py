@@ -12,6 +12,11 @@ from tempfile import TemporaryDirectory
 
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -155,6 +160,9 @@ class PersonalService:
             run_cost=RunCostRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),
+            run_artifacts=RunArtifactsRoute(database, self.clock),
+            artifact_detail=ArtifactDetailRoute(database),
+            artifact_lineage=ArtifactLineageRoute(database, self.clock),
             console=console.routes(database, self.clock, authentication)
             if console
             else None,
