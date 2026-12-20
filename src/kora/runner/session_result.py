@@ -74,7 +74,7 @@ class FinalizationOrigin(BoundaryModel):
 
 class FinalizationImplementation(BoundaryModel):
     name: Literal["fake", "codex"]
-    version: Literal["fake-1", "0.178.0"]
+    version: Literal["fake-1", "0.179.0"]
 
     @model_validator(mode="after")
     def paired_version(self) -> Self:
