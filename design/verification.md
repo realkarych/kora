@@ -290,6 +290,8 @@ Use real components and conformance-tested fakes for internal behavior. At an ex
 
 [CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness and CI locks. Full scans cover the five locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
 
+The three `serde_json` exceptions tracked in [#2238](https://github.com/realkarych/kora/issues/2238) expire on 2027-01-19. Recheck them when a new CEL binding ships and remove them once the verified binding and its matching Rust lock resolve the findings.
+
 To run the full dependency and history checks locally with the scanners installed, use these commands.
 
 ```sh
