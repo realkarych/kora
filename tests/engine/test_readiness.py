@@ -2,6 +2,7 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
+from kora.api.graph_deployment_limits import READ
 from kora.db.connection import Database
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.engine.attempt_inputs import prepare_attempt_inputs, read_attempt_inputs
@@ -15,6 +16,10 @@ from kora.engine.graph_projection_paths import build_graph_cel_projection_paths
 from kora.engine.graph_resource_references import (
     GraphResourceScope,
     build_graph_resource_references,
+)
+from kora.engine.graph_version_identity import (
+    GraphVersionPin,
+    prepare_graph_version_identity,
 )
 from kora.engine.readiness import ReadinessRejected, prepare_readiness
 from kora.ir.graph_json import ObjectReader
@@ -131,9 +136,13 @@ async def readiness_source(
 
 
 async def save_readiness_source(
-    database: Database, scope: GraphResourceScope, raw: JsonObject
+    database: Database,
+    scope: GraphResourceScope,
+    raw: JsonObject,
+    *,
+    subgraph_retries: bool = False,
 ) -> CheckedExecutionContract:
-    text, saved = projection_inputs(raw)
+    text, saved = projection_inputs(raw, subgraph_retries=subgraph_retries)
     projection = build_graph_cel_projection_paths(text, saved, limits=LIMITS.projection)
     manifest = build_declared_command_manifests(text, limits=LIMITS.resources.logical)
     references = build_graph_resource_references(
@@ -144,7 +153,18 @@ async def save_readiness_source(
     refs = ObjectReader(references.text).object()
     saved["cel_projection_paths"] = ObjectReader(projection.text).object()
     saved["command_resources"] = ObjectReader(manifest.text).object()
-    prepared, pin = prepared_case(raw, {name: saved[name] for name in MEMBERS}, scope)
+    limits = READ if subgraph_retries else LIMITS
+    if subgraph_retries:
+        prepared = prepare_graph_version_identity(
+            raw, {name: saved[name] for name in MEMBERS}, limits=limits.identity
+        )
+        pin = GraphVersionPin(
+            scope.graph_id, scope.version_id, prepared.digests.execution_contract_digest
+        )
+    else:
+        prepared, pin = prepared_case(
+            raw, {name: saved[name] for name in MEMBERS}, scope
+        )
     async with database.transaction() as writer:
         await insert_case(Seeder(writer), scope, 1, prepared, refs)
     async with database.read_transaction() as reader:
@@ -153,11 +173,11 @@ async def save_readiness_source(
             scope.namespace_id,
             scope.graph_id,
             scope.version_id,
-            max_encoded_bytes=LIMITS.identity.max_encoded_bytes,
+            max_encoded_bytes=limits.identity.max_encoded_bytes,
         )
     assert acquired is not None
     return check_detached_execution_contract(
-        acquired, pin, scope, refs, (), limits=LIMITS
+        acquired, pin, scope, refs, (), limits=limits
     )
 
 
