@@ -844,6 +844,9 @@ def create_application(
             run_result,
             inbox=inbox.namespace_id if inbox else None,
             run_cost=run_cost,
+            run_artifacts=run_artifacts,
+            artifact_detail=artifact_detail,
+            artifact_lineage=artifact_lineage,
         )
     if team is not None:
         team.register(framework)

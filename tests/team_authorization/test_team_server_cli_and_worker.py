@@ -21,6 +21,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from sqlalchemy import update
 from starlette.types import ASGIApp
 from typer.testing import CliRunner
@@ -28,10 +30,14 @@ from typer.testing import CliRunner
 from kora.__main__ import compose_application
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
+from kora.api.console_assets import ConsoleAssets
+from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
+from kora.api.routes import RouteName
 from kora.api.serving import ApiServer, ServingSignals
 from kora.api.team_admin_routes import INSTANCE_ADMIN_ENV
+from kora.api.team_routes import TeamRoutes
 from kora.api.worker_agent_http import WorkerAgentHttpRoute
 from kora.client import KoraClient
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
@@ -57,6 +63,7 @@ from kora.models.team_http_worker import (
 )
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import ProcessDiagnostics
+from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
@@ -64,6 +71,8 @@ from kora.plugins.harness.codex.personal_result import (
     prepare_codex_artifacts,
 )
 from kora.protocols.identity import ProcessIdentity
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_http_worker_loop import (
     EXIT_CONFIGURATION as WORKER_EXIT_CONFIG,
 )
@@ -111,6 +120,7 @@ from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
+from tests.db.seed import Seeder
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import ISSUER, SUBJECT, client, signer
 from tests.team_authorization.test_team_worker import ANSWER, TeamCase, case
@@ -1046,6 +1056,78 @@ def test_worker_agent_route_requires_matching_deployment_team_execution(
     asyncio.run(database.close())
 
 
+def artifact_routes(app: ApiExchange) -> set[tuple[str, str, bool]]:
+    framework = app.application
+    assert isinstance(framework, FastAPI)
+    return {
+        (method, route.path, route.include_in_schema)
+        for route in framework.routes
+        if isinstance(route, APIRoute) and "/artifacts" in route.path
+        for method in route.methods or ()
+    }
+
+
+@pytest.mark.asyncio
+async def test_serve_team_artifacts_only_mount_on_oidc_primary(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    clock = AuthorityClock()
+    env = _base_server_env(tmp_path, _write_tls_material(tmp_path), 8480)
+    settings = read_team_server_settings(env, port=8480, worker_port=8481)
+    artifacts = AgentArtifacts(tmp_path / "artifacts")
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            settings.origin,
+            ConsoleAssets(b"<html><head></head></html>", {}),
+            database,
+            clock,
+            replace(
+                client, redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value
+            ),
+            transport,
+        )
+
+        split = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            artifacts,
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+        workers = build_team_server_apps(
+            replace(settings, worker_port=None),
+            database,
+            namespace_id,
+            artifacts,
+            clock,
+            api_capture.diagnostics,
+            preparer,
+        )
+
+    assert artifact_routes(split.primary) == {
+        ("GET", prefix + path, prefix == "")
+        for prefix in ("", "/console")
+        for path in (
+            "/api/v1/namespaces/{ns}/runs/{run}/artifacts",
+            "/api/v1/namespaces/{ns}/artifacts/{art}",
+            "/api/v1/namespaces/{ns}/artifacts/{art}/lineage",
+        )
+    }
+    assert split.worker is not None
+    assert not artifact_routes(split.worker)
+    assert workers.worker is None
+    assert not artifact_routes(workers.primary)
+
+
 @pytest.mark.asyncio
 async def test_serve_team_worker_port_bind_failure_returns_exit_70(
     tmp_path: Path,
@@ -1053,11 +1135,6 @@ async def test_serve_team_worker_port_bind_failure_returns_exit_70(
     client: object,
 ) -> None:
     from kora.__main__ import serving_deployment_preparer
-    from kora.api.console_assets import ConsoleAssets
-    from kora.api.routes import RouteName
-    from kora.api.team_routes import TeamRoutes
-    from kora.plugins.authentication.oidc_identity import OidcClient
-    from kora.standalone.team_authentication import team_routes
 
     assert isinstance(client, OidcClient)
     oidc_client = client

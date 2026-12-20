@@ -16,6 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
 from kora.api.graph_deployment_limits import READ
@@ -736,6 +741,9 @@ def build_team_server_apps(
         run_cost=RunCostRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),
+        run_artifacts=RunArtifactsRoute(database, clock),
+        artifact_detail=ArtifactDetailRoute(database),
+        artifact_lineage=ArtifactLineageRoute(database, clock),
         team=team,
         inbox=InboxRoutes(
             team.console,

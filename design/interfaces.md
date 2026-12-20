@@ -232,10 +232,21 @@ Use the separate read operations for published artifact metadata, bounded JSON p
 | HTTP under `/api/v1/namespaces/{ns}` | CLI | Operating MCP | Access and bounds |
 | --- | --- | --- | --- |
 | `GET /runs/{run}/artifacts` | `kora artifacts run_ID [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_artifacts` (`namespace`, `run_id`, optional `limit`, `cursor`) | Requires read access (Viewer in team mode). `limit` 1–100 (default 100), scoped keyset cursor in ascending artifact ID order. Metadata only. |
-| `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access; accepts no query parameters. `validation_result` and `digest_selection` are bounded at 16 KiB each. Inline or derived JSON previews are bounded at 16 KiB (depth 32) and included only with result (`transcripts`) access; otherwise `preview_redacted` is `true` and preview fields are omitted. |
+| `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access and accepts no query parameters. Each of `validation_result`, `digest_selection` and the JSON preview has a 16 KiB limit and maximum depth of 32. Viewing the preview requires result (`transcripts`) access. |
 | `GET /artifacts/{art}/lineage` | `kora lineage art_ID --direction upstream\|downstream [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_lineage` (`namespace`, `artifact_id`, `direction`, optional `limit`, `cursor`) | Requires read access. `direction` is required (`upstream` or `downstream`). `limit` 1–100 (default 100), scoped keyset cursor in ascending `(input_name, peer_artifact_id)` order. Returns edges only when both anchor and peer are published in the requested namespace. |
 
-Large payload streaming downloads are deferred and not part of these metadata and bounded-preview endpoints.
+Artifact detail always includes all four preview fields. Interpret the flags and source together, since a complete JSON value can itself be `null`.
+
+| Preview state | `preview_redacted` | `preview_truncated` | `preview_source` | `preview` |
+| --- | --- | --- | --- | --- |
+| No result access | `true` | `false` | `null` | `null` |
+| No source | `false` | `false` | `null` | `null` |
+| Over the preview limit | `false` | `true` | `inline` or `derived_payload` | `null` |
+| Complete | `false` | `false` | `inline` or `derived_payload` | JSON value |
+
+The HTTPS console mirrors each configured reader under `/console/api/v1/namespaces/{ns}` using the same database, handlers, limits and cursor scope. These GET routes stay outside OpenAPI, require a same-origin request with a live session and reject any `Authorization` header. The public routes require a bearer token. When all three readers are mounted, both console documents include `<meta name="kora-artifacts" content="enabled" />`. This internal hint describes route availability only. Each request checks current access.
+
+With OIDC enabled, `kora serve-team` mounts both sets of artifact routes on the user-facing primary listener. Dedicated worker listeners and the worker-only primary expose neither set. Large payload downloads remain deferred.
 
 ### Review a team result
 
