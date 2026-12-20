@@ -211,15 +211,29 @@ class TeamAdminRoutes:
         app.add_api_route(
             RouteName.ADMIN_MEMBERSHIP.value,
             self.membership_endpoint,
-            methods=list(ROUTE_METHODS[RouteName.ADMIN_MEMBERSHIP]),
-            operation_id="manage_membership",
+            methods=["PUT"],
+            operation_id="put_membership",
+            responses=errors,
+        )
+        app.add_api_route(
+            RouteName.ADMIN_MEMBERSHIP.value,
+            self.membership_endpoint,
+            methods=["DELETE"],
+            operation_id="delete_membership",
             responses=errors,
         )
         app.add_api_route(
             RouteName.ADMIN_GRAPH_ACCOUNT.value,
             self.graph_account_endpoint,
-            methods=list(ROUTE_METHODS[RouteName.ADMIN_GRAPH_ACCOUNT]),
-            operation_id="manage_graph_account",
+            methods=["GET"],
+            operation_id="get_graph_account",
+            responses=errors,
+        )
+        app.add_api_route(
+            RouteName.ADMIN_GRAPH_ACCOUNT.value,
+            self.graph_account_endpoint,
+            methods=["PUT"],
+            operation_id="put_graph_account",
             responses=errors,
         )
         app.add_api_route(

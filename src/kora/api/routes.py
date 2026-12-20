@@ -206,18 +206,25 @@ class ActiveRoute:
 
 class ActiveCatalog:
     def __init__(self, application: FastAPI) -> None:
-        routes: list[ActiveRoute] = []
+        first: dict[RouteName, APIRoute] = {}
+        methods_by_name: dict[RouteName, frozenset[str]] = {}
         for route in application.routes:
             if not isinstance(route, APIRoute) or route.path not in set(RouteName):
                 raise ValueError("The API handler inventory is invalid.")
             name = RouteName(route.path)
             methods = frozenset(route.methods or ())
+            existing = methods_by_name.get(name, frozenset())
+            if not methods or methods & existing:
+                raise ValueError("The API handler inventory is invalid.")
+            first.setdefault(name, route)
+            methods_by_name[name] = existing | methods
+        if not REQUIRED_ROUTES <= methods_by_name.keys():
+            raise ValueError("The API handler inventory is invalid.")
+        routes: list[ActiveRoute] = []
+        for name, methods in methods_by_name.items():
             if methods != ROUTE_METHODS[name]:
                 raise ValueError("The API handler inventory is invalid.")
-            routes.append(ActiveRoute(route, name, methods))
-        names = {route.name for route in routes}
-        if len(names) != len(routes) or not REQUIRED_ROUTES <= names:
-            raise ValueError("The API handler inventory is invalid.")
+            routes.append(ActiveRoute(first[name], name, methods))
         self.routes = tuple(routes)
 
     def match(self, scope: Scope) -> ActiveRoute | None:

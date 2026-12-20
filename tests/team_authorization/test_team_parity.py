@@ -16,6 +16,7 @@ from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.team_admin_routes import TeamAdminRoutes
 from kora.api.team_routes import TeamRoutes
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
@@ -66,6 +67,20 @@ PRIVATE_WORKER_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/attempts/{}/usage"),
         ("POST", "/api/v1/attempts/{}/heartbeat"),
         ("POST", "/api/v1/attempts/{}/agent"),
+        ("POST", "/api/v1/worker-agent/attempts/{}/seal"),
+        ("POST", "/api/v1/worker-agent/attempts/{}/complete"),
+    }
+)
+TEAM_ADMIN_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/namespaces/{}/memberships"),
+        ("PUT", "/api/v1/namespaces/{}/memberships/{}"),
+        ("DELETE", "/api/v1/namespaces/{}/memberships/{}"),
+        ("GET", "/api/v1/namespaces/{}/graphs/{}/account"),
+        ("PUT", "/api/v1/namespaces/{}/graphs/{}/account"),
+        ("POST", "/api/v1/admin/identities"),
+        ("PATCH", "/api/v1/admin/identities/{}"),
+        ("DELETE", "/api/v1/admin/tokens/{}"),
     }
 )
 STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
@@ -486,3 +501,48 @@ def test_classification_reports_worker_and_unclassified_leaks() -> None:
         "unclassified: GET /api/v1/admin/debug",
         "unclassified: POST /api/v1/auth/session",
     ]
+
+
+@pytest.mark.asyncio
+async def test_team_admin_openapi_operations_have_unique_ids_and_static_parity(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+) -> None:
+    clock = AuthorityClock()
+    identifiers = IdentifierGenerator(clock.now)
+    async with AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            transport,
+        )
+        exchange = create_application(
+            team.authenticator,
+            api_capture.diagnostics,
+            clock,
+            RequestIds(),
+            team=team,
+            team_admin=TeamAdminRoutes(
+                database=database,
+                clock=clock,
+                identifiers=identifiers,
+                instance_admins=frozenset(),
+            ),
+        )
+    framework = exchange.application
+    assert isinstance(framework, FastAPI)
+
+    schema = parse_json_object(framework.openapi())
+    paths = schema["paths"]
+    assert isinstance(paths, dict)
+    operations = schema_operations(paths)
+    operation_ids = _operation_ids(paths)
+
+    assert TEAM_ADMIN_OPERATIONS <= operations
+    assert not (operations & PRIVATE_WORKER_OPERATIONS)
+    assert len(operation_ids) == len(set(operation_ids))
+    assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
