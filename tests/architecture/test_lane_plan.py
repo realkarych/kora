@@ -173,6 +173,21 @@ def test_unknown_modules_use_the_90th_percentile_and_known_modules_scale() -> No
         ] == [rate] * 4
 
 
+@pytest.mark.parametrize(("fast_count", "rate"), [(170, 10), (169, 900), (90, 900)])
+def test_unknown_module_weights_cap_test_count_at_the_mean_module_size(
+    fast_count: int, rate: int
+) -> None:
+    durations = {
+        "tests/test_large.py": Record(10 * fast_count, fast_count),
+        "tests/test_slow.py": Record(9000, 10),
+    }
+    nodes = module_nodes("tests/test_new.py", 12)
+
+    estimated = estimates(nodes, durations)
+
+    assert estimated == dict.fromkeys(nodes, rate)
+
+
 def test_unknown_modules_use_the_single_recorded_module_rate() -> None:
     durations = {"tests/test_recorded.py": Record(15, 2)}
     nodes = module_nodes("tests/test_new.py", 2)

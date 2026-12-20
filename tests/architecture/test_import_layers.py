@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from scripts.ci.editorial_scope import COMMAND_FILES
 from tests.support.ast_modules import (
     SourceModule,
     Violation,
@@ -241,7 +242,9 @@ def imported_modules(
         ):
             target = dynamic_target(node)
             if target is not None and (
-                is_within(target, ROOT_PACKAGE) or is_within(target, CEL_BINDING)
+                target in known
+                or is_within(target, ROOT_PACKAGE)
+                or is_within(target, CEL_BINDING)
             ):
                 yield ImportedModule(node.lineno, target, dynamic=True)
 
@@ -497,6 +500,24 @@ def test_server_free_packages_never_reach_server_packages() -> None:
     reach = server_reach(source_root)
 
     assert reach == {}
+
+
+def test_focused_command_tests_have_no_other_test_consumers() -> None:
+    focused = frozenset(
+        dotted_name(REPOSITORY_ROOT / path, REPOSITORY_ROOT) for path in COMMAND_FILES
+    )
+    names = {Path(path).stem for path in COMMAND_FILES}
+    modules = source_modules(REPOSITORY_ROOT, "tests", PYTHON_SOURCES)
+
+    consumers = set[str]()
+    for module in modules:
+        text = module.path.read_text(encoding="utf-8")
+        if any(name in text for name in names) and any(
+            imported.target in focused for imported in imported_modules(module, focused)
+        ):
+            consumers.add(module.name)
+
+    assert consumers == set()
 
 
 def test_control_plane_never_imports_compiler() -> None:

@@ -311,7 +311,7 @@ jobs:
       offline_build: ${{ steps.completion.outputs.offline_build }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix: ${{ fromJSON(needs.scaffold-plan.outputs.macos) }}
     defaults:
       run:
@@ -494,7 +494,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix: ${{ fromJSON(needs.scaffold-plan.outputs.macos_general) }}
     defaults:
       run:
@@ -716,9 +716,22 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
-          for target in "${targets[@]}"; do
-            uv run --no-sync pytest -q -m '' "$target"
-          done
+          check_targets() {
+            for target in "${targets[@]}"; do
+              uv run --no-sync pytest -q -m '' "$target"
+            done
+          }
+          check_targets
+          if [[ $COMPONENT == commands ]]; then
+            bash scripts/ci/setup_uv_cache.sh 3.15.3
+            project="$(mktemp -d "$RUNNER_TEMP/kora-commands.XXXXXXXX")"
+            git archive "$KORA_WORKFLOW_REVISION" | tar -x -C "$project"
+            cd "$project"
+            export PYTHONPATH="$PWD/src" UV_PYTHON=3.15.3
+            bash scripts/ci/scaffold_lane.sh dependencies
+            test "$(uv run --no-sync python --version)" = "Python $UV_PYTHON"
+            check_targets
+          fi
       - name: Install locked evidence dependencies
         id: dependencies
         if: ${{ needs.change-scope.outputs.full != 'false' }}
@@ -751,6 +764,16 @@ jobs:
             scaffold-evidence "$KORA_SCAFFOLD_RUN" "$KORA_SCAFFOLD_ATTEMPT" \
             "$KORA_CHECKOUT_REVISION" "$KORA_REQUESTED_REVISION" "$KORA_SCAFFOLD_LANES" \
             "$KORA_EVENT_NAME"
+      - name: Prepare candidate lane durations
+        if: ${{ success() && steps.verification.outcome == 'success' && github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: uv run --no-sync python -m tests.scaffold_evidence durations scaffold-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ success() && steps.verification.outcome == 'success' && github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        with:
+          name: scaffold-durations-attempt-${{ github.run_attempt }}
+          path: scripts/ci/lane_durations.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Record join workflow cancellation
         id: workflow_cancellation
         if: ${{ cancelled() }}

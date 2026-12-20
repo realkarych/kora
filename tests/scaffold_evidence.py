@@ -30,6 +30,7 @@ from scripts.ci.lane_plan import (
     UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES,
     Child,
     Durations,
+    Plan,
     Table,
     assign,
     identity,
@@ -800,6 +801,13 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
                     ),
                 }
             )
+    rows["linux"].sort(key=lambda row: str(row["lane"]).startswith("general-"))
+    rows["macos"].sort(
+        key=lambda row: (
+            row["lane"] in INSTALLED_STORAGE_LANES,
+            row["lane"] in ("local-runtime", EXTRA_RUNTIME_LANE),
+        )
+    )
     return rows
 
 
@@ -900,15 +908,8 @@ def require_assignment(
 
 
 def lane_timings(
-    directory: Path, key: str, lane: str, count: int, table: Table
+    directory: Path, key: str, lane: str, children: tuple[Child, ...]
 ) -> list[ChildTiming]:
-    nodes = general_nodes(validated_collection(directory / "complete.txt"))
-    plan = assign(
-        nodes,
-        environment_durations(table, key),
-        count,
-        maximum_lanes=general_lane_limit(key),
-    )
     return [
         ChildTiming(
             key,
@@ -917,9 +918,7 @@ def lane_timings(
             child.milliseconds,
             sum(junit_milliseconds(directory / f"{name}.xml").values()),
         )
-        for name, child in zip(
-            CHILD_NAMES, plan[general_lanes(count).index(lane)], strict=True
-        )
+        for name, child in zip(CHILD_NAMES, children, strict=True)
     ]
 
 
@@ -928,9 +927,24 @@ def observed_timings(
 ) -> Iterator[list[ChildTiming]]:
     for system, python, _ in ENVIRONMENTS:
         key = environment_key(system, python)
-        for lane in evidenced_general_lanes(system, counts[key], event):
+        reference: frozenset[str] | None = None
+        plan: Plan = ()
+        for index, lane in enumerate(
+            evidenced_general_lanes(system, counts[key], event)
+        ):
             directory = root / artifact_name(run_attempt, system, python, lane)
-            yield lane_timings(directory, key, lane, counts[key], table)
+            collected = frozenset(validated_collection(directory / "complete.txt"))
+            if reference is None:
+                reference = collected
+                plan = assign(
+                    general_nodes(reference),
+                    environment_durations(table, key),
+                    counts[key],
+                    maximum_lanes=general_lane_limit(key),
+                )
+            elif collected != reference:
+                raise EvidenceFailure("general lanes collected different tests")
+            yield lane_timings(directory, key, lane, plan[index])
 
 
 def report_timings(
