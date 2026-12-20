@@ -46,6 +46,9 @@ class RouteName(StrEnum):
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
     ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
+    CONSOLE_BOUND_INBOX = "/console" + BOUND_INBOX
+    CONSOLE_BOUND_REVIEW = "/console" + BOUND_REVIEW
+    CONSOLE_BOUND_ANSWER = "/console" + BOUND_ANSWER
     CONSOLE_INBOX = "/console/api/v1/namespaces/{ns}/inbox"
     CONSOLE_REVIEW = "/console/api/v1/namespaces/{ns}/inbox/{item}"
     CONSOLE_ANSWER = "/console/api/v1/namespaces/{ns}/inbox/{item}/respond"
@@ -107,6 +110,9 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
     RouteName.CONSOLE_RUN_LIST: frozenset({"GET"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
+    RouteName.CONSOLE_BOUND_INBOX: frozenset({"GET"}),
+    RouteName.CONSOLE_BOUND_REVIEW: frozenset({"GET"}),
+    RouteName.CONSOLE_BOUND_ANSWER: frozenset({"POST"}),
     RouteName.CONSOLE_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
@@ -249,7 +255,18 @@ class ActiveCatalog:
 
     def match(self, scope: Scope) -> ActiveRoute | None:
         for route in self.routes:
-            matched, _ = route.route.matches(scope)
+            matched, child = route.route.matches(scope)
             if matched in (Match.FULL, Match.PARTIAL):
+                if (
+                    route.name
+                    in (
+                        RouteName.REVIEW,
+                        RouteName.CONSOLE_REVIEW,
+                        RouteName.ANSWER,
+                        RouteName.CONSOLE_ANSWER,
+                    )
+                    and child["path_params"]["item"] == "bound"
+                ):
+                    continue
                 return route
         return None

@@ -79,7 +79,9 @@ BROWSER_HEADERS = (
 )
 
 
-def auth_mode_document(html: bytes, *, oidc: bool, artifacts: bool = False) -> bytes:
+def auth_mode_document(
+    html: bytes, *, oidc: bool, artifacts: bool = False, bound_inbox: bool = False
+) -> bytes:
     mode = b"oidc" if oidc else b"local"
     marker = html.lower().find(b"</head>")
     if marker == -1:
@@ -87,6 +89,8 @@ def auth_mode_document(html: bytes, *, oidc: bool, artifacts: bool = False) -> b
     tag = b'<meta name="kora-auth-mode" content="' + mode + b'" />\n  '
     if artifacts:
         tag += b'<meta name="kora-artifacts" content="enabled" />\n  '
+    if bound_inbox:
+        tag += b'<meta name="kora-bound-inbox" content="enabled" />\n  '
     return html[:marker] + tag + html[marker:]
 
 
@@ -159,6 +163,7 @@ class ConsoleRoutes:
         artifact_detail: ArtifactDetailRoute | None = None,
         artifact_lineage: ArtifactLineageRoute | None = None,
         run_list: RunListRoute | None = None,
+        bound_inbox: bool = False,
     ) -> None:
         readers = (run_artifacts, artifact_detail, artifact_lineage)
         if any(
@@ -170,6 +175,7 @@ class ConsoleRoutes:
             self.assets.html,
             oidc=self.authenticate_browser is not None,
             artifacts=all(reader is not None for reader in readers),
+            bound_inbox=bound_inbox,
         )
 
         async def page() -> Response:
