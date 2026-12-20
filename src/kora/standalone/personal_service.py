@@ -1,10 +1,13 @@
 import asyncio
+import errno
 import fcntl
 import os
+import stat
 import sys
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, closing
 from dataclasses import replace
+from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
@@ -47,7 +50,14 @@ from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
 from kora.models.workers import WorkerRegistration
-from kora.observability import ComponentLogger, ProcessDiagnostics
+from kora.observability import (
+    CATALOG,
+    ComponentLogger,
+    EventSpec,
+    FieldKind,
+    Level,
+    ProcessDiagnostics,
+)
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.adapter import CodexHarness
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -348,6 +358,69 @@ def personal_https(
     return loopback_tls(environment, port), environment[TLS_ORIGIN_VARIABLE]
 
 
+class PersonalStartupRefusal(StrEnum):
+    UNSUPPORTED_PLATFORM = "unsupported_platform"
+    EXECUTABLE_RELATIVE = "executable_relative"
+    EXECUTABLE_SYMLINK = "executable_symlink"
+    EXECUTABLE_MISSING = "executable_missing"
+    EXECUTABLE_NOT_FILE = "executable_not_file"
+    EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
+    BINARY_MISMATCH = "binary_mismatch"
+    INSTALLATION_REFUSED = "installation_refused"
+    STATE_PREPARATION_FAILED = "state_preparation_failed"
+    STATE_FILESYSTEM_ERROR = "state_filesystem_error"
+    STATE_LOCKED = "state_locked"
+    OS_ERROR = "os_error"
+
+
+PERSONAL_STARTUP_REFUSED: EventSpec = CATALOG.register(
+    EventSpec(
+        "standalone.personal_startup_refused",
+        COMPONENT,
+        Level.ERROR,
+        "personal service startup refused",
+        {"reason": FieldKind.STRING},
+    )
+)
+
+
+def _refuse_personal(
+    diagnostics: ProcessDiagnostics,
+    log: ComponentLogger,
+    reason: PersonalStartupRefusal,
+) -> int:
+    diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, reason=reason.value)
+    return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
+
+
+def classify_executable_error(error: OSError) -> PersonalStartupRefusal:
+    """Map an executable inspection OS error to a bounded startup refusal code."""
+    if error.errno == errno.ELOOP:
+        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    if error.errno in {errno.ENOENT, errno.ENOTDIR}:
+        return PersonalStartupRefusal.EXECUTABLE_MISSING
+    if error.errno in {errno.EACCES, errno.EPERM}:
+        return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+    return PersonalStartupRefusal.OS_ERROR
+
+
+def executable_refusal(executable: Path) -> PersonalStartupRefusal | None:
+    """Return a bounded refusal code when the personal executable path is unsuitable."""
+    if not executable.is_absolute():
+        return PersonalStartupRefusal.EXECUTABLE_RELATIVE
+    try:
+        info = executable.lstat()
+    except OSError as error:
+        return classify_executable_error(error)
+    if stat.S_ISLNK(info.st_mode):
+        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    if not stat.S_ISREG(info.st_mode):
+        return PersonalStartupRefusal.EXECUTABLE_NOT_FILE
+    if not os.access(executable, os.X_OK):
+        return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+    return None
+
+
 def serve_personal(
     executable: Path,
     port: int,
@@ -373,23 +446,36 @@ def serve_personal(
         return service.application(preparer, console, webhook_secrets=webhook_secrets)
 
     try:
-        if (
-            sys.platform != "darwin"
-            or not executable.is_absolute()
-            or not executable.is_file()
-            or not os.access(executable, os.X_OK)
-        ):
-            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
+        if sys.platform != "darwin":
+            return _refuse_personal(
+                diagnostics, log, PersonalStartupRefusal.UNSUPPORTED_PLATFORM
+            )
+        refusal = executable_refusal(executable)
+        if refusal is not None:
+            return _refuse_personal(diagnostics, log, refusal)
         verify_personal_installation()
         tls_context, origin = https or (None, None)
         if origin is not None:
             console = InstalledConsole.load(origin)
         with TemporaryDirectory(prefix="kora-codex-verification-") as temporary:
-            verified_copy(executable, Path(temporary))
+            try:
+                verified_copy(executable, Path(temporary))
+            except OSError as error:
+                return _refuse_personal(
+                    diagnostics, log, classify_executable_error(error)
+                )
         settings = prepare_local_state(Path.cwd(), clock, diagnostics, sys.stdout)
         root = settings.sqlite_path.parent
         with closing(open_local_directory(root)) as owner:
-            fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                reason = (
+                    PersonalStartupRefusal.STATE_LOCKED
+                    if error.errno in {errno.EAGAIN, errno.EWOULDBLOCK}
+                    else PersonalStartupRefusal.OS_ERROR
+                )
+                return _refuse_personal(diagnostics, log, reason)
             return serve_sqlite(
                 settings,
                 port,
@@ -402,11 +488,21 @@ def serve_personal(
             )
     except ServingFailure as error:
         return refuse(log, error.reason, 78)
-    except (
-        InstallationRefused,
-        PersonalTurnError,
-        StartupRefused,
-        FilesystemError,
-        OSError,
-    ):
-        return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
+    except InstallationRefused:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.INSTALLATION_REFUSED
+        )
+    except PersonalTurnError:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.BINARY_MISMATCH
+        )
+    except StartupRefused:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.STATE_PREPARATION_FAILED
+        )
+    except FilesystemError:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.STATE_FILESYSTEM_ERROR
+        )
+    except OSError:
+        return _refuse_personal(diagnostics, log, PersonalStartupRefusal.OS_ERROR)

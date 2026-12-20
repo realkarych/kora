@@ -1,6 +1,8 @@
 import asyncio
+import errno
 import json
 import ssl
+import sys
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -33,7 +35,14 @@ from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.console import InstalledConsole
 from kora.standalone.personal_exchange import PersonalClient
-from kora.standalone.personal_service import PersonalService, personal_https
+from kora.standalone.personal_service import (
+    PersonalService,
+    PersonalStartupRefusal,
+    classify_executable_error,
+    executable_refusal,
+    personal_https,
+    serve_personal,
+)
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
@@ -92,6 +101,198 @@ def test_personal_console_requires_explicit_complete_loopback_tls(
 
     assert ordinary is None
     assert mismatch.value.reason is ServingRefusal.TLS_CONFIGURATION
+
+
+@pytest.mark.parametrize(
+    ("errno_value", "detail", "expected"),
+    [
+        (
+            errno.ELOOP,
+            "Too many levels of symbolic links",
+            PersonalStartupRefusal.EXECUTABLE_SYMLINK,
+        ),
+        (
+            errno.ENOENT,
+            "No such file or directory",
+            PersonalStartupRefusal.EXECUTABLE_MISSING,
+        ),
+        (
+            errno.ENOTDIR,
+            "Not a directory",
+            PersonalStartupRefusal.EXECUTABLE_MISSING,
+        ),
+        (
+            errno.EACCES,
+            "Permission denied",
+            PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED,
+        ),
+        (
+            errno.EPERM,
+            "Operation not permitted",
+            PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED,
+        ),
+        (
+            errno.EIO,
+            "raw-os-detail-sentinel",
+            PersonalStartupRefusal.OS_ERROR,
+        ),
+    ],
+)
+def test_personal_startup_classifies_executable_os_errors(
+    errno_value: int, detail: str, expected: PersonalStartupRefusal
+) -> None:
+    error = OSError(errno_value, detail, "/private/codex")
+
+    reason = classify_executable_error(error)
+
+    assert reason is expected
+    assert "/private/codex" not in reason.value
+    assert detail not in reason.value
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "relative",
+        "symlink",
+        "dangling_symlink",
+        "symlink_loop",
+        "missing",
+        "not_a_directory",
+        "directory",
+        "not_executable",
+    ],
+)
+def test_personal_startup_distinguishes_executable_refusal_categories(
+    tmp_path: Path, case: str
+) -> None:
+    private_root = tmp_path / "private-codex-sentinel"
+    private_root.mkdir()
+    real_binary = private_root / "codex-real"
+    real_binary.write_bytes(b"binary")
+    real_binary.chmod(0o755)
+    expected: PersonalStartupRefusal
+    if case == "relative":
+        target = Path("relative/codex")
+        expected = PersonalStartupRefusal.EXECUTABLE_RELATIVE
+    elif case == "symlink":
+        target = private_root / "codex-link"
+        target.symlink_to(real_binary)
+        expected = PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    elif case == "dangling_symlink":
+        target = private_root / "codex-dangling"
+        target.symlink_to(private_root / "absent-target")
+        expected = PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    elif case == "symlink_loop":
+        first = private_root / "loop-a"
+        second = private_root / "loop-b"
+        first.symlink_to(second)
+        second.symlink_to(first)
+        target = first / "codex"
+        expected = PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    elif case == "missing":
+        target = private_root / "missing-codex"
+        expected = PersonalStartupRefusal.EXECUTABLE_MISSING
+    elif case == "not_a_directory":
+        target = real_binary / "codex"
+        expected = PersonalStartupRefusal.EXECUTABLE_MISSING
+    elif case == "directory":
+        target = private_root / "codex-dir"
+        target.mkdir()
+        expected = PersonalStartupRefusal.EXECUTABLE_NOT_FILE
+    else:
+        target = private_root / "codex-non-exec"
+        target.write_bytes(b"binary")
+        target.chmod(0o644)
+        expected = PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+
+    reason = executable_refusal(target)
+
+    assert reason is expected
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("symlink", PersonalStartupRefusal.EXECUTABLE_SYMLINK),
+        ("symlink_loop", PersonalStartupRefusal.EXECUTABLE_SYMLINK),
+        ("missing", PersonalStartupRefusal.EXECUTABLE_MISSING),
+        ("directory", PersonalStartupRefusal.EXECUTABLE_NOT_FILE),
+        ("not_executable", PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED),
+        ("relative", PersonalStartupRefusal.EXECUTABLE_RELATIVE),
+    ],
+)
+def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
+    tmp_path: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    case: str,
+    expected: PersonalStartupRefusal,
+) -> None:
+    private_root = tmp_path / "private-path-sentinel"
+    private_root.mkdir()
+    real_binary = private_root / "codex-real"
+    real_binary.write_bytes(b"binary")
+    real_binary.chmod(0o755)
+    if case == "symlink":
+        executable = private_root / "codex-link"
+        executable.symlink_to(real_binary)
+    elif case == "symlink_loop":
+        first = private_root / "loop-a"
+        second = private_root / "loop-b"
+        first.symlink_to(second)
+        second.symlink_to(first)
+        executable = first / "codex"
+    elif case == "missing":
+        executable = private_root / "missing-codex"
+    elif case == "directory":
+        executable = private_root / "codex-dir"
+        executable.mkdir()
+    elif case == "not_executable":
+        executable = private_root / "codex-non-exec"
+        executable.write_bytes(b"binary")
+        executable.chmod(0o644)
+    else:
+        executable = Path("relative/codex")
+    expected_reason = (
+        expected
+        if sys.platform == "darwin"
+        else PersonalStartupRefusal.UNSUPPORTED_PLATFORM
+    )
+    log = api_capture.diagnostics.logger(COMPONENT)
+
+    code = serve_personal(
+        executable,
+        0,
+        SystemClock(),
+        api_capture.diagnostics,
+        log,
+        preparer,
+        https=None,
+    )
+    records = api_capture.finish()
+    encoded = json.dumps(records)
+    standalone_events = [
+        record
+        for record in records
+        if record["event"] == "standalone.personal_startup_refused"
+    ]
+    api_events = [
+        record for record in records if record["event"] == "api.serving_refused"
+    ]
+
+    assert code == 78
+    assert len(standalone_events) == 1
+    assert standalone_events[0]["component"] == "standalone"
+    assert standalone_events[0]["level"] == "ERROR"
+    assert standalone_events[0]["reason"] == expected_reason.value
+    assert len(api_events) == 1
+    assert api_events[0]["reason"] == "worker_configuration"
+    assert "private-path-sentinel" not in encoded
+    assert str(tmp_path) not in encoded
+    assert "Too many levels of symbolic links" not in encoded
+    assert "No such file or directory" not in encoded
+    assert "Permission denied" not in encoded
 
 
 async def console_results(

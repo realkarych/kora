@@ -78,6 +78,8 @@ SCHEDULER_READBACK_UNKNOWN = (
     "root_lookup=unknown root_outcomes=unknown"
 )
 FIXTURE_SQL_KEY = ' \nWHERE (id COLLATE "BINARY") = ? AND '
+CANDIDATE_PREFIX = "SELECT CASE WHEN CASE WHEN ("
+PARENT_PREFIX = "SELECT CASE WHEN (? + "
 CANDIDATE_SOURCE = "\nFROM main.node_instance INDEXED BY ix_claim_node_locator"
 PARENT_SOURCE = "\nFROM main.run INDEXED BY ix_run_input_locator"
 WAIT_INSERT = (
@@ -89,11 +91,16 @@ WAIT_INSERT = (
 def recovery_statement(statement: str) -> tuple[RecoveryPhase, int] | None:
     if statement == WAIT_INSERT:
         return "wait_insert", 1
-    if statement.startswith("SELECT CASE WHEN "):
-        if CANDIDATE_SOURCE + FIXTURE_SQL_KEY in statement:
-            return "candidate", -1
-        if PARENT_SOURCE + FIXTURE_SQL_KEY in statement:
-            return "managed_parent", -1
+    if (
+        statement.startswith(CANDIDATE_PREFIX)
+        and CANDIDATE_SOURCE + FIXTURE_SQL_KEY in statement
+    ):
+        return "candidate", -1
+    if (
+        statement.startswith(PARENT_PREFIX)
+        and PARENT_SOURCE + FIXTURE_SQL_KEY in statement
+    ):
+        return "managed_parent", -1
     return None
 
 
@@ -547,6 +554,13 @@ async def test_scheduler_rotates_past_future_wait_and_recovers_terminal_parent(
     assert all(wake == cutoff + timedelta(seconds=1) for _, wake in observed)
     assert [node for node, _ in observed] == sorted(node for node, _ in observed)
     assert unexpected is None
+    assert evidence is None or (
+        evidence.loss is None
+        and sum(
+            mark.phase == "wait_insert" and mark.returned for mark in evidence.marks
+        )
+        == len(accepted)
+    )
     assert database.units_in_flight() == 0
 
 

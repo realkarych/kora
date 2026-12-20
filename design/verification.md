@@ -50,6 +50,12 @@ This exercises one native session outside CI. Use the installed check below for 
 
 From a trusted checkout use the versions above, the [pinned Codex executable](#codex-with-a-chatgpt-subscription) and a ChatGPT sign-in. Choose a new private installation and state directory. The [live check](../tests/plugins/harness/codex/live_graph.py) spends subscription usage on two synthetic batches. It compiles and deploys once, triggers twice, verifies the classifications, stops the server, then compares both saved results and usage after restart.
 
+Building the wheel inside `scripts/install_personal.sh` requires Node 24 and `pnpm` on `PATH` matching the pinned [Node version](../web/.node-version) and [web manifest](../web/package.json). When building without network access from a populated local `pnpm` store, set `KORA_BUILD_OFFLINE=1` so the build hook runs `pnpm --dir web install --frozen-lockfile --offline`.
+
+The personal service opens the Codex executable with `O_NOFOLLOW` and refuses symlinks. When Codex is installed through a Homebrew cask, `/opt/homebrew/bin/codex` is typically a symlink; pass the real resolved regular binary path instead (for example `codex="$(realpath /opt/homebrew/bin/codex)"`). Passing a symlink logs `standalone.personal_startup_refused` with `reason: "executable_symlink"` before `api.serving_refused` (`reason: "worker_configuration"`).
+
+`kora doctor --state-root` is strictly for local-runner state roots containing `runner.json` (used with `KORA_DATABASE_URL`). Personal `kora api` `.kora-data` directories intentionally omit `runner.json` and reject `KORA_DATABASE_URL`, so `kora doctor --state-root` does not apply to them.
+
 ```sh
 base="$HOME/.local/share/kora"
 codex=/absolute/path/to/codex-aarch64-apple-darwin
