@@ -9,10 +9,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 
+from kora.api.console_routes import ConsoleRoutes
+from kora.api.console_sessions import BrowserIdentity, ConsoleSession, ConsoleSessions
 from kora.api.exchange import current_exchange
 from kora.api.graph_deployment_route import BodyRejected, read_json_body
 from kora.api.responses import error_response
-from kora.api.routes import RouteName
+from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_event_route import refusal
 from kora.db.connection import (
     Database,
@@ -131,6 +133,40 @@ def _parse_list_query(
     return None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _Session:
+    sessions: ConsoleSessions
+    key: str
+    original: ConsoleSession
+
+    def current(self) -> bool:
+        return self.sessions.current(self.key) is self.original
+
+
+async def _browser_session(
+    console: ConsoleRoutes, request: Request
+) -> _Session | Response:
+    if not console.same_origin(request) or "authorization" in request.headers:
+        return refusal(Code.FORBIDDEN)
+    active = (
+        console.mutation_session(request)
+        if request.method == "POST"
+        else console.session(request)
+    )
+    if isinstance(active, Response):
+        return active
+    if active is None:
+        return refusal(Code.UNAUTHENTICATED)
+    access = await console.authorize_session(request)
+    if isinstance(access, Response):
+        return access
+    if access[0] is not active[1]:
+        return refusal(Code.UNAUTHENTICATED)
+    if not access[1].team_grants:
+        return refusal(Code.FORBIDDEN)
+    return _Session(console.sessions, *active)
+
+
 @dataclass(frozen=True, slots=True)
 class BoundInboxRoutes:
     """HTTP handlers for commit-bound approval listing, review, and responses."""
@@ -142,18 +178,19 @@ class BoundInboxRoutes:
     vcs: HeadReader | None = None
     vcs_context: Callable[[], ProtocolContext] | None = None
 
-    def register(self, app: FastAPI) -> None:
-        """Register the bound approval HTTP routes under /api/v1."""
+    def register(self, app: FastAPI, console: ConsoleRoutes | None = None) -> None:
+        """Register bearer routes and optional team browser adapters."""
 
         async def page(ns: str, request: Request) -> Response:
-            return await self.dispatch(request, ns, None)
+            return await self.dispatch(request, ns, None, console)
 
         async def detail(ns: str, item: str, request: Request) -> Response:
-            return await self.dispatch(request, ns, item)
+            return await self.dispatch(request, ns, item, console)
 
-        for route_name, handler, method, operation_id, model in (
+        for route_name, browser, handler, method, operation_id, model in (
             (
                 RouteName.BOUND_INBOX,
+                RouteName.CONSOLE_BOUND_INBOX,
                 page,
                 "GET",
                 "list_bound_inbox",
@@ -161,6 +198,7 @@ class BoundInboxRoutes:
             ),
             (
                 RouteName.BOUND_REVIEW,
+                RouteName.CONSOLE_BOUND_REVIEW,
                 detail,
                 "GET",
                 "review_bound_inbox",
@@ -168,6 +206,7 @@ class BoundInboxRoutes:
             ),
             (
                 RouteName.BOUND_ANSWER,
+                RouteName.CONSOLE_BOUND_ANSWER,
                 detail,
                 "POST",
                 "answer_bound_inbox",
@@ -217,10 +256,28 @@ class BoundInboxRoutes:
                 },
             )
 
-    async def dispatch(self, request: Request, ns: str, item: str | None) -> Response:
+            if console is not None and (
+                method == "GET"
+                or (self.vcs is not None and self.vcs_context is not None)
+            ):
+                app.add_api_route(
+                    browser.value, handler, methods=[method], include_in_schema=False
+                )
+
+    async def dispatch(
+        self, request: Request, ns: str, item: str | None, console: ConsoleRoutes | None
+    ) -> Response:
         try:
             async with asyncio.timeout(10):
-                return await self.handle(request, ns, item)
+                session = None
+                if console is not None and current_exchange().route in CONSOLE_ROUTES:
+                    session = await _browser_session(console, request)
+                    if isinstance(session, Response):
+                        return session
+                response = await self.handle(request, ns, item, session)
+                if session is not None and not session.current():
+                    return refusal(Code.UNAUTHENTICATED)
+                return response
         except BodyRejected:
             return refusal(Code.VALIDATION)
         except BoundApprovalInvalid:
@@ -239,7 +296,9 @@ class BoundInboxRoutes:
         ):
             return refusal(Code.UNAVAILABLE)
 
-    async def handle(self, request: Request, ns: str, item: str | None) -> Response:
+    async def handle(
+        self, request: Request, ns: str, item: str | None, session: _Session | None
+    ) -> Response:
         principal = current_exchange().principal
         if principal is None or principal.kind != "user":
             return refusal(Code.FORBIDDEN)
@@ -270,7 +329,12 @@ class BoundInboxRoutes:
             async for chunk in request.stream():
                 if chunk:
                     return refusal(Code.VALIDATION)
-        is_team = bool(principal.team_grants)
+        if session is not None and not session.current():
+            return refusal(Code.UNAUTHENTICATED)
+        direct = session is not None and isinstance(
+            session.original.credential, BrowserIdentity
+        )
+        token_id = None if direct else principal.token_id
         async with self.database.read_snapshot() as reader:
             namespace_id = await granted_namespace_id(reader, ns, allowed)
             if namespace_id is None:
@@ -281,12 +345,12 @@ class BoundInboxRoutes:
             ):
                 return refusal(Code.FORBIDDEN)
             expiry = None
-            if is_team:
+            if principal.team_grants:
                 expiry = await TeamDirectory().reviewer_expiry(
                     reader,
                     principal.owner,
                     namespace_id,
-                    principal.token_id,
+                    token_id,
                     lock=False,
                 )
                 if expiry is None or expiry <= self.clock.now():
@@ -318,7 +382,9 @@ class BoundInboxRoutes:
                 )
         if answer is None:
             return refusal(Code.VALIDATION)
-        return await self._respond(principal, namespace_id, item, answer, is_team)
+        return await self._respond(
+            principal, namespace_id, item, answer, session, token_id
+        )
 
     async def _respond(
         self,
@@ -326,11 +392,14 @@ class BoundInboxRoutes:
         namespace_id: str,
         approval_id: str,
         answer: BoundInboxAnswer,
-        is_team: bool,
+        session: _Session | None,
+        token_id: str | None,
     ) -> Response:
         snapshot, early = await snapshot_bound_approval(
             self.database, namespace_id, approval_id, answer.revision, self.clock.now
         )
+        if session is not None and not session.current():
+            return refusal(Code.UNAUTHENTICATED)
         if early is not None:
             return _stale_response(early.approval_status, early.reason)
         if snapshot is None:
@@ -340,6 +409,8 @@ class BoundInboxRoutes:
         expired_now = (
             snapshot.wake_at is not None and self.clock.now() >= snapshot.wake_at
         )
+        if session is not None and not expired_now and snapshot.target_ref is None:
+            return _stale_response()
         if (
             not expired_now
             and snapshot.target_ref is not None
@@ -359,13 +430,15 @@ class BoundInboxRoutes:
                     return refusal(Code.UNAVAILABLE)
             if vcs_error is None and not is_commit_sha(observed_head):
                 return refusal(Code.UNAVAILABLE)
+        if session is not None and not session.current():
+            return refusal(Code.UNAUTHENTICATED)
         async with self.database.transaction() as writer:
             locks = TransitionLocks(writer)
             await locks.acquire_run(snapshot.run_id)
             expires = None
-            if is_team:
+            if principal.team_grants:
                 expires = await TeamDirectory().reviewer_expiry(
-                    writer, principal.owner, namespace_id, principal.token_id, lock=True
+                    writer, principal.owner, namespace_id, token_id, lock=True
                 )
                 if expires is None:
                     return refusal(Code.FORBIDDEN)
@@ -374,7 +447,9 @@ class BoundInboxRoutes:
                 )
 
             def active() -> bool:
-                return expires is None or self.clock.now() < expires
+                return (expires is None or self.clock.now() < expires) and (
+                    session is None or session.current()
+                )
 
             context = ExpiryContext(
                 writer,
@@ -397,18 +472,18 @@ class BoundInboxRoutes:
                 vcs_error=vcs_error,
                 expected_target_ref=snapshot.target_ref,
             )
-            if resolution.status in ("approved", "rejected"):
 
-                def before_commit() -> None:
-                    if is_team and not active():
-                        raise TeamAuthorityInvalid()
-                    if (
-                        snapshot.wake_at is not None
-                        and self.clock.now() >= snapshot.wake_at
-                    ):
-                        raise BoundApprovalConflict("bound approval expired")
+            def before_commit() -> None:
+                if not active():
+                    raise TeamAuthorityInvalid()
+                if (
+                    resolution.status in ("approved", "rejected")
+                    and snapshot.wake_at is not None
+                    and self.clock.now() >= snapshot.wake_at
+                ):
+                    raise BoundApprovalConflict("bound approval expired")
 
-                writer_transaction(writer).before_commit(before_commit)
+            writer_transaction(writer).before_commit(before_commit)
         return self._receipt_or_stale(resolution, answer)
 
     @staticmethod

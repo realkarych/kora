@@ -34,6 +34,7 @@ from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_service import TeamService
 from tests.api.deployment_cases import LOCAL_CAPABILITIES, preparer
 from tests.api.support import RequestIds, api_capture, storage_dir
+from tests.api.test_console_bound_inbox import BoundConsole, bound_console
 from tests.api.test_console_sessions import ORIGIN
 from tests.db.seed import Seeder
 from tests.plugins.authentication.support import AuthorityClock
@@ -47,7 +48,14 @@ from tests.support.parity import (
 )
 from tests.team_authorization.test_team_browser import CALLBACK
 
-__all__ = ["api_capture", "client", "preparer", "signer", "storage_dir"]
+__all__ = [
+    "api_capture",
+    "bound_console",
+    "client",
+    "preparer",
+    "signer",
+    "storage_dir",
+]
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
 HEALTH_OPERATIONS: frozenset[tuple[str, str]] = frozenset({("GET", "/healthz")})
@@ -433,6 +441,30 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
     assert all("/workers" not in path and "/attempts" not in path for path in all_paths)
     operation_ids = _operation_ids(paths)
     assert len(operation_ids) == len(set(operation_ids))
+    assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
+
+
+@pytest.mark.asyncio
+async def test_optional_bound_routes_only_expose_bearer_operations(
+    bound_console: BoundConsole,
+) -> None:
+    framework = bound_console.application(bound_console.routes).application
+    assert isinstance(framework, FastAPI)
+    expected = {
+        ("GET", "/api/v1/namespaces/{}/inbox/bound"),
+        ("GET", "/api/v1/namespaces/{}/inbox/bound/{}"),
+        ("POST", "/api/v1/namespaces/{}/inbox/bound/{}/respond"),
+    }
+
+    public, hidden = _route_inventory(framework)
+    paths = parse_json_object(framework.openapi())["paths"]
+
+    assert isinstance(paths, dict)
+    assert set(public) == schema_operations(paths)
+    assert {(m, p) for m, p in public if "/inbox/bound" in p} == expected
+    assert {(m, p) for m, p in hidden if "/inbox/bound" in p} == {
+        (m, "/console" + p) for m, p in expected
+    }
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
 
 

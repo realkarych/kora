@@ -73,12 +73,14 @@ BROWSER_HEADERS = (
 )
 
 
-def auth_mode_document(html: bytes, *, oidc: bool) -> bytes:
+def auth_mode_document(html: bytes, *, oidc: bool, bound_inbox: bool = False) -> bytes:
     mode = b"oidc" if oidc else b"local"
     marker = html.lower().find(b"</head>")
     if marker == -1:
         return html
     tag = b'<meta name="kora-auth-mode" content="' + mode + b'" />\n  '
+    if bound_inbox:
+        tag += b'<meta name="kora-bound-inbox" content="enabled" />\n  '
     return html[:marker] + tag + html[marker:]
 
 
@@ -147,7 +149,18 @@ class ConsoleRoutes:
         run_result: RunResultRoute | None,
         inbox: str | None = None,
         run_cost: RunCostRoute | None = None,
+        bound_inbox: bool = False,
     ) -> None:
+        async def page() -> Response:
+            return Response(
+                auth_mode_document(
+                    self.assets.html,
+                    oidc=self.authenticate_browser is not None,
+                    bound_inbox=bound_inbox,
+                ),
+                media_type="text/html",
+            )
+
         async def current_session(request: Request) -> Response:
             if not self.same_origin(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
@@ -207,8 +220,8 @@ class ConsoleRoutes:
             (RouteName.REDEEM_LOGIN, self.redeem, 303, True),
             (RouteName.CONSOLE_LOGOUT, self.logout, 204, True),
             (RouteName.CONSOLE_ROOT, self.root, 303, False),
-            (RouteName.SESSION_PAGE, self.page, 200, False),
-            (RouteName.CONSOLE_PAGE, self.page, 200, False),
+            (RouteName.SESSION_PAGE, page, 200, False),
+            (RouteName.CONSOLE_PAGE, page, 200, False),
             (RouteName.CONSOLE_ASSET, self.asset, 200, False),
         ):
             issuing = name is RouteName.LOGIN_LINKS
@@ -442,14 +455,6 @@ class ConsoleRoutes:
 
     async def root(self) -> RedirectResponse:
         return RedirectResponse(RouteName.SESSION_PAGE.value, status_code=303)
-
-    async def page(self) -> Response:
-        return Response(
-            auth_mode_document(
-                self.assets.html, oidc=self.authenticate_browser is not None
-            ),
-            media_type="text/html",
-        )
 
     async def asset(self, asset: str) -> Response:
         media_type, body = self.assets.files[f"assets/{asset}"]

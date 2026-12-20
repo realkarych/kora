@@ -398,9 +398,12 @@ def create_application(
     if (
         bound_inbox is not None
         and team is not None
-        and bound_inbox.database is not team.console.database
+        and (
+            bound_inbox.database is not team.console.database
+            or bound_inbox.clock is not clock
+        )
     ):
-        raise ValueError("Bound inbox must share the team database.")
+        raise ValueError("Bound inbox must share the team database and clock.")
     if team_admin is not None and (
         team is None
         or team_admin.database is not team.console.database
@@ -843,12 +846,13 @@ def create_application(
             run_events,
             run_result,
             inbox=inbox.namespace_id if inbox else None,
+            bound_inbox=team is not None and bound_inbox is not None,
             run_cost=run_cost,
         )
     if team is not None:
         team.register(framework)
     if bound_inbox is not None:
-        bound_inbox.register(framework)
+        bound_inbox.register(framework, team.console if team is not None else None)
     if inbox is not None:
         inbox.register(framework)
     if team_admin is not None:
