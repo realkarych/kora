@@ -48,7 +48,7 @@ RUN pnpm --dir web install --frozen-lockfile
 COPY web/ web/
 COPY README.md LICENSE hatch_build.py ./
 COPY src/ src/
-RUN --network=none KORA_BUILD_OFFLINE=1 uv build --no-build-isolation --offline
+RUN --network=none KORA_BUILD_OFFLINE=1 uv build --python /kora/.venv/bin/python --no-build-isolation --offline
 
 FROM ubuntu-base AS server-deps
 COPY --from=uv /uv /usr/local/bin/uv
@@ -57,8 +57,8 @@ ENV UV_CACHE_DIR=/tmp/uv-cache
 COPY .python-version pyproject.toml uv.lock ./
 COPY --from=build-wheel /tmp/uv-cache /tmp/uv-cache
 COPY --from=build-wheel /kora/dist /tmp/dist
-RUN --network=none uv sync --locked --offline --no-build --no-install-project --extra serve --extra team --extra postgres --extra s3 --extra cel && \
-    uv pip install --offline --no-deps /tmp/dist/*.whl && \
+RUN --network=none uv sync --locked --offline --no-dev --no-build --no-install-project --extra serve --extra team --extra postgres --extra s3 --extra cel && \
+    uv pip install --python /kora/.venv/bin/python --offline --no-deps /tmp/dist/*.whl && \
     rm -rf /tmp/dist /tmp/uv-cache
 
 FROM ubuntu-base AS worker-deps
@@ -68,20 +68,45 @@ ENV UV_CACHE_DIR=/tmp/uv-cache
 COPY .python-version pyproject.toml uv.lock ./
 COPY --from=build-wheel /tmp/uv-cache /tmp/uv-cache
 COPY --from=build-wheel /kora/dist /tmp/dist
-RUN --network=none uv sync --locked --offline --no-build --no-install-project && \
-    uv pip install --offline --no-deps /tmp/dist/*.whl && \
+RUN --network=none uv sync --locked --offline --no-dev --no-build --no-install-project && \
+    uv pip install --python /kora/.venv/bin/python --offline --no-deps /tmp/dist/*.whl && \
     rm -rf /tmp/dist /tmp/uv-cache
 
 FROM ubuntu-base AS serve-team
 WORKDIR /kora
 COPY --from=server-deps /kora/.venv /kora/.venv
 RUN install -d -m 0700 -o 10001 -g 10001 /staging /etc/kora/tls /etc/kora/oidc
+COPY <<'PY' /kora/healthcheck.py
+import os
+import ssl
+from urllib.parse import urlsplit
+
+import httpx
+
+origin = urlsplit(os.environ["KORA_TEAM_HTTPS_ORIGIN"])
+listeners = [(8443, origin.hostname, origin.netloc)]
+worker_port = os.environ.get("KORA_TEAM_WORKER_PORT")
+if os.environ.get("KORA_TEAM_OIDC_ISSUER") and worker_port:
+    listeners.append((int(worker_port), "serve-team", f"serve-team:{worker_port}"))
+
+context = ssl.create_default_context(cafile="/etc/kora/tls/ca.crt")
+context.hostname_checks_common_name = False
+with httpx.Client(verify=context, trust_env=False, timeout=2) as client:
+    for port, hostname, authority in listeners:
+        response = client.get(
+            f"https://127.0.0.1:{port}/healthz",
+            headers={"Host": authority},
+            extensions={"sni_hostname": hostname},
+        )
+        if response.status_code != 200 or response.json() != {"status": "ok"}:
+            raise SystemExit(1)
+PY
 USER 10001:10001
 ENV PATH="/kora/.venv/bin:${PATH}" \
     HOME=/tmp
 EXPOSE 8443 8444
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=6 \
-    CMD ["/kora/.venv/bin/python", "-c", "import socket; s = socket.create_connection(('127.0.0.1', 8443), timeout=2); s.close()"]
+    CMD ["/kora/.venv/bin/python", "-I", "/kora/healthcheck.py"]
 ENTRYPOINT ["kora"]
 CMD ["serve-team", "--host", "0.0.0.0", "--port", "8443"]
 

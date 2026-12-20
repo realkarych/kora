@@ -128,6 +128,10 @@ services:
         source: ${KORA_TEAM_TLS_KEY_HOST_PATH:?}
         target: /etc/kora/tls/server.key
         read_only: true
+      - type: bind
+        source: ${KORA_CA_BUNDLE_HOST_PATH:?}
+        target: /etc/kora/tls/ca.crt
+        read_only: true
     read_only: true
     tmpfs:
       - /tmp:mode=1777
@@ -140,11 +144,7 @@ services:
       - worker
       - edge
     healthcheck:
-      test:
-        - CMD
-        - /kora/.venv/bin/python
-        - -c
-        - import socket; [socket.create_connection(('127.0.0.1', p), timeout=2).close() for p in (8443, 8444)]
+      test: ["CMD", "/kora/.venv/bin/python", "-I", "/kora/healthcheck.py"]
       interval: 10s
       timeout: 5s
       retries: 6
