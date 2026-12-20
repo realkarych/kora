@@ -27,7 +27,10 @@ class GraphServices:
 
 
 def deployment_selection(
-    harness: str, capabilities: RuntimeCapabilities
+    harness: str,
+    capabilities: RuntimeCapabilities,
+    *,
+    reads_heads: bool = False,
 ) -> DeploymentSelection:
     return DeploymentSelection(
         harness,
@@ -35,4 +38,5 @@ def deployment_selection(
             enforces_network_policy=capabilities.enforces_network_policy,
             isolates_tool_secrets=capabilities.isolates_tool_secrets,
         ),
+        reads_heads=reads_heads,
     )

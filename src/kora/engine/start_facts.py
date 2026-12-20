@@ -226,7 +226,7 @@ def _facts(
     findings = merge_diagnostics(
         (
             installation_findings(document, selection),
-            approval_installation_findings(document),
+            approval_installation_findings(document, reads_heads=selection.reads_heads),
         )
     )
     if not findings.valid:

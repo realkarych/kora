@@ -17,6 +17,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.authentication import authenticate_route, request_info
+from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
 from kora.api.console_session_page import take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
@@ -197,6 +198,9 @@ class ApiDispatch:
                 RouteName.PAUSE_WEEKLY,
                 RouteName.RESUME_WEEKLY,
                 RouteName.LAUNCHABLE_GRAPH,
+                RouteName.BOUND_INBOX,
+                RouteName.BOUND_REVIEW,
+                RouteName.BOUND_ANSWER,
             ):
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
         method = method_of(scope)
@@ -244,6 +248,9 @@ class ApiDispatch:
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_COST,
+                    RouteName.BOUND_INBOX,
+                    RouteName.BOUND_REVIEW,
+                    RouteName.BOUND_ANSWER,
                     RouteName.RUN_ARTIFACTS,
                     RouteName.ARTIFACT_DETAIL,
                     RouteName.ARTIFACT_LINEAGE,
@@ -354,10 +361,17 @@ def create_application(
     console: ConsoleRoutes | None = None,
     team: TeamRoutes | None = None,
     inbox: InboxRoutes | None = None,
+    bound_inbox: BoundInboxRoutes | None = None,
     webhook_keys: WebhookKey | None = None,
 ) -> ApiExchange:
     if inbox is not None and (team is None or inbox.console is not team.console):
         raise ValueError("Inbox requires the team console.")
+    if (
+        bound_inbox is not None
+        and team is not None
+        and bound_inbox.database is not team.console.database
+    ):
+        raise ValueError("Bound inbox must share the team database.")
     if team is not None:
         if (
             console is not None
@@ -416,6 +430,7 @@ def create_application(
             run_artifacts,
             artifact_detail,
             artifact_lineage,
+            bound_inbox,
             worker_claims,
             worker_history,
             worker_usage,
@@ -781,6 +796,8 @@ def create_application(
         )
     if team is not None:
         team.register(framework)
+    if bound_inbox is not None:
+        bound_inbox.register(framework)
     if inbox is not None:
         inbox.register(framework)
     framework.add_exception_handler(HTTPException, framework_error)

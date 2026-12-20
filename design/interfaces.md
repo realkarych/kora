@@ -111,9 +111,15 @@ kora open run_ID
 
 Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment or rollback can change the next lookup. Pinning the version preserves the schema you inspected.
 
-Both reads require current namespace read access (Viewer in team mode). They check the active default version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
+Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Use the same key and arguments to recover the receipt. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
+
+Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
+
+Both catalog reads require current namespace read access (Viewer in team mode). They check the active default version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
+
+The CLI, operating MCP and [console](../web/tests/browser/graph-launch.ts) reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if graph names repeat or arrive out of order, two graphs share a `graph_version_id`, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. Different graphs can have the same version number. An empty page with a new cursor is valid.
 
 ### Schedule a weekly report
 
@@ -201,11 +207,15 @@ Use the [structured error models](../src/kora/models/errors.py). Retain the mach
 
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
+The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
+
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
 When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+
+The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
 
 ### Inspect recorded run cost
 
@@ -237,7 +247,21 @@ The [Inbox handler](../src/kora/api/inbox.py) is available in the team service. 
 | `kora inbox ID --namespace default --json` | `kora_inbox(namespace="default", item=ID)` | The question, revision, saved step result and cost snapshot. The result's success describes the agent step while the run waits |
 | `kora respond ID --namespace default --revision SHA --decision approve --comments "Checked" --json` | `kora_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments="Checked")` | Item ID, decision and terminal run status |
 
+The CLI and MCP check the requested item ID and recompute the revision from the returned item. They match the result's run, graph version, attempt and agent step to that item. They compare the canonical output and cost snapshot with the digests in the item. [Mismatched evidence](../tests/team_authorization/test_inbox_identity.py) returns `CLT003` before either client presents it for review.
+
 Read the evidence and obtain the person's decision before responding. Send a JSON object with the exact `revision`, `decision` (`approve` or `reject`) and optional `comments` of at most 2,048 characters. The request limit is 16 KiB and responses are bounded at 2 MiB. Changed evidence, expiry and duplicate answers return HTTP 409 with `API006`. Verify the run before acting again after an interrupted submission. See [approval binding](trust.md#approving-the-actual-result).
+
+### Review a commit-bound approval
+
+Commit-bound approvals (with `bound_commit_sha` and optional `gate_digests`) use the separate v2 Inbox surface under `/api/v1/namespaces/{ns}/inbox/bound` so unbound v1 team Inbox responses remain unchanged. Each operation requires a user principal with both `approve` and `transcripts` access in the requested namespace (plus live team membership and pinned graph-account checks when using team credentials).
+
+| HTTP | CLI | Operating MCP | Response |
+| --- | --- | --- | --- |
+| `GET /api/v1/namespaces/{ns}/inbox/bound` | `kora bound-inbox --namespace default [--status pending\|approved\|rejected\|expired\|invalidated\|all] [--cursor ID] --json` | `kora_bound_inbox(namespace="default", status=..., cursor=...)` | Up to 25 commit-bound approvals in ID order (`pending` by default) |
+| `GET /api/v1/namespaces/{ns}/inbox/bound/{item}` | `kora bound-inbox ID --namespace default --json` | `kora_bound_inbox(namespace="default", item=ID)` | Approval item, canonical `revision`, `cost`, `observed_head_sha`, `target_ref` and any invalidation `error` (`error_class` and `reason`) |
+| `POST /api/v1/namespaces/{ns}/inbox/bound/{item}/respond` | `kora bound-respond ID --namespace default --revision SHA --decision approve\|reject [--comments TEXT] --json` | `kora_bound_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments=...)` | Approval ID, `decision`, terminal approval `status`, `node_status`, `bound_commit_sha` and `observed_head_sha` |
+
+When a `ReadsHeads` VCS reader is configured, `POST .../respond` reads `head_sha` outside database transactions before acquiring the run writer lock. A moved head (`candidate_moved`) or missing reference (`artifact_invalid` / `vcs_ref_missing`) durably sets `approval_request.status = "invalidated"`, cancels the wait, fails the waiting node, marks the run for scheduling and returns HTTP 409 (`API006`). An unreachable VCS returns HTTP 503 (`API011`) without approving. The request limit is 16 KiB, response limit is 2 MiB and responses send `Cache-Control: no-store`.
 
 ### Open a saved run on a personal Mac
 

@@ -32,6 +32,9 @@ class RouteName(StrEnum):
     DELIVER_WEBHOOK = "/api/v1/hooks/{ns}/{graph}/{trigger_name}"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
+    BOUND_REVIEW = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
+    BOUND_ANSWER = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
     RUN_ARTIFACTS = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
     ARTIFACT_DETAIL = "/api/v1/namespaces/{ns}/artifacts/{art}"
     ARTIFACT_LINEAGE = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
@@ -50,6 +53,7 @@ class RouteName(StrEnum):
     REDEEM_LOGIN = REDEEM_PATH
     CONSOLE_LOGOUT = "/api/v1/auth/session"
     CURRENT_SESSION = "/api/v1/auth/current-session"
+    CONSOLE_ROOT = "/"
     SESSION_PAGE = "/console/session"
     CONSOLE_PAGE = "/console/runs/{ns}/{run}"
     CONSOLE_ASSET = "/assets/{asset}"
@@ -76,6 +80,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.REDEEM_LOGIN: frozenset({"GET"}),
     RouteName.CONSOLE_LOGOUT: frozenset({"DELETE"}),
     RouteName.CURRENT_SESSION: frozenset({"GET"}),
+    RouteName.CONSOLE_ROOT: frozenset({"GET"}),
     RouteName.SESSION_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
@@ -109,6 +114,9 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.BOUND_INBOX: frozenset({"GET"}),
+    RouteName.BOUND_REVIEW: frozenset({"GET"}),
+    RouteName.BOUND_ANSWER: frozenset({"POST"}),
     RouteName.RUN_ARTIFACTS: frozenset({"GET"}),
     RouteName.ARTIFACT_DETAIL: frozenset({"GET"}),
     RouteName.ARTIFACT_LINEAGE: frozenset({"GET"}),
@@ -142,6 +150,9 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         *WEBHOOK_MANAGEMENT,
         RouteName.RUN_EVENTS,
         RouteName.RUN_COST,
+        RouteName.BOUND_INBOX,
+        RouteName.BOUND_REVIEW,
+        RouteName.BOUND_ANSWER,
         RouteName.RUN_ARTIFACTS,
         RouteName.ARTIFACT_DETAIL,
         RouteName.ARTIFACT_LINEAGE,

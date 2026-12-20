@@ -22,6 +22,7 @@ from kora.db.tables import (
 )
 from kora.engine.bound_approval import (
     MAX_BACKOFF_SECONDS,
+    MAX_EVALUATION_ERROR_BYTES,
     MAX_GATE_DIGESTS,
     MAX_OBSERVATION_BYTES,
     ApprovedHeadInvalid,
@@ -36,6 +37,8 @@ from kora.engine.bound_approval import (
     is_commit_sha,
     observe_pending_head,
     open_bound_approval,
+    read_bound_approval,
+    resolve_bound_approval,
     verify_approved_head,
 )
 from kora.engine.expiry_context import ExpiryContext
@@ -46,8 +49,10 @@ from kora.ir.json import JsonObjectField
 from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref import VcsRef
 from kora.observability import LoggingSettings
+from kora.protocols.authentication import NamespaceGrant, Principal
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.inbox import BoundInboxAnswer
 from tests.db.seed import DIGEST, START, FakeClock, Seeder, fixed_randomness
 from tests.engine.promotion_support import READ_LIMITS
 from tests.plugins.vcs.git_support import GONE_REPO, REPO, World, git, make_world
@@ -1153,3 +1158,188 @@ async def test_observe_pending_head_accepts_externally_cleared_current_target(
 
     assert outcome.status == "noop"
     assert outcome.approval_status == "pending"
+
+
+def _reviewer_principal(namespace_id: str, identifier: str) -> Principal:
+    return Principal(
+        kind="user",
+        owner="reviewer",
+        token_id=identifier,
+        namespaces=(NamespaceGrant(namespace_id=namespace_id, transcripts=True),),
+        approve=True,
+        platform=False,
+        runtime=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_resolve_bound_approval_stale_revision_does_not_invalidate_moved_head(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    moved_sha = push_new_commit(world, "moved before stale reply")
+    principal = _reviewer_principal(case.scope.namespace_id, case.identifiers.new())
+    stale_answer = BoundInboxAnswer(revision="0" * 64, decision="approve")
+
+    async with database.transaction() as writer:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(case.run_id)
+        context = ExpiryContext(
+            writer,
+            locks,
+            case.scope,
+            case.run_id,
+            case.clock.now,
+            case.identifiers,
+            READ_LIMITS,
+            1_000_000,
+        )
+        result = await resolve_bound_approval(
+            context,
+            opened.approval_id,
+            reply=(principal, stale_answer, lambda: True),
+            observed_head_sha=moved_sha,
+            expected_target_ref=make_ref(world, world.base),
+        )
+    async with database.read_transaction() as reader:
+        status = await reader.scalar(
+            select(approval_request.c.status).where(
+                approval_request.c.id == opened.approval_id
+            )
+        )
+
+    assert result.status == "stale"
+    assert result.approval_status == "pending"
+    assert status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_resolve_bound_approval_revoked_authority_does_not_invalidate_moved_head(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    moved_sha = push_new_commit(world, "moved before revoked reply")
+    principal = _reviewer_principal(case.scope.namespace_id, case.identifiers.new())
+    async with database.read_transaction() as reader:
+        record = await read_bound_approval(
+            reader, case.scope.namespace_id, opened.approval_id
+        )
+    assert record is not None
+    answer = BoundInboxAnswer(revision=record.revision, decision="approve")
+
+    async with database.transaction() as writer:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(case.run_id)
+        context = ExpiryContext(
+            writer,
+            locks,
+            case.scope,
+            case.run_id,
+            case.clock.now,
+            case.identifiers,
+            READ_LIMITS,
+            1_000_000,
+        )
+        result = await resolve_bound_approval(
+            context,
+            opened.approval_id,
+            reply=(principal, answer, lambda: False),
+            observed_head_sha=moved_sha,
+            expected_target_ref=make_ref(world, world.base),
+        )
+    async with database.read_transaction() as reader:
+        status = await reader.scalar(
+            select(approval_request.c.status).where(
+                approval_request.c.id == opened.approval_id
+            )
+        )
+
+    assert result.status == "stale"
+    assert result.approval_status == "pending"
+    assert status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_resolve_bound_approval_rejects_drifted_expected_target_ref(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    principal = _reviewer_principal(case.scope.namespace_id, case.identifiers.new())
+    async with database.read_transaction() as reader:
+        record = await read_bound_approval(
+            reader, case.scope.namespace_id, opened.approval_id
+        )
+    assert record is not None
+    answer = BoundInboxAnswer(revision=record.revision, decision="approve")
+    drifted_ref = make_ref(world, world.base, branch="other")
+
+    async with database.transaction() as writer:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(case.run_id)
+        context = ExpiryContext(
+            writer,
+            locks,
+            case.scope,
+            case.run_id,
+            case.clock.now,
+            case.identifiers,
+            READ_LIMITS,
+            1_000_000,
+        )
+        with pytest.raises(BoundApprovalConflict, match="target ref changed"):
+            await resolve_bound_approval(
+                context,
+                opened.approval_id,
+                reply=(principal, answer, lambda: True),
+                observed_head_sha=world.base,
+                expected_target_ref=drifted_ref,
+            )
+
+    async with database.read_transaction() as reader:
+        status = await reader.scalar(
+            select(approval_request.c.status).where(
+                approval_request.c.id == opened.approval_id
+            )
+        )
+    assert status == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_error",
+    [
+        {"error_class": "not_a_real_class", "reason": "candidate_moved"},
+        {"error_class": "candidate_moved"},
+        {"error_class": "candidate_moved", "reason": "x" * MAX_EVALUATION_ERROR_BYTES},
+    ],
+    ids=["invalid-class", "missing-reason", "oversized"],
+)
+async def test_read_bound_approval_fails_closed_on_corrupt_or_oversized_error(
+    database: Database,
+    tmp_path: Path,
+    kora_capture: Capture,
+    bad_error: dict[str, object],
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(approval_request)
+            .where(approval_request.c.id == opened.approval_id)
+            .values(evaluation_error=bad_error)
+        )
+
+    async with database.read_transaction() as reader:
+        with pytest.raises(BoundApprovalInvalid, match="evaluation_error"):
+            await read_bound_approval(
+                reader, case.scope.namespace_id, opened.approval_id
+            )
+
+    assert opened.approval_id != ""

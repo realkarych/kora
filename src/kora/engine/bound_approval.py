@@ -1,10 +1,12 @@
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Annotated, Final, Literal, Protocol, Self, TypeGuard, cast
 
 from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
-from sqlalchemy import insert, select, update
+from sqlalchemy import Select, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database
@@ -32,14 +34,25 @@ from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.writer_mode import writable_postgres_transaction
+from kora.ir.cost import RunCost
 from kora.ir.json import JsonObjectField, parse_json_object
 from kora.ir.node import ErrorClass
 from kora.ir.scalars import NodeId
 from kora.ir.vcs_ref import VcsRef
+from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import Identifier, Instant, Sha256
+from kora.protocols.inbox import (
+    BoundApprovalError as WireBoundApprovalError,
+)
+from kora.protocols.inbox import (
+    BoundApprovalFilter,
+    BoundApprovalItem,
+    BoundApprovalStatus,
+    BoundInboxAnswer,
+)
 
 OBJECT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
@@ -51,6 +64,7 @@ CHANNEL_PATTERN: Final[str] = r"^[a-z][a-z0-9_.-]{0,63}$"
 MAX_GATE_DIGESTS: Final[int] = 32
 MAX_BOUND_DIGESTS_BYTES: Final[int] = 4_096
 MAX_FORM_BYTES: Final[int] = 16_384
+MAX_EVALUATION_ERROR_BYTES: Final[int] = 4_096
 MAX_OBSERVATION_BYTES: Final[int] = 65_536
 MAX_BACKOFF_FAILURES: Final[int] = 1_000_000
 BASE_BACKOFF_SECONDS: Final[int] = 5
@@ -59,9 +73,15 @@ MAX_BACKOFF_EXPONENT: Final[int] = 16
 
 WAIT_KIND_APPROVAL: Final[str] = "approval"
 WAIT_STATUS_OPEN: Final[str] = "open"
+WAIT_STATUS_RESOLVED: Final[str] = "resolved"
+WAIT_STATUS_EXPIRED: Final[str] = "expired"
 WAIT_STATUS_CANCELLED: Final[str] = "cancelled"
 APPROVAL_STATUS_PENDING: Final[str] = "pending"
+APPROVAL_STATUS_APPROVED: Final[str] = "approved"
+APPROVAL_STATUS_REJECTED: Final[str] = "rejected"
+APPROVAL_STATUS_EXPIRED: Final[str] = "expired"
 APPROVAL_STATUS_INVALIDATED: Final[str] = "invalidated"
+MAX_BOUND_LIST_LIMIT: Final[int] = 25
 PENDING_HEAD_KIND: Final[str] = "pending_head"
 MISSING_REF_CODE: Final[str] = "vcs_ref_missing"
 UNREACHABLE_CODE: Final[str] = "vcs_remote_unreachable"
@@ -1008,3 +1028,774 @@ async def observe_pending_head(
             node_status="waiting",
             observed_head_sha=observed_head,
         )
+
+
+BoundResolutionStatus = Literal[
+    "approved", "rejected", "expired", "invalidated", "stale", "contended"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class BoundApprovalRecord:
+    """Loaded commit-bound approval request and its current observation state."""
+
+    scope: GraphResourceScope
+    run_id: str
+    node_id: str
+    node_path: str
+    wait_id: str
+    item: BoundApprovalItem
+    cost: RunCost | None
+    wait_status: str
+    node_status: str
+    run_status: str
+
+    @property
+    def revision(self) -> str:
+        return self.item.revision()
+
+
+@dataclass(frozen=True, slots=True)
+class BoundApprovalSnapshot:
+    """Pre-VCS snapshot of a pending commit-bound approval ready for response."""
+
+    scope: GraphResourceScope
+    run_id: str
+    node_id: str
+    node_path: str
+    wait_id: str
+    approval_id: str
+    bound_commit_sha: str
+    target_ref: VcsRef | None
+    revision: str
+    wake_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class BoundApprovalResolution:
+    """Outcome of attempting to resolve or invalidate a bound approval."""
+
+    status: BoundResolutionStatus
+    approval_id: str
+    wait_id: str | None
+    approval_status: str
+    node_status: str | None
+    bound_commit_sha: str | None
+    observed_head_sha: str | None = None
+    error_class: ErrorClass | None = None
+    reason: str | None = None
+
+
+def _parse_json_dict(raw: object, *, max_bytes: int, label: str) -> JsonObject:
+    if raw is None:
+        raise BoundApprovalInvalid(f"{label} is missing or oversized")
+    try:
+        payload: object = parse_json(raw) if isinstance(raw, str) else raw
+        parsed = parse_json_object(payload, max_bytes=max_bytes)
+    except ValueError:
+        raise BoundApprovalInvalid(f"{label} is invalid") from None
+    return parsed
+
+
+def _parse_optional_cost(
+    raw: object, version: object
+) -> tuple[RunCost | None, str | None]:
+    if raw is None or version is None:
+        return None, None
+    if version != 1:
+        raise BoundApprovalInvalid("run_cost_version is unsupported")
+    try:
+        payload: object = parse_json(raw) if isinstance(raw, str) else raw
+        cost = RunCost.model_validate(payload)
+    except (ValidationError, ValueError):
+        raise BoundApprovalInvalid("bound approval cost snapshot is invalid") from None
+    digest = sha256(cost.model_dump_json().encode("utf-8")).hexdigest()
+    return cost, digest
+
+
+def _parse_optional_error(
+    raw: object, *, present: bool
+) -> WireBoundApprovalError | None:
+    if not present:
+        return None
+    if raw is None:
+        raise BoundApprovalInvalid("evaluation_error is missing or oversized")
+    try:
+        payload: object = parse_json(raw) if isinstance(raw, str) else raw
+        parsed = parse_json_object(payload, max_bytes=MAX_EVALUATION_ERROR_BYTES)
+        error_class = parsed.get("error_class")
+        reason = parsed.get("reason")
+        if (
+            set(parsed.keys()) != {"error_class", "reason"}
+            or not isinstance(error_class, str)
+            or not isinstance(reason, str)
+        ):
+            raise BoundApprovalInvalid("evaluation_error is invalid")
+        return WireBoundApprovalError(
+            error_class=ErrorClass(error_class),
+            reason=reason,
+        )
+    except (ValidationError, ValueError):
+        raise BoundApprovalInvalid("evaluation_error is invalid") from None
+
+
+def _parse_bound_status(value: str) -> BoundApprovalStatus:
+    if value in ("pending", "approved", "rejected", "expired", "invalidated"):
+        return value
+    raise BoundApprovalInvalid("bound approval status is invalid")
+
+
+def _parse_optional_digests(raw: object) -> dict[str, str]:
+    if raw is None:
+        return {}
+    parsed = _parse_json_dict(
+        raw, max_bytes=MAX_BOUND_DIGESTS_BYTES, label="bound_digests"
+    )
+    digests: dict[str, str] = {}
+    for key, value in parsed.items():
+        if not isinstance(value, str):
+            raise BoundApprovalInvalid("bound_digests contains a non-string value")
+        digests[key] = value
+    return dict(sorted(digests.items()))
+
+
+def _build_bound_record(
+    namespace_id: str,
+    row: tuple[object, ...],
+) -> BoundApprovalRecord:
+    (
+        approval_id,
+        wait_id,
+        node_id,
+        node_path,
+        run_id,
+        graph_id,
+        version_id,
+        channel,
+        req_status,
+        wake_at,
+        context_id,
+        bound_sha,
+        raw_digests,
+        observed_sha,
+        raw_form,
+        cost_version,
+        raw_cost,
+        raw_observation,
+        raw_error,
+        error_present,
+        wait_status,
+        node_status,
+        run_status,
+    ) = row
+    if not isinstance(bound_sha, str) or not is_commit_sha(bound_sha):
+        raise BoundApprovalInvalid("approval request is not commit-bound")
+    bound_digests = _parse_optional_digests(raw_digests)
+    form = _parse_json_dict(raw_form, max_bytes=MAX_FORM_BYTES, label="form")
+    cost, cost_digest = _parse_optional_cost(raw_cost, cost_version)
+    target_ref: VcsRef | None = None
+    if raw_observation is not None:
+        observation = _parse_observation(raw_observation)
+        if observation.bound_commit_sha != bound_sha:
+            raise BoundApprovalConflict(
+                "observation bound_commit_sha does not match approval request"
+            )
+        if observation.current is not None:
+            target_ref = observation.current.ref
+    parsed_error = _parse_optional_error(raw_error, present=bool(error_present))
+    deadline = None if wake_at is None else normalise_timestamp(cast(datetime, wake_at))
+    observed = (
+        str(observed_sha)
+        if isinstance(observed_sha, str) and is_commit_sha(observed_sha)
+        else None
+    )
+    context_artifact = (
+        str(context_id)
+        if isinstance(context_id, str) and is_identifier(context_id)
+        else None
+    )
+    item = BoundApprovalItem(
+        id=str(approval_id),
+        run_id="run_" + str(run_id),
+        graph_version_id="gv_" + str(version_id),
+        step=str(node_path),
+        channel=str(channel),
+        status=_parse_bound_status(str(req_status)),
+        deadline=deadline,
+        context_artifact_version_id=context_artifact,
+        bound_commit_sha=bound_sha,
+        bound_digests=bound_digests,
+        observed_head_sha=observed,
+        target_ref=target_ref,
+        form=JsonObjectField(form),
+        cost_digest=cost_digest,
+        error=parsed_error,
+    )
+    return BoundApprovalRecord(
+        scope=GraphResourceScope(namespace_id, str(graph_id), str(version_id)),
+        run_id=str(run_id),
+        node_id=str(node_id),
+        node_path=str(node_path),
+        wait_id=str(wait_id),
+        item=item,
+        cost=cost,
+        wait_status=str(wait_status),
+        node_status=str(node_status),
+        run_status=str(run_status),
+    )
+
+
+def _bound_record_statement(
+    connection: AsyncConnection, namespace_id: str
+) -> Select[tuple[object, ...]]:
+    req, timer, node, parent = approval_request.c, wait.c, node_instance.c, run.c
+    digests_text, _ = payload_projection(
+        connection, req.bound_digests, MAX_BOUND_DIGESTS_BYTES
+    )
+    form_text, _ = payload_projection(connection, req.form, MAX_FORM_BYTES)
+    cost_text, _ = payload_projection(connection, req.run_cost, RunCost.byte_limit)
+    observation_text, _ = payload_projection(
+        connection, timer.observation, MAX_OBSERVATION_BYTES
+    )
+    error_text, _ = payload_projection(
+        connection, req.evaluation_error, MAX_EVALUATION_ERROR_BYTES
+    )
+    return cast(
+        Select[tuple[object, ...]],
+        (
+            select(
+                req.id,
+                timer.id,
+                node.id,
+                node.node_path,
+                parent.id,
+                parent.graph_id,
+                parent.graph_version_id,
+                req.channel,
+                req.status,
+                timer.wake_at,
+                req.context_artifact_version_id,
+                req.bound_commit_sha,
+                digests_text,
+                req.observed_head_sha,
+                form_text,
+                req.run_cost_version,
+                cost_text,
+                observation_text,
+                error_text,
+                req.evaluation_error.is_not(None),
+                timer.status,
+                node.status,
+                parent.status,
+            )
+            .select_from(
+                approval_request.join(wait, req.wait_id == timer.id)
+                .join(node_instance, req.node_instance_id == node.id)
+                .join(run, node.run_id == parent.id)
+            )
+            .where(
+                parent.namespace_id == namespace_id,
+                req.bound_commit_sha.is_not(None),
+                timer.kind == WAIT_KIND_APPROVAL,
+            )
+        ),
+    )
+
+
+async def read_bound_approval(
+    connection: AsyncConnection,
+    namespace_id: str,
+    approval_id: str,
+) -> BoundApprovalRecord | None:
+    """Read one commit-bound approval request scoped to a namespace."""
+    if not is_identifier(namespace_id) or not is_identifier(approval_id):
+        raise BoundApprovalInvalid("namespace and approval identifiers must be valid")
+    statement = (
+        _bound_record_statement(connection, namespace_id)
+        .where(approval_request.c.id == approval_id)
+        .limit(1)
+    )
+    row = (await connection.execute(statement)).one_or_none()
+    if row is None:
+        return None
+    return _build_bound_record(namespace_id, tuple(row))
+
+
+async def list_bound_approvals(
+    connection: AsyncConnection,
+    namespace_id: str,
+    *,
+    cursor: str | None = None,
+    status: BoundApprovalFilter = "pending",
+    limit: int = MAX_BOUND_LIST_LIMIT,
+) -> tuple[list[BoundApprovalRecord], str | None]:
+    """List a bounded keyset-paginated page of commit-bound approvals."""
+    if not is_identifier(namespace_id):
+        raise BoundApprovalInvalid("namespace identifier must be valid")
+    if type(limit) is not int or not 1 <= limit <= MAX_BOUND_LIST_LIMIT:
+        raise BoundApprovalInvalid("bound approval page limit must be 1 to 25")
+    if status not in (
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "invalidated",
+        "all",
+    ):
+        raise BoundApprovalInvalid("bound approval status filter is invalid")
+    statement = _bound_record_statement(connection, namespace_id)
+    if status != "all":
+        statement = statement.where(approval_request.c.status == status)
+    if cursor is not None:
+        if not is_identifier(cursor):
+            raise BoundApprovalInvalid("cursor must be a valid identifier")
+        exists = await connection.scalar(
+            select(approval_request.c.id)
+            .select_from(
+                approval_request.join(
+                    node_instance,
+                    approval_request.c.node_instance_id == node_instance.c.id,
+                ).join(run, node_instance.c.run_id == run.c.id)
+            )
+            .where(
+                run.c.namespace_id == namespace_id,
+                approval_request.c.id == cursor,
+                approval_request.c.bound_commit_sha.is_not(None),
+            )
+            .limit(1)
+        )
+        if exists is None:
+            raise BoundApprovalConflict("bound approval cursor was not found")
+        statement = statement.where(approval_request.c.id > cursor)
+    statement = statement.order_by(approval_request.c.id).limit(limit + 1)
+    rows = (await connection.execute(statement)).all()
+    page = [_build_bound_record(namespace_id, tuple(row)) for row in rows[:limit]]
+    next_cursor = page[-1].item.id if len(rows) > limit and page else None
+    return page, next_cursor
+
+
+async def snapshot_bound_approval(
+    database: Database,
+    namespace_id: str,
+    approval_id: str,
+    expected_revision: str,
+    clock: Clock,
+) -> tuple[BoundApprovalSnapshot | None, BoundApprovalResolution | None]:
+    """Read a bound approval snapshot before any external VCS head check."""
+    if not is_identifier(namespace_id) or not is_identifier(approval_id):
+        raise BoundApprovalInvalid("namespace and approval identifiers must be valid")
+    async with database.read_transaction() as reader:
+        record = await read_bound_approval(reader, namespace_id, approval_id)
+        if record is None:
+            return None, BoundApprovalResolution(
+                status="stale",
+                approval_id=approval_id,
+                wait_id=None,
+                approval_status="missing",
+                node_status=None,
+                bound_commit_sha=None,
+            )
+        error = record.item.error
+        if (
+            record.item.status != APPROVAL_STATUS_PENDING
+            or record.wait_status != WAIT_STATUS_OPEN
+            or record.node_status != "waiting"
+            or record.run_status != "running"
+        ):
+            return None, BoundApprovalResolution(
+                status="stale",
+                approval_id=record.item.id,
+                wait_id=record.wait_id,
+                approval_status=record.item.status,
+                node_status=record.node_status,
+                bound_commit_sha=record.item.bound_commit_sha,
+                observed_head_sha=record.item.observed_head_sha,
+                error_class=None if error is None else error.error_class,
+                reason=None if error is None else error.reason,
+            )
+        if record.revision != expected_revision:
+            return None, BoundApprovalResolution(
+                status="stale",
+                approval_id=record.item.id,
+                wait_id=record.wait_id,
+                approval_status=record.item.status,
+                node_status=record.node_status,
+                bound_commit_sha=record.item.bound_commit_sha,
+                observed_head_sha=record.item.observed_head_sha,
+            )
+        now = normalise_timestamp(clock())
+        wake_at = record.item.deadline
+        if wake_at is not None and now >= wake_at:
+            return (
+                BoundApprovalSnapshot(
+                    scope=record.scope,
+                    run_id=record.run_id,
+                    node_id=record.node_id,
+                    node_path=record.node_path,
+                    wait_id=record.wait_id,
+                    approval_id=record.item.id,
+                    bound_commit_sha=record.item.bound_commit_sha,
+                    target_ref=None,
+                    revision=record.revision,
+                    wake_at=wake_at,
+                ),
+                None,
+            )
+        return (
+            BoundApprovalSnapshot(
+                scope=record.scope,
+                run_id=record.run_id,
+                node_id=record.node_id,
+                node_path=record.node_path,
+                wait_id=record.wait_id,
+                approval_id=record.item.id,
+                bound_commit_sha=record.item.bound_commit_sha,
+                target_ref=record.item.target_ref,
+                revision=record.revision,
+                wake_at=wake_at,
+            ),
+            None,
+        )
+
+
+async def resolve_bound_approval(
+    context: ExpiryContext,
+    approval_id: str,
+    *,
+    reply: tuple[Principal, BoundInboxAnswer, Callable[[], bool]] | None = None,
+    observed_head_sha: str | None = None,
+    vcs_error: str | None = None,
+    expected_target_ref: VcsRef | None = None,
+) -> BoundApprovalResolution:
+    """Resolve, expire, or invalidate a commit-bound approval under the run lock."""
+    await _require_writer_scope(context)
+    if not is_identifier(approval_id):
+        raise BoundApprovalInvalid("approval identifier is invalid")
+    if observed_head_sha is not None and not is_commit_sha(observed_head_sha):
+        raise BoundApprovalInvalid("observed_head_sha must be a 40 or 64 hex SHA")
+    connection = context.connection
+    record = await read_bound_approval(
+        connection, context.scope.namespace_id, approval_id
+    )
+    if (
+        record is None
+        or record.scope != context.scope
+        or record.run_id != context.run_id
+    ):
+        return BoundApprovalResolution(
+            status="stale",
+            approval_id=approval_id,
+            wait_id=None,
+            approval_status="missing",
+            node_status=None,
+            bound_commit_sha=None,
+        )
+    loaded = await _load_bound_row(connection, context.scope.namespace_id, approval_id)
+    if loaded is None:
+        return BoundApprovalResolution(
+            status="stale",
+            approval_id=approval_id,
+            wait_id=record.wait_id,
+            approval_status="missing",
+            node_status=record.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+        )
+    current_delivery = loaded[11]
+    raw_observation = loaded[12]
+    error = record.item.error
+    if (
+        record.item.status != APPROVAL_STATUS_PENDING
+        or record.wait_status != WAIT_STATUS_OPEN
+        or record.node_status != "waiting"
+        or record.run_status != "running"
+    ):
+        return BoundApprovalResolution(
+            status="stale",
+            approval_id=record.item.id,
+            wait_id=record.wait_id,
+            approval_status=record.item.status,
+            node_status=record.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=record.item.observed_head_sha,
+            error_class=None if error is None else error.error_class,
+            reason=None if error is None else error.reason,
+        )
+    observation = _parse_observation(raw_observation)
+    if observation.bound_commit_sha != record.item.bound_commit_sha:
+        raise BoundApprovalConflict(
+            "observation bound_commit_sha does not match approval request"
+        )
+    now = normalise_timestamp(context.clock())
+    if record.item.deadline is not None and now >= record.item.deadline:
+        closed_observation = PendingHeadObservation(
+            current=None,
+            bound_commit_sha=observation.bound_commit_sha,
+            gate_digests=observation.gate_digests,
+            last_observed_at=observation.last_observed_at,
+            last_observed_head_sha=observation.last_observed_head_sha,
+            backoff=ObservationBackoff(),
+        )
+        await connection.execute(
+            update(approval_request)
+            .where(approval_request.c.id == record.item.id)
+            .values(
+                status=APPROVAL_STATUS_EXPIRED,
+                delivery=_closed_delivery(current_delivery, record.item.id),
+                updated_at=now,
+            )
+        )
+        await connection.execute(
+            update(wait)
+            .where(wait.c.id == record.wait_id)
+            .values(
+                status=WAIT_STATUS_EXPIRED,
+                observation=_bounded_observation_document(closed_observation),
+                updated_at=now,
+            )
+        )
+        await connection.execute(
+            update(node_instance)
+            .where(node_instance.c.id == record.node_id)
+            .values(status="failed", updated_at=now)
+        )
+        await connection.execute(
+            update(run)
+            .where(run.c.id == record.run_id)
+            .values(needs_scheduling=True, updated_at=now)
+        )
+        await context.event(
+            "approval.expired",
+            {
+                "approval_id": record.item.id,
+                "wait_id": record.wait_id,
+                "bound_commit_sha": record.item.bound_commit_sha,
+            },
+            now,
+            record.node_id,
+        )
+        await context.event(
+            "node.failed",
+            {"node_path": record.node_path, "reason": "approval_expired"},
+            now,
+            record.node_id,
+        )
+        return BoundApprovalResolution(
+            status="expired",
+            approval_id=record.item.id,
+            wait_id=record.wait_id,
+            approval_status=APPROVAL_STATUS_EXPIRED,
+            node_status="failed",
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=record.item.observed_head_sha,
+        )
+    if observation.current is None:
+        return BoundApprovalResolution(
+            status="stale",
+            approval_id=record.item.id,
+            wait_id=record.wait_id,
+            approval_status=record.item.status,
+            node_status=record.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=record.item.observed_head_sha,
+        )
+    active_target_ref = observation.current.ref
+    if expected_target_ref is not None and active_target_ref != expected_target_ref:
+        raise BoundApprovalConflict("pending_head target ref changed during resolution")
+    if reply is not None:
+        _, reply_answer, reply_active = reply
+        if reply_answer.revision != record.revision or not reply_active():
+            return BoundApprovalResolution(
+                status="stale",
+                approval_id=record.item.id,
+                wait_id=record.wait_id,
+                approval_status=record.item.status,
+                node_status=record.node_status,
+                bound_commit_sha=record.item.bound_commit_sha,
+                observed_head_sha=record.item.observed_head_sha,
+            )
+    if vcs_error == MISSING_REF_CODE:
+        invalidated = await _invalidate_pending_head(
+            connection,
+            context.identifiers,
+            _PendingSnapshot(
+                scope=record.scope,
+                run_id=record.run_id,
+                node_id=record.node_id,
+                node_path=record.node_path,
+                wait_id=record.wait_id,
+                approval_id=record.item.id,
+                bound_commit_sha=record.item.bound_commit_sha,
+                target_ref=active_target_ref,
+            ),
+            observation,
+            current_delivery,
+            ErrorClass.ARTIFACT_INVALID,
+            MISSING_REF_CODE,
+            None,
+            now,
+        )
+        return BoundApprovalResolution(
+            status="invalidated",
+            approval_id=invalidated.approval_id,
+            wait_id=invalidated.wait_id,
+            approval_status=invalidated.approval_status,
+            node_status=invalidated.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=record.item.observed_head_sha,
+            error_class=invalidated.error_class,
+            reason=invalidated.reason,
+        )
+    if (
+        observed_head_sha is not None
+        and observed_head_sha != record.item.bound_commit_sha
+    ):
+        invalidated = await _invalidate_pending_head(
+            connection,
+            context.identifiers,
+            _PendingSnapshot(
+                scope=record.scope,
+                run_id=record.run_id,
+                node_id=record.node_id,
+                node_path=record.node_path,
+                wait_id=record.wait_id,
+                approval_id=record.item.id,
+                bound_commit_sha=record.item.bound_commit_sha,
+                target_ref=active_target_ref,
+            ),
+            observation,
+            current_delivery,
+            ErrorClass.CANDIDATE_MOVED,
+            CANDIDATE_MOVED_CODE,
+            observed_head_sha,
+            now,
+        )
+        return BoundApprovalResolution(
+            status="invalidated",
+            approval_id=invalidated.approval_id,
+            wait_id=invalidated.wait_id,
+            approval_status=invalidated.approval_status,
+            node_status=invalidated.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=invalidated.observed_head_sha,
+            error_class=invalidated.error_class,
+            reason=invalidated.reason,
+        )
+    if reply is None:
+        return BoundApprovalResolution(
+            status="stale",
+            approval_id=record.item.id,
+            wait_id=record.wait_id,
+            approval_status=record.item.status,
+            node_status=record.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=record.item.observed_head_sha,
+        )
+    principal, answer, active = reply
+    if answer.revision != record.revision or not active():
+        return BoundApprovalResolution(
+            status="stale",
+            approval_id=record.item.id,
+            wait_id=record.wait_id,
+            approval_status=record.item.status,
+            node_status=record.node_status,
+            bound_commit_sha=record.item.bound_commit_sha,
+            observed_head_sha=record.item.observed_head_sha,
+        )
+    approved = answer.decision == "approve"
+    new_status: Literal["approved", "rejected"] = "approved" if approved else "rejected"
+    new_node_status = "succeeded" if approved else "failed"
+    persisted_observed = (
+        observed_head_sha
+        if observed_head_sha is not None
+        else record.item.observed_head_sha
+    )
+    closed_observation = PendingHeadObservation(
+        current=None,
+        bound_commit_sha=observation.bound_commit_sha,
+        gate_digests=observation.gate_digests,
+        last_observed_at=(
+            now if observed_head_sha is not None else observation.last_observed_at
+        ),
+        last_observed_head_sha=(
+            observed_head_sha
+            if observed_head_sha is not None
+            else observation.last_observed_head_sha
+        ),
+        backoff=ObservationBackoff(),
+    )
+    actor: JsonObject = {
+        "kind": "user",
+        "owner": principal.owner,
+        "token_id": principal.token_id,
+    }
+    response_doc: JsonObject = {"version": 2, **answer.model_dump(mode="json")}
+    await connection.execute(
+        update(approval_request)
+        .where(approval_request.c.id == record.item.id)
+        .values(
+            status=new_status,
+            response=response_doc,
+            approver=actor,
+            observed_head_sha=persisted_observed,
+            delivery=_closed_delivery(current_delivery, record.item.id),
+            updated_at=now,
+        )
+    )
+    await connection.execute(
+        update(wait)
+        .where(wait.c.id == record.wait_id)
+        .values(
+            status=WAIT_STATUS_RESOLVED,
+            observation=_bounded_observation_document(closed_observation),
+            updated_at=now,
+        )
+    )
+    await connection.execute(
+        update(node_instance)
+        .where(node_instance.c.id == record.node_id)
+        .values(status=new_node_status, updated_at=now)
+    )
+    await connection.execute(
+        update(run)
+        .where(run.c.id == record.run_id)
+        .values(needs_scheduling=True, updated_at=now)
+    )
+    await connection.execute(
+        insert(event).values(
+            id=context.identifiers.new(),
+            namespace_id=context.scope.namespace_id,
+            run_id=record.run_id,
+            node_instance_id=record.node_id,
+            attempt_id=None,
+            kind="approval.responded",
+            actor=actor,
+            payload={
+                "approval_id": record.item.id,
+                "wait_id": record.wait_id,
+                "status": new_status,
+                "bound_commit_sha": record.item.bound_commit_sha,
+                "observed_head_sha": persisted_observed,
+            },
+            at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    await context.event(
+        "node." + new_node_status,
+        {
+            "node_path": record.node_path,
+            "reason": None if approved else "approval_rejected",
+        },
+        now,
+        record.node_id,
+    )
+    return BoundApprovalResolution(
+        status=new_status,
+        approval_id=record.item.id,
+        wait_id=record.wait_id,
+        approval_status=new_status,
+        node_status=new_node_status,
+        bound_commit_sha=record.item.bound_commit_sha,
+        observed_head_sha=persisted_observed,
+    )
