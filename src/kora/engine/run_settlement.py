@@ -100,9 +100,7 @@ async def settlement_transition(context: ExpiryContext) -> AsyncGenerator[None]:
     raise_private_metadata_error(failure)
 
 
-async def releasable_target(context: ExpiryContext) -> bool:
-    if await has_physical_attempt(context.connection, context.run_id):
-        return False
+async def held_target_scope(context: ExpiryContext) -> Scope | None:
     with await context.connection.execute(
         select(
             run.c.target_held_since.is_not(None),
@@ -114,7 +112,7 @@ async def releasable_target(context: ExpiryContext) -> bool:
     ) as result:
         held, encoded, encoding = tuple(result.one())
     if not held:
-        return False
+        return None
     if (
         type(encoded) is not bytes
         or type(encoding) is not int
@@ -122,10 +120,16 @@ async def releasable_target(context: ExpiryContext) -> bool:
     ):
         raise ValueError("target identity is unavailable")
     key = encoded.decode(ENCODINGS[encoding - 1])
-    context.locks.require(
-        context.run_id,
-        (Scope(ScopeKind.TARGET, (context.scope.namespace_id, key)),),
-    )
+    return Scope(ScopeKind.TARGET, (context.scope.namespace_id, key))
+
+
+async def releasable_target(context: ExpiryContext) -> bool:
+    if await has_physical_attempt(context.connection, context.run_id):
+        return False
+    scope = await held_target_scope(context)
+    if scope is None:
+        return False
+    context.locks.require(context.run_id, (scope,))
     return True
 
 
