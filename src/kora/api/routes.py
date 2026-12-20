@@ -7,6 +7,10 @@ from starlette.routing import Match
 from starlette.types import Scope
 
 from kora.models.console import LOGIN_LINK_PATH, REDEEM_PATH
+from kora.models.team_http_worker import (
+    WORKER_AGENT_COMPLETE_PATH,
+    WORKER_AGENT_SEAL_PATH,
+)
 
 RECOGNIZED_METHODS: frozenset[str] = frozenset(
     {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
@@ -66,8 +70,19 @@ class RouteName(StrEnum):
     USAGE = "/api/v1/attempts/{att}/usage"
     AGENT = "/api/v1/attempts/{att}/agent"
     HEARTBEAT = "/api/v1/attempts/{att}/heartbeat"
+    ADMIN_MEMBERSHIPS = "/api/v1/namespaces/{ns}/memberships"
+    ADMIN_MEMBERSHIP = "/api/v1/namespaces/{ns}/memberships/{owner_id}"
+    ADMIN_GRAPH_ACCOUNT = "/api/v1/namespaces/{ns}/graphs/{graph}/account"
+    ADMIN_IDENTITIES = "/api/v1/admin/identities"
+    ADMIN_IDENTITY = "/api/v1/admin/identities/{owner_id}"
+    ADMIN_CREDENTIAL = "/api/v1/admin/tokens/{token_id}"
+    WORKER_AGENT_SEAL = WORKER_AGENT_SEAL_PATH
+    WORKER_AGENT_COMPLETE = WORKER_AGENT_COMPLETE_PATH
 
 
+WORKER_AGENT_ROUTES: frozenset[RouteName] = frozenset(
+    {RouteName.WORKER_AGENT_SEAL, RouteName.WORKER_AGENT_COMPLETE}
+)
 CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.OIDC_LOGIN: frozenset({"GET"}),
     RouteName.OIDC_CALLBACK: frozenset({"GET"}),
@@ -124,6 +139,14 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.USAGE: frozenset({"POST"}),
     RouteName.AGENT: frozenset({"POST"}),
     RouteName.HEARTBEAT: frozenset({"POST"}),
+    RouteName.ADMIN_MEMBERSHIPS: frozenset({"GET"}),
+    RouteName.ADMIN_MEMBERSHIP: frozenset({"PUT", "DELETE"}),
+    RouteName.ADMIN_GRAPH_ACCOUNT: frozenset({"GET", "PUT"}),
+    RouteName.ADMIN_IDENTITIES: frozenset({"POST"}),
+    RouteName.ADMIN_IDENTITY: frozenset({"PATCH"}),
+    RouteName.ADMIN_CREDENTIAL: frozenset({"DELETE"}),
+    RouteName.WORKER_AGENT_SEAL: frozenset({"POST"}),
+    RouteName.WORKER_AGENT_COMPLETE: frozenset({"POST"}),
     **CONSOLE_ROUTES,
     **WEBHOOK_MANAGEMENT,
     RouteName.DELIVER_WEBHOOK: frozenset({"POST"}),
@@ -158,6 +181,14 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.USAGE,
         RouteName.HEARTBEAT,
         RouteName.AGENT,
+        RouteName.ADMIN_MEMBERSHIPS,
+        RouteName.ADMIN_MEMBERSHIP,
+        RouteName.ADMIN_GRAPH_ACCOUNT,
+        RouteName.ADMIN_IDENTITIES,
+        RouteName.ADMIN_IDENTITY,
+        RouteName.ADMIN_CREDENTIAL,
+        RouteName.WORKER_AGENT_SEAL,
+        RouteName.WORKER_AGENT_COMPLETE,
     }
 )
 
@@ -175,18 +206,25 @@ class ActiveRoute:
 
 class ActiveCatalog:
     def __init__(self, application: FastAPI) -> None:
-        routes: list[ActiveRoute] = []
+        first: dict[RouteName, APIRoute] = {}
+        methods_by_name: dict[RouteName, frozenset[str]] = {}
         for route in application.routes:
             if not isinstance(route, APIRoute) or route.path not in set(RouteName):
                 raise ValueError("The API handler inventory is invalid.")
             name = RouteName(route.path)
             methods = frozenset(route.methods or ())
+            existing = methods_by_name.get(name, frozenset())
+            if not methods or methods & existing:
+                raise ValueError("The API handler inventory is invalid.")
+            first.setdefault(name, route)
+            methods_by_name[name] = existing | methods
+        if not REQUIRED_ROUTES <= methods_by_name.keys():
+            raise ValueError("The API handler inventory is invalid.")
+        routes: list[ActiveRoute] = []
+        for name, methods in methods_by_name.items():
             if methods != ROUTE_METHODS[name]:
                 raise ValueError("The API handler inventory is invalid.")
-            routes.append(ActiveRoute(route, name, methods))
-        names = {route.name for route in routes}
-        if len(names) != len(routes) or not REQUIRED_ROUTES <= names:
-            raise ValueError("The API handler inventory is invalid.")
+            routes.append(ActiveRoute(first[name], name, methods))
         self.routes = tuple(routes)
 
     def match(self, scope: Scope) -> ActiveRoute | None:

@@ -1,0 +1,208 @@
+services:
+  postgres:
+    image: postgres:16.16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    restart: "no"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kora}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:-kora}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:mode=1777
+      - /var/run/postgresql:mode=0755
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER:-kora}", "-d", "${POSTGRES_DB:-kora}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  objects:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    restart: "no"
+    environment:
+      RUSTFS_ACCESS_KEY: ${KORA_TEAM_S3_ACCESS_KEY_ID:?}
+      RUSTFS_SECRET_KEY: ${KORA_TEAM_S3_SECRET_ACCESS_KEY:?}
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      - objects_data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  bucket-init:
+    image: amazon/aws-cli@sha256:d65adaae3d922167c7e726bc66049180e199db21b69fe73677d4a1c134064ee6
+    restart: "no"
+    depends_on:
+      objects:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${KORA_TEAM_S3_ACCESS_KEY_ID:?}
+      AWS_SECRET_ACCESS_KEY: ${KORA_TEAM_S3_SECRET_ACCESS_KEY:?}
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_DEFAULT_REGION: ${KORA_TEAM_S3_REGION:-us-east-1}
+      AWS_ENDPOINT_URL: http://objects:9000
+      S3_BUCKET: ${KORA_TEAM_S3_BUCKET:-artifacts}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        aws s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null || aws s3api create-bucket --bucket "$$S3_BUCKET"
+        aws s3api put-bucket-versioning --bucket "$$S3_BUCKET" --versioning-configuration Status=Enabled
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data
+
+  serve-team:
+    build:
+      context: ../..
+      dockerfile: deploy/team-server/Dockerfile
+      target: serve-team
+    platform: linux/amd64
+    restart: "no"
+    user: "10001:10001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      objects:
+        condition: service_healthy
+      bucket-init:
+        condition: service_completed_successfully
+    environment:
+      KORA_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-kora}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-kora}
+      KORA_TEAM_NAMESPACE: ${KORA_TEAM_NAMESPACE:-default}
+      KORA_TEAM_STORAGE_DIR: /staging
+      KORA_TEAM_S3_BUCKET: ${KORA_TEAM_S3_BUCKET:-artifacts}
+      KORA_TEAM_S3_ENDPOINT: ${KORA_TEAM_S3_ENDPOINT:-http://objects:9000}
+      KORA_TEAM_S3_REGION: ${KORA_TEAM_S3_REGION:-us-east-1}
+      KORA_TEAM_S3_ACCESS_KEY_ID: ${KORA_TEAM_S3_ACCESS_KEY_ID:?}
+      KORA_TEAM_S3_SECRET_ACCESS_KEY: ${KORA_TEAM_S3_SECRET_ACCESS_KEY:?}
+      KORA_TEAM_S3_STORE_ID: ${KORA_TEAM_S3_STORE_ID:?}
+      KORA_TEAM_S3_ALLOW_HTTP: ${KORA_TEAM_S3_ALLOW_HTTP:-1}
+      KORA_TEAM_HTTPS_ORIGIN: ${KORA_TEAM_HTTPS_ORIGIN:?}
+      KORA_TEAM_TLS_CERT_FILE: /etc/kora/tls/server.crt
+      KORA_TEAM_TLS_KEY_FILE: /etc/kora/tls/server.key
+      KORA_TEAM_WORKER_PORT: "8444"
+      KORA_TEAM_INSTANCE_ADMIN: ${KORA_TEAM_INSTANCE_ADMIN:-}
+    command:
+      - serve-team
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --worker-port
+      - "8444"
+      - --namespace
+      - ${KORA_TEAM_NAMESPACE:-default}
+    ports:
+      - "${KORA_TEAM_BIND_ADDRESS:-127.0.0.1}:${KORA_TEAM_HOST_PORT:-8443}:8443"
+    volumes:
+      - staging_data:/staging
+      - type: bind
+        source: ${KORA_TEAM_TLS_CERT_HOST_PATH:?}
+        target: /etc/kora/tls/server.crt
+        read_only: true
+      - type: bind
+        source: ${KORA_TEAM_TLS_KEY_HOST_PATH:?}
+        target: /etc/kora/tls/server.key
+        read_only: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data
+      - worker
+      - edge
+    healthcheck:
+      test:
+        - CMD
+        - /kora/.venv/bin/python
+        - -c
+        - import socket; [socket.create_connection(('127.0.0.1', p), timeout=2).close() for p in (8443, 8444)]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/team-server/Dockerfile
+      target: worker
+    platform: linux/amd64
+    restart: "no"
+    user: "10001:10001"
+    depends_on:
+      serve-team:
+        condition: service_healthy
+    environment:
+      KORA_URL: ${KORA_URL:-https://serve-team:8444}
+      KORA_WORKER_TOKEN: ${KORA_WORKER_TOKEN:?}
+      KORA_WORKER_ID: ${KORA_WORKER_ID:?}
+      KORA_WORKER_EXECUTION_DOMAIN_ID: ${KORA_WORKER_EXECUTION_DOMAIN_ID:?}
+      KORA_WORKER_RUNTIME: ${KORA_WORKER_RUNTIME:-local}
+      KORA_CA_BUNDLE: /etc/kora/tls/ca.crt
+    command:
+      - worker
+      - --url
+      - ${KORA_URL:-https://serve-team:8444}
+      - --worker-id
+      - ${KORA_WORKER_ID:?}
+      - --execution-domain-id
+      - ${KORA_WORKER_EXECUTION_DOMAIN_ID:?}
+      - --runtime
+      - ${KORA_WORKER_RUNTIME:-local}
+      - --ca-bundle
+      - /etc/kora/tls/ca.crt
+    volumes:
+      - type: bind
+        source: ${KORA_CA_BUNDLE_HOST_PATH:?}
+        target: /etc/kora/tls/ca.crt
+        read_only: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - worker
+
+networks:
+  data:
+    internal: true
+  worker:
+    internal: true
+  edge:
+
+volumes:
+  postgres_data:
+  objects_data:
+  staging_data:

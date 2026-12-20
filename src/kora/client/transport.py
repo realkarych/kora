@@ -89,6 +89,22 @@ from kora.models.run_events import PAGE_BYTES, RunEventPage
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.schedules import ScheduleCommand, ScheduleResponse
+from kora.models.team_admin import (
+    AdminAccountCommand,
+    AdminIdentitiesCommand,
+    AdminMembersCommand,
+    AdminTokensCommand,
+    GraphAccountState,
+    GraphAccountUpdate,
+    IdentityCreate,
+    IdentityRecord,
+    IdentityUpdate,
+    MemberList,
+    MemberRecord,
+    MembershipFlags,
+    MembershipRemoved,
+    TokenRevoked,
+)
 from kora.models.webhooks import WebhookCommand, WebhookResponse
 from kora.models.worker_claims import (
     WorkerClaimRequest,
@@ -140,7 +156,17 @@ USAGE_JSON_BYTES: int = 4 * 1024 * 1024
 HEARTBEAT_PATH: str = "/api/v1/attempts/{att}/heartbeat"
 HEARTBEAT_JSON_BYTES: int = 4 * 1024 * 1024
 OK: frozenset[int] = frozenset({200})
+CREATED: frozenset[int] = frozenset({201})
+NO_CONTENT: frozenset[int] = frozenset({204})
 CREATED_OR_OK: frozenset[int] = frozenset({200, 201})
+ADMIN_MEMBERSHIPS_PATH: str = "/api/v1/namespaces/{ns}/memberships"
+ADMIN_MEMBERSHIP_PATH: str = "/api/v1/namespaces/{ns}/memberships/{owner_id}"
+ADMIN_GRAPH_ACCOUNT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/account"
+ADMIN_IDENTITIES_PATH: str = "/api/v1/admin/identities"
+ADMIN_IDENTITY_PATH: str = "/api/v1/admin/identities/{owner_id}"
+ADMIN_CREDENTIAL_PATH: str = "/api/v1/admin/tokens/{token_id}"
+ADMIN_RESPONSE_BYTES: int = 2 * 1024 * 1024
+ULID_KEY: re.Pattern[str] = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 JSON_DEPTH: int = 64
 HTTP_LOOPBACK: re.Pattern[str] = re.compile(r"127\.0\.0\.1(?::[0-9]+)?")
 TOKEN: re.Pattern[str] = re.compile(r"[a-zA-Z0-9._~+/\-]+=*")
@@ -249,6 +275,11 @@ class SavedRunCost:
 @dataclass(frozen=True, slots=True)
 class SavedRunResult:
     response: RunResult
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class AdminResult:
     document: JsonObject
 
 
@@ -1038,6 +1069,179 @@ class KoraClient:
             ),
         )
 
+    async def admin_members(self, command: AdminMembersCommand) -> AdminResult:
+        if not NAMESPACE.fullmatch(command.namespace):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        if command.action == "list":
+            if command.owner_id is not None or any(
+                getattr(command, flag) is not None
+                for flag in (
+                    "viewer",
+                    "operator",
+                    "editor",
+                    "admin",
+                    "transcripts",
+                    "approve",
+                )
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+            return await self._request_json(
+                "GET",
+                ADMIN_MEMBERSHIPS_PATH.format(ns=command.namespace),
+                lambda value: AdminResult(
+                    MemberList.model_validate(value).model_dump(mode="json")
+                ),
+                response_limit=ADMIN_RESPONSE_BYTES,
+            )
+        if command.owner_id is None or not ULID_KEY.fullmatch(command.owner_id):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        path = ADMIN_MEMBERSHIP_PATH.format(
+            ns=command.namespace, owner_id=command.owner_id
+        )
+        if command.action == "remove":
+            if any(
+                getattr(command, flag) is not None
+                for flag in (
+                    "viewer",
+                    "operator",
+                    "editor",
+                    "admin",
+                    "transcripts",
+                    "approve",
+                )
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+            removed = MembershipRemoved(
+                namespace=command.namespace, owner_id=command.owner_id, removed=True
+            )
+            return await self._request_json(
+                "DELETE",
+                path,
+                lambda _value: AdminResult(removed.model_dump(mode="json")),
+                response_limit=16384,
+                success=NO_CONTENT,
+            )
+        if any(
+            getattr(command, flag) is None
+            for flag in (
+                "viewer",
+                "operator",
+                "editor",
+                "admin",
+                "transcripts",
+                "approve",
+            )
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        flags = MembershipFlags.model_validate(
+            {
+                flag: getattr(command, flag)
+                for flag in (
+                    "viewer",
+                    "operator",
+                    "editor",
+                    "admin",
+                    "transcripts",
+                    "approve",
+                )
+            }
+        )
+        return await self._request_json(
+            "PUT",
+            path,
+            lambda value: AdminResult(
+                MemberRecord.model_validate(value).model_dump(mode="json")
+            ),
+            response_limit=ADMIN_RESPONSE_BYTES,
+            body=flags.model_dump(mode="json"),
+        )
+
+    async def admin_account(self, command: AdminAccountCommand) -> AdminResult:
+        if not NAMESPACE.fullmatch(command.namespace) or not NAMESPACE.fullmatch(
+            command.graph
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        path = ADMIN_GRAPH_ACCOUNT_PATH.format(
+            ns=command.namespace, graph=command.graph
+        )
+        if command.action == "show":
+            if command.enabled is not None:
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+            return await self._request_json(
+                "GET",
+                path,
+                lambda value: AdminResult(
+                    GraphAccountState.model_validate(value).model_dump(mode="json")
+                ),
+                response_limit=16384,
+            )
+        if command.enabled is None:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        body = GraphAccountUpdate(enabled=command.enabled)
+        return await self._request_json(
+            "PUT",
+            path,
+            lambda value: AdminResult(
+                GraphAccountState.model_validate(value).model_dump(mode="json")
+            ),
+            response_limit=16384,
+            body=body.model_dump(mode="json"),
+        )
+
+    async def admin_identities(self, command: AdminIdentitiesCommand) -> AdminResult:
+        if command.action == "create":
+            if (
+                command.owner_id is not None
+                or command.issuer is None
+                or command.subject is None
+            ):
+                raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+            body = IdentityCreate(
+                issuer=command.issuer,
+                subject=command.subject,
+                enabled=True if command.enabled is None else command.enabled,
+            )
+            return await self._request_json(
+                "POST",
+                ADMIN_IDENTITIES_PATH,
+                lambda value: AdminResult(
+                    IdentityRecord.model_validate(value).model_dump(mode="json")
+                ),
+                response_limit=16384,
+                body=body.model_dump(mode="json"),
+                success=CREATED,
+            )
+        if (
+            command.owner_id is None
+            or not ULID_KEY.fullmatch(command.owner_id)
+            or command.issuer is not None
+            or command.subject is not None
+            or command.enabled is None
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        update_body = IdentityUpdate(enabled=command.enabled)
+        return await self._request_json(
+            "PATCH",
+            ADMIN_IDENTITY_PATH.format(owner_id=command.owner_id),
+            lambda value: AdminResult(
+                IdentityRecord.model_validate(value).model_dump(mode="json")
+            ),
+            response_limit=16384,
+            body=update_body.model_dump(mode="json"),
+        )
+
+    async def admin_tokens(self, command: AdminTokensCommand) -> AdminResult:
+        if not ULID_KEY.fullmatch(command.token_id):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        revoked = TokenRevoked(revoked=True)
+        return await self._request_json(
+            "DELETE",
+            ADMIN_CREDENTIAL_PATH.format(token_id=command.token_id),
+            lambda _value: AdminResult(revoked.model_dump(mode="json")),
+            response_limit=16384,
+            success=NO_CONTENT,
+        )
+
     def _require_available(self) -> None:
         if self._closing is not None:
             raise RuntimeError("The API client is closed.")
@@ -1240,6 +1444,13 @@ class KoraClient:
         success: frozenset[int],
         exchange: Exchange,
     ) -> T:
+        if status == 204 and status in success:
+            if content:
+                raise exchange.failure(Failure.STATUS_ENVELOPE)
+            try:
+                return decode({})
+            except (ValueError, KeyError, TypeError):
+                raise exchange.failure(Failure.SCHEMA) from None
         lossless = status in success and decode is decoded_claim
         try:
             raw: object = (
