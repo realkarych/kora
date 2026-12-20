@@ -54,6 +54,8 @@ Building the wheel inside `scripts/install_personal.sh` requires Node 24 and `pn
 
 The personal service opens the Codex executable with `O_NOFOLLOW` and refuses symlinks. When Codex is installed through a Homebrew cask, `/opt/homebrew/bin/codex` is typically a symlink; pass the real resolved regular binary path instead (for example `codex="$(realpath /opt/homebrew/bin/codex)"`). Passing a symlink logs `standalone.personal_startup_refused` with `reason: "executable_symlink"` before `api.serving_refused` (`reason: "worker_configuration"`).
 
+`kora doctor --state-root` is strictly for local-runner state roots containing `runner.json` (used with `KORA_DATABASE_URL`). Personal `kora api` `.kora-data` directories intentionally omit `runner.json` and reject `KORA_DATABASE_URL`, so `kora doctor --state-root` does not apply to them.
+
 ```sh
 base="$HOME/.local/share/kora"
 codex=/absolute/path/to/codex-aarch64-apple-darwin
