@@ -64,6 +64,7 @@ from kora.plugins.harness.codex.personal_result import (
     prepare_codex_artifacts,
 )
 from kora.protocols.identity import ProcessIdentity
+from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 from kora.standalone.team_http_worker_loop import (
     EXIT_CONFIGURATION as WORKER_EXIT_CONFIG,
 )
@@ -235,6 +236,7 @@ class _FixtureExecutor:
     team_case: TeamCase
     stop_during_run: asyncio.Event | None = None
     called: int = 0
+    registry: Path | None = None
 
     async def execute(
         self,
@@ -646,7 +648,11 @@ async def test_team_worker_authority_current_tracks_revocation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "timing", ["normal", "before_launch", "after_heartbeat", "no_registry"]
+)
 async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
+    timing: str,
     case: TeamCase,
     tmp_path: Path,
     preparer: DeploymentPreparer,
@@ -701,7 +707,31 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         apps.controller.activate()
         tls_context = build_team_tls_context(bound_settings)
         worker_env = {WORKER_AUTH_VARIABLE: case.credential.token}
-        executor = _FixtureExecutor(case)
+        executor = _FixtureExecutor(
+            case, registry=None if timing == "no_registry" else tmp_path / "registry"
+        )
+        path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
+        receipts: list[str] = []
+
+        async def cancel() -> None:
+            page = await browser.get(path + "-preview", headers=operator)
+            response = await browser.post(
+                path, headers=operator, json={"revision": page.json()["revision"]}
+            )
+            receipts.append(response.json()["status"])
+
+        class Control(KoraClient):
+            async def heartbeat_attempt(
+                self, attempt_id: str, heartbeat: WorkerHeartbeat
+            ) -> HeartbeatResponse:
+                response = await super().heartbeat_attempt(attempt_id, heartbeat)
+                if (
+                    timing == "after_heartbeat"
+                    and heartbeat.evidence is not None
+                    and not receipts
+                ):
+                    await cancel()
+                return response
 
         async with (
             _running_tls_server(
@@ -710,7 +740,7 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             TeamHttpWorkerClient.from_environment(
                 origin, worker_env, ca_bundle=tls.ca_bundle
             ) as worker_http,
-            KoraClient(
+            Control(
                 origin,
                 case.credential.token,
                 ca_bundle=tls.ca_bundle,
@@ -737,17 +767,46 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
                 clock=case.service.clock,
                 identifiers=case.service.identifiers,
             )
-            completed = await loop.execute_claim(claim_response)
+            if timing in ("before_launch", "no_registry"):
+                await cancel()
+            first = await loop.execute_claim(claim_response)
+            completed = first
+            current = await browser.get(path + "-preview", headers=operator)
+            if timing in ("before_launch", "after_heartbeat"):
+                run_id = await case.start(browser, operator, version, key="next")
+                async with asyncio.timeout(30):
+                    following = await loop.claim()
+                    while following is None:
+                        following = await loop.claim()
+                    claim_response = following
+                    completed = await loop.execute_claim(following)
+
             result_response = await browser.get(
                 f"/api/v1/namespaces/default/runs/{run_id}/result",
                 headers=viewer,
             )
 
+        assert not loop.stop.is_set()
+        if timing != "normal":
+            assert first is None
+            assert receipts == [
+                "cancelled" if timing == "after_heartbeat" else "cancellation_requested"
+            ]
+            assert current.json()["run_status"] == "cancelled"
+            assert current.json()["outstanding_attempts"] == int(
+                timing == "no_registry"
+            )
+        if timing == "no_registry":
+            assert executor.called == 0
+            assert result_response.status_code == 404
+            apps.controller.drain()
+            assert apps.controller.confirmed() is False
+            return
         assert completed is not None
         assert completed.accepted == "complete"
         assert completed.attempt_id == claim_response.attempt_id
         assert completed.outcome == "succeeded"
-        assert executor.called == 1
+        assert executor.called == (2 if timing == "after_heartbeat" else 1)
         assert result_response.status_code == 200
         saved = RunResult.model_validate_json(result_response.content)
         assert saved.output == ANSWER

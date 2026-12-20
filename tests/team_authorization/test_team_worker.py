@@ -79,6 +79,7 @@ from tests.api.scheduler_claim_support import service_identity
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
 from tests.api.test_graph_default import pause_default_change
+from tests.api.worker_cancellation import CancelAfterClosure
 from tests.api.worker_support import registration
 from tests.cli.test_compile_command import compile_json
 from tests.db.closing import ConnectionLedger
@@ -121,6 +122,7 @@ class RecordedSupervisor:
     after_turn: Callable[[], Awaitable[None]] | None = None
     scope: EvidenceScope = EvidenceScope.LEADER_GROUP_ENV_SWEEP
     personal: bool = False
+    registry: Path | None = None
 
     def confirmed(
         self, installation: FirstAgentInstallation, registration: WorkerRegistration
@@ -364,7 +366,9 @@ async def case(
         vcs=provider("git"),
         harness=provider(CODEX_VERSION),
     )
-    runner = RecordedSupervisor(registered, installation, ANSWER)
+    runner = RecordedSupervisor(
+        registered, installation, ANSWER, registry=storage_dir / "registry"
+    )
     compiled = await compile_json(Path("examples/feedback/graph.py").resolve())
     ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
     transport = create_autospec(AsyncClient, instance=True)
@@ -594,8 +598,11 @@ async def test_team_service_rejects_a_foreign_grant_and_a_personal_database(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "timing", ["before_launch", "before_heartbeat", "after_heartbeat"]
+)
 async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
-    case: TeamCase,
+    case: TeamCase, timing: str
 ) -> None:
     database = case.service.database
     async with case.open() as (worker, browser):
@@ -604,6 +611,7 @@ async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
         run_id = await case.start(browser, operator, version)
         path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
         receipts: list[str] = []
+        states: list[str] = []
 
         async def cancel() -> None:
             page = await browser.get(path + "-preview", headers=operator)
@@ -612,12 +620,25 @@ async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
             )
             receipts.append(response.json()["status"])
             async with database.read_transaction() as reader:
-                assert await reader.scalar(select(attempt.c.status)) == "claimed"
+                states.append(str(await reader.scalar(select(attempt.c.status))))
 
-        case.runner.after_turn = cancel
+        if timing == "after_heartbeat":
+            worker = replace(worker, client=CancelAfterClosure(worker.client, cancel))
+        elif timing == "before_heartbeat":
+            case.runner.after_turn = cancel
 
         async with asyncio.timeout(30):
-            await worker.run_once()
+            claim = await worker.next_claim()
+            if timing == "before_launch":
+                await cancel()
+            await worker.execute(claim)
+        case.runner.after_turn = None
+        retired = (
+            worker.channel.claim,
+            worker.channel.descriptor,
+            worker.channel.delivery,
+            worker.channel.report,
+        )
         after = await browser.get(path + "-preview", headers=operator)
         async with database.read_transaction() as reader:
             state = await reader.scalar(select(attempt.c.status))
@@ -626,11 +647,25 @@ async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
             )
             usage = await reader.scalar(select(func.count()).select_from(usage_record))
 
-        assert receipts == ["cancellation_requested"]
+        next_run = await case.start(browser, operator, version, key="second")
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        async with database.read_transaction() as reader:
+            second = await reader.scalar(
+                select(runs.c.status).where(runs.c.id == next_run[4:])
+            )
+
+        assert receipts == [
+            "cancelled" if timing == "after_heartbeat" else "cancellation_requested"
+        ]
+        assert states == ["cancelled" if timing == "after_heartbeat" else "claimed"]
         assert state == after.json()["run_status"] == "cancelled"
         assert after.json()["outstanding_attempts"] == 0
-        assert usage == 1
+        assert usage == (0 if timing == "before_launch" else 1)
         assert publications == 0
+        assert retired == (None, None, None, None)
+        assert second == "succeeded"
+        assert case.runner.turns == (1 if timing == "before_launch" else 2)
         assert not worker.stop.is_set()
 
 

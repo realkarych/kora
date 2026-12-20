@@ -187,6 +187,18 @@ def deployment_validation_error(
     )
 
 
+def cancelled_grant_error(*, request_id: str) -> ApiErrorEnvelope:
+    return ApiErrorEnvelope(
+        error=ApiError(
+            code=ApiErrorCode.CONFLICT,
+            message="The run cancelled this worker grant.",
+            retryable=False,
+            details=ConflictDetails(reason="grant_cancelled"),
+            request_id=request_id,
+        )
+    )
+
+
 def lock_timeout_error(*, request_id: str) -> ApiErrorEnvelope:
     return ApiErrorEnvelope(
         error=ApiError(

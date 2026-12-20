@@ -6,7 +6,7 @@ from typing import cast
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 
 from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssets
@@ -17,11 +17,13 @@ from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_event_route import RunEventRoute
 from kora.client import ApiError, KoraClient
 from kora.conformance.capture import Capture
-from kora.db.connection import Database
+from kora.db.connection import Database, Dialect
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.reads import has_physical_attempt
 from kora.db.tables import event, run
 from kora.db.team_authentication import TeamDirectory
+from kora.engine.claim_context import claim_worker
+from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.ir.json import JsonObject
 from kora.models.console import LOGIN_LINK_PATH
 from kora.models.run_cancellation import CancellationPreview, CancelRunRequest
@@ -39,9 +41,10 @@ from tests.api.support import RequestIds, api_capture, client_for, lifespan
 from tests.api.test_console_sessions import ORIGIN, SAME_ORIGIN
 from tests.cli.test_deploy_command import kora
 from tests.client.support import running_app
+from tests.db.closing import until
 from tests.db.seed import Seeder
 from tests.engine.cancellation_support import pending_cancellation
-from tests.engine.claim_support import ClaimCase
+from tests.engine.claim_support import WORKER_BYTES, ClaimCase
 from tests.engine.heartbeat_support import self_closure
 from tests.mcp.test_stdio_deploy import start
 from tests.plugins.authentication.support import AuthorityClock
@@ -469,3 +472,79 @@ async def test_team_revocation_between_preview_and_apply(
     assert actors == [
         {"kind": "user", "owner": owner, "token_id": current.credential.token_id}
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat_api", [10000], indirect=True)
+async def test_cancelled_heartbeat_waits_for_capacity_before_locking_worker(
+    database: Database, heartbeat_api: tuple[ClaimCase, AuthorityClock, ApiExchange]
+) -> None:
+    case, clock, worker_app = heartbeat_api
+    await admit_expiry_run(database, case, "1h")
+    await token(database, case.binding.run.namespace_id)
+    app = application(database, worker_app, clock)
+    run_id = "run_" + case.binding.run.run_id
+    async with (
+        KoraClient("http://127.0.0.1", BEARER, asgi_app=worker_app) as worker,
+        KoraClient("http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app) as operator,
+    ):
+        grant = (await worker.claim_worker(case.query.worker_id, request(case))).claim
+        assert grant is not None
+        page = await operator.preview_run_cancellation(NAMESPACE, run_id)
+        await operator.cancel_run(
+            NAMESPACE, run_id, CancelRunRequest(revision=page.response.revision)
+        )
+        closure = self_closure(grant)
+        closure = closure.model_copy(
+            update={
+                "quiescence": closure.quiescence.model_copy(
+                    update={"closed_at": clock.now()}
+                )
+            }
+        )
+        body = WorkerHeartbeat(
+            dispatcher_id=grant.dispatcher_id,
+            lease_epoch=grant.lease_epoch,
+            grant_history_complete=grant.grant_history,
+            evidence=ClosureEvidence(
+                runtime=TerminationReceipt(
+                    kind="termination",
+                    attempt_id=grant.attempt_id,
+                    execution_domain_id=grant.execution_domain_id,
+                    evidence_ref="registry:result",
+                    retirement_id="retired",
+                    stopped_at=clock.now(),
+                    scope=EvidenceScope.NO_RUNNER_STARTED,
+                ),
+                dispatchers=(closure,),
+                publication=None,
+            ),
+        )
+
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            async with database.transaction() as writer:
+                locks = TransitionLocks(writer)
+                await locks.acquire_run(case.identifiers.new())
+                await locks.acquire_scopes((Scope(ScopeKind.GLOBAL),))
+                close = tasks.create_task(
+                    worker.heartbeat_attempt(grant.attempt_id, body)
+                )
+                if database.dialect is Dialect.POSTGRESQL:
+                    while not await writer.scalar(
+                        text(
+                            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+                            "AND locktype = 'advisory' AND pg_backend_pid() "
+                            "= ANY(pg_blocking_pids(pid)))"
+                        )
+                    ):
+                        pass
+                else:
+                    await until(lambda: database.units_in_flight() == 2)
+                await claim_worker(
+                    writer, case.query, case.principal, WORKER_BYTES, lock=True
+                )
+        async with database.read_transaction() as reader:
+            held = await has_physical_attempt(reader, case.binding.run.run_id)
+
+    assert close.result().desired_state == "cancel"
+    assert not held

@@ -5,7 +5,7 @@ from hashlib import sha256
 from typing import Protocol
 
 from kora.api.agent_execution import AgentExecutionRefused
-from kora.client import KoraClient
+from kora.client import ApiError, KoraClient
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.team_execution import TeamExecution
 from kora.ir import ErrorClass
@@ -29,6 +29,11 @@ from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClient,
     TurnDelivery,
+)
+from kora.standalone.worker_cancellation import (
+    cancelled_completion,
+    cancelled_grant,
+    retire_unstarted,
 )
 
 
@@ -136,6 +141,11 @@ class TeamWorker:
                 lease_epoch=grant.lease_epoch, dispatcher_id=grant.dispatcher_id
             ),
         )
+        if await retire_unstarted(
+            self.client, claim, lease, self.supervisor, self.clock
+        ):
+            self.channel.retire(claim)
+            return
         if (
             lease.desired_state != "run"
             or lease.mode != "execute"
@@ -233,11 +243,8 @@ class TeamWorker:
                 grant_history_complete=claim.grant_history,
             ),
         )
-        if (
-            closed.desired_state == "cancel"
-            and closed.mode == "recover"
-            and closed.grant_history_verified == claim.grant_history
-        ):
+        if cancelled_grant(claim, closed):
+            self.channel.retire(claim)
             return
         if (
             closed.desired_state != "run"
@@ -272,5 +279,9 @@ class TeamWorker:
         self.channel.delivery = TurnDelivery(attempt, digest, outcome)
         try:
             await self.client.transition(attempt, "complete", payload)
+        except ApiError as error:
+            if not cancelled_completion(error):
+                raise
+            self.channel.retire(claim)
         finally:
             self.channel.delivery = None

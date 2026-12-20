@@ -37,6 +37,11 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
 from kora.standalone.report_result import ReportResult, UnavailableReport
+from kora.standalone.worker_cancellation import (
+    cancelled_completion,
+    cancelled_grant,
+    retire_unstarted,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,10 +83,19 @@ class PersonalWorker:
             )
             payload = request.payload
         attempt = claim.attempt_id
-        await client.transition(attempt, "seal", payload)
         heartbeat = WorkerHeartbeat(
             lease_epoch=grant.lease_epoch, dispatcher_id=grant.dispatcher_id
         )
+        try:
+            await client.transition(attempt, "seal", payload)
+        except ApiError as error:
+            if error.status != 409 or error.code != ApiErrorCode.CONFLICT:
+                raise
+            lease = await client.heartbeat_attempt(attempt, heartbeat)
+            if not await retire_unstarted(client, claim, lease, self, self.clock):
+                raise
+            self.channel.retire(claim)
+            return
         closure = PersonalClosure(
             registry=self.registry,
             grant=grant,
@@ -103,6 +117,9 @@ class PersonalWorker:
                     self._close_unstarted, client, claim, payload, closure, error
                 )
             raise
+        if await retire_unstarted(client, claim, lease, self, self.clock):
+            self.channel.retire(claim)
+            return
         if lease.desired_state != "run" or lease.mode != "execute":
             raise AgentExecutionRefused()
         digest = "sha256:" + sha256(payload).hexdigest()
@@ -243,11 +260,8 @@ class PersonalWorker:
                 grant_history_complete=claim.grant_history,
             ),
         )
-        if (
-            closed.desired_state == "cancel"
-            and closed.mode == "recover"
-            and closed.grant_history_verified == claim.grant_history
-        ):
+        if cancelled_grant(claim, closed):
+            self.channel.retire(claim)
             return
         if (
             closed.desired_state != "run"
@@ -257,5 +271,9 @@ class PersonalWorker:
         self.channel.delivery = delivery
         try:
             await client.transition(attempt, "complete", payload)
+        except ApiError as error:
+            if not cancelled_completion(error):
+                raise
+            self.channel.retire(claim)
         finally:
             self.channel.delivery = None
