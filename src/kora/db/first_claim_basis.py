@@ -7,6 +7,7 @@ from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateTable
 
+from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.deadline_discovery_v1 import PG_CANCEL
 from kora.db.first_claim_basis_v1 import (
@@ -36,16 +37,19 @@ CATALOG_REVISIONS = (
     TEAM_AUTHORIZATION_REVISION,
     GRAPH_DEFAULT_REVISION,
     WEBHOOK_BINDING_REVISION,
+    ARTIFACT_READS_REVISION,
 )
 MIGRATION_REVISION = {
     SQLITE: text("""
         SELECT CASE WHEN version_num IN
-                    ('0032', '0033', :run_events, :catalog, :team, :defaults, :webhooks)
+                    ('0032', '0033', :run_events, :catalog, :team, :defaults,
+                     :webhooks, :artifacts)
                     THEN version_num END FROM main.alembic_version LIMIT 2
         """),
     POSTGRESQL: text("""
         SELECT CASE WHEN version_num IN
-                    ('0032', '0033', :run_events, :catalog, :team, :defaults, :webhooks)
+                    ('0032', '0033', :run_events, :catalog, :team, :defaults,
+                     :webhooks, :artifacts)
                     THEN version_num END FROM alembic_version LIMIT 2
         """),
 }
@@ -276,6 +280,7 @@ async def claim_basis_revision(connection: AsyncConnection) -> str:
                 "team": TEAM_AUTHORIZATION_REVISION,
                 "defaults": GRAPH_DEFAULT_REVISION,
                 "webhooks": WEBHOOK_BINDING_REVISION,
+                "artifacts": ARTIFACT_READS_REVISION,
             },
         )
     ).all()

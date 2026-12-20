@@ -9,6 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.application import create_application
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -139,6 +144,9 @@ class TeamService:
             run_cost=RunCostRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),
+            run_artifacts=RunArtifactsRoute(self.database, self.clock),
+            artifact_detail=ArtifactDetailRoute(self.database),
+            artifact_lineage=ArtifactLineageRoute(self.database, self.clock),
             team=team,
             inbox=InboxRoutes(
                 team.console,

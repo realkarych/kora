@@ -26,11 +26,10 @@ from kora.db.grant_history import (
     HistoryScope,
     read_history_rows,
 )
-from kora.db.tables import attempt, attempt_dispatcher, event, namespace
+from kora.db.tables import attempt, attempt_dispatcher, event, namespace, node_instance
 from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, normalise_timestamp
 from kora.db.worker_claims import claim_row, worker_slot_available
-from kora.engine.attempt_publication import inputs_current
 from kora.engine.claim_context import (
     ClaimAccessRejected,
     ClaimIncarnation,
@@ -41,8 +40,13 @@ from kora.engine.claim_context import (
     claim_worker,
 )
 from kora.engine.claim_selection import ClaimDelivery, SelectedClaim
+from kora.engine.claim_snapshot import claim_inputs_current
 from kora.engine.claim_sources import recheck_claim_sources, update_claim_sources
-from kora.engine.claim_timing import ClaimDeadlineCrossed, first_claim_deadline
+from kora.engine.claim_timing import (
+    ClaimDeadlineCrossed,
+    first_claim_deadline,
+    prepare_claim_timeout,
+)
 from kora.engine.deadline_records import (
     DeadlineRecordRejected,
     RecordedDeadlineBinding,
@@ -541,11 +545,13 @@ async def _claim(
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if prepared.snapshot.sources.binding != target.binding():
         raise ClaimSourcesRejected()
-    if not await inputs_current(
-        connection,
-        parent.id,
-        prepared.snapshot.material.published_inputs,
-        prepared.snapshot.material.gate,
+    cleanup = (
+        prepared.snapshot.has_subgraph
+        and saved.desired_state == "cancel"
+        and saved.lease_epoch > 0
+    )
+    if (target.body is not None and team is not None) or not await claim_inputs_current(
+        connection, prepared.snapshot, cleanup=cleanup
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if not await recheck_claim_sources(
@@ -593,6 +599,43 @@ async def _claim(
             return ClaimDecision(ClaimOutcome.INELIGIBLE)
         await record_run_expiry(context, now)
         return ClaimDecision(ClaimOutcome.EXPIRE, run_expiry=True)
+    subgraph = None
+    if target.body is not None:
+        owner = target.body
+        fields = node_instance.c
+        row = (
+            await connection.execute(
+                select(
+                    fields.started_at, fields.status, fields.deadline_expired_at
+                ).where(
+                    fields.id == owner.wrapper_id,
+                    fields.run_id == parent.id,
+                    fields.subgraph_attempt == owner.number,
+                    fields.node_path == owner.wrapper,
+                    fields.kind == "subgraph",
+                    fields.top_level.is_(True),
+                )
+            )
+        ).one_or_none()
+        if row is None or not isinstance(row.started_at, datetime):
+            return ClaimDecision(ClaimOutcome.INELIGIBLE)
+        timeout = prepare_claim_timeout(prepared.snapshot.material.body_timeout)
+        subgraph = (owner.wrapper_id, row.started_at, timeout)
+        eligible = (
+            eligible and row.status == "running" and row.deadline_expired_at is None
+        )
+        if (
+            eligible
+            and isinstance(timeout, int)
+            and (now - row.started_at) // timedelta(microseconds=1) >= timeout
+        ):
+            await connection.execute(
+                update(node_instance)
+                .where(fields.id == owner.wrapper_id)
+                .values(deadline_expired_at=now, updated_at=now)
+            )
+            await context.mark(now)
+            return ClaimDecision(ClaimOutcome.EXPIRE)
     if first:
         if not eligible or node.status != "queued" or parent.started_at is None:
             return ClaimDecision(ClaimOutcome.INELIGIBLE)
@@ -616,6 +659,7 @@ async def _claim(
                     prepared.attempt_timeout,
                     uncertainty,
                     admitted_at=saved.created_at,
+                    subgraph=subgraph,
                 )
             )
         except ClaimDeadlineCrossed:
@@ -623,7 +667,7 @@ async def _claim(
                 if not await worker_slot_available(
                     connection, query.worker_id, registered.capacity, now
                 ) or not await close_undispatched_attempt(
-                    context, saved.id, refused_at=now
+                    context, saved.id, refused_at=now, body=target.body
                 ):
                     return ClaimDecision(ClaimOutcome.INELIGIBLE)
             return ClaimDecision(ClaimOutcome.DEADLINE_CROSSED)
@@ -642,6 +686,7 @@ async def _claim(
         if binding.deadline is not None and binding.deadline.at <= now:
             if (
                 saved.deadline_expired_at is None
+                and not cleanup
                 and parent.status == "running"
                 and parent.deadline_expired_at is None
             ):
@@ -681,7 +726,13 @@ async def _claim(
         execution_domain_id=query.execution_domain_id,
         process=incarnation.process,
     )
-    mode = "execute" if eligible and saved.status != "finishing" else "recover"
+    mode = (
+        "execute"
+        if eligible
+        and saved.status != "finishing"
+        and (not prepared.snapshot.has_subgraph or first)
+        else "recover"
+    )
     return await _grant(
         context,
         query,

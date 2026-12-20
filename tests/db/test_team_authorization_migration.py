@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.util import await_
 
+from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.bootstrap import BootstrapOutcome, initialize
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgradeRefused
@@ -30,7 +31,6 @@ from kora.db.tables import (
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.db.team_authorization_v1 import TABLES
 from kora.db.types import JsonObject
-from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import StartupRefused, prepare_database, prepare_directory
 from tests.db.cancel_cause_support import migration_lock_count
@@ -112,8 +112,8 @@ async def test_team_upgrade_preserves_history_and_never_invents_accounts(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         FIRST_CLAIM_CATALOG_REVISION,
-        WEBHOOK_BINDING_REVISION,
-        3,
+        ARTIFACT_READS_REVISION,
+        4,
     )
     assert repeat.steps == 0
     await assert_upgraded(settings, before)
@@ -170,7 +170,7 @@ async def test_interrupted_team_upgrade_rolls_back_and_resumes(
     assert revision == FIRST_CLAIM_CATALOG_REVISION
     assert not available
     assert restored == before
-    assert resumed.steps == 3
+    assert resumed.steps == 4
     await assert_upgraded(settings, before)
 
 
@@ -196,9 +196,9 @@ async def test_personal_state_requires_explicit_upgrade_in_place(
     with pytest.raises(StartupRefused):
         await prepare_database(settings, True, clock)
     refused = sqlite_files(path)
-    await expect_upgrade(settings, FIRST_CLAIM_CATALOG_REVISION, 3)
+    await expect_upgrade(settings, FIRST_CLAIM_CATALOG_REVISION, 4)
     updated = sqlite_files(path)
-    await expect_upgrade(settings, WEBHOOK_BINDING_REVISION, 0)
+    await expect_upgrade(settings, ARTIFACT_READS_REVISION, 0)
     unchanged = sqlite_files(path)
     same, present = prepare_directory(tmp_path)
     result = await prepare_database(same, present, clock)
@@ -374,7 +374,7 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
 
     with pytest.raises(
         RuntimeError,
-        match="restore a compatible backup to downgrade webhook bindings",
+        match="restore a compatible backup to downgrade artifact reads",
     ):
         async with database.migration_connection() as migrator:
             await migrator.run_sync(
