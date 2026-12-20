@@ -64,6 +64,9 @@ class RouteName(StrEnum):
     CONSOLE_EVENTS = "/console/api/v1/namespaces/{ns}/runs/{run}/events"
     CONSOLE_COST = "/console/api/v1/namespaces/{ns}/runs/{run}/cost"
     CONSOLE_RESULT = "/console/api/v1/namespaces/{ns}/runs/{run}/result"
+    CONSOLE_RUN_ARTIFACTS = "/console/api/v1/namespaces/{ns}/runs/{run}/artifacts"
+    CONSOLE_ARTIFACT_DETAIL = "/console/api/v1/namespaces/{ns}/artifacts/{art}"
+    CONSOLE_ARTIFACT_LINEAGE = "/console/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
     CONSOLE_GRAPHS = "/console/api/v1/namespaces/{ns}/launchable-graphs"
     CONSOLE_GRAPH = "/console/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
     CONSOLE_START = "/console/api/v1/namespaces/{ns}/graphs/{graph}/runs"
@@ -105,6 +108,9 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
     RouteName.CONSOLE_RESULT: frozenset({"GET"}),
+    RouteName.CONSOLE_RUN_ARTIFACTS: frozenset({"GET"}),
+    RouteName.CONSOLE_ARTIFACT_DETAIL: frozenset({"GET"}),
+    RouteName.CONSOLE_ARTIFACT_LINEAGE: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPHS: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPH: frozenset({"GET"}),
     RouteName.CONSOLE_START: frozenset({"POST"}),
