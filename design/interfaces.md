@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results, [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, costs, saved results, [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -27,6 +27,7 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
 | Inspect inputs | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the current version, its number and its parameter schema |
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
+| Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
@@ -216,6 +217,16 @@ For a [personal comparison](execution.md#personal-comparison), the result identi
 When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
+
+### Find runs
+
+Use `kora runs --namespace default --graph weekly_report --status succeeded --limit 10 --json`, Python `await client.list_runs("default", graph="weekly_report", status="succeeded", limit=10)` or operating MCP `kora_runs` with `mode="list"` and the same namespace and filters. The existing `mode="events"` requires a run ID.
+
+The [list](../src/kora/models/run_list.py) accepts optional `graph`, `target` and `status` exact matches. Status is `pending`, `running`, `succeeded`, `failed` or `cancelled`. Use `target` alone to find runs across graphs and versions. A target identifier has up to 256 ASCII characters in segments separated by `/` or `:`. Each starts with a letter or digit and may also contain dots, underscores and hyphens. Use only nonsecret identifiers. `since` includes the lower creation time and `until` excludes the upper time. Supply UTC timestamps such as `2026-10-20T12:00:00Z` with up to six fractional digits and either `Z` or `+00:00`. CLI options use the same names with `--`.
+
+Each page has `items`, `observed_at` and `next_cursor`. Pass a non-null continuation as `cursor` with the same namespace, filters and `limit` (1–100, default 50). Each request takes a fresh snapshot and resumes strictly after the last creation time and run ID in descending order. Each summary gives the graph, pinned version ID, run ID, status, target key and creation, start and finish times. The creation event supplies the initiator's kind and owner. The pinned graph account ID and revision are separate. Missing evidence and unsupported target keys are null. Inputs, credentials, prompts and transcripts are excluded.
+
+The public read requires a bearer token. The hidden `GET /console/api/v1/namespaces/{ns}/runs` mirror requires a same-origin live session and rejects Authorization headers. Both recheck namespace read access (team Viewer) on every page, forbid caching and enforce a five-second read deadline and a 1 MiB response limit. The team worker listener exposes neither route.
 
 ### Inspect recorded run cost
 

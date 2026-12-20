@@ -1028,6 +1028,7 @@ def serve_sqlite_api(
     from kora.api.installed_worker import installed_worker_profile
     from kora.api.run_cost_route import RunCostRoute
     from kora.api.run_event_route import RunEventRoute
+    from kora.api.run_list_route import RunListRoute
     from kora.api.serving import (
         ServingFailure,
         ServingRefusal,
@@ -1130,6 +1131,7 @@ def serve_sqlite_api(
             clock,
             new_instance_id,
             deployment,
+            run_list=RunListRoute(database, clock),
             run_cost=RunCostRoute(database, clock),
             run_events=RunEventRoute(database, clock),
             console=console.routes(database, clock, authentication)
@@ -1676,6 +1678,40 @@ def compose_application(
         from kora.cli.events import result_command
 
         result_command(environment, diagnostics, run, namespace, as_json)
+
+    @app.command(name="runs", help="List namespace runs, newest first.")
+    def runs(
+        namespace: str | None = typer.Option(None, "--namespace"),
+        graph: str | None = typer.Option(None, "--graph"),
+        target: str | None = typer.Option(None, "--target"),
+        status: str | None = typer.Option(None, "--status"),
+        since: str | None = typer.Option(
+            None, "--since", help="Created at or after this UTC timestamp."
+        ),
+        until: str | None = typer.Option(
+            None, "--until", help="Created before this UTC timestamp."
+        ),
+        limit: str | None = typer.Option(
+            None, "--limit", help="Page size from 1 to 100 (default 50)."
+        ),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.run_list import runs_command
+
+        runs_command(
+            environment,
+            diagnostics,
+            namespace,
+            graph,
+            target,
+            status,
+            since,
+            until,
+            limit,
+            cursor,
+            as_json,
+        )
 
     @app.command(name="events", help="Read a finite page of saved run events.")
     def events(

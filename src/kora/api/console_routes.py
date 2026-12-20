@@ -35,6 +35,7 @@ from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import TriggerHandler
 from kora.db.connection import Database
@@ -147,6 +148,7 @@ class ConsoleRoutes:
         run_result: RunResultRoute | None,
         inbox: str | None = None,
         run_cost: RunCostRoute | None = None,
+        run_list: RunListRoute | None = None,
     ) -> None:
         async def current_session(request: Request) -> Response:
             if not self.same_origin(request):
@@ -221,6 +223,21 @@ class ConsoleRoutes:
                 response_model=LoginLinkReceipt if issuing else None,
                 openapi_extra={"requestBody": request_body} if issuing else None,
             )
+        if run_list is not None:
+            if run_list.database is not self.database:
+                raise ValueError("Console and run list must use the same database.")
+
+            async def runs(ns: str, request: Request) -> Response:
+                if not self.prepare_namespace_read(request):
+                    return console_error(request, ApiErrorCode.FORBIDDEN)
+                return await run_list(ns, request)
+
+            framework.add_api_route(
+                RouteName.CONSOLE_RUN_LIST.value,
+                runs,
+                methods=list(CONSOLE_ROUTES[RouteName.CONSOLE_RUN_LIST]),
+                include_in_schema=False,
+            )
         if run_cost is not None and run_cost.database is not self.database:
             raise ValueError("Console and cost must use the same database.")
         for name, route in (
@@ -243,12 +260,12 @@ class ConsoleRoutes:
             raise ValueError("Console and graphs must use the same database.")
 
         async def page(ns: str, request: Request) -> Response:
-            if not self.prepare_graph_read(request):
+            if not self.prepare_namespace_read(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             return await graphs.page(ns, request)
 
         async def details(ns: str, graph: str, request: Request) -> Response:
-            if not self.prepare_graph_read(request):
+            if not self.prepare_namespace_read(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             response = await graphs.details(ns, graph, request)
             if response.status_code == 200:
@@ -313,7 +330,7 @@ class ConsoleRoutes:
                 include_in_schema=False,
             )
 
-    def prepare_graph_read(self, request: Request) -> bool:
+    def prepare_namespace_read(self, request: Request) -> bool:
         if not self.same_origin(request) or "authorization" in request.headers:
             return False
         current_exchange().authorize_run_read = partial(self.authorize_read, request)

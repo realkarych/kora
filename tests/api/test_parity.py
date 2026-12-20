@@ -11,6 +11,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
@@ -88,7 +89,7 @@ async def test_parity_operations_are_reachable(
 
 
 @pytest.mark.asyncio
-async def test_artifact_and_lineage_operations_are_in_parity(
+async def test_run_list_artifact_and_lineage_operations_are_in_parity(
     api_capture: Capture, database: Database, preparer: DeploymentPreparer
 ) -> None:
     clock = AuthorityClock()
@@ -98,6 +99,7 @@ async def test_artifact_and_lineage_operations_are_in_parity(
         clock,
         RequestIds(),
         deployment_services(database, preparer, HARNESS),
+        run_list=RunListRoute(database, clock),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database),
         artifact_lineage=ArtifactLineageRoute(database, clock),
@@ -116,6 +118,7 @@ async def test_artifact_and_lineage_operations_are_in_parity(
     paths = schema["paths"]
     assert isinstance(paths, dict)
     operations = schema_operations(paths)
+    assert ("GET", "/api/v1/namespaces/{}/runs") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/artifacts") in operations
     assert ("GET", "/api/v1/namespaces/{}/artifacts/{}") in operations
     assert ("GET", "/api/v1/namespaces/{}/artifacts/{}/lineage") in operations

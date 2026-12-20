@@ -30,8 +30,11 @@ from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir.json import parse_json_object
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_server import TeamServerSettings, build_team_server_apps
 from kora.standalone.team_service import TeamService
+from kora.standalone.team_storage import TeamStorageSettings
 from tests.api.deployment_cases import LOCAL_CAPABILITIES, preparer
 from tests.api.support import RequestIds, api_capture, storage_dir
 from tests.api.test_console_sessions import ORIGIN
@@ -94,6 +97,7 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/resume"),
         ("GET", "/api/v1/namespaces/{}/launchable-graphs"),
         ("GET", "/api/v1/namespaces/{}/launchable-graphs/{}"),
+        ("GET", "/api/v1/namespaces/{}/runs"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/events"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cost"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/result"),
@@ -112,6 +116,7 @@ HIDDEN_TEAM_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/console/session"),
         ("GET", "/console/runs/{}/{}"),
         ("GET", "/assets/{}"),
+        ("GET", "/console/api/v1/namespaces/{}/runs"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/events"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/cost"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/result"),
@@ -434,6 +439,62 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
     operation_ids = _operation_ids(paths)
     assert len(operation_ids) == len(set(operation_ids))
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
+
+
+@pytest.mark.asyncio
+async def test_serve_team_exposes_run_list_only_on_oidc_primary(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    storage_dir: Path,
+) -> None:
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    clock = AuthorityClock()
+    settings = TeamServerSettings(
+        database=database.settings,
+        namespace_name="default",
+        storage=TeamStorageSettings(storage_dir),
+        instance_admins=frozenset(),
+        host="127.0.0.1",
+        port=8480,
+        origin=ORIGIN,
+        worker_port=8481,
+        tls_cert_file=storage_dir / "cert",
+        tls_key_file=storage_dir / "key",
+    )
+    async with AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            transport,
+        )
+
+        apps = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            AgentArtifacts(storage_dir / "artifacts"),
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+
+    assert apps.worker is not None
+    assert isinstance(apps.primary.application, FastAPI)
+    assert isinstance(apps.worker.application, FastAPI)
+    public, hidden = _route_inventory(apps.primary.application)
+    worker_public, worker_hidden = _route_inventory(apps.worker.application)
+    runs = ("GET", "/api/v1/namespaces/{}/runs")
+    mirror = ("GET", "/console/api/v1/namespaces/{}/runs")
+    assert runs in public
+    assert mirror in hidden
+    assert not {runs, mirror}.intersection(worker_public + worker_hidden)
 
 
 def test_team_inbox_operations_have_cli_and_mcp_wiring() -> None:

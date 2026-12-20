@@ -18,6 +18,7 @@ from kora.client.transport import (
     ListedArtifactLineage,
     ListedArtifacts,
     ListedRunEvents,
+    ListedRuns,
     SavedArtifactDetail,
     SavedRunCost,
     SavedRunResult,
@@ -29,6 +30,7 @@ from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
+from kora.models.run_list import RunListQuery
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.models.team_admin import (
@@ -133,6 +135,27 @@ class EventArguments(ResultArguments):
     cursor: StrictStr | None = None
 
 
+class RunListArguments(RunListQuery):
+    mode: Literal["list"]
+    namespace: StrictStr
+
+
+def runs_schema() -> dict[str, object]:
+    events = EventArguments.model_json_schema()
+    listing = RunListArguments.model_json_schema()
+    return {
+        "type": "object",
+        "properties": {
+            **listing["properties"],
+            **events["properties"],
+            "mode": {"type": "string", "enum": ["events", "list"]},
+        },
+        "required": ["namespace", "mode"],
+        "additionalProperties": False,
+        "oneOf": [events, listing],
+    }
+
+
 class ArtifactsArguments(ResultArguments):
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
@@ -171,8 +194,11 @@ class OperatingTools:
                 ),
                 types.Tool(
                     name=RUNS_TOOL,
-                    description="Read one finite page of a run’s saved events.",
-                    input_schema=EventArguments.model_json_schema(),
+                    description=(
+                        "List namespace runs newest first (mode list), or read "
+                        "one finite page of a run's saved events (mode events)."
+                    ),
+                    input_schema=runs_schema(),
                 ),
                 types.Tool(
                     name=COST_TOOL,
@@ -480,6 +506,26 @@ class OperatingTools:
                     cursor=traversal.cursor,
                 ),
             )
+        if params.name == RUNS_TOOL and arguments.get("mode") == "list":
+            try:
+                listing = RunListArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid namespace run list arguments.")
+            return await self.invoke(
+                RUNS_TOOL,
+                self.client.list_runs(
+                    listing.namespace,
+                    graph=listing.graph,
+                    target=listing.target,
+                    status=listing.status,
+                    since=listing.since,
+                    until=listing.until,
+                    limit=listing.limit
+                    if "limit" in listing.model_fields_set
+                    else None,
+                    cursor=listing.cursor,
+                ),
+            )
         if params.name == RUNS_TOOL:
             try:
                 events = EventArguments.model_validate(arguments)
@@ -530,6 +576,7 @@ class OperatingTools:
         tool: str,
         request: Awaitable[
             ListedRunEvents
+            | ListedRuns
             | ListedArtifacts
             | SavedArtifactDetail
             | ListedArtifactLineage
