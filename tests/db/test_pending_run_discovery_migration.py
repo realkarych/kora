@@ -73,8 +73,8 @@ async def test_pending_discovery_migration_recovers_without_backfill(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0021",
-            "graph_default_0037",
-            16,
+            "webhook_binding_0038",
+            17,
         )
         assert repeated.steps == 0
         assert after == before

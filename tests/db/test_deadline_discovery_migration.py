@@ -94,8 +94,8 @@ async def test_deadline_discovery_migration_preserves_attempts_and_recovers_inde
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0024",
-            "graph_default_0037",
-            13,
+            "webhook_binding_0038",
+            14,
         )
         assert repeated.steps == 0
         assert after == before

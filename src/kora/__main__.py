@@ -813,6 +813,9 @@ def serve_api(
 
     log = diagnostics.logger(COMPONENT)
     personal = environment.get("KORA_PERSONAL_CODEX")
+    hook_directory = environment.get("KORA_API_WEBHOOK_SECRETS")
+    if hook_directory is not None and personal is None:
+        return refuse(log, ServingRefusal.CONSOLE_CONFIGURATION, EXIT_CONFIGURATION)
     if personal is not None:
         from kora.standalone.personal_service import personal_https, serve_personal
 
@@ -829,6 +832,7 @@ def serve_api(
             log,
             serving_deployment_preparer(clock),
             https=https,
+            webhook_secrets=Path(hook_directory) if hook_directory else None,
         )
 
     try:
@@ -1252,7 +1256,10 @@ def compose_application(
 
         compile_command(diagnostics, path, output_format)
 
-    @app.command(name="deploy", help="Deploy a compiled graph without command files.")
+    @app.command(
+        name="deploy",
+        help="Deploy a compiled graph in JSON or YAML without command files.",
+    )
     def deploy(
         path: Path,
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
@@ -1405,6 +1412,20 @@ def compose_application(
             },
             tuple(param or ()),
             as_json,
+        )
+
+    @app.command(name="webhook", help="Set, show, pause or resume a webhook binding.")
+    def webhook(
+        action: str,
+        graph: str,
+        trigger_name: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.webhook import webhook_command
+
+        webhook_command(
+            environment, diagnostics, namespace, action, graph, trigger_name, as_json
         )
 
     @app.command(name="cost", help="Inspect saved costs by attempt and model.")
