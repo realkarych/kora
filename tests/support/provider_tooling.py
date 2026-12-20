@@ -23,7 +23,7 @@ from types import TracebackType
 from typing import Final, Self
 
 from packaging.requirements import Requirement
-from packaging.tags import parse_tag, sys_tags
+from packaging.tags import Tag, parse_tag, sys_tags
 from packaging.utils import canonicalize_name
 from pydantic import BaseModel, Field
 
@@ -69,7 +69,9 @@ def run_setup(
 
 
 def locked_payload_wheel(
-    distribution: importlib.metadata.Distribution, output: Path
+    distribution: importlib.metadata.Distribution,
+    output: Path,
+    compatible: frozenset[Tag],
 ) -> None:
     files = distribution.files
     if files is None:
@@ -77,18 +79,20 @@ def locked_payload_wheel(
     wheel = distribution.read_text("WHEEL")
     if wheel is None:
         raise ValueError("installed dependency is not a wheel")
-    compatible = frozenset(sys_tags())
-    tag = next(
+    matches = (
         line.removeprefix("Tag: ")
         for line in wheel.splitlines()
         if line.startswith("Tag: ")
         and parse_tag(line.removeprefix("Tag: ")) & compatible
     )
+    tag = next(matches, None)
+    if tag is None:
+        raise ValueError("installed dependency has no compatible wheel tag")
     name = canonicalize_name(distribution.metadata["Name"]).replace("-", "_")
     target = output / f"{name}-{distribution.version}-{tag}.whl"
     records: list[tuple[str, str, str]] = []
     record_path: str | None = None
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
         for entry in files:
             if ".." in entry.parts or entry.is_absolute() or entry.suffix == ".pyc":
                 continue
@@ -150,6 +154,7 @@ def prepare_wheelhouse(
     if github_app:
         requirements += configuration.project.optional_dependencies["github-app"]
     pending = [Requirement(value) for value in requirements]
+    compatible = frozenset(sys_tags())
     seen: dict[str, frozenset[str]] = {}
     while pending:
         requested = pending.pop()
@@ -172,7 +177,7 @@ def prepare_wheelhouse(
         ) not in locked or distribution.version not in requested.specifier:
             raise ValueError("installed dependency does not match the lock")
         if name not in seen:
-            locked_payload_wheel(distribution, output)
+            locked_payload_wheel(distribution, output, compatible)
         seen[name] = extras
         for value in distribution.requires or ():
             requirement = Requirement(value)

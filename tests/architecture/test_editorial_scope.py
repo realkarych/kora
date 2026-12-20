@@ -291,9 +291,15 @@ def test_gitlink_change_cannot_hide_behind_a_document_edit(tmp_path: Path) -> No
             [
                 "tests/cli/test_trigger_command.py",
                 "tests/cli/test_trigger_parameters.py",
+                "tests/api/test_trigger_parameters.py",
+                "tests/mcp/test_stdio_trigger.py",
             ],
             "commands",
         ),
+        (["tests/api/test_trigger_parameters.py"], "commands"),
+        (["tests/mcp/test_stdio_trigger.py"], "commands"),
+        (["tests/api/test_parity.py"], "full"),
+        (["tests/api/test_trigger_parameters.py", "web/src/main.tsx"], "full"),
         (
             ["src/kora/cli/parameters.py", "tests/cli/test_trigger_parameters.py"],
             "full",

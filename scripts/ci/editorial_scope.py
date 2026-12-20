@@ -6,9 +6,11 @@ from pathlib import Path
 
 COMMAND_FILES = frozenset(
     {
+        "tests/api/test_trigger_parameters.py",
         "tests/cli/test_open_console.py",
         "tests/cli/test_trigger_command.py",
         "tests/cli/test_trigger_parameters.py",
+        "tests/mcp/test_stdio_trigger.py",
     }
 )
 CONSOLE_FILE = re.compile(r"web/src/[A-Za-z0-9_-]+\.(?:ts|tsx|css)")

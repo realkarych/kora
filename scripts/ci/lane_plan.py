@@ -110,11 +110,16 @@ def per_node(record: Record) -> int:
 
 
 def unrecorded_rate(durations: Durations) -> int:
-    rates = sorted(per_node(record) for record in durations.values())
-    if not rates:
+    if not durations:
         raise PlanFailure("the duration table has no recorded tests")
-    index = -(-len(rates) * UNRECORDED_PERCENTILE // 100) - 1
-    return rates[index]
+    average = sum(record.nodes for record in durations.values()) // len(durations)
+    total = sum(min(record.nodes, average) for record in durations.values())
+    rank = -(-total * UNRECORDED_PERCENTILE // 100)
+    for record in sorted(durations.values(), key=per_node):
+        rank -= min(record.nodes, average)
+        if rank <= 0:
+            return per_node(record)
+    raise PlanFailure("the duration table has no recorded tests")
 
 
 def estimates(nodes: Iterable[str], durations: Durations) -> dict[str, int]:

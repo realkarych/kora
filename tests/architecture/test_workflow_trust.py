@@ -256,7 +256,7 @@ LANE_JOB_DEFAULTS = {"run": {"shell": "bash"}}
 PLANNED_LANE_COUNTS = range(1, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES + 1)
 LANE_TEST_COMMAND = "scaffold_lane.sh tests"
 MACOS = "macos-15"
-MACOS_PARALLEL_LIMIT = 2
+MACOS_PARALLEL_LIMIT = 4
 MACOS_PLATFORMS = frozenset({"macos", "macos_general"})
 MACOS_STORAGE_PREPARER = "scaffold-macos-storage-prepare"
 LINUX_LANE_JOB = "ci.yml:scaffold-tests"
@@ -2038,6 +2038,32 @@ def test_scaffold_artifact_names_and_download_use_the_same_attempt() -> None:
     assert table(download["with"])["pattern"] == attempt_prefix + "*"
 
 
+def test_lane_duration_candidate_follows_complete_master_verification() -> None:
+    workflows = repository_workflows()
+    job = "scaffold-evidence"
+    steps = step_list(job_of(workflows, "ci.yml", job))
+    condition = (
+        "${{ success() && steps.verification.outcome == 'success' && "
+        "github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || "
+        "github.event_name == 'workflow_dispatch') }}"
+    )
+
+    verification = steps.index(lane_job_step(workflows, job, "verification"))
+    generate, upload = steps[verification + 1 : verification + 3]
+
+    assert generate["if"] == upload["if"] == condition
+    assert generate["run"] == (
+        "uv run --no-sync python -m tests.scaffold_evidence durations scaffold-evidence"
+    )
+    assert action_name(upload["uses"]) == "actions/upload-artifact"
+    assert upload["with"] == {
+        "name": "scaffold-durations-attempt-${{ github.run_attempt }}",
+        "path": "scripts/ci/lane_durations.json",
+        "if-no-files-found": "error",
+        "retention-days": 14,
+    }
+
+
 @pytest.mark.parametrize("job", ["scaffold-tests", "scaffold-tests-macos"])
 def test_native_launch_has_no_host_fixtures_or_offline_distribution_job(
     job: str,
@@ -2429,11 +2455,14 @@ def test_focused_pr_keeps_static_and_component_checks() -> None:
     assert "test_console_tls_profile_serves_packaged_run_history" in console_checks
     assert "tests/cli/test_open_console.py" in console_checks
     assert "uv run --no-sync pytest -q -m '' \"$target\"" in checks
-    assert selected == COMMAND_FILES | {
+    assert COMMAND_FILES == {
         "tests/api/test_trigger_parameters.py",
-        "tests/api/test_parity.py",
+        "tests/cli/test_open_console.py",
+        "tests/cli/test_trigger_command.py",
+        "tests/cli/test_trigger_parameters.py",
         "tests/mcp/test_stdio_trigger.py",
     }
+    assert selected == COMMAND_FILES | {"tests/api/test_parity.py"}
     assert all((ROOT / path).is_file() for path in selected)
 
 
@@ -2765,7 +2794,9 @@ def test_macos_static_checks_publish_storage_on_the_same_matrix_row() -> None:
     )
 
     assert macos["timeout-minutes"] == linux["timeout-minutes"] == 10
-    assert table(macos["strategy"])["max-parallel"] == 2
+    assert table(macos["strategy"])["max-parallel"] == MACOS_PARALLEL_LIMIT
+    general = general_macos_job(workflows)
+    assert table(general["strategy"])["max-parallel"] == MACOS_PARALLEL_LIMIT
     assert table(macos["env"])["KORA_SCAFFOLD_LANE"] == "${{ matrix.lane }}"
     assert str(table(macos["env"])["KORA_SCAFFOLD_DIRECTORY"]).endswith(f"-{route}")
     assert "if" not in tests

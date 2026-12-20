@@ -180,19 +180,17 @@ LAUNCH_NODES = (
 FIRST_LAUNCH, SECOND_LAUNCH = LOCAL_RUNTIME_LAUNCH_LANES
 LINUX_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
-        LAUNCH_NODES[4],
+        *LAUNCH_NODES[:6],
         LAUNCH_NODES[8],
         *NATIVE_NEIGHBOURS,
+        CLAUDE_NEIGHBOUR,
     ),
     SECOND_LAUNCH: (
-        *LAUNCH_NODES[:4],
-        LAUNCH_NODES[5],
         INSTALLED_PI_READ,
         LAUNCH_NODES[7],
         INSTALLED_PI_SUITE,
         *INSTALLATION_CASES,
         *ADMISSION_CASES,
-        CLAUDE_NEIGHBOUR,
     ),
 }
 MACOS_TOOL_CASES = tuple(
@@ -1004,11 +1002,9 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
         assert partition[FIRST_LAUNCH] == (
             *LINUX_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
             *native,
-        )
-        assert partition[SECOND_LAUNCH] == (
-            *LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
             *other_module,
         )
+        assert partition[SECOND_LAUNCH] == LINUX_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH]
     assert sorted(node for lane in partition.values() for node in lane) == sorted(nodes)
 
 
@@ -1389,8 +1385,10 @@ def test_general_lanes_may_collect_the_same_tests_in_another_order(
     (second / "complete.txt").write_text(collection_text(reordered))
     rehash(second, ["complete.txt"])
 
+    timings = list(observed_timings(tmp_path, ATTEMPT, COUNTS, TABLE, "schedule"))
     result = verify(tmp_path)
 
+    assert len(timings) == 3 * LANES
     assert result.tests == 39 + local_total()
 
 
@@ -1456,6 +1454,7 @@ def untimed_report(path: Path) -> None:
     [
         ("truncated report", ExpatError),
         ("untimed report", PlanFailure),
+        ("different collection", EvidenceFailure),
         ("interrupted collection", EvidenceFailure),
     ],
 )
@@ -1470,6 +1469,10 @@ def test_timings_refuse_evidence_that_verification_also_refuses(
     elif corruption == "untimed report":
         untimed_report(directory / "child-2.xml")
         changed = "child-2.xml"
+    elif corruption == "different collection":
+        nodes = complete_nodes("macos-15", "tests/test_extra.py::test_added")
+        (directory / "complete.txt").write_text(collection_text(nodes))
+        changed = "complete.txt"
     else:
         (directory / "complete.txt").write_text("interrupted collection\n")
         changed = "complete.txt"
@@ -2162,16 +2165,17 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     assert {row["os"] for row in rows["macos_general"]} == {"macos-15"}
     assert [row["lane"] for row in rows["macos"]] == [
         "static-checks",
-        "storage",
-        "local-runtime",
         FIRST_LAUNCH,
         SECOND_LAUNCH,
-        "local-runtime-2",
         MACOS_EXTRA_LAUNCH_LANE,
         MACOS_PI_TOOLS_LANE,
         MACOS_PI_SEQUENCE_LANE,
+        "local-runtime",
+        "local-runtime-2",
+        "storage",
         STORAGE_EXTRA_INSTALLED_LANE,
     ]
+    assert [row["lane"] for row in rows["linux"][-2:]] == ["general-1", "general-1"]
     assert [row["lane"] for row in rows["macos_general"]] == ["general-1"]
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
     assert all(row["lane"] not in MACOS_ONLY_LAUNCH_LANES for row in rows["linux"])
