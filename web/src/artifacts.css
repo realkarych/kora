@@ -98,6 +98,17 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-body ul { margin: 12px 0 0; padding: 0; list-style: none; }
 .inspection-body li { padding: 16px 0; border-top: 1px solid var(--line-gray); }
 .inspection-body .artifact-list li { padding: 0; }
+.artifact-origin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 16px;
+  border-left: 3px solid var(--accent);
+  padding: 8px 12px;
+  background: var(--fill-gray);
+}
+.artifact-origin a { color: var(--accent); padding-block: 8px; text-underline-offset: 3px; }
+.artifact-origin a code { display: inline; }
 .inspection-body .artifact-row {
   position: relative;
   display: block;

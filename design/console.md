@@ -124,6 +124,8 @@ The artifact list and **Producer** section show the producing step’s path when
 
 Choose **Upstream** to find the inputs consumed by this version or **Downstream** to find outputs that consumed it. Follow a related artifact to its own producer, which can belong to another run in this namespace. **Back** rereads the previous selection and restores focus and scroll position when the row remains. The inspector remembers up to 16 steps. Escape closes the artifact view and returns to its opener.
 
+If an artifact came from a different run, the detail and lineage views identify the producing run above the evidence. Choose **Open run** to inspect that run's inputs, version and cost. Following an artifact alone keeps the original run open. An empty page describes only that page.
+
 ### Checking draft pull requests
 
 Choose **Show external actions** to read [recorded outcomes](interfaces.md#inspect-external-actions), including after a restart. Pending dispatch means an approved request has no recorded outcome yet. An unknown outcome leaves creation uncertain. A refusal includes its reason. Created, observed and reconciled drafts show the approved commit and matching observed head. Reconciliation confirms a previously uncertain outcome. Only a verified GitHub link matching the PR number is available to open. Refreshing reads Kora's records without contacting GitHub.

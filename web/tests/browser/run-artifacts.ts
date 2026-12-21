@@ -24,6 +24,7 @@ const source = {
   created_at: at, updated_at: at,
 }
 const peer = { ...source, id: 'art_' + key(9), run_id: 'run_' + key(2), node_path: null, output_name: 'messages', attempt_id: null }
+const peerUrl = origin + '/console/runs/default/' + peer.run_id
 const detail = {
   ...source, validation_result: { outcome: 'valid' }, digest_selection: { fields: [''] },
   preview: null, preview_redacted: false, preview_truncated: false, preview_source: 'inline',
@@ -100,13 +101,17 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     httpOnly: true, sameSite: 'Strict' }])
   await page.route(origin + '/**', async (route, request) => {
     const { pathname, search } = new URL(request.url())
-    if (request.url() === url) {
+    if (request.url() === url || request.url() === peerUrl) {
       const hint = capability ? '<meta name="kora-artifacts" content="enabled" />' : ''
       return route.fulfill({ body: documentText.replace('</head>', hint + '</head>'), contentType: 'text/html',
         headers: { 'Set-Cookie': '__Host-kora_csrf=' + marker + '; Secure; Path=/; SameSite=Strict' } })
     }
     if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(pathname)) return route.fulfill({ path: join(assets, pathname) })
     if (pathname === '/api/v1/auth/current-session') return route.fulfill({ json: session })
+    if (pathname === base + 'runs/' + peer.run_id + '/events') return route.fulfill({ json: {
+      graph: 'messages', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDM', graph_version_number: 2,
+      ...envelope, items: [{ ...event, run_id: peer.run_id, attempt_id: null }],
+    } })
     if (pathname === path + 'events') return route.fulfill({ json: {
       graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1,
       ...envelope, items: [event],
@@ -126,6 +131,10 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     if (pathname === base + 'artifacts/' + source.id) return read(route)
     if (pathname === base + 'artifacts/art_' + key(5)) return route.fulfill({ json: detail })
     if (pathname === base + 'artifacts/' + peer.id) return route.fulfill({ json: { ...detail, ...peer } })
+    if (pathname === base + 'artifacts/' + peer.id + '/lineage') {
+      const direction = new URLSearchParams(search).get('direction')
+      return route.fulfill({ json: { ...envelope, artifact_id: peer.id, direction, items: [] } })
+    }
     if (pathname === base + 'artifacts/' + source.id + '/lineage') {
       const direction = new URLSearchParams(search).get('direction')
       const downstream = { ...upstream, artifact_version_id: peer.id, consumed_artifact_version_id: source.id }
@@ -183,16 +192,32 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.deepEqual(await dialog.locator('dl').nth(1).locator('code').allTextContents(),
     [source.contract_digest, source.digest, source.payload_digest])
   await appearance(page, directory, 'artifact')
+  const producer = dialog.getByRole('link', { name: 'Open run ' + peer.run_id })
   for (const direction of ['Upstream', 'Downstream']) {
     await press(page, direction)
     const row = dialog.getByRole('button', { name: /messages/u })
     await row.press('Enter')
-    await dialog.getByText(peer.run_id).waitFor()
+    await dialog.locator('dd').getByText(peer.run_id).waitFor()
 
     assert.equal(await preview.innerText(), 'null')
     assert.equal(await dialog.getByText('Step', { exact: true }).count(), 0)
+    assert.equal(await producer.getAttribute('href'), '/console/runs/default/' + peer.run_id)
+
+    await press(page, 'Upstream')
+    await dialog.getByText('No related artifacts on this page.').waitFor()
+
+    assert.equal(await producer.getAttribute('href'), '/console/runs/default/' + peer.run_id)
+    assert.equal(await dialog.getByText(/Show run inputs/u).count(), 0)
+    if (direction === 'Upstream') await appearance(page, directory, 'lineage-producer')
+
+    await press(page, '← Back')
+    await preview.waitFor()
+
+    assert(await button(page, 'Upstream').evaluate(element => element === document.activeElement))
     await press(page, '← Back')
     await row.waitFor()
+
+    assert.equal(await producer.count(), 0)
     assert(await row.evaluate(element => element === document.activeElement))
     await press(page, '← Back')
     await preview.waitFor()
@@ -206,6 +231,23 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await preview.waitFor()
 
   emptyEdges = false
+  await press(page, 'Upstream')
+  await dialog.getByRole('button', { name: /messages/u }).press('Enter')
+  await producer.press('Enter')
+  await page.getByText('messages v2').waitFor()
+
+  assert.equal(page.url(), peerUrl)
+  assert.equal(await page.locator('.run-header .run-id').textContent(), peer.run_id)
+  assert.equal(await dialog.count(), 0)
+
+  await page.goBack()
+  await press(page, 'Show run artifacts')
+  await output.press('Enter')
+  await preview.waitFor()
+
+  assert.equal(page.url(), url)
+  assert.equal(await producer.count(), 0)
+
   edge = { ...upstream, consumed_artifact_version_id: source.id }
   await press(page, 'Upstream')
   await error.waitFor()

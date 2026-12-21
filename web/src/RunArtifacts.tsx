@@ -239,9 +239,17 @@ export default function RunArtifacts(scope: Props) {
         select(next)
         load(read(scope, next))
       }
-      if (screen.kind === 'detail') return <ArtifactDetail item={screen.item} follow={direction => {
-        go({ kind: 'lineage', producer: producer(screen.item), direction, position: first.position }, direction)
-      }} />
+      const run = selection.kind === 'list' ? scope.run : selection.producer.run_id
+      const origin = run !== scope.run && <p className="artifact-origin">
+        <strong>Produced in another run</strong>
+        <a href={`/console/runs/${scope.namespace}/${run}`}>Open run <code>{run}</code></a>
+      </p>
+      if (screen.kind === 'detail') return <>
+        {origin}
+        <ArtifactDetail item={screen.item} follow={direction => {
+          go({ kind: 'lineage', producer: producer(screen.item), direction, position: first.position }, direction)
+        }} />
+      </>
       if (selection.kind === 'detail') return null
       const { position } = selection
       const cursor = screen.page.next_cursor
@@ -249,6 +257,7 @@ export default function RunArtifacts(scope: Props) {
         || (item.attempt_id === scope.attempt && (!scope.node || item.node_instance_id === scope.node)))
         : screen.page.items
       return <>
+        {origin}
         <code>{selection.kind === 'lineage' ? selection.producer.id : scope.attempt ?? scope.run}</code>
         <div className="inspection-controls">
           <label>Per page <select value={position.limit} onChange={event => { restart(Number(event.target.value), load) }}>
