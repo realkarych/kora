@@ -11,6 +11,7 @@ from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
 from kora.ir.node import ExecutionFailureReason
+from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
