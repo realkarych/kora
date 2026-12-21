@@ -35,7 +35,7 @@ export async function journey(marker: string, check: (page: Page, diagnostics: D
     const context = await contextFor(await owner.startBrowser(), origin, diagnostics)
     const page = await context.newPage()
     await context.addCookies([{ url: origin, name: '__Host-kora_csrf', value: csrf, secure: true, sameSite: 'Strict' }])
-    await page.addInitScript(() => {
+    await context.addInitScript(() => {
       const fetch = window.fetch.bind(window)
       window.fetch = (input, init) => {
         const req = new Request(input, init)
@@ -46,7 +46,7 @@ export async function journey(marker: string, check: (page: Page, diagnostics: D
         return fetch(input, init)
       }
     })
-    await page.route(origin + '/**', async (route, request) => {
+    await context.route(origin + '/**', async (route, request) => {
       const path = new URL(request.url()).pathname
       assert.equal(await request.headerValue('authorization'), null)
       if (path === '/console/session' || path.startsWith('/console/runs/')) {

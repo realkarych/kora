@@ -235,7 +235,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
       <ol>{view.items.map(item => <li key={item.id}>
         <button type="button" data-focus={item.id} onClick={() => {
           setOrigin({ focus: item.id, offset: window.scrollY })
-          void load({ kind: 'read', id: item.id, run: item.run_id })
+          void load({ kind: 'read', id: item.id, run: item.run_id, graphVersion: item.graph_version_id, commit: item.bound_commit_sha })
         }}>
           <BoundStatus status={item.status} />
           <strong>{item.step}</strong>
@@ -249,7 +249,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
         {list.cursor && <button type="button" data-focus="first" onClick={() => { void load({ kind: 'list', status: list.status }) }}>First page</button>}
       </div>
     </>}
-    {view?.kind === 'review' && <BoundEvidence review={view} disclosures={disclosures}>
+    {view?.kind === 'review' && <BoundEvidence namespace={namespace} review={view} disclosures={disclosures}>
       {view.item.status === 'pending' && (expired ? <p>The deadline has passed. Refresh to check the recorded status.</p>
         : !actionable(view, now) ? <p>No decision is available for this target.</p>
           : notice ? <p>Refresh and review the evidence before responding.</p> : <div className="bound-decision">

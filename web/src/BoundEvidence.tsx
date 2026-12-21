@@ -67,8 +67,8 @@ function Diff({ target, disclosures }: { target: Target; disclosures?: ReadonlyM
   </>
 }
 
-export default function BoundEvidence({ review, children, disclosures }: {
-  review: Review; children: ReactNode; disclosures?: ReadonlyMap<string, boolean>
+export default function BoundEvidence({ namespace, review, children, disclosures }: {
+  namespace: string; review: Review; children: ReactNode; disclosures?: ReadonlyMap<string, boolean>
 }) {
   const { item, cost, revision, raw } = review
   const digests = Object.entries(item.bound_digests)
@@ -91,12 +91,12 @@ export default function BoundEvidence({ review, children, disclosures }: {
         </dl>
         {item.target_ref ? <Diff target={item.target_ref} disclosures={disclosures} /> : <p>No target reference or diff available for this request.</p>}
         <h3>Bound evidence</h3>
-        {digests.length ? <>
-          <p>SHA-256 digests identify evidence. Check results and alternatives are not included.</p>
-          <dl className="bound-hashes">{digests.map(([name, digest]) => <div key={name}>
-            <dt>{name}</dt><dd><code>{digest}</code></dd>
-          </div>)}</dl>
-        </> : <p>No evidence digests supplied.</p>}
+        <p>{digests.length ? 'SHA-256 digests identify evidence. They do not show whether checks passed.' : 'No evidence digests supplied.'}</p>
+        <p><a data-focus="history" rel="noreferrer noopener" target="_blank" href={`/console/runs/${namespace}/${item.run_id}`}>
+          Open run history (new tab)</a> to inspect saved artifacts and external action status when available.</p>
+        {digests.length > 0 && <dl className="bound-hashes">{digests.map(([name, digest]) => <div key={name}>
+          <dt>{name}</dt><dd><code>{digest}</code></dd>
+        </div>)}</dl>}
         {item.context_artifact_version_id
           ? <p>Context artifact <code>art_{item.context_artifact_version_id}</code></p>
           : <p>No context artifact supplied.</p>}

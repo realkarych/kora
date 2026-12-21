@@ -21,7 +21,8 @@ export type BoundItem = {
 export type Review = { kind: 'review'; item: BoundItem; revision: string; cost: Cost | null; raw: string | null }
 export type Page = { kind: 'page'; items: BoundItem[]; next: string | null }
 export type Decision = 'approve' | 'reject'
-export type Selection = { kind: 'list'; status: Filter; cursor?: string } | { kind: 'read'; id: string; run: string }
+export type Selection = { kind: 'list'; status: Filter; cursor?: string }
+  | { kind: 'read'; id: string; run: string; graphVersion: string; commit: string }
 type Submit = { kind: 'submit'; review: Review; decision: Decision; comments: string }
 type Receipt = { kind: 'receipt'; status: 'approved' | 'rejected' }
 
@@ -185,7 +186,8 @@ export function requestBound(ns: string, action: Selection | Submit, marker: str
       return { kind: 'page', items: data.items, next: data.next_cursor }
     }
     if (action.kind === 'read' && hasExactKeys(data, ['item', 'revision', 'cost']) && item(ns, data.item)
-      && data.item.id === action.id && data.item.run_id === action.run && digest(data.revision)
+      && data.item.id === action.id && data.item.run_id === action.run
+      && data.item.graph_version_id === action.graphVersion && data.item.bound_commit_sha === action.commit && digest(data.revision)
       && (data.cost === null || cost(data.cost)) && (data.cost === null) === (data.item.cost_digest === null)) {
       let raw: string | null = null
       JSON.parse(text, (_, value: unknown): unknown => {

@@ -30,6 +30,7 @@ const missing = { ...entry, target_ref: { ...target, branch: 'fix/' + 'a'.repeat
 const queue = origin + root + 'inbox/bound'
 const detail = queue + '/' + entry.id
 const respond = detail + '/respond'
+const historyName = 'Open run history (new tab)'
 const stale = { status: 409, headers: { 'X-Request-ID': 'req_stale' }, json: { error: {
   code: 'API006', message: 'private detail', location: null, details: {}, retryable: false, request_id: 'req_' + csrf,
 } } }
@@ -41,6 +42,7 @@ export async function boundInboxChecks(output: string) {
     const submit = button('Approve commit')
     const feedback = page.getByRole('textbox', { name: /Feedback/u })
     const row = page.getByRole('button', { name: /review_orders/u })
+    const history = page.getByRole('link', { name: historyName })
     const posts: unknown[] = []
     const hold = new AbortController()
     let current: object = entry
@@ -96,6 +98,7 @@ export async function boundInboxChecks(output: string) {
     assert.equal(await page.getByRole('link', { name: /Compare/u }).getAttribute('rel'), 'noreferrer noopener')
     assert.equal(await page.getByRole('region', { name: 'Changed paths' }).innerText(), target.changed_paths.join('\n'))
     assert(await page.getByText(entry.bound_digests.row_counts).isVisible())
+    assert(await history.isVisible())
 
     await appearance(page, output, 'bound-review')
     await checkRecheck(page, submit, button('Refresh'), page.getByRole('region', { name: 'Changed paths' }))
@@ -160,6 +163,7 @@ export async function boundInboxChecks(output: string) {
     assert(await page.getByText(base, { exact: true }).isVisible())
     assert(await page.getByText('Request req_stale').isVisible())
     assert(await page.getByText('API006').isVisible())
+    assert.equal(await history.getAttribute('href'), '/console/runs/default/' + entry.run_id)
     assert.doesNotMatch(await page.locator('main').innerText(), /private detail|req_bbbbb/u)
     assert.equal(await submit.count(), 0)
     assert.equal(await feedback.count(), 0)
@@ -189,16 +193,27 @@ export async function boundInboxChecks(output: string) {
       }
     }
 
-    current = { ...entry, id: '0'.repeat(26) }
+    for (const replacement of [
+      { ...entry, id: '0'.repeat(26) },
+      { ...entry, run_id: 'run_' + '0'.repeat(26) },
+      { ...entry, graph_version_id: 'gv_' + '0'.repeat(26) },
+      { ...entry, bound_commit_sha: base, target_ref: { ...target, commit: base } },
+    ]) {
+      current = replacement
+
+      await row.press('Enter')
+      await page.getByText(/response was invalid/u).waitFor()
+
+      assert.equal(await history.count(), 0)
+      assert.equal(await submit.count(), 0)
+      assert.equal(await button('Reject').count(), 0)
+
+      await button('Back to queue').press('Enter')
+    }
+
+    current = { ...entry, target_ref: null, bound_digests: {} }
 
     await row.press('Enter')
-    await page.getByText(/response was invalid/u).waitFor()
-
-    assert.equal(await submit.count(), 0)
-
-    current = { ...entry, target_ref: null, bound_commit_sha: base, bound_digests: {} }
-
-    await button('Refresh').click()
     await page.getByText('No evidence digests supplied.').waitFor()
 
     assert.equal(await submit.count(), 0)
@@ -206,7 +221,17 @@ export async function boundInboxChecks(output: string) {
     current = entry
 
     await button('Refresh').click()
+    await page.setViewportSize({ width: 1280, height: 900 })
     await feedback.fill('Private draft')
+    const opened = page.context().waitForEvent('page')
+
+    await history.click()
+    const run = await opened
+    await run.getByRole('button', { name: 'Show external actions' }).waitFor()
+
+    assert.equal(run.url(), origin + '/console/runs/default/' + entry.run_id)
+    await run.close()
+
     mode = 'held'
     const request = page.waitForRequest(detail)
 
@@ -214,6 +239,7 @@ export async function boundInboxChecks(output: string) {
     const held = await request
 
     assert.equal(await feedback.count(), 0)
+    assert.equal(await history.count(), 0)
 
     mode = 'denied'
     const cancelled = page.waitForEvent('requestfailed', { predicate: req => req === held })
@@ -224,6 +250,7 @@ export async function boundInboxChecks(output: string) {
 
     assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
     assert.equal(await page.getByText(sha).count(), 0)
+    assert.equal(await history.count(), 0)
     assert(await button('Sign out').isVisible())
 
     mode = 'normal'
@@ -291,6 +318,7 @@ export async function boundInboxChecks(output: string) {
 
     assert.equal(posts.length, 4)
     assert.equal(await submit.count(), 0)
+    assert.equal(await history.getAttribute('href'), '/console/runs/default/' + entry.run_id)
 
     mode = 'expired'
 
@@ -353,26 +381,59 @@ export async function boundInboxChecks(output: string) {
     const history = events(saved.run_id, false)
     const wait = { node_instance_id: 'node_' + '1'.repeat(26), attempt_id: null }
     const items = [{ ...history.items[0], ...wait, kind: 'approval.requested' }, { ...history.items[1], ...wait }]
-    await page.route(origin + '/api/v1/auth/current-session**', route => route.fulfill({
-      headers: { 'X-Kora-Inbox': 'default' }, json: { owner: 'operator', approve: false, platform: false,
-        items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: history.observed_at },
+    const context = page.context()
+    const team = origin + '/console/api/v1/namespaces/orders/'
+    const reviews = team + 'inbox/bound'
+    const commit = '7'.repeat(40)
+    const item = { ...entry, bound_commit_sha: commit, target_ref: { ...target, commit } }
+    const link = page.getByRole('link', { name: historyName })
+    const feedback = page.getByRole('textbox', { name: /Feedback/u })
+    await context.route(origin + '/api/v1/auth/current-session**', route => route.fulfill({
+      headers: { 'X-Kora-Inbox': 'orders' }, json: { owner: 'operator', approve: false, platform: false,
+        items: [{ name: 'orders', transcripts: true }], next_cursor: null, observed_at: history.observed_at },
     }))
-    await page.route(origin + root + 'runs/' + saved.run_id + '/events**', route => route.fulfill({ json: { ...history, items } }))
+    await context.route(team + 'runs/' + saved.run_id + '/events**', route => route.fulfill({ json: { ...history, items } }))
+    await page.route(reviews + '?**', route => route.fulfill({ json: { items: [item], next_cursor: null } }))
+    await page.route(reviews + '/' + item.id, route => route.fulfill({ json: { item, revision, cost: null } }))
+    await page.setViewportSize({ width: 375, height: 760 })
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Commit reviews' }).click()
+    await page.getByRole('button', { name: /review_orders/u }).click()
+    await feedback.fill('Review pending')
 
-    await page.goto(origin + '/console/runs/default/' + saved.run_id)
-    await page.getByText(/Inbox or Commit reviews/u).waitFor()
+    for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Tab')
 
-    assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+    await checkKeyboardFocus(link)
+    assert.equal(await link.getAttribute('target'), '_blank')
+    assert.equal(await link.getAttribute('rel'), 'noreferrer noopener')
+
+    const opened = context.waitForEvent('page')
+    await page.keyboard.press('Enter')
+    const run = await opened
+    await run.getByText(/Inbox or Commit reviews/u).waitFor()
+
+    assert.equal(run.url(), origin + '/console/runs/orders/' + entry.run_id)
+    assert(await run.evaluate(() => !window.opener && !document.referrer))
+    assert(await run.getByRole('button', { name: 'Show external actions' }).isVisible())
+    assert.equal(await run.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
 
     const other = { node_instance_id: 'node_' + '2'.repeat(26), attempt_id: null }
     items.push({ ...history.items[0], ...other, kind: 'approval.requested', id: 'event_' + '0'.repeat(25) + '2' },
       { ...history.items[1], ...other, kind: 'node.waiting', id: 'event_' + '0'.repeat(25) + '1' })
 
-    await page.reload()
-    await page.getByText(/Inbox or Commit reviews/u).waitFor()
+    await run.reload()
+    await run.getByText(/Inbox or Commit reviews/u).waitFor()
 
-    assert.equal(await page.getByText('Waiting for review', { exact: true }).count(), 2)
-    assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+    assert.equal(await run.getByText('Waiting for review', { exact: true }).count(), 2)
+    assert.equal(await run.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+
+    await run.close()
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await link.waitFor()
+
+    assert.equal(page.url(), session)
+    assert.equal(await feedback.inputValue(), 'Review pending')
+    await checkKeyboardFocus(link)
     diagnostics.check()
   })
 }
