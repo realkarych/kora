@@ -161,7 +161,7 @@ def render_object(
                 raise GraphValueRejected(GraphValueFailure.INVALID)
             budget.reserve(1)
             name = quoted(key, budget)
-            decoded, _ = decoded_string(name, 0)
+            decoded = key if key.isascii() else decoded_string(name, 0)[0]
             if decoded in frame.names:
                 raise GraphValueRejected(GraphValueFailure.INVALID)
             frame.names.add(decoded)
@@ -188,11 +188,17 @@ def integer_value(token: str) -> int:
 
 
 def decoded_string(text: str, position: int) -> tuple[str, int]:
+    return _read_string(text, position, json.JSONDecoder())
+
+
+def _read_string(
+    text: str, position: int, decoder: json.JSONDecoder
+) -> tuple[str, int]:
     if not text.startswith('"', position):
         raise GraphValueRejected(GraphValueFailure.INVALID)
     try:
         parsed: object
-        parsed, end = json.JSONDecoder().raw_decode(text, position)
+        parsed, end = decoder.raw_decode(text, position)
     except json.JSONDecodeError:
         raise GraphValueRejected(GraphValueFailure.INVALID) from None
     if not isinstance(parsed, str):
@@ -229,15 +235,21 @@ class ObjectReader:
         self.position += len(expected)
 
     def string(self) -> str:
+        return self._string(json.JSONDecoder())
+
+    def _string(self, decoder: json.JSONDecoder) -> str:
         self.space()
-        value, self.position = decoded_string(self.text, self.position)
+        value, self.position = _read_string(self.text, self.position, decoder)
         return value
 
     def value(self) -> JsonValue:
+        return self._value(json.JSONDecoder())
+
+    def _value(self, decoder: json.JSONDecoder) -> JsonValue:
         self.space()
         character = self.text[self.position : self.position + 1]
         if character == '"':
-            return self.string()
+            return self._string(decoder)
         if character == "{":
             self.position += 1
             return {}
@@ -262,6 +274,7 @@ class ObjectReader:
 
     def object(self) -> JsonObject:
         self.take("{")
+        decoder = json.JSONDecoder()
         root: JsonObject = {}
         frames = [ReadFrame(root)]
         while frames:
@@ -277,14 +290,14 @@ class ObjectReader:
                 self.take(",")
             frame.first = False
             if isinstance(container, dict):
-                key = self.string()
+                key = self._string(decoder)
                 if key in container:
                     raise GraphValueRejected(GraphValueFailure.INVALID)
                 self.take(":")
-                value = self.value()
+                value = self._value(decoder)
                 container[key] = value
             else:
-                value = self.value()
+                value = self._value(decoder)
                 container.append(value)
             if isinstance(value, dict | list):
                 frames.append(ReadFrame(value))
