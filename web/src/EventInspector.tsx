@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { restoreFocus } from './runNavigation'
+import { settled } from './runStates'
 import type { RunEvent } from './api/generated/run-events'
 
 function displayText(value: string): string {
@@ -98,10 +100,10 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
       dialog.close()
       if (restore) queueMicrotask(() => {
         if (!fallback?.isConnected || document.querySelector('dialog[open]')) return
-        if (!escaped && document.activeElement !== document.body && document.activeElement !== fallback) return
         const opener = document.getElementById(stepId ?? openerId)
-        if (opener?.isConnected) opener.focus({ preventScroll: !stepId })
-        else fallback.focus()
+        const active = document.activeElement
+        if (!escaped && active !== document.body && active !== fallback && active !== opener) return
+        restoreFocus(opener?.isConnected ? opener : fallback)
       })
     }
   }, [openerId, stepId, close])
@@ -133,7 +135,7 @@ function RelatedEvents({ related, selected }: { related: RunEvent[]; selected?: 
   return <ol aria-label="Related events" role="list">
     {related.map(event => <li key={event.id}>
       <strong><EventKind event={event} /></strong>
-      {selected === event.id && <span className="source-marker">Selected</span>}
+      {selected === event.id && <>{' '}<span className="source-marker">Selected</span></>}
       <HistoryTime timestamp={event.at} />
       <EventDetails event={event} />
       <code>{event.id}</code>
@@ -188,6 +190,7 @@ export function AttemptHistory({
 type InspectorProps = {
   freshness: ReactNode
   children: ReactNode
+  finished: boolean
   cost: ReactNode
   artifacts: ReactNode
   source: RunEvent
@@ -200,7 +203,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, stepId, events, attempt, busy, choose, follow, close, cost, artifacts, freshness, children }: InspectorProps) {
+export default function EventInspector({ source, stepId, events, attempt, finished, busy, choose, follow, close, cost, artifacts, freshness, children }: InspectorProps) {
   const node = source.node_instance_id
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
@@ -211,7 +214,7 @@ export default function EventInspector({ source, stepId, events, attempt, busy, 
     identity={attempt ?? node ?? ''} openerId={source.id} stepId={stepId} close={close} freshness={freshness}>
     {attempt !== null && node !== null && <button type="button" className="relation"
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
-    {attempt !== null && <button type="button" className="follow-attempt" aria-disabled={busy}
+    {attempt !== null && !finished && !settled(events, attempt) && <button type="button" className="follow-attempt" aria-disabled={busy}
       onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
     {attempt !== null && cost}
     {artifacts}
@@ -222,13 +225,13 @@ export default function EventInspector({ source, stepId, events, attempt, busy, 
       <code>{source.id}</code>
       <Actor event={source} />
     </>}
-    <h3>Events on this page</h3>
-    <RelatedEvents related={related} selected={source.id} />
     {attempt === null && attempts.size > 0 && <>
       <h3>Attempts on this page</h3>
       {Array.from(attempts, id => <button key={id} type="button" className="relation"
         aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
     </>}
+    <h3>Events on this page</h3>
+    <RelatedEvents related={related} selected={source.id} />
     {children}
   </InspectorPanel>
 }

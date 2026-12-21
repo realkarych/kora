@@ -4,7 +4,7 @@
 .run-timeline .return-runs { margin: 12px 12px 0 0; }
 .run-list { margin-top: 20px; }
 .runs-toolbar, .runs-caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
-.run-list form {
+.run-list form[aria-label="Filter runs"] {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -30,7 +30,11 @@
 }
 .run-list button { min-height: 44px; }
 .run-list button[type="submit"] { color: var(--canvas); background: var(--text); margin-right: 8px; }
-.run-list button[type="submit"]:hover { text-decoration: underline; }
+.run-list button[type="submit"]:hover { background: var(--text); text-decoration: underline; }
+.run-list .initiator { white-space: nowrap; }
+.run-list li button strong { overflow-wrap: break-word; }
+.run-list li > div { min-width: 0; }
+.run-list li .version-label { display: block; margin-top: 6px; }
 .run-list [role="alert"] { margin-block: 16px; color: var(--attention); }
 .runs-caption { margin: 24px 0 14px; }
 .runs-caption code { display: inline; font-size: 15px; }
@@ -46,7 +50,8 @@
 .run-list li[data-selected="true"] { background: var(--fill-gray); box-shadow: inset 3px 0 var(--accent); }
 .run-list li time { display: block; margin-top: 4px; }
 @media (min-width: 1081px) {
-  .run-list li > div > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .run-list[data-local="true"] :is(.runs-columns, li) { grid-template-columns: 1fr 1.5fr 1fr; }
+  .run-list li > div > span:not(.version-label) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 }
 .run-list li button {
   display: block;
@@ -71,6 +76,6 @@
   .access-list:has(.run-choices) tr > :nth-child(3) { width: 34%; }
   .access-list:has(.run-choices) tr > :nth-child(2) { width: 32%; }
   .run-list li { grid-template-columns: minmax(0, 1fr); }
-  .run-list form { padding: 12px; }
+  .run-list form[aria-label="Filter runs"] { padding: 12px; }
   .run-list label:has([type="datetime-local"]) { flex-basis: 100%; }
 }

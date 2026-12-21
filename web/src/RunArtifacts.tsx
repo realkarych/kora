@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   readArtifact, readArtifacts, readLineage, type Artifact, type Detail, type Direction, type Edge,
   type Inspection, type InspectionFailure, type Page, type Position, type Producer, type RunScope, type Task,
 } from './api/artifacts'
 import { csrfToken } from './api/currentSession'
+import { restoreFocus } from './runNavigation'
 import { HistoryTime } from './EventInspector'
 import ArtifactDetail, { ArtifactName } from './ArtifactDetail'
 import { localMessages } from './historyFailure'
@@ -14,6 +15,10 @@ type PanelProps<T> = {
   scope: RunScope
   label: string
   title: string
+  identity?: string
+  shortcut?: 'Version' | 'Inputs' | 'Artifacts' | 'Actions'
+  hidden?: boolean
+  dismissed?: () => void
   initial: Task<T>
   explain?: (failure: InspectionFailure) => string | undefined
   retryLabel?: string
@@ -43,8 +48,11 @@ function PanelContent<T>({ value, load, children }: {
   return children(value, load)
 }
 
-export function RunPanel<T>({ scope, label, title, initial, explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
+export function RunPanel<T>({ identity, shortcut, hidden, dismissed: onDismiss, scope, label, title, initial,
+  explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
+  const titleId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -65,7 +73,7 @@ export function RunPanel<T>({ scope, label, title, initial, explain, retryLabel,
     const target = point && document.getElementById(point.id)
     if (point && target && panel.contains(target) && body.current) {
       body.current.scrollTop = point.scroll
-      target.focus({ preventScroll: true })
+      restoreFocus(target)
     } else {
       if (body.current) body.current.scrollTop = 0
       if (document.activeElement !== panel.querySelector('.inspection-close')) heading.current?.focus({ preventScroll: true })
@@ -101,22 +109,37 @@ export function RunPanel<T>({ scope, label, title, initial, explain, retryLabel,
     pending.current?.abort()
     pending.current = null
     show(null)
+    onDismiss?.()
     reset?.()
+    if (document.activeElement === document.body || document.activeElement === trigger.current) restoreFocus(trigger.current)
   }
   const locked = applying && view === 'loading'
   return <>
-    <button type="button" aria-haspopup="dialog" onClick={start}>{label}</button>
-    {view && <dialog ref={dialog} className="inspection" aria-labelledby="inspection-title"
+    {!hidden && <button type="button" ref={trigger} data-inspect={shortcut} aria-haspopup="dialog" onClick={start}>{label}</button>}
+    {view && <dialog ref={dialog} className="inspection" aria-labelledby={titleId}
       onClose={dismissed} onCancel={event => {
         event.stopPropagation()
         if (locked) event.preventDefault()
       }}>
       <div className="inspection-head">
-        <h2 tabIndex={-1} id="inspection-title" ref={heading}>{title}</h2>
+        <div>
+          <h2 tabIndex={-1} id={titleId} ref={heading}>{title}</h2>
+          {identity && <code>{identity}</code>}
+        </div>
         <button type="button" className="inspection-close" aria-disabled={locked}
           aria-label="Close inspection" onClick={() => { if (!locked) dialog.current?.close() }}>×</button>
       </div>
       <div className="inspection-body" ref={body}>
+        {shortcut && <div className="inspection-switch" role="group" aria-label="Switch inspection">
+          {Array.from(document.querySelectorAll<HTMLButtonElement>('[data-inspect]'))
+            .filter(button => button.dataset.inspect !== shortcut)
+            .map(button => <button key={button.dataset.inspect} type="button" aria-label={button.textContent}
+              onClick={() => {
+                dialog.current?.close()
+                restoreFocus(button)
+                button.click()
+              }}>{button.dataset.inspect}</button>)}
+        </div>}
         {back && <button type="button" className="inspection-back" onClick={() => { back(load) }}>← Back</button>}
         {view === 'loading' ? <p role="status">{applying ? 'Requesting cancellation…' : 'Loading…'}</p>
           : view.kind === 'failed' ? <>
@@ -194,7 +217,8 @@ export default function RunArtifacts(scope: Props) {
     load(read(scope, next))
   }
 
-  return <RunPanel scope={scope} title={title} label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
+  return <RunPanel scope={scope} title={title} shortcut={scope.attempt ? undefined : 'Artifacts'}
+    label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
     initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
     smaller={selection.kind !== 'detail' && selection.position.limit > 10 ? load => { restart(10, load) } : undefined}
     back={latest && (load => {
@@ -237,7 +261,9 @@ export default function RunArtifacts(scope: Props) {
             }
           }}>Next page</button>}
         </div>
-        <p className="inspection-caption">Page {position.cursors.length + 1} · Observed <HistoryTime timestamp={screen.page.observed_at} /></p>
+        <p className="inspection-caption"><span>Page {position.cursors.length + 1} · Observed</span> <HistoryTime timestamp={screen.page.observed_at} /></p>
+        {!rows.length && selection.kind === 'lineage' && selection.direction === 'upstream'
+          && <p>Run inputs are available under “Show run inputs”.</p>}
         {rows.length ? <ul className="artifact-list" role="list">{rows.map(row => {
           const edge = 'artifact' in row ? row : undefined
           const item = 'artifact' in row ? row.artifact : row

@@ -65,7 +65,9 @@ export default function GraphParameters({ details, draft, change, submit, locked
   const extra = !inputs.length || schema.additionalProperties !== false
 
   useLayoutEffect(() => {
-    if (error) form.current?.querySelector<HTMLElement>('[aria-invalid="true"], #input-error')?.focus()
+    if (!error) return
+    form.current?.querySelector<HTMLElement>('[aria-invalid="true"], #input-error')?.focus()
+    form.current?.querySelector('#input-error')?.scrollIntoView({ block: 'nearest' })
   }, [error])
 
   function send() {
@@ -83,7 +85,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
     const other = draft.get(null)?.trim()
     if (other) {
       if (!valid(other, true)) {
-        setError({ name: null, message: jsonError(other, 'Enter one JSON object with unique keys.') })
+        setError({ name: null, message: jsonError(other, 'Enter one JSON object with unique keys. Use \\n for line breaks.') + ' For example, {"key": "value"}' })
         return
       }
       const contents = other.slice(1, -1).trim()
@@ -100,7 +102,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
 
   function editor(name: string | null, index: number, rows: number, placeholder: string, required = false) {
     const description = inputs[index]?.description ? 'description-' + String(index) : 'parameter-help'
-    return <textarea id={`parameter-${String(index)}`} value={draft.get(name) ?? ''} rows={rows}
+    return <><textarea id={`parameter-${String(index)}`} value={draft.get(name) ?? ''} rows={rows}
       autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
       placeholder={placeholder} readOnly={locked} aria-invalid={error?.name === name}
       aria-describedby={error?.name === name ? description + ' input-error' : description}
@@ -115,11 +117,14 @@ export default function GraphParameters({ details, draft, change, submit, locked
         setError(null)
         change(updated)
       }} />
+      {error?.name === name && <p id="input-error" role="alert">{error.message}</p>}
+    </>
   }
 
   return <form ref={form} className="graph-parameters" autoComplete="off" aria-label="Run parameters"
     onSubmit={event => { event.preventDefault(); send() }}>
     <h3>Run parameters</h3>
+    <span className="default-version">Default version · v{details.number}</span>
     {canStart && <p id="parameter-help">Use JSON values. Kora checks the inputs when you start the run.</p>}
     {inputs.map(({ name, type, description, required }, index) =>
       <div key={name} className="parameter">
@@ -137,7 +142,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
       </label>
       {editor(null, inputs.length, inputs.length ? 2 : 7, '{}')}
     </div>}
-    {error && <p id="input-error" tabIndex={-1} role="alert">{error.name !== null && <bdi>{error.name} — </bdi>}{error.message}</p>}
+    {error?.name === null && !extra && <p id="input-error" tabIndex={-1} role="alert">{error.message}</p>}
     {canStart && !locked && <button type="submit">Start run</button>}
   </form>
 }

@@ -79,6 +79,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   let read = (route: Route) => route.fulfill({ json: detail })
   let list = [source]
   let next: string | null = null
+  let emptyEdges = false
   let edge = upstream
   let actions: unknown[] = [item]
   let tooLarge = false
@@ -91,7 +92,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   const header = { 'X-Request-ID': 'req_synthetic' }
   const session = { owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: true }],
     next_cursor: null, observed_at: at }
-  const event = { id: 'event_' + key(1), kind: 'node.started', run_id: run, at,
+  const event = { id: 'event_' + key(1), kind: 'node.started', node_path: 'weekly_report', run_id: run, at,
     actor: { kind: 'system', component: 'scheduler' }, attempt_id: source.attempt_id, node_instance_id: source.node_instance_id }
   const envelope = { observed_at: at, next_cursor: null }
 
@@ -129,7 +130,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
       const direction = new URLSearchParams(search).get('direction')
       const downstream = { ...upstream, artifact_version_id: peer.id, consumed_artifact_version_id: source.id }
       return route.fulfill({ json: { ...envelope, artifact_id: source.id, direction,
-        items: [direction === 'upstream' ? edge : downstream] } })
+        items: emptyEdges ? [] : [direction === 'upstream' ? edge : downstream] } })
     }
     if (pathname === path + 'actions') {
       if (search === '?limit=100&cursor=older') {
@@ -175,7 +176,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert.equal(await preview.innerText(), 'null')
   assert(await dialog.locator('h2').evaluate(element => element === document.activeElement))
-  assert.deepEqual(await dialog.locator('dl').first().locator('code').allTextContents(),
+  assert.deepEqual(await dialog.locator('dl').nth(1).locator('code').allTextContents(),
     [source.contract_digest, source.digest, source.payload_digest])
   await appearance(page, directory, 'artifact')
   for (const direction of ['Upstream', 'Downstream']) {
@@ -193,6 +194,13 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     assert(await button(page, direction).evaluate(element => element === document.activeElement))
   }
 
+  emptyEdges = true
+  await press(page, 'Upstream')
+  await dialog.getByText(/Run inputs are available/u).waitFor()
+  await press(page, '← Back')
+  await preview.waitFor()
+
+  emptyEdges = false
   edge = { ...upstream, consumed_artifact_version_id: source.id }
   await press(page, 'Upstream')
   await error.waitFor()
@@ -205,6 +213,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   for (const [change, notice] of [
     [{ preview_redacted: true, preview_source: null }, 'Preview redacted'],
     [{ preview_source: null }, 'No preview was recorded'],
+    [{ preview_source: null, type_name: 'AgentSession' }, 'Inline previews are not recorded for AgentSession artifacts'],
     [{ preview_truncated: true }, 'Preview truncated'],
     [{ run_id: peer.run_id }, 'CLT003'],
     [{ id: peer.id }, 'CLT003'],
@@ -278,6 +287,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   next = 'more'
   await page.locator('.inspect-event').press('Enter')
   await page.locator('.relation').press('Enter')
+  await press(page, 'Follow this attempt')
   await press(page, 'Show attempt artifacts')
   await dialog.getByText(/No artifacts for this attempt/u).waitFor()
 
@@ -359,6 +369,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   previewPage = impact
   await press(page, 'Preview again')
   await dialog.getByText(revision).waitFor()
+  assert(await dialog.getByText('weekly_report', { exact: true }).isVisible())
   await appearance(page, directory, 'cancellation')
   staleCursor = true
 
@@ -366,6 +377,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await error.waitFor()
 
   assert.match(await error.innerText(), /run changed.*req_stale/u)
+  assert.equal(await error.evaluate(element => getComputedStyle(element).color), 'rgb(255, 156, 156)')
   assert.match(await error.innerText(), /attempt entered a different state.*review the refreshed counts and IDs/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
   staleCursor = false
@@ -401,6 +413,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert.match(await dialog.innerText(), /unconfirmed/u)
   assert.equal(requests.filter(request => request === path + 'cancel').length, 4)
+  const history = page.waitForRequest(origin + path + 'events?limit=20')
+  await press(page, 'Close and refresh')
+  await history
+  await press(page, 'Preview cancellation')
+  await dialog.getByText(revision).waitFor()
   cancelled = true
   await press(page, 'Refresh preview')
   await dialog.getByText('No attempts remain outstanding.').waitFor()

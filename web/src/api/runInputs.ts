@@ -13,7 +13,7 @@ export function readInputs(scope: RunScope, page: PinnedGraph): Task<{ json: str
     if (row.truncated === true && row.params === null) return { json: null }
     if (row.truncated !== false) return null
     const json = objectText(row.params)
-    return json !== null && new TextEncoder().encode(json).length <= 16384 ? { json } : null
+    return json !== null && new TextEncoder().encode(json).length <= 16384 ? { json: objectText(row.params, true) } : null
   })
 }
 
@@ -22,6 +22,6 @@ export function readPinnedSchema(scope: RunScope, page: PinnedGraph): Task<strin
   return requestInspection(scope, path, row => {
     if (!isRecord(row) || !hasExactKeys(row, schemaFields) || row.graph !== page.graph
       || row.graph_version_id !== page.graph_version_id || row.number !== page.graph_version_number) return null
-    return objectText(row.params_schema)
+    return objectText(row.params_schema, true)
   })
 }

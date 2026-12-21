@@ -23,10 +23,10 @@ const previous = { ...run, graph_version_id: 'gv_' + '0'.repeat(26), initiator: 
 const account = { owner: 'reviewer', approve: false, platform: false, observed_at: observed,
   next_cursor: null, items: [{ name: 'default', transcripts: true }] }
 
-export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>) {
+export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>, personal = false) {
   const assets = join(webRoot, '../src/kora/api/static')
   const html = (await readFile(join(assets, 'index.html'), 'utf8')).replace('</head>',
-    '<meta name="kora-auth-mode" content="oidc" /><meta name="kora-bound-inbox" content="' + marker + '" /></head>')
+    '<meta name="kora-auth-mode" content="' + (personal ? 'local' : 'oidc') + '" /><meta name="kora-bound-inbox" content="' + marker + '" /></head>')
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -109,6 +109,34 @@ export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator
 }
 
 export async function runListChecks(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    let items = [run]
+    await page.route(origin + root + 'runs?**', route => route.fulfill({ json: { items, next_cursor: null, observed_at: observed } }))
+    await page.route(origin + root + 'launchable-graphs?**', route => route.fulfill({ json: { items: [], next_cursor: null } }))
+    await page.goto(session)
+    await button('Graphs').waitFor()
+
+    assert.deepEqual(await page.getByRole('radio').evaluateAll(inputs => inputs.map(input =>
+      input.parentElement?.textContent)), ['System', 'Light', 'Dark'])
+    await button('Runs').press('Enter')
+    await page.getByText(run.graph_version_id).waitFor()
+
+    assert.equal(await page.getByLabel('Target', { exact: true }).count(), 0)
+    assert.equal(await page.getByText(/Graph service account|Target history/u).count(), 0)
+    assert.match(await page.locator('.run-list li time').innerText(), /GMT/u)
+    assert(await page.getByText('Version …' + run.graph_version_id.slice(-6)).isVisible())
+    await button('Open run by ID').click()
+    await page.getByLabel('Run ID in default').fill(run.run_id)
+    await page.keyboard.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+    items = []
+    await page.goBack()
+    await button('Published graphs').click()
+    await page.getByText(/No published graphs yet/u).waitFor()
+
+    diagnostics.check()
+  }, true)
   await journey('Enabled', async (page, diagnostics) => {
     const listing = origin + root + 'runs'
     const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -183,6 +211,13 @@ export async function runListChecks(output: string) {
     assert(await button('First page').isVisible())
     assert.equal(queries.at(-1)?.get('cursor'), 'more')
 
+    const applied = Object.fromEntries(queries.at(-1) ?? [])
+    await page.reload()
+    await open.waitFor()
+
+    assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), applied)
+    assert.equal(await statusFilter.inputValue(), 'running')
+    assert.equal(await page.getByLabel('Before (UTC)').inputValue(), '2026-12-17T00:00')
     await open.focus()
     const offset = await page.evaluate(() => scrollY)
 
@@ -196,7 +231,12 @@ export async function runListChecks(output: string) {
     assert(await open.evaluate(el => el === document.activeElement))
     assert.equal(await page.evaluate(() => scrollY), offset)
     assert.equal(page.url(), session)
+    await page.goForward()
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+    await page.goBack()
+    await open.waitFor()
 
+    assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), applied)
     await open.press('Enter')
     await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
     await button('Back to runs').click()

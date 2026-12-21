@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
-import type { Browse, RunNavigation } from './runNavigation'
+import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
 import SessionPanel from './SessionPanel'
 import RunList from './RunList'
@@ -25,6 +25,12 @@ type Props = {
   navigate: (move: () => boolean) => boolean
 }
 
+function destination(navigation: RunNavigation): { namespace: string; view: Browse; graph?: string } | null {
+  const list = navigation.listPosition()
+  if (list) return { namespace: list.namespace, view: 'Runs' }
+  return navigation.launch ? { ...navigation.launch, view: 'Graphs' } : null
+}
+
 export default function RunPage({ scope, generation, navigation, navigate }: Props) {
   const [currentVisit, setCurrentVisit] = useState(generation)
   const [authMode] = useState(readAuthMode)
@@ -33,7 +39,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const [access, setAccess] = useState<SessionResult | null>(null)
   const [transcriptsDenied, denyTranscripts] = useState(false)
   const [open, setOpen] = useState(false)
-  const [browser, setBrowser] = useState<{ namespace: string; view: Browse } | null>(null)
+  const [browser, setBrowser] = useState(() => destination(navigation))
   const view = browser?.view
   const [theme, setTheme] = useState<Theme>('system')
   const initialRead = useRef<number | undefined>(undefined)
@@ -44,8 +50,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
 
   if (currentVisit !== generation) {
     setCurrentVisit(generation)
-    const list = navigation.listPosition()
-    setBrowser(list ? { namespace: list.namespace, view: 'Runs' } : null)
+    setBrowser(destination(navigation))
     setOpen(false)
     setAccess(null)
     denyTranscripts(false)
@@ -150,7 +155,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const close = () => {
     setOpen(false)
     queueMicrotask(() => {
-      if (!document.querySelector('#event-inspector[open]')) account.current?.focus({ preventScroll: true })
+      if (!document.querySelector('#event-inspector[open]')) restoreFocus(account.current)
     })
   }
   const enabled = phase === 'active' && marker !== undefined
@@ -161,6 +166,10 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     : transcriptsDenied ? 'denied' : access.inbox === scope?.namespace ? 'reviewer' : 'requestable'
 
   const exitBrowser = () => {
+    if (browser?.view === 'Runs' || navigation.launch) {
+      navigate(() => navigation.session())
+      return
+    }
     navigation.forgetList()
     setBrowser(null)
     heading.current?.focus()
@@ -198,22 +207,35 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         else navigate(() => navigation.backToList())
       }}>Back to runs</button>}
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} unlisted={unlisted} marker={marker} suspended={open} expire={expire}
+        newRun={graph => {
+          if (marker !== csrfToken()) expire()
+          else navigate(() => navigation.graphs(scope.namespace, graph))
+        }}
         graphRuns={graph => {
           if (marker !== csrfToken()) expire()
-          else navigate(() => navigation.graphRuns(scope.namespace, graph, scope.run))
+          else navigate(() => navigation.openList(scope.namespace, graph, scope.run))
         }}
         navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
         refreshed={refresh} revokeReview={revokeReview} signOut={() => { void signOut() }} />}
       {browser?.view === 'Inbox' && <Inbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Commit reviews' && <BoundInbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Runs' && <RunList key={generation} namespace={browser.namespace} marker={marker}
+        personal={authMode === 'local'} save={position => navigation.saveList(position)}
+        graphs={() => {
+          if (marker !== csrfToken()) expire()
+          else navigate(() => navigation.graphs(browser.namespace))
+        }}
         expire={expire} close={exitBrowser} position={navigation.listPosition()}
         visit={position => navigate(() => navigation.fromList(position))} />}
-      {browser?.view === 'Graphs' && <GraphCatalog namespace={browser.namespace} marker={marker} expire={endGraphSession}
+      {browser?.view === 'Graphs' && <GraphCatalog initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={endGraphSession}
         close={exitBrowser} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
       {!browser && (!scope || open) && <SessionPanel access={access} dialog={open} close={close}
         browse={(namespace, view) => {
           if (marker !== csrfToken()) { expire(); return }
+          if (view === 'Runs') {
+            navigate(() => navigation.openList(namespace))
+            return
+          }
           discard()
           setBrowser({ namespace, view })
         }}

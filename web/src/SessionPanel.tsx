@@ -3,7 +3,7 @@ import type { SessionResult } from './api/currentSession'
 import { delivery, localMessages } from './historyFailure'
 import { HistoryTime } from './EventInspector'
 import { boundEnabled } from './api/boundInbox'
-import type { Browse } from './runNavigation'
+import { restoreFocus, type Browse } from './runNavigation'
 import { RunIdForm } from './RunDestination'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -104,7 +104,7 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
         <legend>Theme</legend>
         {themes.map(option => <label key={option}>
           <input type="radio" name="theme" checked={option === theme} onChange={() => { chooseTheme(option) }} />
-          {option[0]?.toUpperCase()}{option.slice(1)}
+          {option.charAt(0).toUpperCase() + option.slice(1)}
         </label>)}
       </fieldset>
       <button className="session-exit" type="button" onClick={signOut}>Sign out</button>
@@ -144,6 +144,8 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
                 </td>
                 {!dialog && <td><div className="run-choices">
                   <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
+                    onClick={() => { browse(item.name, 'Graphs') }}>Graphs</button>
+                  <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
                     onClick={() => { browse(item.name, 'Runs') }}>Runs</button>
                   <button type="button" className="run-choice" aria-expanded={choice?.name === item.name}
                     aria-describedby={`grant-${String(index)}`} onClick={event => {
@@ -155,7 +157,7 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
               </tr>
               {choice?.name === item.name && <tr className="chosen-run"><td colSpan={3}>
                 <RunIdForm namespace={choice.name} submitRun={run => openRun(choice.name, run)}
-                  cancel={() => { setChoice(null); choice.button.focus() }} />
+                  cancel={() => { setChoice(null); restoreFocus(choice.button) }} />
               </td></tr>}
             </Fragment>)}</tbody>
           </table>}

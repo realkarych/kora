@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { RunScope } from './api/artifacts'
 import { cancelRun, previewCancellation, type Preview, type Receipt } from './api/runCancellation'
+import type { RunEvent } from './api/generated/run-events'
 import { RunPanel } from './RunArtifacts'
 import RunState from './RunState'
 
@@ -9,12 +10,16 @@ function Cleanup({ outstanding }: { outstanding: number }) {
     : <p>No attempts remain outstanding.</p>
 }
 
-type Props = RunScope & { uncertain: (value: boolean) => void }
+type Props = RunScope & { events: RunEvent[]; finished: boolean; refresh: () => void; uncertain: (value: boolean) => void }
 
-export default function RunCancellation({ uncertain, ...scope }: Props) {
+export default function RunCancellation({ uncertain, events, finished, refresh, ...scope }: Props) {
+  const confirmed = useRef(false)
   const submitting = useRef(false)
   const [applying, apply] = useState(false)
-  return <RunPanel<Preview | Receipt> scope={scope} title="Run cancellation" label="Preview cancellation"
+  return <RunPanel<Preview | Receipt> scope={scope} hidden={finished} dismissed={() => {
+    if (confirmed.current) refresh()
+    confirmed.current = false
+  }} title="Run cancellation" label="Preview cancellation"
     explain={failure => failure.code === 'API006'
       ? 'The run changed since this preview. The run or an attempt entered a different state. Choose Preview again and review the refreshed counts and IDs before confirming.'
       : undefined}
@@ -24,7 +29,7 @@ export default function RunCancellation({ uncertain, ...scope }: Props) {
       return preview
     }} applying={applying} reset={() => { submitting.current = false; apply(false) }}>
     {(result, load) => {
-      const refresh = <button type="button" onClick={() => {
+      const refreshPreview = <button type="button" onClick={() => {
         submitting.current = false
         apply(false)
         load(previewCancellation(scope))
@@ -35,8 +40,8 @@ export default function RunCancellation({ uncertain, ...scope }: Props) {
           <code>{result.run_id}</code>
           <Cleanup outstanding={result.outstanding_attempts} />
         </div>
-        <p>Reload latest to update the event history.</p>
-        {refresh}
+        <button type="button" onClick={event => { event.currentTarget.closest('dialog')?.close() }}>Close and refresh</button>
+        {refreshPreview}
       </>
       const total = result.affected_nodes + result.affected_attempts
       return <>
@@ -53,14 +58,17 @@ export default function RunCancellation({ uncertain, ...scope }: Props) {
           <h3>Preview revision</h3>
           <code>{result.revision}</code>
           <div className="inspection-controls">
-            {refresh}
+            {refreshPreview}
             <button type="button" className="confirm-cancel" onClick={() => {
               if (submitting.current) return
               submitting.current = true
               apply(true)
               load(signal => {
                 signal.addEventListener('abort', () => { uncertain(true) }, { once: true })
-                return cancelRun(scope, result.revision)(signal)
+                return cancelRun(scope, result.revision)(signal).then(receipt => {
+                  if (receipt.kind === 'ready') confirmed.current = true
+                  return receipt
+                })
               })
             }}><span aria-hidden="true">⊘ </span>Confirm run cancellation</button>
           </div>
@@ -70,13 +78,16 @@ export default function RunCancellation({ uncertain, ...scope }: Props) {
               {result.offset > 0 && <button type="button" onClick={() => { load(previewCancellation(scope)) }}>First page</button>}
               {result.next_cursor && <button type="button" onClick={() => { load(previewCancellation(scope, result)) }}>Next page</button>}
             </div>
-            {[...result.node_ids, ...result.attempt_ids].map(id => <code key={id}>{id}</code>)}
+            {[...result.node_ids, ...result.attempt_ids].map(id => {
+              const path = events.find(event => event.node_path && (event.node_instance_id === id || event.attempt_id === id))?.node_path
+              return <div key={id}>{path && <strong>{path}</strong>}<code>{id}</code></div>
+            })}
           </>}
         </> : <>
           <p>This run cannot be cancelled.</p>
           {result.run_status === 'cancelled' ? <Cleanup outstanding={result.outstanding_attempts} />
             : <p>Outstanding attempts: {result.outstanding_attempts}</p>}
-          {refresh}
+          {refreshPreview}
         </>}
       </>
     }}

@@ -171,17 +171,22 @@ export function readArtifacts(scope: RunScope, position: Position, after = ''): 
   })
 }
 
-function jsonText(value: unknown, depth = 1): string {
+function jsonText(value: unknown, depth = 1, pretty = false): string {
   if (value instanceof JsonNumber) return value.source
   if (!isRecord(value) && !Array.isArray(value)) return JSON.stringify(value)
   if (depth >= 32) throw new RunEventsFailure('schema')
-  if (Array.isArray(value)) return '[' + value.map((item: unknown) => jsonText(item, depth + 1)).join(',') + ']'
-  return '{' + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ':' + jsonText(item, depth + 1)).join(',') + '}'
+  const array = Array.isArray(value)
+  const nested = (item: unknown) => jsonText(item, depth + 1, pretty)
+  const rows = array ? value.map(nested)
+    : Object.entries(value).map(([key, item]) => JSON.stringify(key) + (pretty ? ': ' : ':') + nested(item))
+  const line = pretty && rows.length ? '\n' + '  '.repeat(depth) : ''
+  const indent = line && line + '  '
+  return (array ? '[' : '{') + indent + rows.join(',' + indent) + line + (array ? ']' : '}')
 }
 
-export function objectText(value: unknown) {
+export function objectText(value: unknown, pretty = false) {
   if (!isRecord(value) || value instanceof JsonNumber) return null
-  return jsonText(value, 0)
+  return jsonText(value, 0, pretty)
 }
 
 function boundedJson(value: unknown) {

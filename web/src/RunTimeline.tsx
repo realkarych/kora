@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventDetails, EventKind, HistoryTime } from './EventInspector'
+import { terminal } from './runStates'
 import RunCost from './RunCost'
 import RunArtifacts from './RunArtifacts'
 import { RunInputs, RunVersion } from './RunInputs'
@@ -21,9 +22,9 @@ type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Inspection = Selection & { stepId?: string }
-type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
+type Origin = Readonly<{ usage: boolean; cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
-  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; syncingCost?: boolean; label?: string; reload?: boolean; retry?: boolean }
+  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; quiet?: boolean; label?: string; reload?: boolean; retry?: boolean }
   | { kind: 'ready'; displayed: DisplayedPage; missing?: string; stale?: boolean; checkingAccess?: boolean }
   | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
@@ -68,14 +69,14 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
       {event.attempt_id !== null && <code>{event.attempt_id}</code>}
       {inspectable && <button type="button" className="inspect-event" id={event.id}
         aria-controls={selected ? 'event-inspector' : undefined} aria-expanded={selected}
-        aria-label={`Inspect ${hasNode ? 'node' : 'attempt'} for ${event.id}`}
+        aria-label={`Inspect ${hasNode ? 'step' : 'attempt'} for ${event.id}`}
         aria-disabled={busy} onClick={() => {
           if (!busy) inspect(selected ? null : {
             event: event.id, node: event.node_instance_id, recorded: event.attempt_id,
             attempt: hasNode ? null : event.attempt_id,
           })
         }}>
-        {hasNode ? 'Inspect node' : 'Inspect attempt'}
+        {hasNode ? 'Inspect step' : 'Inspect attempt'}
         <span aria-hidden="true">{selected ? '−' : '→'}</span>
       </button>}
     </div>
@@ -87,6 +88,7 @@ type TimelineProps = Scope & {
   access: ResultAccess
   unlisted: boolean
   navigation: RunNavigation
+  newRun: (graph: string) => void
   graphRuns: (graph: string) => void
   visit: (run: string, offset: number) => boolean
   marker: string
@@ -98,9 +100,14 @@ type TimelineProps = Scope & {
 }
 
 export default function RunTimeline({
-  namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit, graphRuns,
+  namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit, graphRuns, newRun,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
+  const [polling, setPolling] = useState(false)
+  const poll = useRef<AbortController | null>(null)
+  const [latestTerminal, setLatestTerminal] = useState(false)
+  const [revision, revise] = useState(0)
+  const [usage, setUsage] = useState(false)
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
   const [selection, select] = useState<Inspection | null>(null)
   const [origin, follow] = useState<Origin | null>(null)
@@ -152,7 +159,20 @@ export default function RunTimeline({
     target?.focus()
   }, [view, suspended])
 
-  const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' = 'read') => {
+  const stopPoll = useCallback(() => {
+    if (!poll.current) return
+    poll.current.abort()
+    if (owned.current === poll.current) owned.current = null
+    poll.current = null
+    setPolling(false)
+  }, [])
+
+  const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' | 'poll' | 'result' = 'read') => {
+    if (action !== 'poll') stopPoll()
+    if (action === 'result' && owned.current) {
+      owned.current.abort()
+      owned.current = null
+    }
     if (owned.current !== null) return
     const admitted = csrfToken()
     if (admitted !== marker) { expire(); return }
@@ -162,16 +182,22 @@ export default function RunTimeline({
     if (action === 'initial') {
       restoring.current = navigation.arrive()
       cursor = restoring.current?.cursor ?? null
+      setUsage(restoring.current?.usage ?? false)
     }
     requested.current = cursor
-    if (!revalidate) select(null)
+    const quiet = cursor === null && (action === 'cost' || action === 'read' || action === 'result'
+      || (action === 'traverse' && !returning.current))
+    if (!revalidate && action !== 'poll') select(null)
     const request = new AbortController()
     owned.current = request
-    setView(previous => ({ kind: 'loading', revalidating: revalidate, syncingCost: action === 'cost',
+    if (action === 'poll') {
+      poll.current = request
+      setPolling(true)
+    } else setView(previous => ({ kind: 'loading', revalidating: revalidate, quiet,
       displayed: 'displayed' in previous ? previous.displayed : undefined,
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
-    const timer = window.setTimeout(() => {
+    const timer = quiet || action === 'poll' ? undefined : window.setTimeout(() => {
       if (owned.current === request) setView(view => view.kind === 'loading' && !view.displayed
         ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
@@ -180,6 +206,10 @@ export default function RunTimeline({
     window.clearTimeout(timer)
     if (request.signal.aborted || owned.current !== request) return
     owned.current = null
+    if (poll.current === request) {
+      poll.current = null
+      setPolling(false)
+    }
     moving.current = null
     const authorized = admitted === csrfToken()
     if (result.kind !== 'page' || !authorized) select(null)
@@ -188,6 +218,9 @@ export default function RunTimeline({
     const active = document.activeElement
     restore.current = active !== null && active === retryButton.current
     if (result.kind === 'page') {
+      const finished = terminal(result.page.items)
+      if (cursor === null) setLatestTerminal(finished)
+      if (action === 'read' || (finished && (action === 'poll' || action === 'cost'))) revise(value => value + 1)
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       const target = returning.current
       if (target) {
@@ -221,7 +254,8 @@ export default function RunTimeline({
       setView(failure)
     }
     if (revalidate || (result.kind === 'api-error' && result.error.error.code === 'API005')) refreshed()
-  }, [namespace, run, marker, expire, refreshed, navigation])
+    return result.kind === 'page' ? result.page.items : undefined
+  }, [namespace, run, marker, expire, refreshed, navigation, stopPoll])
 
   useLayoutEffect(() => {
     let current = true
@@ -240,14 +274,40 @@ export default function RunTimeline({
   const historical = displayed?.cursor != null
   const interrupted = view.kind === 'ready' && !!view.stale
   const checking = view.kind === 'ready' && !!view.checkingAccess && access === 'checking'
-  const stale = busy || checking || interrupted
+  const quiet = busy && !!view.quiet && !!page
+  const stale = (busy && !quiet) || checking || interrupted
+  const finished = latestTerminal || (!!page && terminal(page.items))
+  const live = !!page && !historical && !finished && !busy && !stale && !unlisted && !suspended
+    && access !== 'checking' && access !== 'unavailable'
+
+  useLayoutEffect(() => {
+    if (!live) return
+    let timer: number | undefined
+    const schedule = () => {
+      window.clearTimeout(timer)
+      if (document.visibilityState === 'visible') {
+        timer = window.setTimeout(() => {
+          if (document.visibilityState === 'visible') void load(null, 'poll')
+        }, 2500)
+      } else stopPoll()
+    }
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', schedule)
+      stopPoll()
+    }
+  }, [live, page, load, stopPoll])
+
+  const syncResult = useCallback(() => load(null, 'result'), [load])
   const freshness = (attempt = false) => page && (stale || historical) && <div className="history-freshness" data-stale={stale}>
     {stale && <strong>{interrupted ? 'Stale history. Reload latest to check again.'
       : busy && !view.revalidating ? 'Stale history. Loading events…'
         : 'Stale history. Checking for updates…'}</strong>}
     {!attempt && (historical ? 'Earlier page · ' : 'Latest page · ')}Observed <HistoryTime timestamp={page.observed_at} />
   </div>
-  const keepSummary = view.kind === 'ready' || (busy && view.revalidating)
+  const keepSummary = view.kind === 'ready' || quiet || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
   const inspectingStep = selection?.stepId ?? origin?.selection.stepId
   const cursor = page?.next_cursor
@@ -273,7 +333,7 @@ export default function RunTimeline({
   function startFollowing() {
     if (marker !== csrfToken()) { expire(); return }
     if (!displayed || !selection?.attempt) return
-    follow({ selection: { ...selection, attempt: selection.attempt }, cursor: displayed.cursor, offset: window.scrollY })
+    follow({ usage, selection: { ...selection, attempt: selection.attempt }, cursor: displayed.cursor, offset: window.scrollY })
     select(null)
   }
 
@@ -291,10 +351,10 @@ export default function RunTimeline({
     }} />
 
   const scope = { namespace, run, marker, expire }
-  const inspectable = view.kind === 'ready' && !stale && !suspended && !origin
+  const inspectable = (view.kind === 'ready' || quiet) && !stale && !suspended
     && access !== 'checking' && access !== 'unavailable'
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
-  const showCost = (view.kind === 'ready' && !stale) || (busy && view.syncingCost)
+  const showCost = (view.kind === 'ready' && !stale) || quiet
   const cost = showCost && !suspended && !origin && <RunCost
     syncing={busy}
     syncHistory={!source && !historical ? () => { void load(null, 'cost') } : undefined}
@@ -302,6 +362,9 @@ export default function RunTimeline({
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
     namespace={namespace} run={run} marker={marker} expire={expire}
     denied={failure => {
+      stopPoll()
+      owned.current?.abort()
+      owned.current = null
       navigation.clear()
       select(null)
       requested.current = null
@@ -322,25 +385,28 @@ export default function RunTimeline({
       <code>{page.graph_version_id}</code>
       {!source && !origin && !suspended && <>
         <button type="button" disabled={stale} onClick={() => { graphRuns(page.graph) }}>Graph runs</button>
+        <button type="button" disabled={stale} onClick={() => { newRun(page.graph) }}>New run</button>
         {inspectable && <RunVersion scope={scope} page={page} />}
       </>}
+      <span className="refreshing" data-visible={quiet || polling}>Refreshing…</span>
     </div>}
     {!source && !origin && destination}
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
     {page && keepSummary && <RunSummary historical={historical} namespace={namespace} run={run}
+      revision={revision} busy={busy} syncResult={syncResult} usage={usage}
       events={page.items} revokeReview={revokeReview}
       inspectStep={(event, stepId) => {
         if (marker !== csrfToken()) { expire(); return }
         select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
       }}
-      access={busy || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
+      access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
       inspecting={!inspectingStep && (!!source || !!origin)} />}
     {!source && cost}
-    {!source && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
+    {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
       <RunInputs scope={scope} page={page} />
       {artifacts && <RunArtifacts {...scope} />}
       <ActionStatus {...scope} />
-      <RunCancellation {...scope} uncertain={setUncertainCancellation} />
+      <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
     </div>}
     {uncertainCancellation && inspectable && !source && <p role="status">
       Cancellation delivery is unknown. Preview cancellation again to check this run.
@@ -377,7 +443,7 @@ export default function RunTimeline({
         stepId={selection.stepId} freshness={freshness()} cost={cost}
         artifacts={artifacts && selection.attempt && <RunArtifacts key={selection.attempt}
           {...scope} attempt={selection.attempt} node={selection.node} />}
-        attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
+        finished={finished} attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}
       </EventInspector>}
@@ -390,6 +456,7 @@ export default function RunTimeline({
           returning.current = origin
           void load(origin.cursor, 'traverse')
         }}>
+        {artifacts && <RunArtifacts {...scope} attempt={origin.selection.attempt} node={origin.selection.node} />}
         {destination}
       </AttemptHistory>}
     </div>}

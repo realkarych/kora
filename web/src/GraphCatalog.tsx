@@ -6,7 +6,7 @@ import { localMessages } from './historyFailure'
 import GraphParameters, { type Draft } from './GraphParameters'
 
 type Props = {
-  namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
+  initialGraph?: string; namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
 }
 type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' }>
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
@@ -28,15 +28,16 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
   }
   const message = failure.kind === 'client-error' ? localMessages[failure.code] : messages[code] ?? 'The request failed.'
   return <div role="alert"><p><code>{code}</code> {message}</p>
+    {failure.kind === 'api-error' && failure.validation && <p><bdi>{failure.validation}</bdi></p>}
     {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
     {failure.kind === 'api-error' && failure.errorRequestId && failure.errorRequestId !== failure.requestId
       && <p>Error request <code>{failure.errorRequestId}</code></p>}
   </div>
 }
 
-export default function GraphCatalog({ namespace, marker, expire, close, visit }: Props) {
+export default function GraphCatalog({ initialGraph, namespace, marker, expire, close, visit }: Props) {
   const [position, setPosition] = useState<string | null>(null)
-  const [selected, setSelected] = useState<LaunchableGraph | null>(null)
+  const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
   const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
   const [draft, setDraft] = useState<Draft>(new Map())
   const [outcome, setOutcome] = useState<Outcome | null>(null)
@@ -45,6 +46,7 @@ export default function GraphCatalog({ namespace, marker, expire, close, visit }
   const pending = outcome?.kind === 'pending'
   const locked = pending || outcome?.kind === 'unknown' || outcome?.kind === 'unconfirmed'
 
+  const pinned = useRef<LaunchableGraph | null>(null)
   const current = useCallback(() => {
     if (marker === csrfToken()) return true
     expire()
@@ -66,11 +68,15 @@ export default function GraphCatalog({ namespace, marker, expire, close, visit }
       setOutcome(previous => previous?.kind === 'unknown' || previous?.kind === 'unconfirmed'
         ? { kind: 'unconfirmed' } : null)
     }
+    if (action.kind === 'default' && result.kind === 'release') pinned.current = result.details
     setView(result)
   }, [current, expire, marker, namespace])
 
   const refresh = useCallback(() => {
-    void read(selected ? { kind: 'details', selected } : { kind: 'list', position })
+    const release = typeof selected === 'string' ? pinned.current : selected
+    if (release) void read({ kind: 'details', selected: release })
+    else if (typeof selected === 'string') void read({ kind: 'default', graph: selected })
+    else void read({ kind: 'list', position })
   }, [position, read, selected])
 
   useLayoutEffect(() => {
@@ -138,7 +144,7 @@ export default function GraphCatalog({ namespace, marker, expire, close, visit }
     {view?.kind === 'page' && <>
       {view.page.items.length > 0 ? <p>Choose a graph to inspect its default version.</p>
         : <p role="status">{view.page.next_cursor || position ? 'No compatible graphs on this page.'
-          : <>No compatible graphs are published here. Publish one with <code>kora deploy</code>, then refresh the list.</>}</p>}
+          : <>No published graphs yet. Publish one with <code>kora deploy</code>, then refresh the list.</>}</p>}
       <ul>{view.page.items.map(item => <li key={item.graph}>
         <button type="button" onClick={() => { browse(position, item) }}>
           <code>{item.graph}</code><span>Version {item.number}</span>

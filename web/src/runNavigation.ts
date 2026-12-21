@@ -1,5 +1,5 @@
-import type { RunQuery } from './api/runList'
-import { validRunEventsScope } from './api/runEvents'
+import { filterError, type RunQuery } from './api/runList'
+import { cursor, exactMatch, hasExactKeys, isRecord, namespacePattern, validRunEventsScope } from './api/runEvents'
 
 export type Selection = {
   event: string
@@ -9,7 +9,7 @@ export type Selection = {
 }
 
 type Reading = { cursor: string | null; selection: Selection | null }
-type Position = Reading & { offset: number }
+type Position = Reading & { usage: boolean; offset: number }
 type Return = { path: string; entry: string; position: Position }
 
 export type RunListPosition = RunQuery & { namespace: string; selected: string; offset: number }
@@ -47,33 +47,72 @@ export function rememberRecheck(panel: HTMLElement) {
   }
 }
 
+export function restoreFocus(element: HTMLElement | null) {
+  element?.focus({ preventScroll: true })
+  element?.scrollIntoView({ block: 'nearest' })
+}
+
+function savedList(): RunListPosition | null {
+  const state: unknown = history.state
+  if (location.pathname !== '/console/session' || location.hash || location.search || !isRecord(state)
+    || !hasExactKeys(state, ['entry', 'runs']) || typeof state.entry !== 'string' || state.entry.length !== 36
+    || !isRecord(state.runs) || !hasExactKeys(state.runs, ['namespace', 'filters', 'cursor', 'selected', 'offset'])) return null
+  const { namespace, filters, cursor: page, selected, offset } = state.runs
+  if (typeof namespace !== 'string' || !exactMatch(namespacePattern, namespace)
+    || typeof selected !== 'string' || (selected && !validRunEventsScope(namespace, selected))
+    || typeof offset !== 'number' || !Number.isFinite(offset) || (page !== null && !cursor(page))
+    || !isRecord(filters) || !hasExactKeys(filters, ['graph', 'status', 'target', 'since', 'until'])) return null
+  const { graph, status, target, since, until } = filters
+  if (typeof graph !== 'string' || typeof status !== 'string' || typeof target !== 'string'
+    || typeof since !== 'string' || typeof until !== 'string') return null
+  const values = { graph, status, target, since, until }
+  return filterError(values) ? null : { namespace, filters: values, cursor: page, selected, offset }
+}
+
 export class RunNavigation {
-  private runs: { entry: string; position: RunListPosition } | null = null
+  launch: { namespace: string; graph?: string } | null = null
+
+  graphs(namespace: string, graph?: string) {
+    if (!this.session()) return false
+    this.launch = { namespace, graph }
+    return true
+  }
+
+  saveList(position: RunListPosition) {
+    const entry = this.entry ?? crypto.randomUUID()
+    try {
+      history.replaceState({ entry, runs: position }, '')
+    } catch (error) {
+      if (error instanceof DOMException) return false
+      throw error
+    }
+    this.entry = entry
+    this.runs = position
+    return true
+  }
+
+  private runs: RunListPosition | null = null
 
   listPosition() {
-    return this.runs && this.runs.entry === this.entry && this.path === '/console/session' ? this.runs.position : null
+    return savedList()
   }
 
   fromList(position: RunListPosition) {
-    return this.fromSession(position.namespace, position.selected, position)
+    return this.saveList(position) && this.fromSession(position.namespace, position.selected)
   }
 
   hasList(namespace: string) {
-    return this.runs?.position.namespace === namespace
+    return this.runs?.namespace === namespace
   }
 
-  graphRuns(namespace: string, graph: string, selected: string) {
-    if (!this.displayed || !this.push('/console/session', window.scrollY) || !this.entry) return false
+  openList(namespace: string, graph = '', selected = '') {
+    if (graph && !this.displayed) return false
     const filters = { graph, target: '', status: '', since: '', until: '' }
-    this.runs = { entry: this.entry, position: { namespace, selected, filters, cursor: null, offset: 0 } }
-    return true
+    return this.push('/console/session', window.scrollY, { namespace, selected, filters, cursor: null, offset: 0 })
   }
 
   backToList() {
-    const runs = this.runs
-    if (!runs || !this.push('/console/session', window.scrollY) || !this.entry) return false
-    this.runs = { ...runs, entry: this.entry }
-    return true
+    return !!this.runs && this.push('/console/session', window.scrollY, this.runs)
   }
 
   forgetList() {
@@ -98,15 +137,19 @@ export class RunNavigation {
 
   clear() {
     this.forgetList()
+    this.launch = null
     this.displayed = null
     this.previous = null
     this.incoming = null
   }
 
   private move(path: string, entry: string | null, offset: number) {
+    this.launch = null
     const destination = this.previous
     this.previous = this.entry && this.displayed
-      ? { entry: this.entry, path: this.path, position: { ...this.displayed, offset } }
+      ? { entry: this.entry, path: this.path, position: {
+        ...this.displayed, offset, usage: document.querySelector<HTMLDetailsElement>('.run-output .run-usage')?.open ?? false,
+      } }
       : null
     this.incoming = destination && destination.entry === entry && destination.path === path
       ? destination.position : null
@@ -126,9 +169,9 @@ export class RunNavigation {
     return this.push(`/console/runs/${namespace}/${run}`, offset)
   }
 
-  fromSession(namespace: string, run: string, list?: RunListPosition) {
+  fromSession(namespace: string, run: string) {
     if (this.path !== '/console/session' || !validRunEventsScope(namespace, run)) return false
-    return this.push(`/console/runs/${namespace}/${run}`, 0, list)
+    return this.push(`/console/runs/${namespace}/${run}`, 0)
   }
 
   session() {
@@ -137,17 +180,17 @@ export class RunNavigation {
     return true
   }
 
-  private push(path: string, offset: number, list?: RunListPosition) {
-    if (this.path !== location.pathname || path === this.path) return false
+  private push(path: string, offset: number, runs?: RunListPosition) {
+    if (this.path !== location.pathname || (path === this.path && path !== '/console/session')) return false
     const next = crypto.randomUUID()
     try {
-      if (!this.entry || history.state !== this.entry) {
+      if (!savedList() && (!this.entry || history.state !== this.entry)) {
         const current = crypto.randomUUID()
         history.replaceState(current, '')
         this.entry = current
       }
-      history.pushState(next, '', path)
-      if (list) this.runs = { entry: this.entry, position: list }
+      history.pushState(runs ? { entry: next, runs } : next, '', path)
+      if (runs) this.runs = runs
     } catch (error) {
       if (error instanceof DOMException) return false
       throw error

@@ -85,13 +85,12 @@ export async function runInspectionChecks(output: string) {
     assert.equal(schemaReads, 1)
     assert.match(await dialog.innerText(), /message/u)
     assert.equal(reads, 0)
-    await page.keyboard.press('Escape')
-
-    await button('Show run inputs').click()
+    await dialog.getByRole('button', { name: 'Show run inputs' }).click()
     const preview = dialog.getByRole('region', { name: 'Run inputs JSON' })
     await preview.waitFor()
 
-    assert.equal(await preview.innerText(), '{"id":9007199254740993,"name":"<img>\\u202etext"}')
+    assert.equal(await preview.innerText(), '{\n  "id": 9007199254740993,\n  "name": "<img>\\u202etext"\n}')
+    assert(await dialog.locator('.inspection-head').getByText(run).isVisible())
     assert.equal(await dialog.locator('img').count(), 0)
     await page.keyboard.press('Escape')
     assert.equal(await preview.count(), 0)
@@ -146,6 +145,13 @@ export async function runInspectionChecks(output: string) {
       await page.screenshot({ path: join(output, 'history-detail-' + String(width) + '.png') })
     }
 
+    assert.equal(await button('Preview cancellation').count(), 0)
+    const refreshed = page.waitForResponse(path + '/events?**')
+    await button('Reload latest').press('Enter')
+    await refreshed
+    await page.locator('.history-list ol[aria-busy="false"]').waitFor()
+
+    assert(await ledger.getByText('triage #2 · failed').isVisible())
     await button('Inspect step ' + node).press('Enter')
     await dialog.getByText('nonzero_exit').waitFor()
 
@@ -154,6 +160,15 @@ export async function runInspectionChecks(output: string) {
     assert.equal(await dialog.getByText('triage', { exact: true }).count(), 4)
     await page.keyboard.press('Escape')
 
+    await page.route(origin + root + 'launchable-graphs/feedback', route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, graph_version_id: pin.graph_version_id, number: 8, params_schema: {} },
+    }))
+    await button('New run').click()
+    await page.getByText('Default version · v8').waitFor()
+
+    assert(await button('Start run').isVisible())
+    await page.goBack()
     await button('Graph runs').press('Enter')
     await page.getByText(/No runs match/u).waitFor()
 

@@ -1578,7 +1578,7 @@ async function sessionToRun(page: Page) {
   assert(await page.locator('.run-brand').evaluate(el => el.scrollWidth <= el.clientWidth
     && [...el.querySelectorAll('strong, code')].every(value =>
       value.clientHeight <= parseFloat(getComputedStyle(value).lineHeight))))
-  await page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` }).press('Enter')
+  await page.getByRole('button', { name: `Inspect step for ${string(queued.id)}` }).press('Enter')
   await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
   const selected = page.getByRole('dialog', { name: 'Attempt', exact: true })
   await selected.waitFor()
@@ -1780,7 +1780,7 @@ async function scheduledJourney(): Promise<void> {
       assert.equal(canonicalRows.length, 4)
       assert.equal(await rows(page).getByRole('button').count(), 2)
       await retryScheduled(page)
-      const opener = page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` })
+      const opener = page.getByRole('button', { name: `Inspect step for ${string(queued.id)}` })
       let requests = 0
       page.on('request', () => { requests++ })
       const panel = page.getByRole('dialog')
@@ -2032,7 +2032,7 @@ async function returnToEarlierPage(page: Page): Promise<void> {
   assert(await selected.isVisible())
   const id = string(canonicalEarlierRows[0]?.id)
   await page.keyboard.press('Escape')
-  assert(await page.getByRole('button', { name: `Inspect node for ${id}` })
+  assert(await page.getByRole('button', { name: `Inspect step for ${id}` })
     .evaluate(element => element === document.activeElement))
   evidence.checks.push('earlier-selection-restored')
 }
@@ -2159,7 +2159,7 @@ async function attemptPage(
 }
 
 async function chooseAttempt(page: Page, event: Document, attempt: string): Promise<void> {
-  await page.getByRole('button', { name: `Inspect node for ${string(event.id)}` }).press('Enter')
+  await page.getByRole('button', { name: `Inspect step for ${string(event.id)}` }).press('Enter')
   const node = page.getByRole('dialog', { name: 'Node instance', exact: true })
   await node.locator('button.relation').filter({ hasText: attempt }).press('Enter')
   const selected = page.getByRole('dialog', { name: 'Attempt', exact: true })
@@ -2410,7 +2410,7 @@ async function navigationJourney(): Promise<void> {
       await page.getByRole('radio', { name: 'Light' }).check()
       await page.keyboard.press('Escape')
       stage('scheduled-attempt')
-      await page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` }).press('Enter')
+      await page.getByRole('button', { name: `Inspect step for ${string(queued.id)}` }).press('Enter')
       await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
       await followAttempt(page, string(queued.attempt_id), canonicalRows, true, false)
       assert.equal(await page.locator('#event-inspector li').count(), 1)
@@ -2423,7 +2423,7 @@ async function navigationJourney(): Promise<void> {
       evidence.checks.push('scheduled-attempt-return')
       await page.keyboard.press('Escape')
       stage('inspect-first-run')
-      await page.getByRole('button', { name: `Inspect node for ${string(queued.id)}` }).press('Enter')
+      await page.getByRole('button', { name: `Inspect step for ${string(queued.id)}` }).press('Enter')
       await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
       await checkNestedEditor(page, other)
       assert(await page.getByRole('dialog', { name: 'Attempt' }).isVisible())
@@ -2436,7 +2436,7 @@ async function navigationJourney(): Promise<void> {
         assert(await page.locator('h1').evaluate(el => el === document.activeElement))
         assert.equal(await page.locator('main').getAttribute('data-theme'), 'light')
         await page.evaluate(() => { window.scrollTo(0, 112) })
-        await page.getByRole('button', { name: `Inspect node for ${string(waiting.id)}` }).press('Enter')
+        await page.getByRole('button', { name: `Inspect step for ${string(waiting.id)}` }).press('Enter')
         const panel = page.locator('#event-inspector')
         await panel.waitFor()
         const offset = await page.evaluate(() => scrollY)

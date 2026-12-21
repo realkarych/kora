@@ -6,7 +6,7 @@ import {
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
-export type Browse = { kind: 'list'; position: string | null } | { kind: 'details'; selected: LaunchableGraph }
+export type Browse = { kind: 'default'; graph: string } | { kind: 'list'; position: string | null } | { kind: 'details'; selected: LaunchableGraph }
 export type Submission = { kind: 'start'; selected: LaunchableGraph; key: string; body: string }
 type StartAccess = 'request' | 'denied' | 'unavailable'
 export type GraphView =
@@ -15,7 +15,7 @@ export type GraphView =
   | { kind: 'changed' }
   | { kind: 'accepted'; run: string }
   | { kind: 'skipped' }
-  | ReadFailure
+  | (ReadFailure & { validation?: string })
 
 const releaseKeys = ['graph', 'graph_version_id', 'number'] satisfies (keyof LaunchableGraph)[]
 const versionPattern = /^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
@@ -48,19 +48,21 @@ function parseResponse(namespace: string, action: Browse | Submission, status: n
     if (!page(value, action.position)) throw new RunEventsFailure('schema')
     return { kind: 'page', page: value }
   }
-  const { selected } = action
-  if (action.kind === 'details') {
+  if (action.kind === 'details' || action.kind === 'default') {
+    const selected = action.kind === 'details' ? action.selected : null
     if (!release(value) || !hasExactKeys(value, [...releaseKeys, 'params_schema'])
-      || value.graph !== selected.graph || !('params_schema' in value) || !isRecord(value.params_schema)
+      || value.graph !== (action.kind === 'default' ? action.graph : action.selected.graph)
+      || !('params_schema' in value) || !isRecord(value.params_schema)
       || !validJsonUnicode(value.params_schema)) throw new RunEventsFailure('schema')
-    if (value.graph_version_id !== selected.graph_version_id || value.number !== selected.number) {
+    if (selected && (value.graph_version_id !== selected.graph_version_id || value.number !== selected.number)) {
       return { kind: 'changed' }
     }
-    const details = { ...selected, params_schema: value.params_schema }
+    const details = { ...value, params_schema: value.params_schema }
     const schema = original ?? JSON.stringify(details.params_schema, null, 2)
     return { kind: 'release', details, schema, full: original !== null, access: access === 'request'
       || access === 'denied' ? access : 'unavailable' }
   }
+  const { selected } = action
   if (isRecord(value)) {
     if (value.outcome === 'accepted' && value.status === 'pending' && value.graph_version_id === selected.graph_version_id
       && typeof value.run_id === 'string' && validRunEventsScope(namespace, value.run_id)) {
@@ -80,12 +82,14 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
   const exchange = { requestId: null, errorText: null }
   try {
     if (!allowedBrowserOrigin(origin) || !exactMatch(namespacePattern, namespace)
-      || marker !== csrfToken() || (action.kind !== 'list' && !release(action.selected))) {
+      || marker !== csrfToken() || (action.kind === 'default' ? !exactMatch(namespacePattern, action.graph)
+        : action.kind !== 'list' && !release(action.selected))) {
       throw new RunEventsFailure('destination_policy')
     }
     const root = `/console/api/v1/namespaces/${namespace}`
     const path = action.kind === 'start' ? `graphs/${action.selected.graph}/runs`
-      : action.kind === 'details' ? `launchable-graphs/${action.selected.graph}` : 'launchable-graphs'
+      : action.kind === 'default' ? `launchable-graphs/${action.graph}`
+        : action.kind === 'details' ? `launchable-graphs/${action.selected.graph}` : 'launchable-graphs'
     const url = new URL(`${root}/${path}`, origin)
     const headers = new Headers({ Accept: 'application/json' })
     if (action.kind === 'list') {
@@ -118,6 +122,14 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
     const result = response.ok ? parseResponse(namespace, action, response.status, value, full ? text : null, access)
       : apiFailure(response.status, value, exchange)
     budget.check()
+    if (action.kind === 'start' && result.kind === 'api-error' && result.status === 422 && result.error.error.code === 'API003') {
+      const { field_path: path, rule, expected } = result.error.error.details
+      const safe = (text: unknown, limit: number): text is string => typeof text === 'string'
+        && text.length <= limit && exactMatch(/^[ -~]+$/u, text) && !text.includes(marker)
+      if (safe(path, 256) && safe(rule, 64)) {
+        return { ...result, validation: path + ' — ' + rule + (safe(expected, 128) ? ' (' + expected + ')' : '') }
+      }
+    }
     return result
   } catch (error) {
     try {
