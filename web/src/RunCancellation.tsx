@@ -59,7 +59,7 @@ export default function RunCancellation({ uncertain, ...scope }: Props) {
                 signal.addEventListener('abort', () => { uncertain(true) }, { once: true })
                 return cancelRun(scope, result.revision)(signal)
               })
-            }}>Confirm run cancellation</button>
+            }}><span aria-hidden="true">⊘ </span>Confirm run cancellation</button>
           </div>
           {total > 0 && <>
             <h3>Affected IDs · {result.offset + 1}–{Math.min(result.offset + 50, total)} of {total}</h3>

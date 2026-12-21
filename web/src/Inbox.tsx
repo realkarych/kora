@@ -12,15 +12,23 @@ type Props = {
   namespace: string; marker: string; expire: () => void; close: () => void; initial?: Question; checking?: boolean
 }
 
-export function JsonEvidence({ title, json }: { title: string; json: string }) {
+export function JsonEvidence({ title, json, disclosures }: {
+  title: string; json: string; disclosures?: ReadonlyMap<string, boolean>
+}) {
   const region = useRef<HTMLPreElement>(null)
-  const [expanded, expand] = useState(false)
-  const [overflow, measure] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const key = 'expand-' + title
+  const [expanded, expand] = useState(disclosures?.get(key) ?? false)
+  const [overflow, measure] = useState(disclosures?.has(key) ?? false)
   const id = useId()
   useLayoutEffect(() => {
     const element = region.current
-    if (!element) return
-    const observer = new ResizeObserver(() => { measure(element.scrollHeight > element.clientHeight + 1) })
+    if (!element || expanded) return
+    const observer = new ResizeObserver(() => {
+      const overflowing = element.scrollHeight > element.clientHeight + 1
+      if (!overflowing && toggle.current === document.activeElement) element.focus({ preventScroll: true })
+      measure(overflowing)
+    })
     observer.observe(element)
     return () => { observer.disconnect() }
   }, [json, expanded])
@@ -33,7 +41,7 @@ export function JsonEvidence({ title, json }: { title: string; json: string }) {
     </pre>
     {(clipped || expanded) && <div className="json-overflow">
       <p id={id + 'cue'}>{expanded ? 'Showing the full JSON.' : 'More JSON continues below. Scroll this region or expand it.'}</p>
-      <button type="button" aria-controls={id + 'json'} aria-expanded={expanded} data-focus={'expand-' + title}
+      <button ref={toggle} type="button" aria-controls={id + 'json'} aria-expanded={expanded} data-focus={key}
         onClick={() => { expand(!expanded) }}>{expanded ? 'Collapse JSON' : 'Expand full JSON'}</button>
     </div>}
   </div>

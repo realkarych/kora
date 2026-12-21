@@ -30,6 +30,10 @@ const receipt = { outcome: 'accepted', status: 'pending', run_id: saved.run_id, 
 async function inspect(page: Page) {
   await page.getByRole('button', { name: 'default' }).press('Enter')
   await page.getByText('No compatible graphs on this page.').waitFor()
+
+  assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
+  assert.equal(await page.getByText('kora deploy').count(), 0)
+
   await page.getByRole('button', { name: 'Next page' }).press('Enter')
   await page.getByRole('button', { name: 'weekly_report Version 7' }).press('Enter')
 }
@@ -96,6 +100,7 @@ export async function graphLaunchChecks(output: string) {
   const answers: unknown[] = []
   const monthly = { ...graph, graph: 'monthly_report', graph_version_id: 'gv_' + '2'.repeat(26) }
   let firstPage = [{ ...graph, graph: 'daily_report' }, monthly, graph]
+  let next: string | null = 'more'
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -151,7 +156,7 @@ export async function graphLaunchChecks(output: string) {
       } else {
         assert.equal(request.method(), 'GET')
         assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
-        if (path === list + '?limit=100') await route.fulfill({ json: { items: firstPage, next_cursor: 'more' } })
+        if (path === list + '?limit=100') await route.fulfill({ json: { items: firstPage, next_cursor: next } })
         else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
         else if (path === details) await read(route)
         else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
@@ -176,8 +181,17 @@ export async function graphLaunchChecks(output: string) {
     await select.waitFor()
 
     assert.equal(await page.locator('.graph-catalog li').count(), 3)
+    assert(await page.getByText('Choose a graph to inspect its default version.').isVisible())
     assert.equal(submissions.length, 0)
     firstPage = []
+    next = null
+
+    await page.getByRole('button', { name: 'Refresh graphs' }).press('Enter')
+    await page.getByText('kora deploy').waitFor()
+
+    assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
+    next = 'more'
     await page.getByRole('button', { name: 'Your session' }).click()
     await inspect(page)
     await appearance(page, output)
@@ -191,9 +205,24 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(await field.getAttribute('aria-invalid'), 'true')
     assert.equal(await field.getAttribute('aria-describedby'), 'description-0 input-error')
     assert.equal(submissions.length, 0)
-    const messages = '[{"id":"M1","customer_id":"C1","text":"Late delivery"}]'
+    await field.fill('[{"text":"First line\nSecond line"}]')
+
+    await send.press('Enter')
+    await page.getByText('Use \\n for line breaks').waitFor()
+
+    assert(await field.evaluate(el => el === document.activeElement))
+    assert.equal(await page.getByText(/Put strings in double quotes/u).count(), 0)
+    assert.equal(submissions.length, 0)
+    const messages = '[{"id":"M1","customer_id":"C1","text":"Late\\ndelivery"}]'
     const extra = page.getByRole('textbox', { name: /Additional/u })
     await field.fill(messages)
+    await extra.fill('{\n"note":"raw\ttab"\n}')
+
+    await send.press('Enter')
+    await page.getByText('Use \\n for line breaks and \\t for tabs.').waitFor()
+
+    assert(await extra.evaluate(el => el === document.activeElement))
+    assert.equal(submissions.length, 0)
     await extra.fill('{"messages":[]}')
     await send.click()
     await page.getByText('Supply each parameter only once.').waitFor()
@@ -212,7 +241,11 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(submissions.length, 1)
     assert.equal(submissions[0]?.body, `{"graph_version":"${graph.graph_version_id}","params":{"messages":${messages},"count":9007199254740993}}`)
     assert.equal(submissions[0].key?.length, 36)
-    assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length && typeof history.state === 'string'))
+    assert(await page.evaluate(() => {
+      const state: unknown = history.state
+      return typeof state === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(state)
+        && !localStorage.length && !sessionStorage.length
+    }))
     diagnostics.check()
 
     await page.goBack()

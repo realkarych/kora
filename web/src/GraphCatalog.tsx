@@ -136,9 +136,9 @@ export default function GraphCatalog({ namespace, marker, expire, close, visit }
       Check with an operator before starting again to avoid a duplicate.</p>}
     {!view && <p role="status">Loading {selected ? 'parameters' : 'graphs'}…</p>}
     {view?.kind === 'page' && <>
-      <p>Choose a graph to inspect its default version.</p>
-      {view.page.items.length === 0 && <p role="status">{view.page.next_cursor || position
-        ? 'No compatible graphs on this page.' : 'No compatible graphs are published here.'}</p>}
+      {view.page.items.length > 0 ? <p>Choose a graph to inspect its default version.</p>
+        : <p role="status">{view.page.next_cursor || position ? 'No compatible graphs on this page.'
+          : <>No compatible graphs are published here. Publish one with <code>kora deploy</code>, then refresh the list.</>}</p>}
       <ul>{view.page.items.map(item => <li key={item.graph}>
         <button type="button" onClick={() => { browse(position, item) }}>
           <code>{item.graph}</code><span>Version {item.number}</span>

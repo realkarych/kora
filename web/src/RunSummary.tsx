@@ -87,7 +87,7 @@ function reviewRequested(events: RunEvent[], wait: RunEvent) {
 function claimed(events: RunEvent[], queued: RunEvent) {
   const latest = events.find(event => event.node_instance_id === queued.node_instance_id)
   return queued.kind === 'node.queued' && latest?.kind === 'attempt.claimed'
-    && (queued.attempt_id === null || latest.attempt_id === queued.attempt_id)
+    && queued.attempt_id !== null && latest.attempt_id === queued.attempt_id
 }
 
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {

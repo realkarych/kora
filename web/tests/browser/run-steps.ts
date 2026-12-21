@@ -149,6 +149,16 @@ async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
   const steps = page.locator('.run-steps li')
   const claim = page.locator('.run-steps').getByText('Attempt claimed', { exact: true })
   const sibling = node.slice(0, -1) + 'A'
+  show([row(9, 'attempt.claimed', sibling, first), row(8, 'node.queued', sibling, null),
+    row(7, 'attempt.claimed', node, null), row(6, 'node.queued', node, retry), row(5, 'attempt.claimed', peer, null),
+    row(4, 'node.queued', peer, null)])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await steps.getByText(sibling, { exact: true }).waitFor()
+
+  assert.deepEqual(await steps.locator('code').allTextContents(), [sibling, node, peer])
+  assert.equal(await claim.count(), 0)
+
   show([row(9, 'attempt.claimed', node, retry), queued, row(6, 'node.queued', peer, unrelated),
     row(5, 'attempt.claimed', peer, unrelated), row(4, 'attempt.claimed', sibling, first),
     row(3, 'node.queued', sibling, retry)])

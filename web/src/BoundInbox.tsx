@@ -13,6 +13,7 @@ type Draft = { binding: string; comments: string }
 type Notice = { message: string; problem?: Problem }
 type View = Page | Review | Problem
 type Position = { offset: number; focus: string | undefined }
+type Recheck = { restore: () => void; disclosures: ReadonlyMap<string, boolean> }
 const initial: List = { kind: 'list', status: 'pending' }
 
 function binding(review: Review) {
@@ -49,7 +50,8 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
   const section = useRef<HTMLElement>(null)
   const [origin, setOrigin] = useState<Position | null>(null)
   const restore = useRef<Position | null>(null)
-  const recheck = useRef<(() => void) | null>(null)
+  const recheck = useRef<Recheck | null>(null)
+  const [disclosures, setDisclosures] = useState<ReadonlyMap<string, boolean>>()
   const posting = useRef(false)
   const [sending, setSending] = useState(false)
 
@@ -106,6 +108,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     save(previous => previous && next.kind === 'review' && actionable(next, time)
       && previous.binding === binding(next) ? previous : null)
     inform(note)
+    setDisclosures(next.kind === 'review' ? recheck.current?.disclosures : undefined)
     show(next)
   }, [namespace, marker, expire])
 
@@ -117,7 +120,15 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
       if (posting.current) return
       current.current?.abort()
       current.current = null
-      if (section.current) recheck.current ??= rememberRecheck(section.current)
+      const panel = section.current
+      if (panel && !recheck.current) {
+        const toggles = panel.querySelectorAll('.json-overflow button[data-focus]')
+        recheck.current = {
+          restore: rememberRecheck(panel),
+          disclosures: new Map(Array.from(toggles, button =>
+            [button.getAttribute('data-focus') ?? '', button.getAttribute('aria-expanded') === 'true'])),
+        }
+      }
       flushSync(() => { void load(selected.current) })
     }
     const clock = window.setInterval(() => {
@@ -138,7 +149,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     if (!panel) return
     if (recheck.current) {
       if (view) {
-        recheck.current()
+        recheck.current.restore()
         recheck.current = null
         restore.current = null
       }
@@ -236,7 +247,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
         {list.cursor && <button type="button" data-focus="first" onClick={() => { void load({ kind: 'list', status: list.status }) }}>First page</button>}
       </div>
     </>}
-    {view?.kind === 'review' && <BoundEvidence review={view}>
+    {view?.kind === 'review' && <BoundEvidence review={view} disclosures={disclosures}>
       {view.item.status === 'pending' && (expired ? <p>The deadline has passed. Refresh to check the recorded status.</p>
         : !actionable(view, now) ? <p>No decision is available for this target.</p>
           : notice ? <p>Refresh and review the evidence before responding.</p> : <div className="bound-decision">

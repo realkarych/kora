@@ -83,6 +83,9 @@ async function appearance(page: Page, directory: string) {
 }
 
 async function overflow(page: Page, summary: Locator) {
+  const settle = () => page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) })
+  }))
   const output = summary.locator('pre')
   const expand = summary.getByRole('button', { name: 'Expand full JSON' })
   const collapse = summary.getByRole('button', { name: 'Collapse JSON' })
@@ -97,20 +100,25 @@ async function overflow(page: Page, summary: Locator) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await output.focus()
   await page.keyboard.press('PageDown')
+  const scrolled = await page.waitForFunction(() => (document.activeElement?.scrollTop ?? 0) > 0)
+  await scrolled.dispose()
 
   assert(await output.evaluate(el => el === document.activeElement && el.scrollTop > 0))
   await expand.press('Enter')
   await collapse.waitFor()
+  await settle()
 
   assert(await collapse.evaluate(el => el === document.activeElement && el.getAttribute('aria-expanded') === 'true'))
   assert(await output.evaluate(el => getComputedStyle(el).maxHeight === 'none' && el.scrollHeight <= el.clientHeight + 1))
   assert.equal(await output.getAttribute('aria-describedby'), null)
   assert.equal(await cue.count(), 0)
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-  await collapse.press('Enter')
+  await page.keyboard.press('Enter')
   await expand.waitFor()
+  await settle()
 
   assert(await expand.evaluate(el => el === document.activeElement))
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false')
   assert(await output.evaluate(el => el.scrollHeight > el.clientHeight))
   await page.setViewportSize({ width: 320, height: 900 })
 }

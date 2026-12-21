@@ -52,6 +52,7 @@ p {
   --muted: light-dark(#525d6a, #b6becc);
   --accent: light-dark(#155ab2, #89bdff);
   --positive: light-dark(#06754d, #75dfb3);
+  --danger: light-dark(#ba2424, #ff9c9c);
   --attention: light-dark(#865400, #ffc46e);
   --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
@@ -390,7 +391,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .run-state { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 .run-state svg { flex: none; }
 .run-state[data-shape="success"] { color: var(--positive); }
-.run-state[data-shape="failure"] { color: light-dark(#ba2424, #ff9c9c); }
+.run-state[data-shape="failure"] { color: var(--danger); }
 .run-state:is([data-shape="cancelled"], [data-shape="inactive"], [data-shape="unknown"]) { color: var(--muted); }
 .output-heading { margin: 10px 0 16px; align-items: baseline; }
 .output-heading h2 { font-size: 24px; line-height: 32px; }
@@ -477,6 +478,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .graph-toolbar h2 { font-size: 18px; }
 .graph-toolbar button { order: 1; margin-left: auto; }
 .graph-toolbar span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.graph-catalog p[role="status"] code { display: inline; }
 .graph-catalog ul { margin: 20px 0; list-style: none; padding: 0; max-width: 48rem; }
 .graph-catalog li button {
   display: flex;
