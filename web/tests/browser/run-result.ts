@@ -6,7 +6,7 @@ import { runArtifactChecks } from './run-artifacts.ts'
 import { runCostChecks } from './run-cost.ts'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
-import { contextFor, Diagnostics } from './page.ts'
+import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const first = 'run_01JCE8H63M86YBS2P0NN4R3JDH'
@@ -123,11 +123,14 @@ async function overflow(page: Page, summary: Locator) {
   await scrolled.dispose()
 
   assert(await output.evaluate(el => el === document.activeElement && el.scrollTop > 0))
-  await expand.press('Enter')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
   await collapse.waitFor()
   await settle()
 
-  assert(await collapse.evaluate(el => el === document.activeElement && el.getAttribute('aria-expanded') === 'true'))
+  await checkKeyboardFocus(collapse)
+  assert.equal(await collapse.getAttribute('aria-expanded'), 'true')
   assert(await output.evaluate(el => getComputedStyle(el).maxHeight === 'none' && el.scrollHeight <= el.clientHeight + 1))
   assert.equal(await output.getAttribute('aria-describedby'), null)
   assert.equal(await cue.count(), 0)
@@ -136,7 +139,7 @@ async function overflow(page: Page, summary: Locator) {
   await expand.waitFor()
   await settle()
 
-  assert(await expand.evaluate(el => el === document.activeElement))
+  await checkKeyboardFocus(expand)
   assert.equal(await expand.getAttribute('aria-expanded'), 'false')
   assert(await output.evaluate(el => el.scrollHeight > el.clientHeight))
   await page.setViewportSize({ width: 320, height: 900 })

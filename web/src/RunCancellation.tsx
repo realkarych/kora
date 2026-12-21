@@ -18,7 +18,7 @@ export function RunCleanup({ uncertain, ...scope }: RunScope & Pick<Props, 'unce
     if (!signal.aborted && preview.kind === 'ready' && preview.value.run_status === 'cancelled') uncertain(false)
     return preview
   }
-  return <RunPanel scope={scope} title="Run cleanup" label="Check cleanup" initial={read}>
+  return <RunPanel scope={scope} triggerId="check-cleanup" title="Run cleanup" label="Check cleanup" initial={read}>
     {(result, load) => <>
       <code>{result.run_id}</code>
       {result.run_status === 'cancelled' ? <>
@@ -34,7 +34,7 @@ export default function RunCancellation({ uncertain, events, finished, refresh, 
   const confirmed = useRef(false)
   const submitting = useRef(false)
   const [applying, apply] = useState(false)
-  return <RunPanel<Preview | Receipt> scope={scope} hidden={finished} dismissed={() => {
+  return <RunPanel<Preview | Receipt> scope={scope} triggerId="preview-cancellation" hidden={finished} dismissed={() => {
     if (confirmed.current) refresh()
     confirmed.current = false
   }} title="Run cancellation" label="Preview cancellation"

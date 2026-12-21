@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Page, Route } from 'playwright'
-import type { Diagnostics } from './page.ts'
+import { checkKeyboardFocus, type Diagnostics } from './page.ts'
 import type { events } from './run-result.ts'
 
 type Review = { item: { id: string; run_id: string; question: string; deadline: string }; result: object; revision: string; cost: object }
@@ -212,7 +212,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   const row = page.getByRole('button', { name: item.question })
   await row.focus()
   const position = await page.evaluate(() => window.scrollY)
-  const inert = { value: '<img src=x>\u202e\u2028\u2029' }
+  const inert = { value: '<img src=x>\u202e\u2028\u2029', rows: Array.from({ length: 140 }, (_, i) => i) }
   await page.route(question, route => route.fulfill({ json: { ...review, result: { ...review.result, output: inert } } }))
 
   await page.keyboard.press('Enter')
@@ -229,6 +229,20 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert(await json.evaluate(el => el === document.activeElement))
   assert.match(await json.innerText(), /\\u202e\\u2028\\u2029/u)
   assert.deepEqual(JSON.parse(await json.innerText()), inert)
+  const expand = page.getByRole('button', { name: 'Expand full JSON' })
+  const collapse = page.getByRole('button', { name: 'Collapse JSON' })
+  await expand.waitFor()
+
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await collapse.waitFor()
+
+  await checkKeyboardFocus(collapse)
+
+  await page.keyboard.press('Enter')
+  await expand.waitFor()
+
+  await checkKeyboardFocus(expand)
   await page.keyboard.press('Escape')
   await row.waitFor()
 

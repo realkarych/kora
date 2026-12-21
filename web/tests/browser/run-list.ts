@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { Ownership, checkCleanup } from './ownership.ts'
-import { checkNativeSelect, contextFor, Diagnostics } from './page.ts'
+import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
 import { chooseRun } from './session-run.ts'
 import { events, saved } from './run-result.ts'
 
@@ -109,6 +110,61 @@ export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator
 }
 
 export async function runListChecks(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const newer = Array.from({ length: 10 }, (_, i) => ({ ...run, run_id: 'run_2' + '0'.repeat(24) + String(9 - i) }))
+    const recheck = () => page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    const selected = page.getByRole('button', { name: new RegExp(run.run_id, 'u') })
+    const first = page.locator('[data-run]').first()
+    const opener = page.getByRole('button', { name: 'Open run by ID', exact: true })
+    const release = new AbortController()
+    let held = false
+    let items = [run]
+    await page.route(origin + root + 'runs?**', async route => {
+      if (held && !release.signal.aborted) await once(release.signal, 'abort')
+      await route.fulfill({ json: { items, next_cursor: null, observed_at: observed } })
+    })
+    await page.setViewportSize({ width: 320, height: 480 })
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Runs', exact: true }).press('Enter')
+    await selected.waitFor()
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(selected)
+
+    items = [...newer, run]
+    await recheck()
+    await selected.waitFor()
+
+    await checkKeyboardFocus(selected)
+
+    await page.evaluate(() => { window.scrollTo(0, 0) })
+    await recheck()
+    await selected.waitFor()
+
+    assert.equal(await page.evaluate(() => window.scrollY), 0)
+    assert(await selected.evaluate(element => element === document.activeElement))
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Shift+Tab')
+    await checkKeyboardFocus(selected)
+
+    items = newer
+    await recheck()
+    await first.waitFor()
+
+    await checkKeyboardFocus(page.getByRole('heading', { name: 'All runs' }))
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(first)
+    held = true
+
+    await recheck()
+    await page.keyboard.press('Shift+Tab')
+    await checkKeyboardFocus(opener)
+    release.abort()
+    await first.waitFor()
+
+    await checkKeyboardFocus(opener)
+    diagnostics.check()
+  })
+
   await journey('disabled', async (page, diagnostics) => {
     const refresh = page.getByRole('button', { name: 'Refresh access' })
     const names = page.getByRole('heading', { name: 'Namespaces' })

@@ -15,6 +15,7 @@ type PanelProps<T> = {
   scope: RunScope
   label: string
   title: string
+  triggerId?: string
   identity?: string
   shortcut?: 'Version' | 'Inputs' | 'Artifacts' | 'Actions'
   hidden?: boolean
@@ -48,7 +49,7 @@ function PanelContent<T>({ value, load, children }: {
   return children(value, load)
 }
 
-export function RunPanel<T>({ identity, shortcut, hidden, dismissed: onDismiss, scope, label, title, initial,
+export function RunPanel<T>({ identity, shortcut, triggerId, hidden, dismissed: onDismiss, scope, label, title, initial,
   explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
   const titleId = useId()
@@ -118,7 +119,7 @@ export function RunPanel<T>({ identity, shortcut, hidden, dismissed: onDismiss, 
   }
   const locked = applying && view === 'loading'
   return <>
-    {!hidden && <button type="button" ref={trigger} data-inspect={shortcut} aria-haspopup="dialog" onClick={start}>{label}</button>}
+    {!hidden && <button type="button" id={triggerId} ref={trigger} data-inspect={shortcut} aria-haspopup="dialog" onClick={start}>{label}</button>}
     {view && <dialog ref={dialog} className="inspection" aria-labelledby={titleId}
       onClose={dismissed} onCancel={event => {
         event.stopPropagation()

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Route } from 'playwright'
 import { costReport } from './run-cost.ts'
+import { checkKeyboardFocus } from './page.ts'
 import { appearance, checkRecheck, csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
@@ -107,12 +108,14 @@ export async function boundInboxChecks(output: string) {
     const collapse = button('Collapse JSON')
 
     await expand.press('Enter')
+    await checkKeyboardFocus(collapse)
     await checkRecheck(page, submit, button('Refresh'), collapse)
 
     assert.equal(await collapse.getAttribute('aria-expanded'), 'true')
     assert.equal(await page.getByRole('region', { name: 'Changed paths' }).innerText(), paths.join('\n'))
 
     await collapse.press('Enter')
+    await checkKeyboardFocus(expand)
     await checkRecheck(page, submit, button('Refresh'), expand)
 
     assert.equal(await expand.getAttribute('aria-expanded'), 'false')

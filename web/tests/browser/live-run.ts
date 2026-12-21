@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { checkKeyboardFocus } from './page.ts'
 import { csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
@@ -286,6 +287,24 @@ export async function liveRunChecks() {
     assert(await cleanup.isVisible())
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
+    items = active.items.slice(1)
+    remaining = null
+    await page.route(path + '/cancel', (route, request) => {
+      methods.push(request.method())
+      remaining = 0
+      items = [cancelled, ...items]
+      return route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 0 } })
+    })
+    await page.reload()
+    await page.clock.runFor(10)
+    await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
+    await page.getByRole('button', { name: 'Confirm run cancellation' }).press('Enter')
+
+    await page.getByRole('button', { name: 'Close and refresh' }).press('Enter')
+    await cleanup.waitFor()
+
+    await checkKeyboardFocus(cleanup)
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET', 'GET', 'POST'])
     diagnostics.check()
   })
   await journey('disabled', async (page, diagnostics) => {

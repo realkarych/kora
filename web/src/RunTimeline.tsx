@@ -124,7 +124,7 @@ export default function RunTimeline({
   const retryButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const tools = useRef<HTMLDivElement>(null)
-  const restore = useRef(false)
+  const restore = useRef<'history' | 'cancellation' | null>(null)
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
   const displayed = 'displayed' in view ? view.displayed : undefined
@@ -144,7 +144,7 @@ export default function RunTimeline({
       returning.current = null
       restoring.current = null
       requested.current = null
-      restore.current = true
+      restore.current = 'history'
     }
     if (!displayed) return
     navigation.display({ cursor: displayed.cursor, selection })
@@ -158,8 +158,13 @@ export default function RunTimeline({
 
   useLayoutEffect(() => {
     if (view.kind === 'loading' || !restore.current) return
-    restore.current = false
+    const fromCancellation = restore.current === 'cancellation'
+    restore.current = null
     if (suspended || document.querySelector('dialog[open]')) return
+    if (fromCancellation) {
+      if (document.activeElement === document.body) restoreFocus(document.getElementById('check-cleanup') ?? heading.current)
+      return
+    }
     const target = view.kind === 'ready' ? heading.current : retryButton.current ?? latest.current ?? heading.current
     target?.focus()
   }, [view, suspended])
@@ -222,9 +227,10 @@ export default function RunTimeline({
     if (!authorized) { expire(); return }
 
     const active = document.activeElement
-    restore.current = active !== null && active === retryButton.current
+    restore.current = active && active === retryButton.current ? 'history' : null
     if (result.kind === 'page') {
       const finished = terminal(result.page.items)
+      if (finished && active?.id === 'preview-cancellation') restore.current = 'cancellation'
       if (finished) setObservedEnd(finished)
       if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
@@ -235,7 +241,7 @@ export default function RunTimeline({
         const confirmed = checkedSelection(result.page, target.selection)
         select(confirmed)
         if (confirmed) restoring.current = target
-        else restore.current = true
+        else restore.current = 'history'
         const missing = target.selection.stepId ? changedStep : missingEvent
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
       } else {
@@ -261,7 +267,7 @@ export default function RunTimeline({
         follow(null)
       }
       if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
-        restore.current = true
+        restore.current = 'history'
       }
       setView(failure)
     }
@@ -383,7 +389,7 @@ export default function RunTimeline({
       setObservedEnd(undefined)
       select(null)
       requested.current = null
-      restore.current = true
+      restore.current = 'history'
       setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
         message: 'Access to this run was denied. Check your namespace access in Your session.' })
       refreshed()

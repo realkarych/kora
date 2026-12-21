@@ -48,6 +48,14 @@ export async function contextFor(browser: Browser, origin: string, diagnostics: 
   return context
 }
 
+export async function checkKeyboardFocus(control: Locator) {
+  assert(await control.evaluate(element => {
+    const rect = element.getBoundingClientRect()
+    return element === document.activeElement && element.matches(':focus-visible')
+      && rect.top >= 4 && rect.bottom <= innerHeight - 4 && rect.left >= 4 && rect.right <= innerWidth - 4
+  }))
+}
+
 export async function checkNativeSelect(control: Locator, minimumHeight: number): Promise<void> {
   const sizes = await control.evaluate(element => {
     if (!(element instanceof HTMLSelectElement)) throw new Error('Expected a native select')

@@ -24,6 +24,10 @@ export function JsonEvidence({ title, json, disclosures, copy }: {
   const [overflow, measure] = useState(disclosures?.has(key) ?? false)
   const id = useId()
   useLayoutEffect(() => {
+    const button = toggle.current
+    if (button?.matches(':focus-visible')) button.scrollIntoView({ block: 'nearest' })
+  }, [expanded])
+  useLayoutEffect(() => {
     const element = region.current
     if (!element || expanded) return
     const observer = new ResizeObserver(() => {
