@@ -14,6 +14,8 @@ In server mode, `GET /` redirects (`303`) to `/console/session`. When serving co
 
 On a [personal Mac](interfaces.md#open-a-saved-run-on-a-personal-mac), run `kora open` to sign in or `kora open run_ID` to open a run. The default console uses `http://127.0.0.1:<port>`. Safari can open the single-use link without a certificate prompt. Only the default HTTP console accepts Safari’s [direct navigation](trust.md#namespace-roles) when the macOS browser handoff omits `Sec-Fetch-User`. Configuring TLS switches the console to HTTPS and requires `Sec-Fetch-User: ?1` for sign-in links.
 
+If a single-use link opens an HTTP 403 page over HTTPS, the browser may have omitted the user activation header. For a personal session, use a default browser that sends `Sec-Fetch-User: ?1` on direct navigation and request a fresh link with `kora open`. Keep the single-use URL private. A team member can sign in through the OIDC page instead.
+
 When a run link is invalid, use **Go to your session** to find the run by namespace or ID. For a signed-out team run link, OIDC takes you to **Your session**. Reopen the original link after signing in. In personal mode the console shows the terminal command for that namespace and run.
 
 The [browser clients](../web/src/api/runEvents.ts) use the page’s own origin. The exact `oidc` marker requires HTTPS and allows a team DNS name or IPv4 address. Personal mode, a missing marker and other values require `127.0.0.1` and allow HTTP only with an explicit port. Explicit ports must be in the range 1–65535. The separate bearer client for run events accepts only `http://127.0.0.1:<port>`.

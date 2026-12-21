@@ -56,6 +56,8 @@ The probe connects to `127.0.0.1:8443` inside the container. It verifies the cer
 
 When both OIDC and `KORA_TEAM_WORKER_PORT` are configured, the probe also checks the dedicated worker listener using the `serve-team` SAN and, in Compose, `Host: serve-team:8444`. Each listener must return HTTP 200 with `{"status":"ok"}`. This checks the HTTPS application only. It does not exercise sign-in, worker execution or ongoing storage availability.
 
+If `/healthz` returns 200 but both `/` and `/console/session` return 404, check the OIDC configuration of the running `serve-team` container. The default stack leaves those browser routes unmounted. With OIDC configured, `/` redirects to `/console/session` and the session page offers sign-in.
+
 ## TLS and Object Storage Notes
 
 - `serve-team` requires TLS 1.2+ and refuses encrypted private keys, missing files, or plain HTTP origins.
