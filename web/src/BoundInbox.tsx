@@ -4,7 +4,7 @@ import { actionable, requestBound, statuses, type Decision, type Page, type Revi
 import { csrfToken } from './api/currentSession'
 import type { Problem } from './api/runList'
 import { rememberRecheck } from './runNavigation'
-import BoundEvidence, { BoundStatus } from './BoundEvidence'
+import BoundEvidence, { BoundStatus, CommitTarget } from './BoundEvidence'
 import './boundInbox.css'
 
 type Props = { namespace: string; marker: string; expire: () => void; close: () => void }
@@ -238,8 +238,9 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
         }}>
           <BoundStatus status={item.status} />
           <strong>{item.step}</strong>
-          <span>{item.deadline ? <time dateTime={item.deadline}>Deadline {item.deadline}</time> : 'No deadline'}</span>
-          <code>{item.run_id}</code><code>Request {item.id}</code><code>{item.bound_commit_sha}</code>
+          <span className="bound-deadline">{item.deadline ? <time dateTime={item.deadline}>Deadline {item.deadline}</time> : 'No deadline'}</span>
+          <CommitTarget item={item} />
+          <code>{item.run_id}</code><code>Request {item.id}</code>
         </button>
       </li>)}</ol>
       <div className="graph-pages">

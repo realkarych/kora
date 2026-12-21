@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { commit, type Review, type Status, type Target } from './api/boundInbox'
+import { commit, type BoundItem, type Review, type Status, type Target } from './api/boundInbox'
 import { JsonEvidence } from './Inbox'
 
 const labels = {
@@ -15,6 +15,26 @@ export function BoundStatus({ status }: { status: Status }) {
 
 function printable(value: string) {
   return value.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
+function observationNote(item: BoundItem) {
+  if (item.error?.reason === 'candidate_moved') return { text: 'Candidate moved', caution: true }
+  if (item.error?.reason === 'vcs_ref_missing') return { text: 'Candidate reference missing', caution: true }
+  if (!item.observed_head_sha) return { text: 'No head observation recorded', caution: false }
+  if (item.observed_head_sha !== item.bound_commit_sha) return { text: 'Last observed head differs', caution: true }
+  return { text: 'Last observed head matched', caution: false }
+}
+
+export function CommitTarget({ item }: { item: BoundItem }) {
+  const ref = item.target_ref
+  const note = observationNote(item)
+  return <span className="bound-target">
+    {!ref ? <span>Repository and branch unavailable</span>
+      : ref.repo.length + ref.branch.length > 512 ? <span>Open review for the full repository and branch</span>
+        : <span><bdi className="bound-repo">{printable(ref.repo)}</bdi> on <bdi>{printable(ref.branch)}</bdi></span>}
+    <span className="bound-note" data-caution={note.caution}>{note.text}</span>
+    <span>Bound commit <code>{item.bound_commit_sha}</code></span>
+  </span>
 }
 
 function Producer({ who }: { who: Target['pushed_by'] }) {

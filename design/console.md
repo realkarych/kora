@@ -42,6 +42,8 @@ Add feedback if needed. **Approve and finish** completes the run and makes its s
 
 ### Commit reviews
 
+Queue rows identify the repository, branch and exact bound commit. For unusually long references, open the review to read the full names. A matching observation describes the last recorded head. It does not verify the current branch or establish that checks passed. A moved candidate takes precedence over earlier observations.
+
 When the server sets `kora-bound-inbox` to `enabled`, **Your session** offers [Commit reviews](../web/src/BoundInbox.tsx) beside namespaces with transcript access. The [commit-bound Inbox](interfaces.md#review-a-commit-bound-approval) also requires Viewer and approval access. On servers with both queues, a waiting run directs reviewers to **Your session** to find the run ID in **Inbox** or **Commit reviews**. The timeline cannot identify the queue from a node ID.
 
 The queue opens on **Pending**. Choose **Approved**, **Rejected**, **Expired**, **Invalidated** or **All** to inspect other requests. Open a row to compare the bound commit (`bound_commit_sha`) with the last observed head. The SHA-256 digests in `bound_digests` identify the evidence. The [review](../web/src/BoundEvidence.tsx) shows the repository, branch, base commit, producer, diff statistics and changed paths when supplied in `target_ref`. Expand **Revision and cost evidence** to check the revision and any cost snapshot.

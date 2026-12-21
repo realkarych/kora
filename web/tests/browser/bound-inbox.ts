@@ -62,7 +62,10 @@ export async function boundInboxChecks(output: string) {
         } else await read(route)
       } else {
         const status = new URL(request.url()).searchParams.get('status')
-        const items = status === 'all' || status === 'pending' ? [entry] : status === 'invalidated' ? [moved] : []
+        const items = status === 'approved' ? [{ ...entry, status, observed_head_sha: sha }]
+          : status === 'rejected' ? [{ ...entry, status, observed_head_sha: base,
+            target_ref: { ...target, branch: 'fix/\u202eorders' } }]
+            : status === 'all' || status === 'pending' ? [entry] : status === 'invalidated' ? [moved] : []
         await route.fulfill({ json: { items, next_cursor: null } })
       }
     })
@@ -75,6 +78,10 @@ export async function boundInboxChecks(output: string) {
     await review.press('Enter')
     await row.waitFor()
 
+    assert(await row.getByText(target.repo, { exact: true }).isVisible())
+    assert(await row.getByText(target.branch, { exact: true }).isVisible())
+    assert(await row.getByText(sha, { exact: true }).isVisible())
+    assert(await row.getByText('No head observation recorded').isVisible())
     await appearance(page, output, 'bound-queue')
 
     await row.press('Enter')
@@ -159,6 +166,16 @@ export async function boundInboxChecks(output: string) {
     for (const status of ['Approved', 'Rejected', 'Expired', 'Invalidated', 'All', 'Pending']) {
       await button(status).press('Enter')
       await page.getByRole('button', { name: status, pressed: true, exact: true }).waitFor()
+
+      if (status === 'Approved') assert(await row.getByText('Last observed head matched').isVisible())
+      if (status === 'Rejected') {
+        assert(await row.getByText('Last observed head differs').isVisible())
+        assert(await row.getByText('fix/\\u202eorders', { exact: true }).isVisible())
+      }
+      if (status === 'Invalidated') {
+        assert(await row.getByText('Candidate moved').isVisible())
+        assert(await row.getByText('Repository and branch unavailable').isVisible())
+      }
     }
 
     current = { ...entry, id: '0'.repeat(26) }
