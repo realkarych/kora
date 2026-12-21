@@ -1,8 +1,11 @@
 import type { RunEvent } from './api/generated/run-events'
 
 export function terminal(events: RunEvent[]) {
-  return events.some(event => event.node_instance_id === null && event.attempt_id === null
-    && ['run.succeeded', 'run.failed', 'run.cancelled'].includes(event.kind))
+  for (const event of events) {
+    if (event.node_instance_id !== null || event.attempt_id !== null) continue
+    const kind = event.kind
+    if (kind === 'run.succeeded' || kind === 'run.failed' || kind === 'run.cancelled') return kind
+  }
 }
 
 export function settled(events: RunEvent[], attempt: string) {

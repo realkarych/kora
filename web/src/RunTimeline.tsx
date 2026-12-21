@@ -107,7 +107,7 @@ export default function RunTimeline({
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [polling, setPolling] = useState(false)
   const poll = useRef<AbortController | null>(null)
-  const [latestTerminal, setLatestTerminal] = useState(false)
+  const [observedEnd, setObservedEnd] = useState<ReturnType<typeof terminal>>()
   const [revision, revise] = useState(0)
   const [usage, setUsage] = useState(false)
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
@@ -129,6 +129,7 @@ export default function RunTimeline({
 
   const displayed = 'displayed' in view ? view.displayed : undefined
   if (unlisted && displayed) {
+    setObservedEnd(undefined)
     select(null)
     follow(null)
     setView({ kind: 'unlisted', reload: false, retry: false })
@@ -224,7 +225,7 @@ export default function RunTimeline({
     restore.current = active !== null && active === retryButton.current
     if (result.kind === 'page') {
       const finished = terminal(result.page.items)
-      if (cursor === null) setLatestTerminal(finished)
+      if (finished) setObservedEnd(finished)
       if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       const target = returning.current
@@ -254,6 +255,7 @@ export default function RunTimeline({
       if (failure.code === 'API005') navigation.clear()
       if (failure.code === 'API009') { expire(); return }
       if (!failure.retry) {
+        setObservedEnd(undefined)
         requested.current = null
         returning.current = null
         follow(null)
@@ -286,8 +288,8 @@ export default function RunTimeline({
   const checking = view.kind === 'ready' && !!view.checkingAccess && access === 'checking'
   const quiet = busy && !!view.quiet && !!page
   const stale = (busy && !quiet) || checking || interrupted
-  const finished = latestTerminal || (!!page && terminal(page.items))
-  const cancelled = page?.items.some(event => event.node_instance_id === null && event.attempt_id === null && event.kind === 'run.cancelled')
+  const finished = observedEnd !== undefined
+  const cancelled = observedEnd === 'run.cancelled'
   const live = !!page && !historical && !finished && !busy && !stale && !unlisted && !suspended
     && access !== 'checking' && access !== 'unavailable'
 
@@ -378,6 +380,7 @@ export default function RunTimeline({
       owned.current?.abort()
       owned.current = null
       navigation.clear()
+      setObservedEnd(undefined)
       select(null)
       requested.current = null
       restore.current = true
@@ -414,7 +417,7 @@ export default function RunTimeline({
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
     {inspection === 'step-changed' && <p className="review-prompt" role="status">{changedStep}</p>}
     {page && keepSummary && <RunSummary key={page.graph_version_id} graphVersion={page.graph_version_id}
-      historical={historical} namespace={namespace} run={run}
+      historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
       revision={revision} busy={busy} syncResult={syncResult} usage={usage}
       events={page.items} revokeReview={revokeReview}
       inspectStep={(event, stepId) => {

@@ -209,10 +209,15 @@ export async function liveRunChecks() {
     const active = events(run, false)
     const [latest] = events(run, true).items
     assert(latest)
+    const cancelled = { ...latest, kind: 'run.cancelled' }
     let items = active.items.slice(1)
     const methods: string[] = []
     let remaining: number | null = null
-    await page.route(path + '/events?**', route => route.fulfill({ json: { ...active, items } }))
+    await page.route(path + '/events?**', (route, request) => {
+      const earlier = new URL(request.url()).searchParams.has('cursor')
+      return route.fulfill({ json: { ...active, items: earlier ? [cancelled, ...active.items.slice(1)] : items,
+        next_cursor: !earlier && items.length === 20 ? 'earlier' : null } })
+    })
     await page.route(path + '/cancel-preview', (route, request) => {
       methods.push(request.method())
       return route.fulfill({ json: {
@@ -228,7 +233,7 @@ export async function liveRunChecks() {
     await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
     await page.getByRole('button', { name: 'Confirm run cancellation' }).waitFor()
 
-    items = [{ ...latest, kind: 'run.cancelled' }, ...items]
+    items = [cancelled, ...items]
     await page.clock.runFor(2500)
     await page.locator('.history-list').getByText('run.cancelled').waitFor()
 
@@ -260,6 +265,26 @@ export async function liveRunChecks() {
     await page.getByRole('dialog').waitFor({ state: 'detached' })
 
     assert(await cleanup.evaluate(button => button === document.activeElement))
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
+    items = Array.from({ length: 20 }, (_, index) => {
+      const suffix = String(99 - index)
+      return { ...latest, id: 'event_02' + '0'.repeat(22) + suffix, kind: 'attempt.cancelled',
+        attempt_id: 'att_' + '0'.repeat(24) + suffix, node_instance_id: 'node_' + '0'.repeat(24) + suffix }
+    })
+
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.locator('.history-list').getByText('attempt.cancelled').first().waitFor()
+
+    assert(await cleanup.isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Check for result' }).count(), 0)
+    assert(await page.getByText(/Run cancelled\. No saved result/u).isVisible())
+
+    await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
+    await page.locator('.history-list').getByText('run.started').waitFor()
+
+    assert(await cleanup.isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
     diagnostics.check()
   })

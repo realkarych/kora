@@ -28,6 +28,7 @@ type Props = StepProps & {
   busy: boolean
   syncResult: () => Promise<RunEvent[] | undefined>
   historical: boolean
+  observedEnd: ReturnType<typeof terminal>
   namespace: string
   run: string
   graphVersion: string
@@ -313,10 +314,12 @@ function RunStatus(props: Props) {
   if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
   if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
   if (access === 'denied') return <Summary {...props}>{denied}</Summary>
-  const event = runEvent(props.events)
-  if (event?.kind === 'run.failed' || event?.kind === 'run.cancelled') return <Summary {...props}>
-    <span>No saved result. Inspect the events, inputs or available artifacts.</span>
-  </Summary>
+  if (props.observedEnd === 'run.failed' || props.observedEnd === 'run.cancelled') {
+    const outcome = props.observedEnd === 'run.failed' ? 'Run failed. ' : 'Run cancelled. '
+    return <Summary {...props}>
+      <span>{!terminal(props.events) && outcome}No saved result. Inspect the events, inputs or available artifacts.</span>
+    </Summary>
+  }
   return <Result {...props} />
 }
 
@@ -341,7 +344,7 @@ function RunReview({ namespace, run, graphVersion, marker, expire, access, id }:
 
 export default function RunSummary(props: Props) {
   const { access, events } = props
-  const requests = events.filter(event => reviewRequested(events, event))
+  const requests = props.observedEnd ? [] : events.filter(event => reviewRequested(events, event))
   const mixed = boundEnabled()
   const id = !mixed && requests.length === 1 ? requests[0]?.node_instance_id : null
   const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
