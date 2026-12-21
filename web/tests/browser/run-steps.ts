@@ -29,10 +29,11 @@ function row(index: number, kind: string, instance: string | null, attempt: stri
 
 const queued = row(7, 'node.queued', node, retry)
 const started = row(6, 'attempt.started', node, retry)
-const failed = row(4, 'node.failed', node, first)
+const ready = row(5, 'node.ready', peer, null)
+const failed = { ...row(4, 'node.failed', node, first), at: '2026-12-16T08:59:00.123456Z' }
 const latest = [
   row(8, 'node.queued', peer, unrelated), queued, started,
-  row(5, 'node.ready', peer, null), failed,
+  ready, failed,
 ]
 const earlier = row(3, 'node.queued', node, first)
 const review = {
@@ -117,9 +118,15 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert(await dialog.locator('h2').evaluate(element => element === document.activeElement
     && element.getBoundingClientRect().bottom <= innerHeight))
   assert.equal(await dialog.locator('.inspected-id').textContent(), node)
-  assert.deepEqual(await related.locator('code').allTextContents(), [queued.id, started.id, failed.id])
-  assert.equal(await related.locator('li:has(.source-marker) code').textContent(), queued.id)
+  assert.deepEqual(await related.locator('li > code').allTextContents(), [queued.id, started.id, failed.id])
+  assert.deepEqual(await related.locator('.event-attempt code').allTextContents(), [retry, retry, first])
+  assert.equal(await related.locator('li:has(.source-marker) > code').textContent(), queued.id)
   assert.match(await related.locator('li:has(.source-marker)').textContent() ?? '', /node\.queued Selected/u)
+  const choices = dialog.getByRole('button', { name: /Inspect attempt/u })
+  assert.deepEqual(await choices.locator('strong').allTextContents(), [queued.kind, failed.kind])
+  assert.equal(await choices.first().locator('time').getAttribute('datetime'), queued.at)
+  assert.equal(await choices.last().locator('time').getAttribute('datetime'), failed.at)
+  await dialog.screenshot({ path: join(directory, `attempt-choices-${String(width)}.png`) })
   assert(await dialog.evaluate(element => {
     const attempt = element.querySelector('.relation')
     const events = element.querySelector('ol')
@@ -134,16 +141,27 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
+
+  assert(await dialog.getByRole('button', { name: /node\.failed.*Inspect attempt/u })
+    .evaluate(button => button === document.activeElement && button.matches(':focus-visible')))
+
   await page.keyboard.press('Space')
   await dialog.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
 
   assert.equal(await dialog.locator('.inspected-id').textContent(), first)
   assert.deepEqual(await related.locator('code').allTextContents(), [failed.id])
+  assert.equal(await related.locator('strong').textContent(), failed.kind)
+  assert.equal(await dialog.locator('.event-attempt code').textContent(), retry)
+  assert(await dialog.getByRole('heading', { name: 'Original event from another attempt' }).isVisible())
+  assert.deepEqual(await dialog.locator('h3').allTextContents(), [
+    'Attempt events on this page', 'Original event from another attempt',
+  ])
 
   await dialog.getByRole('button', { name: /Node instance/u }).press('Enter')
   await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: retry }).press('Enter')
 
   assert.deepEqual(await related.locator('code').allTextContents(), [queued.id, started.id])
+  assert.equal(await dialog.locator('.original-event').count(), 0)
 
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
@@ -152,6 +170,14 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert(offset > 0)
   assert.equal(await page.evaluate(() => window.scrollY), offset)
   assert.equal(page.url(), origin + address)
+
+  await page.getByRole('button', { name: 'Inspect step for ' + ready.id }).press('Enter')
+  await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+
+  assert.equal(await dialog.locator('.inspected-id').textContent(), unrelated)
+  assert(await dialog.getByRole('heading', { name: 'Original event without an attempt ID' }).isVisible())
+  assert.equal(await dialog.locator('.event-attempt').count(), 0)
+  await page.keyboard.press('Escape')
 }
 
 async function claimedSteps(page: Page, show: (events: typeof latest) => void) {

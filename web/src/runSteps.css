@@ -18,6 +18,14 @@
 .run-steps .inspect-step:hover { text-decoration: underline; text-underline-offset: 4px; }
 .run-steps .inspect-step:disabled { visibility: hidden; }
 
+.inspector-content :is(.attempt-context, .event-attempt, .relation time) { color: var(--muted); }
+.inspector-content .event-attempt { margin-top: 4px; }
+.inspector-content .event-attempt code { display: inline; color: var(--text); }
+.attempt-choice { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; }
+.attempt-choice > span { color: var(--accent); font-weight: bold; }
+.inspector-content .relation:hover .attempt-choice > span { text-decoration: underline; text-underline-offset: 4px; }
+.inspector-content .original-event { padding-top: 16px; border-top: 1px solid var(--line-gray); }
+
 @media (min-width: 1280px) {
   .run-timeline #event-inspector:modal { position: fixed; inset: 0 0 0 auto; height: 100dvh; }
   #event-inspector:modal::backdrop { background: rgb(0 0 0 / 32%); }
