@@ -6,7 +6,7 @@ from kora.ir.cost import UsageCoverage, UsageRow, bounded_sequence, refusal
 from kora.ir.json import parse_json_object
 from kora.models.errors import WireRecord
 from kora.models.graphs import OpaqueObject
-from kora.models.run_events import ULID_PATTERN
+from kora.models.run_events import AttemptIdentity
 from kora.models.runs import GraphVersionReference, RunReference
 
 RESULT_BYTES: int = 1024 * 1024
@@ -16,7 +16,7 @@ class RunResult(WireRecord):
     run_id: RunReference
     graph_version_id: GraphVersionReference
     node_path: Annotated[StrictStr, Field(pattern=r"^[\x21-\x7e]{1,1024}$")]
-    attempt_id: Annotated[StrictStr, Field(pattern=f"^{ULID_PATTERN}$")]
+    attempt_id: AttemptIdentity
     status: Literal["succeeded"]
     output: OpaqueObject
     usage: tuple[UsageRow, ...] = Field(max_length=64)

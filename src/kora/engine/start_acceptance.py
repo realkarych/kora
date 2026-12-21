@@ -68,6 +68,7 @@ from kora.engine.start_replay import (
 from kora.engine.team_execution import TeamExecution
 from kora.engine.webhook_start import WebhookStart, matches_webhook_key
 from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterIssue
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
@@ -924,7 +925,9 @@ async def commit_manual_start(
 StartPreparation = Callable[
     [StartCandidate, float], Awaitable[StartAcceptance | StartFactsResult | None]
 ]
-StartResult = StartAcceptance | StartRefusal | InstallationRefusal | None
+StartResult = (
+    StartAcceptance | StartRefusal | InstallationRefusal | ParameterIssue | None
+)
 START_ATTEMPTS = 2
 
 

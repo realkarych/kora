@@ -83,7 +83,10 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
         eventRequests.push(request.url())
         assert.equal(await request.headerValue('authorization'), null)
         assert.equal(await request.headerValue('referer'), null)
-        await route.fulfill({ json: { items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
+        await route.fulfill({ json: {
+          graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1,
+          items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z',
+        } })
       } else if (pathname === '/api/v1/auth/session' || pathname === start) {
         requests.push(request.method() + ' ' + request.url())
         assert.equal(await request.headerValue('x-csrf-token'), 'a'.repeat(64))
@@ -115,7 +118,10 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
         ...selection, origin: window.location.origin, authorization: 'Bearer synthetic',
         fetch: () => {
           dispatched = true
-          return Promise.resolve(Response.json({ items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' }))
+          return Promise.resolve(Response.json({
+            graph: selected.graph, graph_version_id: selected.graph_version_id, graph_version_number: selected.number,
+            items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z',
+          }))
         },
       })
       return {

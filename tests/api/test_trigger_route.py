@@ -31,11 +31,14 @@ from tests.api.deployment_cases import (
     with_agent_secret,
 )
 from tests.api.support import api_capture, application, client_for, deployment_services
+from tests.api.test_errors import INPUT_POISON, KEY_POISON, POISON
+from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.seed import Seeder
 from tests.db.test_graph_physical_work import snapshot
 from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import prepare_legacy_approval, prepared_once, start_rows
+from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock, seed_case
 
 __all__ = ["api_capture", "evaluator", "preparer"]
@@ -516,3 +519,146 @@ async def test_trigger_route_refuses_while_preparation_is_busy(
     assert error_of(busy).error.retryable is True
     assert (replayed.status_code, replayed.json()) == (200, first.json())
     assert admitted.status_code == 201
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "path", "rule", "expected"),
+    [
+        ({}, "params.messages", "required", "required field"),
+        ({"messages": INPUT_POISON}, "params.messages", "type", "array"),
+        (
+            {"messages": [{"id": 1}, {}]},
+            "params.messages[1].id",
+            "required",
+            "required field",
+        ),
+        (
+            {"messages": [{"id": INPUT_POISON}]},
+            "params.messages[0].id",
+            "type",
+            "integer",
+        ),
+        (
+            {"messages": [{"id": 1, KEY_POISON: INPUT_POISON}]},
+            "params.messages[0]",
+            "additionalProperties",
+            "no additional properties",
+        ),
+        ({"messages": [], KEY_POISON: INPUT_POISON}, "params", "type", "integer"),
+        (
+            {"messages": [], KEY_POISON: {"id": INPUT_POISON}},
+            "params",
+            "type",
+            "integer",
+        ),
+    ],
+)
+async def test_trigger_schema_refusals_only_expose_declared_paths(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    params: JsonObject,
+    path: str,
+    rule: str,
+    expected: str,
+) -> None:
+    headers, namespace_id = await user(database)
+    ir = skeleton_ir()
+    item: JsonObject = {
+        "type": "object",
+        "required": ["id"],
+        "properties": {"id": {"type": "integer"}},
+        "additionalProperties": False,
+    }
+    child(ir, "graph")["params"] = {
+        "type": "object",
+        "required": ["messages"],
+        "properties": {"messages": {"type": "array", "items": item}},
+        "additionalProperties": {"type": "integer"},
+    }
+    await deployed(database, evaluator, namespace_id, ir)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+
+    async with client_for(app) as client:
+        response = await client.post(RUNS, json={"params": params}, headers=headers)
+
+    assert response.status_code == 422
+    error = error_of(response).error
+    assert error.code == "API003"
+    assert error.details.model_dump(mode="json") == {
+        "field_path": path,
+        "rule": rule,
+        "expected": expected,
+    }
+    rendered = response.text + str(api_capture.finish())
+    assert all(marker not in rendered for marker in (INPUT_POISON, KEY_POISON, POISON))
+    assert await empty(database)
+
+
+@pytest.mark.asyncio
+async def test_trigger_parameter_details_match_cli_and_mcp(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+) -> None:
+    headers, namespace_id = await user(database)
+    token = headers["Authorization"].removeprefix("Bearer ")
+    ir = skeleton_ir()
+    child(ir, "graph")["params"] = {
+        "type": "object",
+        "properties": {"amount": {"type": "integer"}},
+    }
+    await deployed(database, evaluator, namespace_id, ir)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    arguments: JsonObject = {
+        "namespace": NAMESPACE,
+        "graph": GRAPH,
+        "params": {"amount": INPUT_POISON},
+        "idempotency_key": "invalid",
+    }
+
+    async with running_app(app) as origin:
+        cli = await kora(
+            [
+                "trigger",
+                GRAPH,
+                "--namespace",
+                NAMESPACE,
+                "--param",
+                "amount=" + json.dumps(INPUT_POISON),
+                "--json",
+            ],
+            {"KORA_URL": origin, "KORA_TOKEN": token},
+        )
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": token}, "operating"
+        )
+        try:
+            response = await session.request(
+                "tools/call", {"name": "kora_trigger", "arguments": arguments}
+            )
+        finally:
+            code, stderr = await session.close()
+
+    assert code == 0
+    assert cli.code == 1
+    result = child(response, "result")
+    assert result["isError"] is True
+    for envelope in (json.loads(cli.stdout), child(result, "structuredContent")):
+        error = child(envelope, "error")
+        assert error["code"] == "API003"
+        assert error["details"] == {
+            "field_path": "params.amount",
+            "rule": "type",
+            "expected": "integer",
+        }
+    assert INPUT_POISON.encode() not in cli.stdout + cli.stderr + stderr
+    assert INPUT_POISON not in str(response) + str(api_capture.finish())
+    assert await empty(database)

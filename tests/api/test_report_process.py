@@ -7,6 +7,7 @@ from typing import Literal
 
 import pytest
 
+from kora.ir.node import ExecutionFailureReason
 from kora.protocols.evidence import (
     EvidenceScope,
     NormalCompletionQuiescence,
@@ -87,6 +88,20 @@ async def test_report_file_is_read_after_recording_process_closure(
         (PAYLOAD.replace(b"billing", b"latency"), "invalid_topic"),
         (PAYLOAD.replace(b'["M1"]', b'["M2"]'), "unknown_message_id"),
         (PAYLOAD.replace(b'["M1"]', b'["M1","M1"]'), "duplicate_message_id"),
+        (
+            PAYLOAD.replace(
+                b'{"id": "M1"',
+                b'{"id":"M2","customer_id":"C2","text":"private"},{"id": "M1"',
+            ),
+            "missing_message_id",
+        ),
+        (
+            PAYLOAD.replace(
+                b'{"topic":',
+                b'{"topic":"billing","message_ids":["M1"]},{"topic":',
+            ),
+            "duplicate_topic",
+        ),
         (PAYLOAD.replace(b'"id":', b'"id":"other","id":'), "invalid_report_input"),
         (b"{", "invalid_report_input"),
         (
@@ -95,6 +110,10 @@ async def test_report_file_is_read_after_recording_process_closure(
         ),
         (
             b'{"data":{"items":[{"id":"a"}]},"matches":{"ids":["a","a"]}}',
+            "duplicate_candidate_id",
+        ),
+        (
+            b'{"data":{"items":[{"id":"a"},{"id":"a"}]},"matches":{"ids":[]}}',
             "duplicate_candidate_id",
         ),
     ],
@@ -113,6 +132,13 @@ async def test_child_rejects_invalid_json_and_still_closes(
         )
 
     assert str(caught.value) == caught.value.reason == reason
+    assert caught.value.execution_reason is {
+        "invalid_topic": ExecutionFailureReason.INVALID_TOPIC,
+        "duplicate_topic": ExecutionFailureReason.INVALID_TOPIC,
+        "unknown_message_id": ExecutionFailureReason.UNKNOWN_MESSAGE_ID,
+        "duplicate_message_id": ExecutionFailureReason.DUPLICATE_MESSAGE_ID,
+        "missing_message_id": ExecutionFailureReason.MISSING_MESSAGE_ID,
+    }.get(reason)
     assert closure.evidence is not None
     assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
 

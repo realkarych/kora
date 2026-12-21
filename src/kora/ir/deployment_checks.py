@@ -33,6 +33,7 @@ from kora.ir.inline_schemas import validate_inline_schemas
 from kora.ir.input_paths import validate_input_paths
 from kora.ir.network_policies import network_policy_findings
 from kora.ir.output_schemas import validate_output_schemas
+from kora.ir.parameter_issue import ParameterIssue
 from kora.ir.retry_expressions import validate_retry_expressions
 from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
@@ -73,9 +74,9 @@ class DeploymentSelection:
     harness: str
     runtime: RuntimeEnforcement
     personal_codex: bool = False
-    accepts_report_params: Callable[[bytes], bool] | None = None
+    report_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     team_codex: bool = False
-    accepts_selection_params: Callable[[bytes], bool] | None = None
+    selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
 
 

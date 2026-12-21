@@ -87,6 +87,9 @@ async def test_cli_and_mcp_refuse_a_foreign_run_in_an_event_page() -> None:
         "attempt_id": None,
     }
     page: JsonObject = {
+        "graph": "pipeline",
+        "graph_version_id": "gv_" + "2" * 26,
+        "graph_version_number": 1,
         "items": [
             {**event, "id": "event_" + "3" * 26, "kind": "run.started"},
             {

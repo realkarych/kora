@@ -38,7 +38,7 @@ Only the session cookie is `HttpOnly`. Reject duplicate values. Console API requ
 
 Console responses set `Referrer-Policy: no-referrer`. On personal loopback HTTP only, the browser client sets `strict-origin` on same-origin POST and DELETE requests so WebKit sends the exact Origin. The referrer includes only the origin, without the page path or query. The client blocks redirects. The server rejects a missing or `null` Origin on mutations.
 
-A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
+A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace read grant and run membership. A Viewer can learn [why a run has no successful result](interfaces.md#errors-and-read-projections). Reading the output also requires `transcripts`. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
 
 ### Schedule permissions
 

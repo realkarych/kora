@@ -119,7 +119,7 @@ async function evidence(page: Page, review: Record<string, unknown>, data: Recor
   assert.equal(item.question, question)
   assert.equal(result.run_id, item.run_id)
   assert.equal(result.graph_version_id, item.graph_version_id)
-  assert.equal(result.attempt_id, item.attempt_id)
+  assert.equal(result.attempt_id, 'att_' + text(item.attempt_id))
   assert.equal(result.node_path, 'triage')
   assert.deepEqual(result.output, data.answer)
   assert.deepEqual(JSON.parse(await article.locator('pre:visible').innerText()), data.answer)

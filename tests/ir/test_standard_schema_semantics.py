@@ -243,3 +243,38 @@ def test_standard_schema_native_cycles_refuse_without_changing_aliases() -> None
     assert accepted.outcome == "valid"
     assert accepted.accounting.value_nodes == 5
     assert cast("list[object]", cyclic[0]) is cyclic
+
+
+@pytest.mark.parametrize(
+    ("schema", "value", "expected"),
+    [
+        ({"type": ["null", "string"]}, 1, "null or string"),
+        ({"minimum": 0}, -1, ">= 0"),
+        ({"maximum": 100}, 101, "<= 100"),
+        ({"exclusiveMinimum": 0.25}, 0.25, "> 0.25"),
+        ({"exclusiveMaximum": 4}, 4, "< 4"),
+        ({"multipleOf": 0.1}, 0.15, "multiple of 0.1"),
+        ({"minLength": 2}, "", "length >= 2"),
+        ({"maxLength": 1}, "private", "length <= 1"),
+        ({"minItems": 1}, [], "items >= 1"),
+        ({"maxItems": 0}, ["private"], "items <= 0"),
+        ({"minProperties": 1}, {}, "properties >= 1"),
+        ({"maxProperties": 0}, {"private": 1}, "properties <= 0"),
+        ({"uniqueItems": True}, ["private", "private"], "unique items"),
+        ({"enum": ["private-schema-value"]}, "private", "enum"),
+        ({"const": "private-schema-value"}, "private", "const"),
+        ({"minimum": 10**130}, 0, None),
+        (False, "private", None),
+    ],
+)
+def test_parameter_expectations_only_expose_bounded_schema_constraints(
+    schema: object, value: object, expected: str | None
+) -> None:
+    domain = SchemaDomain.PARAMETERS
+    candidate = source(schema)
+
+    result = validate_standard_schema(value, candidate, domain, binding(domain))
+
+    assert result.outcome == "invalid"
+    assert result.issue is not None
+    assert result.issue.expected == expected

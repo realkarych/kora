@@ -214,8 +214,13 @@ async def test_verified_sign_in_browser_uses_live_memberships_without_a_bearer_t
     assert page.json()["owner"] == owner
     assert page.json()["approve"] is False
     assert page.json()["items"] == [{"name": "default", "transcripts": False}]
-    assert initially.status_code == reduced.status_code == 403
+    assert initially.status_code == 403
+    assert initially.json()["error"]["code"] == "API005"
+    assert initially.json()["error"]["details"] == {}
     assert RunResult.model_validate_json(granted.content) == saved
+    assert reduced.status_code == 404
+    assert reduced.json()["error"]["code"] == "API001"
+    assert reduced.json()["error"]["details"] == {}
     assert ended.status_code == 401
     assert calls == [(scope.namespace_id, scope.run_id)]
     assert CANARY not in initially.text + reduced.text + ended.text
@@ -366,6 +371,7 @@ async def test_only_a_direct_session_can_create_or_revoke_its_own_tokens(
     assert schema.status_code == active.status_code == 200
     assert schema_operations(schema.json()["paths"]) == FRONTEND_AUTH_OPERATIONS | {
         ("GET", "/healthz"),
+        ("GET", CURRENT_SESSION),
         ("GET", LOGIN),
         ("GET", CALLBACK),
         ("POST", TOKENS),

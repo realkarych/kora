@@ -18,6 +18,7 @@ from kora.ir import ErrorClass
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
+from kora.ir.node import ExecutionFailureReason
 from kora.ir.structured_output import StructuredOutputValidationError
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
@@ -49,6 +50,7 @@ class TurnDelivery:
     attempt_id: str
     request_digest: str
     outcome: PersonalResult | ReportResult | ErrorClass
+    reason: ExecutionFailureReason | None = None
 
 
 @dataclass(slots=True, repr=False)
@@ -261,6 +263,7 @@ class PersonalClaims(WorkerClaimsRoute):
                         artifacts,
                         source,
                         error,
+                        reason=delivery.reason,
                     )
                 except AgentExecutionRefused:
                     grant = claim.current_grant

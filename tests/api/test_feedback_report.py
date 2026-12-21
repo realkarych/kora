@@ -1,11 +1,13 @@
 import pytest
 
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.standalone.feedback_report import (
     FeedbackInvalid,
     build_report,
     checked_report,
     validate_data,
 )
+from kora.standalone.report_result import selection_parameter_issue
 
 
 def message(identity: str, customer: str) -> dict[str, str]:
@@ -141,3 +143,61 @@ def test_report_validation_returns_only_safe_reasons(
 
     assert str(caught.value) == caught.value.reason == reason
     assert caught.value.failure.value == code
+
+
+@pytest.mark.parametrize(
+    ("identity", "rule"),
+    [("M1", "duplicate_message_id"), ("private message id", "invalid_id")],
+)
+def test_message_id_failure_reports_only_the_affected_position(
+    identity: str, rule: str
+) -> None:
+    messages = [message(f"M{index}", "C1") for index in range(5)]
+    messages.append(message(identity, "C2"))
+
+    with pytest.raises(FeedbackInvalid) as refused:
+        validate_data({"messages": messages})
+
+    assert refused.value.field_path == "params.messages[5].id"
+    assert refused.value.rule == rule
+    assert identity not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("payload", "path", "rule", "expected"),
+    [
+        (b"{}", "params.items", ParameterRule.REQUIRED, "array of 1..1000 items"),
+        (
+            b'{"items":[]}',
+            "params.items",
+            ParameterRule.MIN_ITEMS,
+            "array of 1..1000 items",
+        ),
+        (
+            b'{"items":[{"id":"private"},{"private":true}]}',
+            "params.items[1].id",
+            ParameterRule.REQUIRED,
+            "identifier",
+        ),
+        (
+            b'{"items":[{"id":null}]}',
+            "params.items[0].id",
+            ParameterRule.INVALID_ID,
+            "identifier",
+        ),
+        (
+            b'{"items":[{"id":"private"},{"id":"private"}]}',
+            "params.items[1].id",
+            ParameterRule.DUPLICATE_ITEM_ID,
+            "unique identifier",
+        ),
+    ],
+)
+def test_candidate_expectations_distinguish_missing_and_invalid_fields(
+    payload: bytes, path: str, rule: ParameterRule, expected: str
+) -> None:
+    issue = ParameterIssue(path, rule, expected)
+
+    result = selection_parameter_issue(payload)
+
+    assert result == issue

@@ -36,6 +36,7 @@ from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import COMPONENT, Scope, ScopeKind
 from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import writable_postgres_transaction
+from kora.ir.node import ExecutionFailureReason
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
 
@@ -222,7 +223,9 @@ async def _settle_queued(
 
 
 async def _settle_run(
-    context: ExpiryContext, queued: QueuedTeamAttempt | None
+    context: ExpiryContext,
+    queued: QueuedTeamAttempt | None,
+    reason: ExecutionFailureReason | None,
 ) -> RunSettlementState:
     saved = await read_expiry_run(context)
     if saved is None:
@@ -296,15 +299,20 @@ async def _settle_run(
     payload = _run_payload(context, saved)
     if decision.status == "failed":
         payload["failed_nodes"] = failure_payload(summary)
+        if reason is not None:
+            payload["reason"] = reason.value
     await context.event(f"run.{decision.status}", payload, now)
     return RunSettlementState.SETTLED
 
 
 async def settle_run(
-    context: ExpiryContext, *, queued: QueuedTeamAttempt | None = None
+    context: ExpiryContext,
+    *,
+    queued: QueuedTeamAttempt | None = None,
+    reason: ExecutionFailureReason | None = None,
 ) -> RunSettlementState:
     async with settlement_transition(context):
-        result = await _settle_run(context, queued)
+        result = await _settle_run(context, queued, reason)
     diagnostics = current_diagnostics()
     if diagnostics is not None:
         diagnostics.logger(COMPONENT).emit(PREPARED, outcome=result.value)

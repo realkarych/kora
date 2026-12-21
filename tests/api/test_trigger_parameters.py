@@ -207,9 +207,15 @@ async def test_trigger_parameter_refusals_leave_no_durable_effect(
     schema: JsonObject = {}
     values: JsonObject = {"unused": cast(list[JsonValue], [0] * 65537)}
     expected = "API010"
+    details: JsonObject = {}
     if failure == "schema":
         schema = {"type": "object", "properties": {"enabled": {"type": "integer"}}}
         values = {"enabled": True}
+        details = {
+            "field_path": "params.enabled",
+            "rule": "type",
+            "expected": "integer",
+        }
         expected = "API003"
     elif failure == "converted-cut":
         schema = {
@@ -234,7 +240,7 @@ async def test_trigger_parameter_refusals_leave_no_durable_effect(
     rows = await start_rows(database)
 
     assert error_of(refused).error.code == expected
-    assert error_of(refused).error.details.model_dump() == {}
+    assert error_of(refused).error.details.model_dump(mode="json") == details
     assert all(not table for table in rows.values())
     assert not preparer.busy
 

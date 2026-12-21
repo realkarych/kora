@@ -1728,6 +1728,17 @@ def compose_application(
 
         result_command(environment, diagnostics, run, namespace, as_json)
 
+    @app.command(
+        name="session", help="Show the current user and accessible namespaces."
+    )
+    def session(
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.events import session_command
+
+        session_command(environment, diagnostics, cursor, as_json)
+
     @app.command(name="runs", help="List namespace runs, newest first.")
     def runs(
         namespace: str | None = typer.Option(None, "--namespace"),

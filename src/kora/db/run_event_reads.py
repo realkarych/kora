@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import cast
+from typing import NamedTuple, cast
 
 from sqlalchemy import (
     ColumnElement,
@@ -15,11 +15,13 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.selectable import TextualSelect
 
+from kora.db.cost_reads import bounded_text
 from kora.db.run_event_page_v1 import (
     CORRUPT_EVENT_KEY,
     SQLITE_EVENT_FIELDS,
     SQLITE_EVENT_SCOPE,
 )
+from kora.db.tables import graph, graph_version, run
 from kora.db.types import SQLITE
 
 SQLITE_SOURCE = text("main.event INDEXED BY ix_event_run_page_bounded")
@@ -70,7 +72,9 @@ SQLITE_PAGE = text("""
             AND (selected.attempt_id IS NULL OR (
                 parent.run_id = :run_id AND (selected.node_instance_id IS NULL
                 OR owned.node_instance_id = selected.node_instance_id)
-            )))
+            ))),
+           CASE WHEN octet_length(coalesce(node.node_path, parent.node_path)) <= 270
+                THEN CAST(coalesce(node.node_path, parent.node_path) AS BLOB) END
     FROM (
         SELECT id, at, kind, actor, NULLIF(node_instance_id, '') AS node_instance_id,
                NULLIF(attempt_id, '') AS attempt_id FROM candidate
@@ -89,7 +93,11 @@ POSTGRES_PAGE = text("""
             AND (selected.attempt_id IS NULL OR (
                 parent.run_id = :run_id AND (selected.node_instance_id IS NULL
                 OR owned.node_instance_id = selected.node_instance_id)
-            )))
+            ))),
+           CASE WHEN pg_catalog.octet_length(
+                         coalesce(node.node_path, parent.node_path)) <= 135
+                THEN pg_catalog.convert_to(
+                         coalesce(node.node_path, parent.node_path), 'UTF8') END
     FROM expanded_actor AS selected
     CROSS JOIN LATERAL (
         SELECT CASE WHEN pg_catalog.pg_column_size(selected.actor) <= 576 THEN
@@ -122,7 +130,9 @@ class RunEventReadRejected(ValueError):
         super().__init__("invalid retained run event")
 
 
-NativeRunEvent = Row[object, object, object, object, object, object, object, object]
+NativeRunEvent = Row[
+    object, object, object, object, object, object, object, object, object
+]
 NativeRunEvents = Sequence[NativeRunEvent]
 
 
@@ -155,6 +165,128 @@ async def run_event_scope(
         else text("SELECT 1 FROM run WHERE namespace_id = :ns AND id = :run")
     )
     return bool(await connection.scalar(statement, {"ns": namespace_id, "run": run_id}))
+
+
+async def read_event_graph(
+    connection: AsyncConnection, namespace_id: str, run_id: str
+) -> tuple[str, str, int]:
+    statement = (
+        select(
+            bounded_text(connection, graph.c.name, 128),
+            bounded_text(connection, graph_version.c.id, 52),
+            graph_version.c.number,
+        )
+        .select_from(run)
+        .join(graph, graph.c.id == run.c.graph_id)
+        .join(graph_version, graph_version.c.id == run.c.graph_version_id)
+        .where(
+            run.c.id == run_id,
+            run.c.namespace_id == namespace_id,
+            graph.c.namespace_id == namespace_id,
+            graph_version.c.graph_id == graph.c.id,
+        )
+    )
+    row = (await connection.execute(statement)).one_or_none()
+    if (
+        row is None
+        or type(row[0]) is not str
+        or type(row[1]) is not str
+        or type(row[2]) is not int
+    ):
+        raise RunEventReadRejected()
+    return row[0], row[1], row[2]
+
+
+SQLITE_DEBUG = text("""
+    WITH bounded AS MATERIALIZED (
+        SELECT id, CASE WHEN typeof(payload) = 'text' AND octet_length(payload) <= 16384
+                        THEN CASE WHEN json_valid(payload) THEN payload END END AS doc
+        FROM main.event WHERE namespace_id = :ns AND run_id = :run AND id IN :ids
+    )
+    SELECT id, doc -> 'reason', doc -> 'error_class', doc -> 'selected_targets',
+           doc -> '$.deadline.reason', doc -> '$.failed_nodes.sample[0].error_class'
+    FROM bounded
+""")
+POSTGRES_DEBUG = text("""
+    WITH expanded AS MATERIALIZED (
+        SELECT id, CASE WHEN pg_catalog.pg_column_size(payload) <= 8192 AND
+                 (pg_catalog.pg_column_compression(payload) IS NULL OR
+                  pg_catalog.pg_column_compression(payload) IN ('pglz', 'lz4'))
+            THEN pg_catalog.jsonb_set_lax(payload, ARRAY[]::text[], NULL::jsonb,
+                                          false, 'return_target') END AS value
+        FROM event WHERE namespace_id = :ns AND run_id = :run AND id IN :ids
+    ), bounded AS MATERIALIZED (
+        SELECT id, CASE WHEN pg_catalog.pg_column_size(value) <= 8192
+                        THEN value END AS doc
+        FROM expanded
+    )
+    SELECT id,
+           CASE WHEN pg_catalog.jsonb_typeof(reason) = 'string' THEN reason::text END,
+           CASE WHEN pg_catalog.jsonb_typeof(error) = 'string' THEN error::text END,
+           CASE WHEN pg_catalog.jsonb_typeof(targets) = 'array' THEN
+               CASE WHEN pg_catalog.jsonb_array_length(targets) <= 64 AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.jsonb_array_elements(targets) AS t(value)
+                   WHERE pg_catalog.jsonb_typeof(t.value) <> 'string'
+               ) THEN targets::text END
+           END,
+           CASE WHEN pg_catalog.jsonb_typeof(deadline) = 'string'
+                THEN deadline::text END,
+           CASE WHEN pg_catalog.jsonb_typeof(failure) = 'string' THEN failure::text END
+    FROM (
+        SELECT id, doc -> 'reason' AS reason, doc -> 'error_class' AS error,
+               doc -> 'selected_targets' AS targets,
+               doc #> '{deadline,reason}' AS deadline,
+               doc #> '{failed_nodes,sample,0,error_class}' AS failure
+        FROM bounded
+    ) AS fields
+""")
+
+
+class EventDetails(NamedTuple):
+    reason: object
+    error_class: object
+    targets: object
+    deadline: object
+    failure: object
+
+
+async def read_event_details(
+    connection: AsyncConnection, namespace_id: str, run_id: str, ids: tuple[str, ...]
+) -> dict[str, EventDetails]:
+    if not ids:
+        return {}
+    if len(ids) > 100:
+        raise RunEventReadRejected()
+    query = SQLITE_DEBUG if connection.dialect.name == SQLITE else POSTGRES_DEBUG
+    result = await connection.execute(
+        query.bindparams(bindparam("ids", expanding=True, type_=String())),
+        {"ns": namespace_id, "run": run_id, "ids": ids},
+    )
+    return {row[0]: EventDetails(*row[1:]) for row in result}
+
+
+async def read_result_status(
+    connection: AsyncConnection, namespace_id: str, run_id: str
+) -> str | None:
+    statement = (
+        text("""
+            SELECT CASE WHEN status IN
+                        ('pending', 'running', 'failed', 'cancelled', 'succeeded')
+                        THEN status END
+            FROM main.run WHERE namespace_id = :ns AND id = :run
+        """)
+        if connection.dialect.name == SQLITE
+        else text("""
+            SELECT CASE WHEN status IN
+                        ('pending', 'running', 'failed', 'cancelled', 'succeeded')
+                        THEN status END
+            FROM run WHERE namespace_id = :ns AND id = :run
+        """)
+    )
+    value: object = await connection.scalar(
+        statement, {"ns": namespace_id, "run": run_id}
+    )
+    return value if isinstance(value, str) else None
 
 
 async def read_run_event_page(

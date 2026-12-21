@@ -44,6 +44,7 @@ from kora.models.first_agent import (
     prepare_personal_request,
 )
 from kora.models.graphs import DeployResponse
+from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
 from kora.models.workers import WorkerRegistration
@@ -441,7 +442,9 @@ async def test_team_worker_runs_and_reopens_saved_result(
         assert len(result.usage) == 1
         assert result.usage[0].billing_class == "api_key"
         assert result.usage[0].output_tokens == 10
-        assert denied.status_code == limited.status_code == 403
+        assert denied.status_code == 404
+        assert denied.json()["error"]["code"] == "API001"
+        assert limited.status_code == 403
     database = Database(service.database.settings)
     try:
         restarted = TeamService(
@@ -544,7 +547,8 @@ async def test_untrusted_or_revoked_results_are_never_published(
             )
             usage = await reader.scalar(select(func.count()).select_from(usage_record))
 
-        assert result.status_code == 404
+        assert result.status_code == 409
+        assert result.json()["error"]["code"] == "API002"
         assert count == 0
         assert case.runner.turns == 1
         assert status == ("claimed" if uncertain else "failed")
@@ -1197,3 +1201,68 @@ async def test_rollback_keeps_an_accepted_run_and_its_reopened_result_on_b(
     assert output.output == ANSWER
     assert card.json()["graph_version_id"] == first
     assert case.runner.turns == 1
+
+
+@pytest.mark.asyncio
+async def test_bearer_session_discovery_filters_team_memberships(
+    case: TeamCase,
+) -> None:
+    async with case.open() as (_, browser):
+        viewer = await case.login(browser, "colleague")
+        other = await case.login(browser, "stranger")
+        browser.cookies.clear()
+        path = "/api/v1/auth/current-session"
+
+        current = await browser.get(path, headers=viewer)
+        foreign = await browser.get(path, headers=other)
+        denied = await browser.get(
+            path, headers={**viewer, "sec-fetch-site": "cross-site"}
+        )
+
+    assert current.status_code == foreign.status_code == 200
+    assert current.headers["cache-control"] == "no-store"
+    assert current.json()["items"] == [{"name": "default", "transcripts": True}]
+    assert foreign.json()["items"] == [{"name": "another", "transcripts": True}]
+    assert denied.status_code == 403
+    assert "default" not in denied.text
+
+
+@pytest.mark.asyncio
+async def test_team_worker_drain_reports_shutdown_without_publishing_output(
+    case: TeamCase,
+) -> None:
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        _, version = await case.publish(browser, operator)
+        run_id = await case.start(browser, operator, version)
+        path = f"/api/v1/namespaces/default/runs/{run_id}"
+
+        async def drain() -> None:
+            worker.stop.set()
+
+        case.runner.after_turn = drain
+
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        history = await browser.get(path + "/events", headers=viewer)
+        result = await browser.get(path + "/result", headers=viewer)
+        async with case.service.database.read_transaction() as reader:
+            published = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            error = await reader.scalar(select(attempt.c.error_class))
+
+    assert published == 0
+    assert error == "infrastructure"
+    assert history.status_code == 200
+    page = RunEventPage.model_validate_json(history.content)
+    failed = [item for item in page.items if item.kind.endswith(".failed")]
+    assert [item.kind for item in failed] == [
+        "run.failed",
+        "node.failed",
+        "attempt.failed",
+    ]
+    assert all(item.reason == "worker_shutdown" for item in failed)
+    assert result.status_code == 409
+    assert result.json()["error"]["details"]["reason"] == "run_failed"

@@ -186,6 +186,7 @@ async def test_personal_http_console_uses_the_bound_loopback_port(
                 )
                 logout = await browser.delete(LOGOUT, headers=headers)
                 stale = await browser.get(CURRENT_SESSION, headers=SAME_ORIGIN)
+                bearer = await operator.get_current_session()
         finally:
             await server.shutdown()
             await server.drain()
@@ -204,6 +205,9 @@ async def test_personal_http_console_uses_the_bound_loopback_port(
     assert logout.status_code == 204
     assert not browser.cookies
     assert stale.status_code == 401
+    assert bearer.document["items"] == [{"name": "default", "transcripts": True}]
+    assert current.json()["owner"] == bearer.response.owner
+    assert current.json()["items"] == bearer.document["items"]
 
 
 @pytest.mark.parametrize(
@@ -648,7 +652,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
             for run in runs[2:]:
                 with pytest.raises(ApiError) as failed:
                     await operator.get_run_result("default", run)
-                assert failed.value.status == 404
+                assert failed.value.status == 409
             async with database.read_transaction() as connection:
                 statuses = (
                     (
@@ -675,6 +679,6 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
     assert usage == 4
     assert [result["run_id"] for result in results] == runs[:2]
     assert [result["output"] for result in results] == [valid, inverse]
-    assert [response.status_code for response in browser] == [200, 200, 404, 404]
+    assert [response.status_code for response in browser] == [200, 200, 409, 409]
     assert [response.json() for response in browser[:2]] == results
     assert all(result["graph_version_id"] == version for result in results)

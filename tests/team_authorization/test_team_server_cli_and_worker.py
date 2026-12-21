@@ -828,7 +828,10 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             assert current.json()["outstanding_attempts"] == int(no_registry)
         if no_registry:
             assert executor.called == 0
-            assert result_response.status_code == 404
+            assert result_response.status_code == 409
+            assert (
+                result_response.json()["error"]["details"]["reason"] == "run_cancelled"
+            )
             apps.controller.drain()
             assert apps.controller.confirmed() is False
             return

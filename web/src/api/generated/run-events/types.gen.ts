@@ -12,7 +12,7 @@ export type ApiError = {
     /**
      * Details
      */
-    details: EmptyDetails | ConflictDetails | BacklogDetails | ReadProjectionDetails | ValidationDetails | RuntimeEvidenceDetails | DispatcherEvidenceDetails;
+    details: EmptyDetails | ConflictDetails | ResultConflictDetails | BacklogDetails | ReadProjectionDetails | ParameterDetails | ValidationDetails | RuntimeEvidenceDetails | DispatcherEvidenceDetails;
     /**
      * Location
      */
@@ -175,6 +175,16 @@ export type EmptyDetails = {
 };
 
 /**
+ * ErrorClass
+ */
+export type ErrorClass = 'harness_error' | 'command_failed' | 'timeout' | 'events_exhausted' | 'budget_exhausted' | 'artifact_invalid' | 'attempt_failed' | 'approval_rejected' | 'approval_expired' | 'candidate_moved' | 'wait_expired' | 'stalled' | 'provider_limited' | 'protected_path_modified' | 'secret_leak' | 'integrity_error' | 'infrastructure' | 'cancelled' | 'config_error';
+
+/**
+ * ExecutionFailureReason
+ */
+export type ExecutionFailureReason = 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id';
+
+/**
  * LaunchableGraph
  */
 export type LaunchableGraph = {
@@ -245,6 +255,26 @@ export type LimitScope = {
 };
 
 /**
+ * ParameterDetails
+ */
+export type ParameterDetails = {
+    /**
+     * Expected
+     */
+    expected?: string | null;
+    /**
+     * Field Path
+     */
+    field_path: string;
+    rule: ParameterRule;
+};
+
+/**
+ * ParameterRule
+ */
+export type ParameterRule = 'schema' | 'type' | 'required' | 'additionalProperties' | 'minProperties' | 'maxProperties' | 'minItems' | 'maxItems' | 'uniqueItems' | 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'enum' | 'const' | 'anyOf' | 'oneOf' | 'invalid_id' | 'duplicate_message_id' | 'duplicate_item_id' | 'invalid_text' | 'byte_limit';
+
+/**
  * ReadProjectionDetails
  */
 export type ReadProjectionDetails = {
@@ -256,6 +286,20 @@ export type ReadProjectionDetails = {
      * Run Id
      */
     run_id: string;
+};
+
+/**
+ * ResultConflictDetails
+ */
+export type ResultConflictDetails = {
+    /**
+     * Next Action
+     */
+    next_action: 'check_runs_or_events';
+    /**
+     * Reason
+     */
+    reason: 'run_in_progress' | 'run_failed' | 'run_cancelled';
 };
 
 /**
@@ -291,15 +335,39 @@ export type RunEvent = {
      */
     node_instance_id: string | null;
     /**
+     * Node Path
+     */
+    node_path?: string | null;
+    /**
+     * Reason
+     */
+    reason?: ErrorClass | ExecutionFailureReason | null;
+    /**
      * Run Id
      */
     run_id: string;
+    /**
+     * Selected Targets
+     */
+    selected_targets?: Array<string> | null;
 };
 
 /**
  * RunEventPage
  */
 export type RunEventPage = {
+    /**
+     * Graph
+     */
+    graph: string;
+    /**
+     * Graph Version Id
+     */
+    graph_version_id: string;
+    /**
+     * Graph Version Number
+     */
+    graph_version_number: number;
     /**
      * Items
      */

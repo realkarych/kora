@@ -101,7 +101,7 @@ The [weekly report](../examples/weekly-report/graph.py) binds the command's `dat
 
 Compilation and deployment check the agent’s `output_schema` before an agent runs. Require a `groups` array whose `items` are objects with a required `topic` property. Use `const` for one supported topic or a nonempty `enum` of distinct supported topics. For example, Pydantic’s `Literal["billing"]` produces `{"const": "billing", "type": "string"}`. If both keywords appear, the `enum` must include the `const` value and every entry must be supported. Apply the same constraints to any `prefixItems` entries. An unrestricted string or an extra topic such as `latency` fails with `IR028`. This rule applies only to the grouping command. Standalone agents, request matching and comparisons use their own schemas.
 
-The [report process](../src/kora/standalone/report_process.py) classifies validation failures by exit status. It returns a fixed reason to the caller without printing message text, IDs or submitted topics. The worker treats these failures as invalid artifacts.
+The [report process](../src/kora/standalone/report_process.py) classifies validation failures by exit status. It returns a fixed reason to the caller without printing message text, IDs or submitted topics. The worker treats these failures as invalid artifacts. [Run events](interfaces.md#errors-and-read-projections) preserve the reasons for codes 66 through 69 and show `invalid_topic` for a repeated topic. The other validation failures use `artifact_invalid` in the event history.
 
 | Exit status | Reason | Meaning |
 | --- | --- | --- |

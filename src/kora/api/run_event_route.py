@@ -6,7 +6,7 @@ from datetime import datetime
 from functools import partial
 
 from anyio import CancelScope
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
@@ -30,8 +30,11 @@ from kora.db.connection import (
 from kora.db.namespace_reads import granted_namespace_id
 from kora.db.run_event_page_v1 import ACTOR_BYTES
 from kora.db.run_event_reads import (
+    EventDetails,
     NativeRunEvent,
     RunEventReadRejected,
+    read_event_details,
+    read_event_graph,
     read_run_event_page,
     run_event_scope,
 )
@@ -46,8 +49,17 @@ from kora.models.errors import (
     ConflictDetails,
     EmptyDetails,
     ReadProjectionDetails,
+    ResultConflictDetails,
 )
-from kora.models.run_events import PAGE_BYTES, ULID_PATTERN, RunEvent, RunEventPage
+from kora.models.run_events import (
+    PAGE_BYTES,
+    ULID_PATTERN,
+    EventNodePath,
+    EventReason,
+    EventTargets,
+    RunEvent,
+    RunEventPage,
+)
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 from kora.protocols.time import Clock
 
@@ -94,8 +106,42 @@ def _public_identity(value: object, prefix: str) -> object:
     return prefix + value if isinstance(value, str) else value
 
 
+REASON = TypeAdapter(EventReason)
+TARGETS = TypeAdapter(EventTargets)
+NODE_PATH = TypeAdapter(EventNodePath)
+DEBUG_KINDS = frozenset(
+    {
+        "branch.selected",
+        "attempt.failed",
+        "node.failed",
+        "run.failed",
+    }
+)
+
+
+def _debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent:
+    if fields is None:
+        return event
+    if event.kind == "branch.selected":
+        if isinstance(fields.targets, str):
+            try:
+                selected = TARGETS.validate_json(fields.targets)
+            except ValidationError:
+                return event
+            return event.model_copy(update={"selected_targets": selected})
+        return event
+    for raw in (fields.reason, fields.error_class, fields.deadline, fields.failure):
+        if isinstance(raw, str):
+            try:
+                safe = REASON.validate_json(raw)
+            except ValidationError:
+                continue
+            return event.model_copy(update={"reason": safe})
+    return event
+
+
 def decode_run_event(row: NativeRunEvent, run: str) -> RunEvent:
-    identity, kind, at, actor, node, attempt, encoding_number, owned = row
+    identity, kind, at, actor, node, attempt, encoding_number, owned, path = row
     if owned not in (True, 1) or type(encoding_number) is not int:
         raise RunEventReadRejected()
     if not 1 <= encoding_number <= len(ENCODINGS):
@@ -104,6 +150,12 @@ def decode_run_event(row: NativeRunEvent, run: str) -> RunEvent:
     event_kind = _text(kind, encoding)
     if "\0" in event_kind:
         raise RunEventReadRejected()
+    node_path = None
+    if path is not None:
+        try:
+            node_path = NODE_PATH.validate_python(_text(path, encoding))
+        except (ValidationError, RunEventReadRejected):
+            node_path = None
     return RunEvent.model_validate(
         {
             "id": _public_identity(identity, "event_"),
@@ -115,15 +167,25 @@ def decode_run_event(row: NativeRunEvent, run: str) -> RunEvent:
             "run_id": run,
             "node_instance_id": _public_identity(node, "node_"),
             "attempt_id": _public_identity(attempt, "att_"),
+            "node_path": node_path,
+            "reason": "cancelled"
+            if event_kind in ("run.cancelled", "node.cancelled", "attempt.cancelled")
+            else None,
         }
     )
 
 
 def refusal(
-    code: ApiErrorCode, details: ConflictDetails | ReadProjectionDetails | None = None
+    code: ApiErrorCode,
+    details: ConflictDetails
+    | ResultConflictDetails
+    | ReadProjectionDetails
+    | None = None,
 ) -> Response:
     message = MESSAGES[code]
-    if details is not None:
+    if isinstance(details, ResultConflictDetails):
+        message = "The run has no successful result. Check runs or events."
+    elif details is not None:
         route = current_exchange().route
         if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):
             message = "The saved result exceeded the read limit."
@@ -144,7 +206,12 @@ def refusal(
 
 
 async def authorized_run(
-    connection: AsyncConnection, ns: str, run: str, operation: NamespaceOperation
+    connection: AsyncConnection,
+    ns: str,
+    run: str,
+    operation: NamespaceOperation,
+    *,
+    denied: ApiErrorCode = ApiErrorCode.FORBIDDEN,
 ) -> tuple[str, str] | Response:
     principal = current_exchange().principal
     if principal is None:
@@ -153,7 +220,7 @@ async def authorized_run(
         connection, ns, authorized_namespace_ids(principal, operation)
     )
     if namespace is None:
-        return refusal(ApiErrorCode.FORBIDDEN)
+        return refusal(denied)
     if re.fullmatch(f"run_{ULID_PATTERN}", run) is None:
         return refusal(ApiErrorCode.VALIDATION)
     run_id = run[4:]
@@ -284,7 +351,20 @@ class RunEventRoute:
                     None if position is None else position.after,
                     query.limit,
                 )
-            items = tuple(decode_run_event(row, run) for row in native_rows)
+                graph, version, number = await read_event_graph(
+                    connection, namespace, run_id
+                )
+                items = tuple(decode_run_event(row, run) for row in native_rows)
+                metadata = await read_event_details(
+                    connection,
+                    namespace,
+                    run_id,
+                    tuple(
+                        item.id.removeprefix("event_")
+                        for item in items[: query.limit]
+                        if item.kind in DEBUG_KINDS
+                    ),
+                )
             continuation = None
             if len(items) > query.limit:
                 continuation = RunEventPosition(
@@ -297,7 +377,13 @@ class RunEventRoute:
                     after=items[query.limit - 1].id.removeprefix("event_"),
                 ).encode()
             page = RunEventPage(
-                items=items[: query.limit],
+                graph=graph,
+                graph_version_id="gv_" + version,
+                graph_version_number=number,
+                items=tuple(
+                    _debug_fields(item, metadata.get(item.id.removeprefix("event_")))
+                    for item in items[: query.limit]
+                ),
                 next_cursor=continuation,
                 observed_at=observed_at,
             )

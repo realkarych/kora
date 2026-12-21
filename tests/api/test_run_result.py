@@ -51,6 +51,9 @@ ABSENT = "run_" + "0" * 26
 async def saved_result(database: Database) -> tuple[EventScope, RunResult]:
     async with database.transaction() as writer:
         scope = await seed_run(writer)
+        await writer.execute(
+            update(run).where(run.c.id == scope.run_id).values(status="succeeded")
+        )
         version = await writer.scalar(
             select(run.c.graph_version_id).where(run.c.id == scope.run_id)
         )
@@ -59,7 +62,7 @@ async def saved_result(database: Database) -> tuple[EventScope, RunResult]:
         run_id="run_" + scope.run_id,
         graph_version_id=f"gv_{version}",
         node_path="triage",
-        attempt_id=scope.attempt_id,
+        attempt_id="att_" + scope.attempt_id,
         status="succeeded",
         output=OpaqueObject({"M1": "delivery", "note": CANARY}),
         usage=(usage(billing_class="subscription", input_tokens=13),),
@@ -216,10 +219,17 @@ async def test_result_requires_current_personal_grant_and_scoped_run(
         revoked = await client.get(path, headers=authorization())
 
     assert anonymous.status_code == revoked.status_code == 401
-    assert denied.status_code == service.status_code == metadata.status_code == 403
-    assert outside.status_code == pending.status_code == 404
+    assert service.status_code == 403
+    assert outside.status_code == denied.status_code == 404
+    assert denied.json()["error"]["code"] == outside.json()["error"]["code"] == "API001"
+    assert metadata.status_code == pending.status_code == 409
+    assert (
+        metadata.json()["error"]["details"]
+        == pending.json()["error"]["details"]
+        == {"reason": "run_in_progress", "next_action": "check_runs_or_events"}
+    )
     assert extra.status_code == 422
-    assert calls == [scope.run_id]
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -227,7 +237,7 @@ async def test_result_requires_current_personal_grant_and_scoped_run(
     ("change", "status"),
     [
         ("transcripts", 403),
-        ("namespace", 403),
+        ("namespace", 404),
         ("revoked", 401),
         ("logout", 401),
         ("expired", 401),
@@ -432,3 +442,121 @@ async def test_usage_diagnostics_cannot_enter_saved_results(database: Database) 
         RunResult.model_validate(payload)
 
     assert CANARY not in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        ("pending", "run_in_progress"),
+        ("running", "run_in_progress"),
+        ("failed", "run_failed"),
+        ("cancelled", "run_cancelled"),
+    ],
+)
+async def test_result_conflict_precedes_storage_and_matches_console(
+    database: Database, api_capture: Capture, status: str, reason: str
+) -> None:
+    scope, saved = await saved_result(database)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run).where(run.c.id == scope.run_id).values(status=status)
+        )
+    clock = AuthorityClock()
+    authentication = StaticTokenAuthenticator({}, database)
+    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
+
+    async def unexpected_read(namespace_id: str, run_id: str) -> RunResult:
+        pytest.fail("Unsuccessful runs cannot serve stored output")
+
+    app = create_application(
+        authentication,
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        run_events=RunEventRoute(database, clock),
+        run_result=RunResultRoute(database, unexpected_read),
+        console=console.routes(database, clock, authentication),
+    )
+    path = PATH.format(ns="default", run=saved.run_id)
+
+    async with (
+        lifespan(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as browser,
+    ):
+        response = await browser.get(path, headers=authorization())
+        link = await browser.post(
+            LOGIN_LINK_PATH,
+            json={"namespace": "default", "run_id": saved.run_id},
+            headers=authorization(),
+        )
+        login = await browser.get(link.json()["url"], headers=REDEMPTION)
+        mirrored = await browser.get("/console" + path, headers=SAME_ORIGIN)
+
+    assert login.status_code == 303
+    for refusal in (response, mirrored):
+        assert refusal.status_code == 409
+        assert refusal.headers["cache-control"] == "no-store"
+        error = refusal.json()["error"]
+        assert error["code"] == "API002"
+        assert error["details"] == {
+            "reason": reason,
+            "next_action": "check_runs_or_events",
+        }
+        assert CANARY not in refusal.text
+
+
+@pytest.mark.asyncio
+async def test_failed_result_through_operating_clients(
+    database: Database, api_capture: Capture
+) -> None:
+    scope, saved = await saved_result(database)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run).where(run.c.id == scope.run_id).values(status="failed")
+        )
+
+    async def unexpected_read(namespace_id: str, run_id: str) -> RunResult:
+        pytest.fail("Unsuccessful runs cannot serve stored output")
+
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        AuthorityClock(),
+        RequestIds(),
+        run_result=RunResultRoute(database, unexpected_read),
+    )
+
+    async with running_app(app) as origin:
+        cli = await kora(
+            ["result", saved.run_id, "--namespace", "default", "--json"],
+            {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
+        )
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+        try:
+            reply = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_result",
+                    "arguments": {"namespace": "default", "run_id": saved.run_id},
+                },
+            )
+        finally:
+            code, stderr = await session.close()
+
+    assert code == 0
+    assert cli.code == 1
+    result = cast("JsonObject", reply["result"])
+    assert result["isError"] is True
+    for body in (json.loads(cli.stdout), result["structuredContent"]):
+        error = parse_json_object(parse_json_object(body)["error"])
+        assert error["code"] == "API002"
+        assert error["details"] == {
+            "reason": "run_failed",
+            "next_action": "check_runs_or_events",
+        }
+    assert CANARY.encode() not in cli.stdout + cli.stderr + stderr

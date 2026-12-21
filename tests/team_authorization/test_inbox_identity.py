@@ -51,7 +51,9 @@ async def test_clients_refuse_unrelated_review_evidence(
         altered = review.model_copy(update={"result": result})
     else:
         replacement = (
-            {"attempt_id": item.id} if change == "attempt" else {"node_path": item.step}
+            {"attempt_id": "att_" + item.id}
+            if change == "attempt"
+            else {"node_path": item.step}
         )
         result = review.result.model_copy(update=replacement)
         altered = review.model_copy(update={"result": result})

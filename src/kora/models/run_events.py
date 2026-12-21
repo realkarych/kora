@@ -1,8 +1,11 @@
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictInt, StrictStr
+from pydantic import Field, StrictInt, StrictStr, model_validator
 
+from kora.ir.node import ErrorClass, ExecutionFailureReason
+from kora.ir.scalars import BranchTarget, NodeId
 from kora.models.errors import WireRecord
+from kora.models.runs import GraphVersionReference
 from kora.protocols.identity import Identifier, Instant
 
 PAGE_BYTES: int = 1024 * 1024
@@ -32,6 +35,14 @@ class TokenEventActor(WireRecord):
     token_id: Identifier
 
 
+EventReason = ErrorClass | ExecutionFailureReason
+EventTargets = Annotated[tuple[BranchTarget, ...], Field(max_length=64)]
+EventNodePath = Annotated[
+    StrictStr,
+    Field(pattern=r"^[a-z][a-z0-9_]{0,63}(?:@[1-9][0-9]{0,2}\.[a-z][a-z0-9_]{0,63})?$"),
+]
+
+
 class RunEvent(WireRecord):
     id: EventIdentity
     kind: Annotated[StrictStr, Field(min_length=1, max_length=255)]
@@ -40,9 +51,21 @@ class RunEvent(WireRecord):
     run_id: RunIdentity
     node_instance_id: NodeIdentity | None
     attempt_id: AttemptIdentity | None
+    node_path: EventNodePath | None = None
+    selected_targets: EventTargets | None = None
+    reason: EventReason | None = None
+
+    @model_validator(mode="after")
+    def check_selection(self) -> Self:
+        if self.selected_targets is not None and self.kind != "branch.selected":
+            raise ValueError("Only branch selections have targets.")
+        return self
 
 
 class RunEventPage(WireRecord):
+    graph: NodeId
+    graph_version_id: GraphVersionReference
+    graph_version_number: Annotated[StrictInt, Field(ge=1, le=2147483647)]
     items: tuple[RunEvent, ...] = Field(max_length=DEFAULT_LIMIT)
     next_cursor: EventCursor | None
     observed_at: Instant

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable, Generator, Iterator, Mapping
 from fractions import Fraction
 from typing import Never, Protocol, cast
@@ -13,6 +14,8 @@ from referencing import Registry, Resource, Specification
 from referencing._core import Resolver
 from referencing.jsonschema import DRAFT202012
 
+from kora.ir.parameter_issue import MAX_EXPECTED_LENGTH, ParameterIssue, ParameterRule
+from kora.ir.schema_keywords import SIMPLE_TYPES
 from kora.ir.standard_schema_source import Sources
 from kora.ir.standard_schema_values import View
 
@@ -46,10 +49,101 @@ class Extend(Protocol):
     ) -> Factory: ...
 
 
-def boolean_decision(engine: Engine, instance: View) -> bool:
+_BOUNDS = {
+    ParameterRule.MINIMUM: ">= ",
+    ParameterRule.MAXIMUM: "<= ",
+    ParameterRule.EXCLUSIVE_MINIMUM: "> ",
+    ParameterRule.EXCLUSIVE_MAXIMUM: "< ",
+    ParameterRule.MULTIPLE_OF: "multiple of ",
+    ParameterRule.MIN_LENGTH: "length >= ",
+    ParameterRule.MAX_LENGTH: "length <= ",
+    ParameterRule.MIN_ITEMS: "items >= ",
+    ParameterRule.MAX_ITEMS: "items <= ",
+    ParameterRule.MIN_PROPERTIES: "properties >= ",
+    ParameterRule.MAX_PROPERTIES: "properties <= ",
+}
+_EXPECTATIONS = {
+    ParameterRule.REQUIRED: "required field",
+    ParameterRule.ADDITIONAL_PROPERTIES: "no additional properties",
+    ParameterRule.UNIQUE_ITEMS: "unique items",
+    ParameterRule.ENUM: "enum",
+    ParameterRule.CONST: "const",
+    ParameterRule.ANY_OF: "at least one matching schema",
+    ParameterRule.ONE_OF: "exactly one matching schema",
+}
+
+
+def _expectation(rule: ParameterRule, argument: object) -> str | None:
+    if rule is ParameterRule.TYPE:
+        types = cast("list[object]", argument) if type(argument) is list else [argument]
+        names = [name for name in types if type(name) is str and name in SIMPLE_TYPES]
+        return " or ".join(names) if names and len(names) == len(types) else None
+    if rule in _BOUNDS and type(argument) in (int, Fraction):
+        number = (
+            repr(float(argument)) if isinstance(argument, Fraction) else str(argument)
+        )
+        expected = _BOUNDS[rule] + number
+        return expected if len(expected) <= MAX_EXPECTED_LENGTH else None
+    return _EXPECTATIONS.get(rule)
+
+
+def _parameter_issue(error: ValidationError) -> ParameterIssue:
+    keyword: object = error.validator
+    try:
+        rule = ParameterRule(keyword)
+    except ValueError:
+        rule = ParameterRule.SCHEMA
+    path = "params"
+    schema = iter(error.schema_path)
+    positions = iter(error.path)
+    for key in schema:
+        if key == "properties":
+            field = next(schema, None)
+            if not isinstance(field, str) or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]{0,63}", field
+            ):
+                break
+            if field != next(positions, None):
+                break
+            suffix = "." + field
+        elif key in ("items", "prefixItems"):
+            index = next(positions, None)
+            if type(index) is not int or not 0 <= index <= 999999:
+                break
+            suffix = f"[{index}]"
+        elif key in ("additionalProperties", "propertyNames"):
+            break
+        elif key == "dependentSchemas":
+            next(schema, None)
+            continue
+        else:
+            continue
+        if len(path) + len(suffix) > 256:
+            break
+        path += suffix
+    else:
+        if rule is ParameterRule.REQUIRED:
+            required = cast("list[str]", error.validator_value)
+            record = cast("dict[str, View]", error.instance)
+            missing = next((field for field in required if field not in record), None)
+            if (
+                missing
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", missing)
+                and len(path) + len(missing) < 256
+            ):
+                path += "." + missing
+    return ParameterIssue(path, rule, _expectation(rule, error.validator_value))
+
+
+def boolean_decision(
+    engine: Engine, instance: View, issues: list[ParameterIssue] | None = None
+) -> bool:
     errors = engine.iter_errors(instance)
     try:
-        return next(errors, None) is None
+        error = next(errors, None)
+        if error is not None and issues is not None:
+            issues.append(_parameter_issue(error))
+        return error is None
     finally:
         errors.close()
 
@@ -148,7 +242,12 @@ def refuse_retrieval(uri: str) -> Never:
     raise RuntimeError("schema registry retrieval unavailable")
 
 
-def evaluate(value: object, source: object, sources: Sources) -> bool:
+def evaluate(
+    value: object,
+    source: object,
+    sources: Sources,
+    issues: list[ParameterIssue] | None = None,
+) -> bool:
     view = numerical_view(value)
     schemas = schema_views(source, sources)
     registry = Registry[View](retrieve=refuse_retrieval).with_resources(
@@ -161,6 +260,6 @@ def evaluate(value: object, source: object, sources: Sources) -> bool:
             registry=registry,
             _resolver=registry.resolver(ORDINALS[root]),
         )
-        if not boolean_decision(engine, view):
+        if not boolean_decision(engine, view, issues):
             return False
     return True

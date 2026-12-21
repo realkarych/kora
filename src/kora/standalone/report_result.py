@@ -6,6 +6,7 @@ from kora.engine.run_input_values import RunInputValueRejected, decode_run_input
 from kora.ir.command_result import CommandResult
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.structured_output import (
     parse_structured_output,
     parse_structured_output_json,
@@ -24,20 +25,28 @@ from kora.standalone.feedback_report import (
 from kora.standalone.report_process import report_revision
 
 
-def accepts_selection_params(payload: bytes) -> bool:
+def selection_parameter_issue(payload: bytes) -> ParameterIssue | None:
     try:
         candidate_ids(decode_run_input_value(payload, max_bytes=65536))
-    except (FeedbackInvalid, RunInputValueRejected):
-        return False
-    return True
+    except FeedbackInvalid as failure:
+        return ParameterIssue(
+            failure.field_path, ParameterRule(failure.rule), failure.expected
+        )
+    except RunInputValueRejected:
+        return ParameterIssue("params", ParameterRule.SCHEMA)
+    return None
 
 
-def accepts_report_params(payload: bytes) -> bool:
+def report_parameter_issue(payload: bytes) -> ParameterIssue | None:
     try:
         validate_data(decode_run_input_value(payload, max_bytes=65536))
-    except (FeedbackInvalid, RunInputValueRejected):
-        return False
-    return True
+    except FeedbackInvalid as failure:
+        return ParameterIssue(
+            failure.field_path, ParameterRule(failure.rule), failure.expected
+        )
+    except RunInputValueRejected:
+        return ParameterIssue("params", ParameterRule.SCHEMA)
+    return None
 
 
 @dataclass(frozen=True, slots=True, repr=False)

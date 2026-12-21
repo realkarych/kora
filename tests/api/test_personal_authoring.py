@@ -168,7 +168,7 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
     assert saved.run_id == accepted.run_id == "run_" + claim.run_id
     assert saved.graph_version_id == version.graph_version_id
     assert saved.node_path == "assign"
-    assert saved.attempt_id == claim.attempt_id
+    assert saved.attempt_id == "att_" + claim.attempt_id
     assert saved.output == {"owner": "docs"}
     (usage,) = saved.usage
     assert (usage.model, usage.input_tokens, usage.output_tokens) == ("fixture", 50, 10)

@@ -11,8 +11,16 @@ const ulidPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
 const cursorPattern = /^[A-Za-z0-9_-]{1,8192}$/u
 const requestIdPattern = /^(?:req_[a-zA-Z0-9_-]{1,252}|[0-9a-f]{32})$/u
 const serverCodePattern = /^(?:API|IR|DSL|RT|POL)[0-9]{3}$/u
-const pageKeys = ['items', 'observed_at', 'next_cursor'] satisfies (keyof ListRunEventsResponse)[]
+const pageKeys = ['graph', 'graph_version_id', 'graph_version_number', 'items', 'observed_at', 'next_cursor'] satisfies (keyof ListRunEventsResponse)[]
 const rowKeys = ['id', 'kind', 'at', 'actor', 'run_id', 'node_instance_id', 'attempt_id'] satisfies (keyof RunEvent)[]
+const detailKeys = ['node_path', 'selected_targets', 'reason'] satisfies (keyof RunEvent)[]
+const reasons = new Set<string>([
+  'harness_error', 'command_failed', 'timeout', 'events_exhausted', 'budget_exhausted', 'artifact_invalid',
+  'attempt_failed', 'approval_rejected', 'approval_expired', 'candidate_moved', 'wait_expired', 'stalled',
+  'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
+  'cancelled', 'config_error', 'worker_shutdown', 'nonzero_exit', 'invalid_topic', 'unknown_message_id',
+  'duplicate_message_id', 'missing_message_id',
+] satisfies NonNullable<RunEvent['reason']>[])
 const systemActorKeys = ['kind', 'component']
 const tokenActorKeys = ['kind', 'owner', 'token_id']
 
@@ -144,8 +152,14 @@ function eventActor(value: unknown): value is RunEvent['actor'] {
 }
 
 function eventRow(value: unknown, run: string): value is RunEvent {
-  if (!isRecord(value) || !hasExactKeys(value, rowKeys)) return false
-  const { id, kind, at, actor, run_id, node_instance_id, attempt_id } = value
+  if (!isRecord(value) || !hasExactKeys(value, [...rowKeys, ...detailKeys.filter(key => Object.hasOwn(value, key))])) return false
+  const { id, kind, at, actor, run_id, node_instance_id, attempt_id, node_path, selected_targets, reason } = value
+  if (node_path != null && (typeof node_path !== 'string'
+    || !exactMatch(/^[a-z][a-z0-9_]{0,63}(?:@[1-9][0-9]{0,2}\.[a-z][a-z0-9_]{0,63})?$/u, node_path))) return false
+  if (reason != null && (typeof reason !== 'string' || !reasons.has(reason))) return false
+  if (selected_targets != null && (kind !== 'branch.selected' || !Array.isArray(selected_targets)
+    || selected_targets.length > 64 || !selected_targets.every((target: unknown) => target === '$fail_attempt'
+      || (typeof target === 'string' && exactMatch(namespacePattern, target))))) return false
   return prefixedId(id, 'event_') && run_id === run && boundedText(kind, 255) && !kind.includes('\0')
     && instant(at) && eventActor(actor)
     && (node_instance_id === null || prefixedId(node_instance_id, 'node_'))
@@ -158,7 +172,11 @@ function cursor(value: unknown): value is string {
 
 function eventPage(value: unknown, run: string, limit: number): value is ListRunEventsResponse {
   if (!isRecord(value) || !hasExactKeys(value, pageKeys)) return false
-  const { items, observed_at, next_cursor } = value
+  const { items, observed_at, next_cursor, graph, graph_version_id, graph_version_number } = value
+  if (typeof graph !== 'string' || !exactMatch(namespacePattern, graph)
+    || typeof graph_version_id !== 'string' || !exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graph_version_id)
+    || typeof graph_version_number !== 'number' || !Number.isInteger(graph_version_number)
+    || graph_version_number < 1 || graph_version_number > 2147483647) return false
   if (!Array.isArray(items) || items.length > limit || !instant(observed_at)
     || (next_cursor !== null && !cursor(next_cursor))) return false
 

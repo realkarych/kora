@@ -199,12 +199,12 @@ async def test_independent_runs(
                     if target == bad_target:
                         with pytest.raises(ApiError) as unavailable:
                             await operator.get_run_result("default", run_id)
-                        assert unavailable.value.status == 404
+                        assert unavailable.value.status == 409
                         continue
                     result = (await operator.get_run_result("default", run_id)).document
                     assert result["run_id"] == run_id
                     assert result["graph_version_id"] == version
-                    assert result["attempt_id"] == attempts[run_id]
+                    assert result["attempt_id"] == "att_" + attempts[run_id]
                     assert result["status"] == "succeeded"
                     assert result["output"] == {"checked": target}
                     successes.add(target)

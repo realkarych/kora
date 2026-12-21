@@ -30,11 +30,13 @@ from kora.ir.diagnostic_collection import (
     increment_count,
 )
 from kora.ir.diagnostics import MAX_INTEGER, Diagnostic, SourceLocation
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.models.errors import (
     ApiError,
     ApiErrorCode,
     ApiErrorEnvelope,
     EmptyDetails,
+    ParameterDetails,
     ValidationDetails,
     ValidationResult,
 )
@@ -516,3 +518,23 @@ def test_validation_failure_refuses_objects_outside_accepted_exception_families(
     assert POISON not in str(caught.value)
     assert KEY_POISON not in str(caught.value)
     assert INPUT_POISON not in str(caught.value)
+
+
+@pytest.mark.parametrize("expected", ["", "x" * 129, "line\nbreak", "é"])
+def test_parameter_expectations_reject_unsafe_or_oversized_text(expected: str) -> None:
+    rule = ParameterRule.TYPE
+
+    with pytest.raises(ValueError, match="Invalid parameter expectation"):
+        ParameterIssue("params", rule, expected)
+    with pytest.raises(ValidationError) as refused:
+        ParameterDetails(field_path="params", rule=rule, expected=expected)
+
+    assert refused.value.errors()[0]["loc"] == ("expected",)
+
+
+def test_parameter_expectation_is_optional_for_existing_errors() -> None:
+    legacy = {"field_path": "params", "rule": "schema"}
+
+    details = ParameterDetails.model_validate(legacy)
+
+    assert details.expected is None

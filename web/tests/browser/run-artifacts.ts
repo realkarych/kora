@@ -106,7 +106,10 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     }
     if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(pathname)) return route.fulfill({ path: join(assets, pathname) })
     if (pathname === '/api/v1/auth/current-session') return route.fulfill({ json: session })
-    if (pathname === path + 'events') return route.fulfill({ json: { ...envelope, items: [event] } })
+    if (pathname === path + 'events') return route.fulfill({ json: {
+      graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1,
+      ...envelope, items: [event],
+    } })
 
     requests.push(pathname + search)
     assert.equal(await request.headerValue('authorization'), null)
