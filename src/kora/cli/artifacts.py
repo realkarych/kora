@@ -107,8 +107,9 @@ def format_lineage_page(page: LineagePage) -> str:
     lines = [
         (
             f"{page.artifact_id} {arrow} {edge.artifact.id} "
-            f"[{edge.input_name}] ({edge.relation}) "
-            f"{edge.artifact.output_name} {edge.artifact.type_name}"
+            f"[{safe_text(edge.input_name)}] ({safe_text(edge.relation)}) "
+            f"{safe_text(edge.artifact.output_name)} "
+            f"{safe_text(edge.artifact.type_name)}"
         )
         for edge in page.items
     ]

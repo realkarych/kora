@@ -106,9 +106,9 @@ class PersonalWorker:
             for watcher in watchers:
                 watcher.cancel()
             await complete(asyncio.gather(*watchers, return_exceptions=True))
-            for watcher in watchers:
-                if not watcher.cancelled():
-                    watcher.result()
+        for watcher in watchers:
+            if not watcher.cancelled():
+                watcher.result()
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant

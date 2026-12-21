@@ -449,21 +449,8 @@ async def test_webhook_set_names_the_signing_key() -> None:
     assert b"KORA_API_WEBHOOK_SECRETS" in human.stdout
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("source", "preview", "expected"),
-    [
-        ("inline", "Привет 🛒\x7f\u202e", "Привет 🛒\\u007f\\u202e"),
-        ("inline", None, "Preview (inline)  null"),
-        (None, None, "Preview: not recorded for AgentSession artifacts"),
-    ],
-)
-async def test_artifact_preview_precedes_digests_and_distinguishes_null(
-    source: str | None, preview: str | None, expected: str
-) -> None:
-    identity = "art_" + "2" * 26
-    at = "2026-12-18T09:00:00.000000Z"
-    document: dict[str, object] = {
+def artifact_summary(identity: str, at: str, source: str | None) -> dict[str, object]:
+    return {
         "id": identity,
         "run_id": RUN,
         "node_instance_id": "node_" + "2" * 26,
@@ -481,6 +468,61 @@ async def test_artifact_preview_precedes_digests_and_distinguishes_null(
         "image_digest": None,
         "created_at": at,
         "updated_at": at,
+    }
+
+
+@pytest.mark.asyncio
+async def test_lineage_escapes_controls_in_every_edge_label() -> None:
+    anchor = "art_" + "1" * 26
+    peer_id = "art_" + "2" * 26
+    at = "2026-12-18T09:00:00.000000Z"
+    artifact = artifact_summary(peer_id, at, "inline")
+    artifact.update(output_name="output\x1b", type_name="type\u202e")
+    edge = {
+        "artifact_version_id": anchor,
+        "consumed_artifact_version_id": peer_id,
+        "input_name": "input\n",
+        "relation": "relation\x7f",
+        "artifact": artifact,
+        "created_at": at,
+    }
+    page = {
+        "artifact_id": anchor,
+        "direction": "upstream",
+        "items": [edge],
+        "next_cursor": None,
+        "observed_at": at,
+    }
+
+    human, machine = await cli_outputs(
+        ["lineage", anchor, "--direction", "upstream"], json.dumps(page).encode()
+    )
+
+    assert human.code == machine.code == 0
+    assert human.stderr == machine.stderr == b""
+    assert json.loads(machine.stdout) == page
+    assert human.stdout.decode().splitlines() == [
+        f"{anchor} <- {peer_id} "
+        r"[input\u000a] (relation\u007f) output\u001b type\u202e"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "preview", "expected"),
+    [
+        ("inline", "Привет 🛒\x7f\u202e", "Привет 🛒\\u007f\\u202e"),
+        ("inline", None, "Preview (inline)  null"),
+        (None, None, "Preview: not recorded for AgentSession artifacts"),
+    ],
+)
+async def test_artifact_preview_precedes_digests_and_distinguishes_null(
+    source: str | None, preview: str | None, expected: str
+) -> None:
+    identity = "art_" + "2" * 26
+    at = "2026-12-18T09:00:00.000000Z"
+    document: dict[str, object] = {
+        **artifact_summary(identity, at, source),
         "validation_result": {},
         "digest_selection": {},
         "preview_source": source,

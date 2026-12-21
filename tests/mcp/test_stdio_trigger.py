@@ -109,6 +109,44 @@ async def test_operating_stdio_refuses_lossy_number_tokens_before_transport() ->
 
 
 @pytest.mark.asyncio
+async def test_numeric_refusal_stops_at_first_unsafe_key() -> None:
+    session = await start(
+        {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"
+    )
+    message = {
+        "jsonrpc": "2.0",
+        "id": session.sequence + 1,
+        "method": "tools/call",
+        "params": {
+            "name": "kora_trigger",
+            "arguments": {
+                "namespace": "default",
+                "graph": "report",
+                "params": {"items": [{"private-key": {"secret": "number-token"}}]},
+            },
+        },
+    }
+    line = json.dumps(message).replace('"number-token"', "1e400")
+    stdin = session.process.stdin
+    assert stdin is not None
+
+    try:
+        stdin.write(line.encode() + b"\n")
+        await stdin.drain()
+        response = await session.response(session.sequence + 1)
+    finally:
+        code, stderr = await session.close()
+
+    assert code == 0
+    result = child(response, "result")
+    assert result["isError"] is True
+    assert "params.items[0]: number_range" in str(result["content"])
+    for text in ("private-key", "secret", "1e400"):
+        assert text not in str(result)
+        assert text.encode() not in stderr
+
+
+@pytest.mark.asyncio
 async def test_operating_tools_publish_plain_object_schemas() -> None:
     session = await start(
         {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"

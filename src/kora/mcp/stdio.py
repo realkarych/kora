@@ -257,15 +257,17 @@ def _invalid_path(value: JsonValue, path: str) -> str | None:
         return path
     if isinstance(value, dict):
         for key, child in value.items():
-            found = _invalid_path(child, parameter_path(path, key))
+            next_path = parameter_path(path, key)
+            found = _invalid_path(child, next_path)
             if found is not None:
-                return found
+                return path if next_path == path else found
     if isinstance(value, list):
         for index, child in enumerate(value):
             indexed = f"{path}[{index}]"
-            found = _invalid_path(child, indexed if len(indexed) <= 256 else path)
+            bounded = index <= 999999 and len(indexed) <= 256
+            found = _invalid_path(child, indexed if bounded else path)
             if found is not None:
-                return found
+                return found if bounded else path
     return None
 
 

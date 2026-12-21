@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import pytest
@@ -19,10 +20,12 @@ from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.protocols.time import SystemClock
+from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 from kora.standalone._startup import prepare_database, prepare_directory
-from kora.standalone.personal_exchange import PersonalClient
+from kora.standalone.personal_exchange import PersonalChannel, PersonalClient
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
+from tests.api.private_registration_support import registration
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.target_slots import TargetReplies, TargetService, target_graph
 from tests.api.worker_cancellation import CancelAtHeartbeat
@@ -441,6 +444,62 @@ async def test_personal_worker_reuses_slot_after_unstarted_and_closed_cancellati
     assert receipts == ["cancellation_requested", "cancelled"]
     assert len(replies.started) == 2
     assert [states[key] for key in attempts] == ["cancelled", "cancelled", "succeeded"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_attempt_cancellation_takes_precedence_over_monitor_failure(
+    storage_dir: Path, api_capture: Capture, cancelled: bool
+) -> None:
+    class FailedMonitor(PersonalClient):
+        async def heartbeat_attempt(
+            self, attempt_id: str, heartbeat: WorkerHeartbeat
+        ) -> HeartbeatResponse:
+            raise RuntimeError("monitor failed")
+
+    class Worker(PersonalWorker):
+        async def run_attempt(self, client: PersonalClient) -> None:
+            heartbeat = WorkerHeartbeat(lease_epoch=1, dispatcher_id="dispatcher")
+            async with (
+                asyncio.timeout(5),
+                self._attempt_stop(client, "attempt", heartbeat) as stop,
+            ):
+                await stop.wait()
+                if cancelled:
+                    raise asyncio.CancelledError("attempt cancelled")
+
+    class Service(TargetService):
+        def worker(self, recovery: AsyncExitStack) -> Worker:
+            process = self.process_identity().process
+            assert process is not None
+            return Worker(
+                self.executable,
+                storage_dir,
+                self._installation(),
+                registration(process.identity),
+                PersonalChannel(),
+                self.clock,
+                self.stop_requested,
+                recovery,
+            )
+
+    settings, _ = prepare_directory(storage_dir)
+    database = Database(settings)
+    failure = asyncio.CancelledError if cancelled else RuntimeError
+    async with AsyncExitStack() as recovery:
+        recovery.push_async_callback(database.close)
+        service = Service(
+            database, storage_dir / "unused", SystemClock(), api_capture.diagnostics
+        )
+        worker = service.worker(recovery)
+        client = await recovery.enter_async_context(
+            FailedMonitor("http://127.0.0.1", "unused")
+        )
+
+        with pytest.raises(failure) as raised:
+            await worker.run_attempt(client)
+
+    assert str(raised.value) == ("attempt cancelled" if cancelled else "monitor failed")
 
 
 @pytest.mark.asyncio
