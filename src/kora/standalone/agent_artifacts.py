@@ -546,8 +546,7 @@ class AgentArtifacts:
                 storage_ref=content.canonical_bytes().decode("ascii"),
                 validation_result={"outcome": "valid", **producer},
                 digest_selection={"fields": [""]},
-                summary_payload=payload if name == "summary" else None,
-                session_payload=payload if name in ("session", "result") else None,
+                payload=payload,
             )
 
         async with self._lock:

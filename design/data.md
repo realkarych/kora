@@ -49,6 +49,8 @@ The [receipt key](../src/kora/engine/webhook_start.py) contains the prefix `webh
 
 Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup deletes expired payloads while retaining their records.
 
+When [publishing agent and command outputs](../src/kora/engine/agent_records.py), verify the size and SHA-256 digest of each payload against its storage reference. For a `StructuredOutput` summary or report, store the complete JSON value in `artifact_version.inline` if it fits the [preview limits](interfaces.md#inspect-artifacts-and-lineage) and the database can represent it. Leave the column empty for other outputs. Treat the copy as payload content and clear it with the payload during cleanup. The [detail reader](../src/kora/db/artifact_reads.py) only selects preview content while the payload state is `present` and the caller has result access.
+
 The [artifact documents](../knowledge/specs/artifacts/) include machine-readable revisions, schemas, examples and comparison vectors. Use them with the [artifact type providers](../src/kora/plugins/artifact_type/).
 
 | Value | Use |

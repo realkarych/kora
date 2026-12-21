@@ -410,8 +410,10 @@ class AgentExecution:
                     ),
                     self.limits.snapshot.graph,
                 ),
-                inputs=BranchInputs(artifacts[0].summary_payload, dict(claim.params))
-                if artifacts is not None and artifacts[0].summary_payload is not None
+                inputs=BranchInputs(artifacts[0].payload, dict(claim.params))
+                if artifacts is not None
+                and artifacts[0].output_name == "summary"
+                and artifacts[0].payload is not None
                 else None,
             )
             if self.team is not None and error is None:

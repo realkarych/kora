@@ -159,7 +159,7 @@ def _decode_bounded_json(
     except ArtifactReadRefused:
         raise
     except JsonShapeError as error:
-        if truncate_on_limit and error.rule == "json_size":
+        if truncate_on_limit and error.rule in ("json_size", "json_depth"):
             return None, True
         if error.rule == "json_size":
             raise ArtifactReadTooLarge() from error
@@ -253,6 +253,7 @@ def _preview_sizes_cte(
             run.c.namespace_id == namespace_id,
             artifact_version.c.id == artifact_id,
             artifact_version.c.status == PUBLISHED_STATUS,
+            artifact_version.c.payload_state == "present",
         )
         .limit(1)
         .cte("artifact_preview_sizes")
@@ -370,7 +371,7 @@ async def read_artifact_detail(
     )
     if include_preview:
         preview_sizes = _preview_sizes_cte(connection, namespace_id, artifact_id)
-        source = source.join(
+        source = source.outerjoin(
             preview_sizes, artifact_version.c.id == preview_sizes.c.preview_id
         )
         projection.extend(_preview_projection(preview_sizes))
