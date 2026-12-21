@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { actionable, requestBound, statuses, type Decision, type Page, type Review, type Selection } from './api/boundInbox'
 import { csrfToken } from './api/currentSession'
 import type { Problem } from './api/runList'
+import { rememberRecheck } from './runNavigation'
 import BoundEvidence, { BoundStatus } from './BoundEvidence'
 import './boundInbox.css'
 
@@ -48,6 +49,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
   const section = useRef<HTMLElement>(null)
   const [origin, setOrigin] = useState<Position | null>(null)
   const restore = useRef<Position | null>(null)
+  const recheck = useRef<(() => void) | null>(null)
   const posting = useRef(false)
   const [sending, setSending] = useState(false)
 
@@ -115,10 +117,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
       if (posting.current) return
       current.current?.abort()
       current.current = null
-      const active = document.activeElement
-      if (active instanceof HTMLElement && section.current?.contains(active) && active.dataset.focus) {
-        restore.current = { offset: window.scrollY, focus: active.dataset.focus }
-      }
+      if (section.current) recheck.current ??= rememberRecheck(section.current)
       flushSync(() => { void load(selected.current) })
     }
     const clock = window.setInterval(() => {
@@ -137,11 +136,20 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
   useLayoutEffect(() => {
     const panel = section.current
     if (!panel) return
+    if (recheck.current) {
+      if (view) {
+        recheck.current()
+        recheck.current = null
+        restore.current = null
+      }
+      return
+    }
     const position = view && restore.current
     if (view) restore.current = null
     const active = document.activeElement
     if (active !== document.body && !panel.contains(active)) return
-    if (view && active !== document.body && !active?.matches('[role="status"]')) return
+    if (!view && active !== document.body) return
+    if (view && !position && active !== document.body && !active?.matches('[role="status"]')) return
     const row = position?.focus && panel.querySelector<HTMLElement>(`[data-focus="${position.focus}"]`)
     if (position && row) {
       window.scrollTo(0, position.offset)
@@ -174,6 +182,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     if (selected.current.kind === 'list') { close(); return }
     current.current?.abort()
     current.current = null
+    recheck.current = null
     restore.current = origin
     setOrigin(null)
     void load(list)
@@ -189,7 +198,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     }}>
     <div className="bound-toolbar">
       <button type="button" disabled={sending} onClick={back}>{origin ? 'Back to queue' : 'Back to session'}</button>
-      <button type="button" disabled={!view} onClick={() => { void load(selected.current) }}>Refresh</button>
+      <button type="button" aria-disabled={!view} onClick={() => { if (view) void load(selected.current) }}>Refresh</button>
     </div>
     {notice && <div className="bound-notice" role="status" tabIndex={-1}>
       {notice.message}{notice.problem && <Diagnostic problem={notice.problem} />}
@@ -223,8 +232,8 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
         </button>
       </li>)}</ol>
       <div className="graph-pages">
-        {view.next && <button type="button" onClick={() => { if (view.next) void load({ ...list, cursor: view.next }) }}>Next page</button>}
-        {list.cursor && <button type="button" onClick={() => { void load({ kind: 'list', status: list.status }) }}>First page</button>}
+        {view.next && <button type="button" data-focus="next" onClick={() => { if (view.next) void load({ ...list, cursor: view.next }) }}>Next page</button>}
+        {list.cursor && <button type="button" data-focus="first" onClick={() => { void load({ kind: 'list', status: list.status }) }}>First page</button>}
       </div>
     </>}
     {view?.kind === 'review' && <BoundEvidence review={view}>

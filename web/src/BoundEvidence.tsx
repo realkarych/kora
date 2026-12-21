@@ -37,11 +37,11 @@ function Diff({ target }: { target: Target }) {
       <dt>Pushed by</dt><dd><Producer who={target.pushed_by} /></dd>
       {target.opened_by && <><dt>Opened by</dt><dd><Producer who={target.opened_by} /></dd></>}
     </dl>
-    <p className="bound-links">{compare ? <a rel="noreferrer noopener" target="_blank" href={target.compare_url}>Compare these commits on GitHub</a>
+    <p className="bound-links">{compare ? <a data-focus="compare" rel="noreferrer noopener" target="_blank" href={target.compare_url}>Compare these commits on GitHub</a>
       : 'No verified comparison link available.'}
-      {single && <a rel="noreferrer noopener" target="_blank" href={target.commit_url}>Open commit on GitHub</a>}</p>
+      {single && <a data-focus="commit" rel="noreferrer noopener" target="_blank" href={target.commit_url}>Open commit on GitHub</a>}</p>
     {stat ? <JsonEvidence title="Diff stat" json={stat} /> : <p>No diff statistics supplied.</p>}
-    {paths.length ? <details open={paths.length <= 8}><summary>Changed paths ({paths.length})</summary>
+    {paths.length ? <details data-disclosure="paths" open={paths.length <= 8}><summary data-focus="paths">Changed paths ({paths.length})</summary>
       <JsonEvidence title="Changed paths" json={paths.join('\n')} />
     </details> : <p>No changed paths supplied.</p>}
   </>
@@ -90,7 +90,7 @@ export default function BoundEvidence({ review, children }: { review: Review; ch
         </dl>
         {cost ? <p>Estimated cost {cost.usd_estimate === null ? cost.pricing_status.replaceAll('_', ' ') : '$' + cost.usd_estimate}
           {' · '}{cost.completeness} coverage</p> : <p>No cost snapshot supplied.</p>}
-        <details><summary>Revision and cost evidence</summary>
+        <details data-disclosure="revision"><summary data-focus="revision">Revision and cost evidence</summary>
           <dl className="bound-hashes">
             <dt>Revision</dt><dd><code>{revision}</code></dd>
             {item.cost_digest && <><dt>Cost SHA-256</dt><dd><code>{item.cost_digest}</code></dd></>}

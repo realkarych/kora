@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Page, Route } from 'playwright'
+import type { Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { Ownership, checkCleanup } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
+import { chooseRun } from './session-run.ts'
 import { events, saved } from './run-result.ts'
 
 export const origin = 'https://127.0.0.1:44443'
@@ -80,6 +81,33 @@ export async function appearance(page: Page, output: string, name: string) {
   }
 }
 
+export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator, replaced: Locator) {
+  for (const control of [toolbar, replaced, null]) {
+    if (control) await control.focus()
+    else await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+    const offset = await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight - innerHeight - 30)
+      return window.scrollY
+    })
+
+    const during = await loaded.evaluate(element => {
+      const active = document.activeElement
+      window.dispatchEvent(new Event('focus'))
+      return { hidden: !element.isConnected, keptFocus: active === document.activeElement }
+    })
+    await loaded.waitFor()
+
+    assert(offset > 0)
+    assert(during.hidden)
+    if (control !== replaced) assert(during.keptFocus)
+    if (control) assert(await control.evaluate(element => element === document.activeElement))
+    else assert(await page.evaluate(() => document.activeElement === document.body))
+    assert.equal(await page.evaluate(() => window.scrollY), offset)
+  }
+}
+
 export async function runListChecks(output: string) {
   await journey('Enabled', async (page, diagnostics) => {
     const listing = origin + root + 'runs'
@@ -94,40 +122,67 @@ export async function runListChecks(output: string) {
       queries.push(new URL(request.url()).searchParams)
       await reply(route)
     })
+
     await page.goto(session)
     await button('Runs').waitFor()
 
     assert.equal(await button('Commit reviews').count(), 0)
+
     await button('Runs').press('Enter')
     await page.getByText('elena (user)').waitFor()
 
     assert.equal(await page.getByText(/Unknown$/u).count(), 2)
     assert(await page.getByText(run.graph_account_id).isVisible())
+
     await appearance(page, output, 'run-list')
-    await button('Target history for ' + run.target_key).first().press('Enter')
+    const target = button('Target history for ' + run.target_key).first()
+    await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
+    const statusFilter = page.getByRole('combobox', { name: 'Status' })
+    await statusFilter.focus()
+
+    await statusFilter.evaluate(element => {
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      escape.preventDefault()
+      element.dispatchEvent(escape)
+    })
+
+    assert(await statusFilter.isVisible())
+
+    await target.press('Enter')
     await page.getByText(/Target history across versions/u).waitFor()
     await page.getByText(previous.graph_version_id).waitFor()
 
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', target: run.target_key })
+
+    const count = queries.length
     await page.getByLabel('Graph', { exact: true }).first().fill('orders')
-    await page.getByRole('combobox', { name: 'Status' }).selectOption('running')
+    await statusFilter.selectOption('running')
     await page.getByLabel('From (UTC)').fill('2026-12-15T00:00')
     await page.getByLabel('Before (UTC)').fill('2026-12-14T00:00')
-    await button('Apply filters').click()
 
+    await button('Apply filters').click()
     await page.getByRole('alert').getByText(/later/u).waitFor()
-    assert.equal(queries.length, 2)
+
+    assert.equal(queries.length, count)
+
     await page.getByLabel('Before (UTC)').fill('2026-12-17T00:00')
     reply = route => route.fulfill(rows([run], 'more'))
+
     await button('Apply filters').click()
     await button('Next page').waitFor()
 
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', graph: run.graph, target: run.target_key,
       status: run.status, since: '2026-12-15T00:00:00.000000Z', until: '2026-12-17T00:00:00.000000Z' })
+
     reply = route => route.fulfill(rows([run]))
-    await button('Next page').press('Enter')
-    await button('First page').waitFor()
     const open = page.getByRole('button', { name: new RegExp(saved.run_id, 'u') })
+
+    await button('Next page').press('Enter')
+    await open.waitFor()
+
+    assert(await button('First page').isVisible())
+    assert.equal(queries.at(-1)?.get('cursor'), 'more')
+
     await open.focus()
     const offset = await page.evaluate(() => scrollY)
 
@@ -141,22 +196,50 @@ export async function runListChecks(output: string) {
     assert(await open.evaluate(el => el === document.activeElement))
     assert.equal(await page.evaluate(() => scrollY), offset)
     assert.equal(page.url(), session)
+
     await open.press('Enter')
     await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
     await button('Back to runs').click()
     await open.waitFor()
 
     assert.equal(await page.getByLabel('Target', { exact: true }).inputValue(), run.target_key)
-    reply = route => route.fulfill(rows([]))
+
     await button('First page').click()
+    await open.waitFor()
+
+    assert.equal(queries.at(-1)?.has('cursor'), false)
+    assert.equal(queries.at(-1)?.get('target'), run.target_key)
+
+    await open.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+    await button('Your session').press('Enter')
+    const id = await chooseRun(page, 'default', saved.run_id)
+
+    await id.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+
+    assert.equal(await button('Back to runs').count(), 0)
+
+    await button('Your session').press('Enter')
+    await button('Runs').press('Enter')
+    await open.waitFor()
+    reply = route => route.fulfill(rows([]))
+
+    await button('Target history for ' + run.target_key).click()
+
     await page.getByText(/No runs match/u).waitFor()
+
     await button('Clear').click()
+
     await page.getByText(/No runs in this namespace/u).waitFor()
+
     reply = route => route.fulfill(rows([{ ...run, graph_account_revision: null }]))
+
     await button('Refresh runs').click()
 
     await page.getByText(/response was invalid/u).waitFor()
     diagnostics.check()
+
     for (const [status, message] of [[503, 'Service unavailable'], [403, 'don’t have access'], [401, 'Sign in to view']] as const) {
       reply = route => route.fulfill({ status, body: 'private details', headers: { 'X-Request-ID': 'req_runs' } })
 
@@ -166,6 +249,7 @@ export async function runListChecks(output: string) {
       assert(!await page.getByText('private details').count())
       if (status !== 401) assert(await page.getByText('Request req_runs').isVisible())
     }
+
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), ['503', '403', '401'])
     assert(diagnostics.events.every(event => event.kind === 'http' || event.kind === 'console'
       || (event.kind === 'requestfailed' && event.detail === 'net::ERR_ABORTED')))

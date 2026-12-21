@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Route } from 'playwright'
-import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
+import { appearance, checkRecheck, csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
 const sha = '1234567890abcdef'.repeat(4)
@@ -66,13 +66,17 @@ export async function boundInboxChecks(output: string) {
         await route.fulfill({ json: { items, next_cursor: null } })
       }
     })
+
     await page.goto(session)
     await review.waitFor()
 
     assert.equal(await button('Inbox').count(), 0)
+
     await review.press('Enter')
     await row.waitFor()
+
     await appearance(page, output, 'bound-queue')
+
     await row.press('Enter')
     await submit.waitFor()
 
@@ -81,7 +85,10 @@ export async function boundInboxChecks(output: string) {
     assert.equal(await page.getByRole('link', { name: /Compare/u }).getAttribute('rel'), 'noreferrer noopener')
     assert.equal(await page.getByRole('region', { name: 'Changed paths' }).innerText(), target.changed_paths.join('\n'))
     assert(await page.getByText(entry.bound_digests.row_counts).isVisible())
+
     await appearance(page, output, 'bound-review')
+    await checkRecheck(page, submit, button('Refresh'), page.getByRole('region', { name: 'Changed paths' }))
+
     await feedback.fill('Checked the report')
     const offset = await page.evaluate(() => scrollY)
     const focus = async () => {
@@ -94,13 +101,17 @@ export async function boundInboxChecks(output: string) {
     assert.equal(await feedback.inputValue(), 'Checked the report')
     assert(await feedback.evaluate(el => el === document.activeElement))
     assert.equal(await page.evaluate(() => scrollY), offset)
+
     current = { ...entry, target_ref: { ...target, branch: 'another', compare_url: 'https://example.org/' } }
+
     await focus()
     await page.getByText('another', { exact: true }).waitFor()
 
     assert.equal(await feedback.inputValue(), '')
     assert.equal(await page.getByRole('link', { name: /Compare/u }).count(), 0)
+
     await feedback.fill('Reviewed replacement')
+
     await submit.evaluate(el => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click() })
     await page.getByText(/candidate head moved/u).waitFor()
 
@@ -112,35 +123,46 @@ export async function boundInboxChecks(output: string) {
     assert.doesNotMatch(await page.locator('main').innerText(), /private detail|req_bbbbb/u)
     assert.equal(await submit.count(), 0)
     assert.equal(await feedback.count(), 0)
+
     await page.keyboard.press('Escape')
     await row.waitFor()
 
     assert(await row.evaluate(el => el === document.activeElement))
+
     for (const status of ['Approved', 'Rejected', 'Expired', 'Invalidated', 'All', 'Pending']) {
       await button(status).press('Enter')
       await page.getByRole('button', { name: status, pressed: true, exact: true }).waitFor()
     }
+
     current = { ...entry, id: '0'.repeat(26) }
+
     await row.press('Enter')
     await page.getByText(/response was invalid/u).waitFor()
 
     assert.equal(await submit.count(), 0)
+
     current = { ...entry, target_ref: null, bound_commit_sha: base, bound_digests: {} }
+
     await button('Refresh').click()
     await page.getByText('No evidence digests supplied.').waitFor()
 
     assert.equal(await submit.count(), 0)
+
     current = entry
+
     await button('Refresh').click()
     await feedback.fill('Private draft')
     mode = 'held'
     const request = page.waitForRequest(detail)
+
     await focus()
     const held = await request
 
     assert.equal(await feedback.count(), 0)
+
     mode = 'denied'
     const cancelled = page.waitForEvent('requestfailed', { predicate: req => req === held })
+
     await focus()
     await page.getByText(/require Viewer/u).waitFor()
     hold.abort()
@@ -148,58 +170,75 @@ export async function boundInboxChecks(output: string) {
     assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
     assert.equal(await page.getByText(sha).count(), 0)
     assert(await button('Sign out').isVisible())
+
     mode = 'normal'
+
     await button('Refresh').press('Enter')
     await feedback.waitFor()
 
     assert.equal(await feedback.inputValue(), '')
+
     send = route => {
       current = { ...entry, status: 'rejected', observed_head_sha: sha, target_ref: null }
       return route.fulfill({ json: { id: entry.id, status: 'rejected', decision: 'reject',
         node_status: 'failed', bound_commit_sha: sha, observed_head_sha: sha } })
     }
+
     await button('Reject').press('Enter')
     await page.getByText('Commit rejected. The step failed.').waitFor()
 
     assert.deepEqual(posts.at(-1), { revision, decision: 'reject', comments: '' })
     assert.equal(posts.length, 2)
     assert.equal(await submit.count(), 0)
+
     current = { ...entry, deadline: '2001-01-01T00:00:00.000000Z' }
+
     await button('Refresh').press('Enter')
     await page.getByText(/deadline has passed/u).waitFor()
 
     assert.equal(await submit.count(), 0)
+
     current = entry
+
     await button('Refresh').press('Enter')
     await feedback.fill('Do not reuse')
     current = { ...entry, target_ref: { ...target, branch: 'changed-again' } }
+
     await submit.press('Enter')
     await page.getByText(/No decision was sent/u).waitFor()
 
     assert.equal(posts.length, 2)
     assert.equal(await submit.count(), 0)
+
     await button('Refresh').click()
     await feedback.waitFor()
+
     assert.equal(await feedback.inputValue(), '')
+
     send = route => route.fulfill({ json: { id: entry.id, status: 'approved', decision: 'approve',
       node_status: 'succeeded', bound_commit_sha: sha, observed_head_sha: base } })
+
     await submit.press('Enter')
     await page.getByText(/Delivery is uncertain/u).waitFor()
 
     assert.equal(await submit.count(), 0)
     assert.equal(posts.length, 3)
+
     await button('Refresh').click()
     send = route => {
       current = { ...entry, status: 'approved', observed_head_sha: sha, target_ref: null }
       return route.fulfill({ json: { id: entry.id, status: 'approved', decision: 'approve',
         node_status: 'succeeded', bound_commit_sha: sha, observed_head_sha: sha } })
     }
+
     await submit.press('Enter')
     await page.getByText(/Commit approved/u).waitFor()
 
     assert.equal(posts.length, 4)
     assert.equal(await submit.count(), 0)
+
     mode = 'expired'
+
     await focus()
     await page.getByText('Sign in to view your account.').waitFor()
 
@@ -208,6 +247,7 @@ export async function boundInboxChecks(output: string) {
     assert(diagnostics.events.every(e => e.kind === 'http' || e.kind === 'console'
       || (e.kind === 'requestfailed' && e.detail === 'net::ERR_ABORTED')))
   })
+
   await journey('enabled', async (page, diagnostics) => {
     const history = events(saved.run_id, false)
     const wait = { node_instance_id: 'node_' + '1'.repeat(26), attempt_id: null }
@@ -222,6 +262,7 @@ export async function boundInboxChecks(output: string) {
     await page.getByText(/Inbox or Commit reviews/u).waitFor()
 
     assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+
     const other = { node_instance_id: 'node_' + '2'.repeat(26), attempt_id: null }
     items.push({ ...history.items[0], ...other, kind: 'approval.requested', id: 'event_' + '0'.repeat(25) + '2' },
       { ...history.items[1], ...other, kind: 'node.waiting', id: 'event_' + '0'.repeat(25) + '1' })

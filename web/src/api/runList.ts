@@ -59,6 +59,9 @@ export function filterError({ graph, target: name, status, since, until }: RunFi
   return ''
 }
 
+const runListBytes = 1024 * 1024
+const boundInboxBytes = 2 * 1024 * 1024
+
 type RequestSpec = { path: string; body?: string }
 export async function consoleRequest<T>(ns: string, marker: string, signal: AbortSignal,
   prepare: () => RequestSpec, decode: (data: unknown, text: string) => T): Promise<T | Problem> {
@@ -86,7 +89,7 @@ export async function consoleRequest<T>(ns: string, marker: string, signal: Abor
         return new Response(null, { status, headers: wire.headers })
       }
       return wire
-    }, budget.check, exchange, marker, false, path.startsWith('runs') ? 1048576 : 2097152)
+    }, budget.check, exchange, marker, false, path.startsWith('runs') ? runListBytes : boundInboxBytes)
     const text = await response.text()
     const data: unknown = JSON.parse(text)
     budget.check()

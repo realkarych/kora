@@ -15,6 +15,38 @@ type Return = { path: string; entry: string; position: Position }
 export type RunListPosition = RunQuery & { namespace: string; selected: string; offset: number }
 export type Browse = 'Graphs' | 'Inbox' | 'Runs' | 'Commit reviews'
 
+function focusKey(element: Element) {
+  return element.getAttribute('data-focus') ?? element.getAttribute('data-run')
+    ?? (element.matches('pre') ? element.getAttribute('aria-label') : null)
+}
+
+export function rememberRecheck(panel: HTMLElement) {
+  const offset = window.scrollY
+  const active = document.activeElement
+  const key = active && panel.contains(active) ? focusKey(active) : null
+  const innerOffset = active?.scrollTop ?? 0
+  const disclosures = new Map(Array.from(panel.querySelectorAll('details'), element =>
+    [element.dataset.disclosure, element.open] as const))
+
+  return () => {
+    const current = document.activeElement
+    if (current !== active && current !== document.body) return
+    for (const element of panel.querySelectorAll('details')) {
+      element.open = disclosures.get(element.dataset.disclosure) ?? element.open
+    }
+    window.scrollTo(0, offset)
+    if (current === active || current !== document.body) return
+    const replacement = key && Array.from(panel.querySelectorAll<HTMLElement>('[data-focus], [data-run], pre'))
+      .find(element => focusKey(element) === key)
+    if (replacement) {
+      replacement.scrollTop = innerOffset
+      replacement.focus({ preventScroll: true })
+    } else {
+      panel.querySelector<HTMLElement>('[role="alert"][tabindex], h2')?.focus({ preventScroll: true })
+    }
+  }
+}
+
 export class RunNavigation {
   private runs: { entry: string; position: RunListPosition } | null = null
 
@@ -32,7 +64,7 @@ export class RunNavigation {
 
   backToList() {
     const runs = this.runs
-    if (!runs || !this.session() || !this.entry) return false
+    if (!runs || !this.push('/console/session', window.scrollY) || !this.entry) return false
     this.runs = { ...runs, entry: this.entry }
     return true
   }
@@ -93,7 +125,9 @@ export class RunNavigation {
   }
 
   session() {
-    return this.push('/console/session', window.scrollY)
+    if (!this.push('/console/session', window.scrollY)) return false
+    this.forgetList()
+    return true
   }
 
   private push(path: string, offset: number, list?: RunListPosition) {

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import { filterError, readRuns, runStatuses, type RunFilters, type RunQuery, type RunRow } from './api/runList'
-import type { RunListPosition } from './runNavigation'
+import { rememberRecheck, type RunListPosition } from './runNavigation'
 import RunState from './RunState'
 import './runList.css'
 
@@ -30,7 +30,7 @@ function Row({ row, open, selected, history }: {
       <code aria-label="Graph version">{row.graph_version_id}</code>
     </div>
     <div><span>Target</span>{target
-      ? <button type="button" aria-label={'Target history for ' + target} onClick={() => { history(target) }}><code>{target}</code></button>
+      ? <button type="button" data-focus={'target-' + row.run_id} aria-label={'Target history for ' + target} onClick={() => { history(target) }}><code>{target}</code></button>
       : 'Unknown'}</div>
     <div><span>Initiator</span>{actor ? <><bdi>{actor.owner}</bdi> ({actor.kind})</> : 'Unknown'}</div>
     <div><span>Graph service account</span>{row.graph_account_id
@@ -44,6 +44,8 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   const [selected, select] = useState(position?.selected)
   const [error, warn] = useState('')
   const [view, show] = useState<Awaited<ReturnType<typeof readRuns>> | null>(null)
+  const section = useRef<HTMLElement>(null)
+  const recheck = useRef<(() => void) | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const restore = useRef(position?.offset)
   const { filters, cursor } = query
@@ -65,11 +67,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     }
     const focus = () => {
       window.clearTimeout(timer)
-      const active = document.activeElement
-      if (active instanceof HTMLButtonElement && active.dataset.run) {
-        restore.current = window.scrollY
-        select(active.dataset.run)
-      }
+      if (section.current) recheck.current ??= rememberRecheck(section.current)
       flushSync(() => { show(null) })
       load()
     }
@@ -86,6 +84,11 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     if (!view) return
     const offset = restore.current
     restore.current = undefined
+    if (recheck.current) {
+      recheck.current()
+      recheck.current = null
+      return
+    }
     const active = document.activeElement
     if (active !== document.body && !active?.matches('.run-header h1')) return
     if (offset !== undefined && selected) {
@@ -105,6 +108,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     const message = filterError(next)
     warn(message)
     if (message) return
+    recheck.current = null
     edit(next)
     select(undefined)
     show(null)
@@ -118,8 +122,8 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       warn('')
     },
   })
-  return <section className="run-list" data-personal="" aria-label="Namespace runs"
-    onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) close() }}>
+  return <section ref={section} className="run-list" data-personal="" aria-label="Namespace runs"
+    onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
       <button type="button" onClick={close}>Back to session</button>
       <button type="button" onClick={() => { apply(filters, cursor) }}>Refresh runs</button>
@@ -162,8 +166,8 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       </>}
     <div className="graph-pages">
       {view?.kind === 'page' && view.next_cursor &&
-        <button type="button" onClick={() => { apply(filters, view.next_cursor) }}>Next page</button>}
-      {cursor && <button type="button" onClick={() => { apply(filters) }}>First page</button>}
+        <button type="button" data-focus="next" onClick={() => { apply(filters, view.next_cursor) }}>Next page</button>}
+      {cursor && <button type="button" data-focus="first" onClick={() => { apply(filters) }}>First page</button>}
     </div>
   </section>
 }
