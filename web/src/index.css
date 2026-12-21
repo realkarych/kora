@@ -137,7 +137,7 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
   padding-block: 8px;
   border-bottom: 1px solid var(--fill-gray);
 }
-.run-brand svg { flex: none; }
+.run-brand svg { flex: none; color: var(--accent); }
 .run-brand strong { flex: none; font-size: 20px; letter-spacing: -0.04em; }
 .run-brand span { margin-left: 12px; padding-left: 20px; border-left: 1px solid var(--line-gray); }
 .run-timeline .run-id { font-size: 14px; line-height: 20px; }
@@ -484,16 +484,35 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   gap: 4px 16px;
   margin: 0 0 0 auto;
 }
-.run-brand .themes { gap: 2px; }
+.run-brand .themes { gap: 0; }
 .run-brand .themes legend {
   float: left;
   margin-right: 8px;
   font: 14px/44px var(--font-sans);
   color: var(--muted);
 }
-.run-brand .themes label { padding-inline: 8px; }
-.run-brand .themes label:has(:checked) { color: var(--accent); }
-.run-brand .themes input { accent-color: var(--accent); }
+.run-brand .themes label { min-width: 60px; justify-content: center; padding-inline: 10px; }
+@media (forced-colors: none) {
+  .run-brand .themes label {
+    position: relative;
+    background: var(--fill-gray);
+    color: var(--muted);
+    border-block: 5px solid var(--canvas);
+  }
+  .run-brand .themes label:first-of-type { border-radius: 7px 0 0 7px; }
+  .run-brand .themes label:last-of-type { border-radius: 0 7px 7px 0; }
+  .run-brand .themes label:has(:checked) { color: var(--canvas); background: var(--text); }
+  .run-brand .themes label:hover { text-decoration: underline; text-underline-offset: 4px; }
+  .run-brand .themes input {
+    appearance: none;
+    position: absolute;
+    inset: -5px 0;
+    width: 100%;
+    height: calc(100% + 10px);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+}
 .run-brand .session-exit { border-color: transparent; }
 .session-home { max-width: none; padding-top: 16px; }
 .session-home .account-summary {
@@ -523,6 +542,8 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .session-home thead { background: var(--fill-gray); font-size: 13px; }
 .session-home :is(th, td) { padding: 8px 12px; }
 .session-home tbody tr { border: 0; border-bottom: 1px solid var(--fill-gray); }
+.session-home tbody tr:has(:focus-visible) { background: var(--fill-gray); }
+.session-home tbody tr:has(:focus-visible) .browse-graphs { background: transparent; }
 .session-home tbody tr:has([aria-expanded="true"]) { border-bottom: 0; }
 .session-home .access-list tr > :nth-child(2) { width: 8rem; text-align: left; }
 .session-home .access-list tr > :nth-child(3) { width: 56%; text-align: left; }
@@ -540,12 +561,11 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .session-home thead th:nth-child(3) { position: absolute; clip-path: inset(50%); width: 1px; }
   .session-home tbody :is(th, td) { padding-block: 4px; }
   .session-home .run-choices { gap: 4px; margin-right: -4px; }
-  .session-home .run-choices .run-choice { margin-left: 0; }
 }
 @media (max-width: 550px) {
   .run-brand .session-preferences { flex-basis: 100%; gap: 0; }
   .run-brand .themes legend { position: absolute; clip-path: inset(50%); }
-  .run-brand .themes label { padding-inline: 4px; gap: 4px; }
+  .run-brand .themes label { padding-inline: 6px; gap: 4px; min-width: 54px; }
   .run-brand .session-exit { padding-inline: 4px; }
   .session-home .account-summary { gap: 8px; padding: 12px; margin-bottom: 20px; }
   .session-home .account-summary dl { flex-basis: 100%; gap: 12px 24px; }

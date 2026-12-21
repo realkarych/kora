@@ -130,6 +130,25 @@ export async function runListChecks(output: string) {
     assert.equal(reads, 2)
     assert.equal(await refresh.count(), 0)
     assert(await names.evaluate(el => el === document.activeElement))
+
+    const dark = page.getByRole('radio', { name: 'Dark' })
+    const system = page.getByRole('radio', { name: 'System' })
+
+    await system.press('ArrowLeft')
+
+    assert(await dark.isChecked())
+    assert(await dark.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'))
+    assert(await page.getByRole('radio').evaluateAll(inputs => inputs.every(input => {
+      const box = input.getBoundingClientRect()
+      return box.width >= 44 && box.height >= 44 && document.elementFromPoint(box.x + 22, box.y + 22) === input
+    })))
+
+    await page.emulateMedia({ forcedColors: 'active' })
+    await dark.press('ArrowRight')
+
+    assert(await system.isChecked())
+    assert(await system.evaluate(el => getComputedStyle(el).appearance !== 'none'))
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     diagnostics.check()
   })
 

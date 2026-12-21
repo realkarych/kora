@@ -26,7 +26,7 @@ Personal HTTP requests that change state, including sign-out, use `strict-origin
 
 ### Finding work in a namespace
 
-**Your session** keeps theme and sign-out controls in the header while access loads. Each namespace row groups **Graphs**, **Runs**, available review queues and **Open run by ID** under **Actions**. The **Transcripts** column reports the grant separately. Opening a view keeps the selected namespace in the header. The server still checks each request.
+**Your session** keeps theme and sign-out controls in the header while access loads. Use the arrow keys to switch between System, Light and Dark. In forced colors the theme selector uses native radio buttons. Each namespace row groups **Graphs**, **Runs**, available review queues and **Open run by ID** under **Actions**. The **Transcripts** column reports the grant separately. Opening a view keeps the selected namespace in the header. The server still checks each request.
 
 If the account has no readable namespaces, check which account is signed in. A team member needs Viewer access. After the grant changes, choose **Refresh access** to load the first page again.
 
