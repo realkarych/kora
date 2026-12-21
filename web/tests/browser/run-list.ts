@@ -163,6 +163,27 @@ export async function runListChecks(output: string) {
     assert(await page.getByText(run.graph_account_id).isVisible())
 
     await appearance(page, output, 'run-list')
+    const filters = button('Filters')
+    const form = page.getByRole('form', { name: 'Filter runs' })
+
+    assert.equal(await filters.getAttribute('aria-expanded'), 'false')
+    assert.equal(await form.count(), 0)
+    assert(await page.locator('[data-run]').first().evaluate(element => element.getBoundingClientRect().bottom <= 640))
+
+    await filters.press('Enter')
+
+    assert.equal(await filters.getAttribute('aria-expanded'), 'true')
+    assert(await form.isVisible())
+    const graphField = page.getByLabel('Graph', { exact: true }).first()
+    await graphField.fill('unfinished')
+    const before = queries.length
+
+    await button('Refresh runs').click()
+    await page.getByText(previous.graph_version_id).waitFor()
+
+    assert.equal(queries.length, before + 1)
+    assert.equal(queries.at(-1)?.has('graph'), false)
+    assert.equal(await graphField.inputValue(), 'unfinished')
     const target = button('Target history for ' + run.target_key).first()
     await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
     const statusFilter = page.getByRole('combobox', { name: 'Status' })
@@ -183,6 +204,11 @@ export async function runListChecks(output: string) {
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', target: run.target_key })
 
     const count = queries.length
+    const active = button('Filters (1)')
+    assert.equal(await active.getAttribute('aria-expanded'), 'false')
+    assert(await page.getByText('Target ' + run.target_key, { exact: true }).isVisible())
+
+    await active.click()
     await page.getByLabel('Graph', { exact: true }).first().fill('orders')
     await statusFilter.selectOption('running')
     await page.getByLabel('From (UTC)').fill('2026-12-15T00:00')
@@ -269,9 +295,17 @@ export async function runListChecks(output: string) {
 
     await page.getByText(/No runs match/u).waitFor()
 
-    await button('Clear').click()
+    await button('Clear filters').click()
 
     await page.getByText(/No runs in this namespace/u).waitFor()
+    assert.equal(queries.at(-1)?.has('target'), false)
+    await button('Filters').click()
+    await graphField.fill('draft')
+
+    await button('Clear').click()
+    await page.getByText(/No runs in this namespace/u).waitFor()
+
+    assert.equal(await graphField.inputValue(), '')
 
     reply = route => route.fulfill(rows([{ ...run, graph_account_revision: null }]))
 

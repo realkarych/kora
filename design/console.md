@@ -20,6 +20,10 @@ The [session client](../web/src/api/currentSession.ts) reads `kora_csrf` only on
 
 Personal HTTP requests that change state, including sign-out, use `strict-origin` so Safari sends the exact Origin. These requests stay on the same origin and refuse redirects. The page keeps its `no-referrer` policy for navigation.
 
+### Finding work in a namespace
+
+**Your session** keeps theme and sign-out controls in the header while access loads. Each namespace row groups **Graphs**, **Runs**, available review queues and **Open run by ID** under **Actions**. The **Transcripts** column reports the grant separately. Opening a view keeps the selected namespace in the header. The server still checks each request.
+
 ### Reviewing a team result
 
 The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.
@@ -63,6 +67,8 @@ On **Your session**, choose [Runs](../web/src/RunList.tsx) beside a namespace. T
 Open a run and choose **Back to runs** to reread the same page with the applied filters. The console restores the scroll position and focuses the selected run if it remains on the page. Otherwise it focuses the list heading. Each Runs entry in browser history retains the namespace, applied filters, cursor, selection and offset. Back, Forward and Reload validate these values and request the authorized page again. Choosing **Your session** clears the current selection.
 
 When the window regains focus, both **Runs** and **Commit reviews** hide the current data and recheck access. The console restores the scroll position, open disclosures (including expanded JSON) and keyboard focus without moving focus away from a control you chose during the check.
+
+On a narrow screen, **Filters** opens the form above the first run. Applying valid filters closes the form and shows the active values, including the UTC bounds. **Clear filters** restores the full list. **Refresh runs** reads the current page with its applied filters and keeps unfinished edits in the form.
 
 ### Reading a known run
 

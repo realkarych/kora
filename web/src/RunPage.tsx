@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
 import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
-import SessionPanel from './SessionPanel'
+import SessionPanel, { SessionPreferences } from './SessionPanel'
 import RunList from './RunList'
 import BoundInbox from './BoundInbox'
 import Inbox from './Inbox'
@@ -184,7 +184,8 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           <circle cx="18" cy="5" r="2" /><circle cx="18" cy="19" r="2" />
         </svg>
         <strong>kora</strong>
-        {scope && <><span>Namespace</span><code>{scope.namespace}</code></>}
+        {!scope && !browser && enabled && <SessionPreferences theme={theme} chooseTheme={setTheme} signOut={() => { void signOut() }} />}
+        {(scope || browser) && <><span>Namespace</span><code>{scope?.namespace ?? browser?.namespace}</code></>}
         {browser && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}
         {scope && enabled && <button type="button" className="session-return" onClick={() => {
           if (marker !== csrfToken()) expire()
@@ -198,7 +199,6 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         </button>}
       </div>
       <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : view ?? 'Your session'}</h1>
-      {browser && <code className="run-id">{browser.namespace}</code>}
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>

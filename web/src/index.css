@@ -470,7 +470,80 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-.run-brand .graph-exit { margin-left: auto; border-color: transparent; }
+.run-brand:has(.session-preferences) { flex-wrap: wrap; gap: 0 8px; }
+.run-brand .session-preferences {
+  align-items: center;
+  gap: 4px 16px;
+  margin: 0 0 0 auto;
+}
+.run-brand .themes { gap: 2px; }
+.run-brand .themes legend {
+  float: left;
+  margin-right: 8px;
+  font: 14px/44px var(--font-sans);
+  color: var(--muted);
+}
+.run-brand .themes label { padding-inline: 8px; }
+.run-brand .themes label:has(:checked) { color: var(--accent); }
+.run-brand .themes input { accent-color: var(--accent); }
+.run-brand .session-exit { border-color: transparent; }
+.session-home { max-width: none; padding-top: 16px; }
+.session-home .account-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  min-height: 72px;
+  margin-bottom: 28px;
+  padding: 12px 16px;
+  background: var(--fill-gray);
+}
+.session-home .account-summary:empty { min-height: var(--ready-height, 72px); }
+.session-home .account-summary p, .session-home .account-summary dt {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.session-home .account-summary dl { display: flex; gap: 16px 40px; margin: 0; }
+.session-home .account-summary dl div { display: block; padding: 0; border: 0; }
+.session-home .account-summary dd { line-height: 24px; }
+.namespace-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.namespace-heading p { color: var(--muted); }
+.session-home .access-list { padding: 0; border: 0; }
+.session-home table { margin-top: 12px; table-layout: fixed; }
+.session-home thead { background: var(--fill-gray); font-size: 13px; }
+.session-home :is(th, td) { padding: 8px 12px; }
+.session-home tbody tr { border: 0; border-bottom: 1px solid var(--fill-gray); }
+.session-home tbody tr:has([aria-expanded="true"]) { border-bottom: 0; }
+.session-home .access-list tr > :nth-child(2) { width: 8rem; text-align: left; }
+.session-home .access-list tr > :nth-child(3) { width: 56%; text-align: left; }
+.session-home .run-choices { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin-left: -8px; }
+.session-home .browse-graphs { text-decoration: none; margin: 0; }
+.session-home th .browse-graphs { padding: 0; }
+.session-home th code { font-size: 14px; line-height: 20px; }
+.session-home .run-choices .run-choice { margin: 0 0 0 auto; padding-inline: 10px; }
+.session-home .run-choices .browse-graphs:first-child { font-weight: bold; }
+.session-home .browse-graphs:hover { text-decoration: underline; }
+@media (max-width: 840px) {
+  .session-home tr { display: grid; grid-template-columns: minmax(0, 1fr) 7rem; align-items: center; }
+  .session-home .access-list tr > :nth-child(2) { width: auto; text-align: right; }
+  .session-home .access-list tr > :nth-child(3), .session-home .chosen-run td { grid-column: 1 / -1; width: auto; }
+  .session-home thead th:nth-child(3) { position: absolute; clip-path: inset(50%); width: 1px; }
+  .session-home tbody :is(th, td) { padding-block: 4px; }
+  .session-home .run-choices { gap: 4px; margin-right: -4px; }
+  .session-home .run-choices .run-choice { margin-left: 0; }
+}
+@media (max-width: 550px) {
+  .run-brand .session-preferences { flex-basis: 100%; gap: 0; }
+  .run-brand .themes legend { position: absolute; clip-path: inset(50%); }
+  .run-brand .themes label { padding-inline: 4px; gap: 4px; }
+  .run-brand .session-exit { padding-inline: 4px; }
+  .session-home .account-summary { gap: 8px; padding: 12px; margin-bottom: 20px; }
+  .session-home .account-summary dl { flex-basis: 100%; gap: 12px 24px; }
+}
+
+.run-brand .graph-exit { flex: none; margin-left: auto; border-color: transparent; }
 .graph-catalog {
   max-width: 72rem;
   margin: 28px 0;
@@ -569,7 +642,6 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .graph-parameters button[type="submit"] { width: 100%; }
 }
 
-.run-timeline .inbox-link { margin: 0 0 0 16px; }
 .inbox { overflow-wrap: anywhere; }
 .inbox .graph-toolbar { justify-content: space-between; margin-bottom: 20px; }
 .inbox .graph-toolbar button { margin: 0; }

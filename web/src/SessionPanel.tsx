@@ -47,6 +47,19 @@ function LoadingAccess() {
   return <div className="pending-grants">{delayed && <p role="status">Loading…</p>}</div>
 }
 
+export function SessionPreferences({ theme, chooseTheme, signOut }: Pick<Props, 'theme' | 'chooseTheme' | 'signOut'>) {
+  return <div className="session-preferences">
+    <fieldset className="themes">
+      <legend>Theme</legend>
+      {themes.map(option => <label key={option}>
+        <input type="radio" name="theme" checked={option === theme} onChange={() => { chooseTheme(option) }} />
+        {option.charAt(0).toUpperCase() + option.slice(1)}
+      </label>)}
+    </fieldset>
+    <button className="session-exit" type="button" onClick={signOut}>Sign out</button>
+  </div>
+}
+
 export default function SessionPanel({ access, dialog, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
   const commits = !dialog && boundEnabled()
   const panel = useRef<HTMLDialogElement>(null)
@@ -93,26 +106,18 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
     turn.current = true
     load(position)
   }
-  const content = <div className="session-panel">
-    <div className="session-toolbar">
-      <h2 id="account-title">Account and access</h2>
-      {dialog && <button type="button" aria-label="Close account" onClick={close}>×</button>}
-    </div>
-    <p>Time zone <bdi>{zone}</bdi></p>
-    <div className="session-preferences">
-      <fieldset className="themes">
-        <legend>Theme</legend>
-        {themes.map(option => <label key={option}>
-          <input type="radio" name="theme" checked={option === theme} onChange={() => { chooseTheme(option) }} />
-          {option.charAt(0).toUpperCase() + option.slice(1)}
-        </label>)}
-      </fieldset>
-      <button className="session-exit" type="button" onClick={signOut}>Sign out</button>
-    </div>
+  const content = <div className={dialog ? 'session-panel' : 'session-panel session-home'}>
+    {dialog && <>
+      <div className="session-toolbar">
+        <h2 id="account-title">Account and access</h2>
+        <button type="button" aria-label="Close account" onClick={close}>×</button>
+      </div>
+      <p>Time zone <bdi>{zone}</bdi></p>
+      <SessionPreferences theme={theme} chooseTheme={chooseTheme} signOut={signOut} />
+    </>}
     <div className="account-summary" ref={summary} aria-hidden={!page}>
       {page && <>
-        <p>Signed in as</p>
-        <bdi data-personal="">{page.owner}</bdi>
+        <div><p>Signed in as</p><bdi data-personal="">{page.owner}</bdi></div>
         <dl>
           <div><dt>Approve</dt><dd data-personal="">{page.approve ? 'Yes' : 'No'}</dd></div>
           <div><dt>Publish platform settings</dt><dd data-personal="">{page.platform ? 'Yes' : 'No'}</dd></div>
@@ -120,15 +125,16 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
       </>}
     </div>
     <div className="access-list" aria-busy={!access}>
-      <h3 ref={grants} tabIndex={-1}>Namespaces</h3>
+      <div className="namespace-heading">
+        {dialog ? <h3 ref={grants} tabIndex={-1}>Namespaces</h3> : <h2 ref={grants} tabIndex={-1}>Namespaces</h2>}
+        {page && <p>Observed <HistoryTime timestamp={page.observed_at} />{!dialog && <> · <bdi>{zone}</bdi></>}</p>}
+      </div>
       {!access ? <LoadingAccess /> : access.kind === 'ready' ? <>
-        <p>Observed <HistoryTime timestamp={access.page.observed_at} /></p>
-        {!dialog && access.page.items.length > 0 && <p>Choose a namespace to browse graphs, find runs or open a run by ID.</p>}
         {access.page.items.length === 0
           ? <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
           : <table>
             <thead><tr><th scope="col">Name</th><th scope="col">Transcripts</th>
-              {!dialog && <th scope="col">Run</th>}
+              {!dialog && <th scope="col">Actions</th>}
             </tr></thead>
             <tbody>{access.page.items.map((item, index) => <Fragment key={item.name}>
               <tr>
@@ -136,17 +142,16 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
                   : <button type="button" className="browse-graphs" onClick={() => { browse(item.name, 'Graphs') }}>
                     <code data-personal="">{item.name}</code>
                   </button>}</th>
-                <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span>
-                  {!dialog && item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs inbox-link"
-                    onClick={() => { browse(item.name, 'Inbox') }}>Inbox</button>}
-                  {commits && item.transcripts && <button type="button" className="browse-graphs commit-choice"
-                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Commit reviews') }}>Commit reviews</button>}
-                </td>
+                <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span></td>
                 {!dialog && <td><div className="run-choices">
                   <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
                     onClick={() => { browse(item.name, 'Graphs') }}>Graphs</button>
                   <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
                     onClick={() => { browse(item.name, 'Runs') }}>Runs</button>
+                  {item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs"
+                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Inbox') }}>Inbox</button>}
+                  {commits && item.transcripts && <button type="button" className="browse-graphs"
+                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Commit reviews') }}>Commit reviews</button>}
                   <button type="button" className="run-choice" aria-expanded={choice?.name === item.name}
                     aria-describedby={`grant-${String(index)}`} onClick={event => {
                       setChoice(choice?.name === item.name ? null : {

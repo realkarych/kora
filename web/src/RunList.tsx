@@ -44,13 +44,21 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   const [query, change] = useState<RunQuery>(position ?? { filters: empty, cursor: null })
   const [selected, select] = useState(position?.selected)
   const [error, warn] = useState('')
+  const [expanded, expand] = useState(false)
   const [view, show] = useState<Awaited<ReturnType<typeof readRuns>> | null>(null)
   const section = useRef<HTMLElement>(null)
   const recheck = useRef<(() => void) | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const restore = useRef(position?.offset)
   const { filters, cursor } = query
-  const filtered = Object.values(filters).some(Boolean)
+  const applied = [
+    filters.graph && 'Graph ' + filters.graph,
+    filters.target && 'Target ' + filters.target,
+    filters.status && 'Status ' + filters.status,
+    filters.since && 'From ' + filters.since.replace('T', ' ') + ' UTC',
+    filters.until && 'Before ' + filters.until.replace('T', ' ') + ' UTC',
+  ].filter(Boolean)
+  const filtered = applied.length > 0
   const targetOnly = filters.target && !filters.graph && !filters.status && !filters.since && !filters.until
 
   useLayoutEffect(() => {
@@ -114,6 +122,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       return
     }
     recheck.current = null
+    expand(false)
     edit(next)
     select(undefined)
     show(null)
@@ -130,14 +139,20 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   return <section ref={section} className="run-list" data-local={personal} data-personal="" aria-label="Namespace runs"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
-      <button type="button" onClick={close}>Back to session</button>
-      <button type="button" onClick={() => { apply(filters, cursor) }}>Refresh runs</button>
+      <button type="button" onClick={close} aria-label="Back to session">Back<span> to session</span></button>
+      <button type="button" className="filters-toggle" aria-expanded={expanded} aria-controls="run-filters"
+        onClick={() => { expand(!expanded) }}>Filters{filtered && ` (${String(applied.length)})`}</button>
+      <button type="button" aria-label="Refresh runs" onClick={() => {
+        show(null)
+        change({ filters, cursor })
+      }}>Refresh<span> runs</span></button>
     </div>
     <RunDestination namespace={namespace} busy={false} visit={(selected, offset) => {
       if (marker !== csrfToken()) { expire(); return false }
       return visit({ namespace, filters, cursor, selected, offset })
     }} />
-    <form className="run-filters" aria-label="Filter runs" autoComplete="off" onSubmit={event => { event.preventDefault(); apply(draft) }}>
+    <form className="run-filters" id="run-filters" data-expanded={expanded} aria-label="Filter runs" autoComplete="off"
+      onSubmit={event => { event.preventDefault(); apply(draft) }}>
       <label>Graph<input maxLength={64} spellCheck={false} {...field('graph')} /></label>
       {!personal && <label>Target<input maxLength={256} spellCheck={false} {...field('target')} /></label>}
       <label>Status<select {...field('status')}><option value="">All statuses</option>
@@ -148,6 +163,10 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       <div><button type="submit">Apply filters</button>
         <button type="button" onClick={() => { apply(empty) }}>Clear</button></div>
     </form>
+    {filtered && !expanded && <div className="active-filters">
+      <p>{applied.join(' · ')}</p>
+      <button type="button" onClick={() => { apply(empty) }}>Clear filters</button>
+    </div>}
     {error && <p role="alert">{error}</p>}
     <div className="runs-caption">
       <h2 ref={heading} tabIndex={-1}>{targetOnly ? <>Target history across versions · <code>{filters.target}</code></>
