@@ -421,7 +421,15 @@ class TeamHttpWorkerLoop:
             self.control, claim, lease, self.executor, self.clock
         ):
             return None
-        if lease.desired_state != "run" or lease.mode != "execute":
+        if (
+            lease.desired_state != "run"
+            or lease.mode != "execute"
+            or lease.publication is not None
+            or (
+                self.registration.runtime == "docker"
+                and lease.grant_history != claim.grant_history
+            )
+        ):
             raise WorkerExecutionRefused()
 
         now = self.clock.now()

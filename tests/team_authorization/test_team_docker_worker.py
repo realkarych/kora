@@ -1175,20 +1175,25 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
             assert calls[-1].endswith("/heartbeat")
             assert not reported
         elif closing_refusal:
-            assert len(heartbeats) == 2
+            assert len(heartbeats) == 3
+            assert heartbeats[0].evidence is None
+            assert heartbeats[1].evidence is None
             assert heartbeats[-1].evidence is not None
             assert not reported
         elif mode == "lingering":
             assert state.containers
             assert state.volumes
-            assert len(heartbeats) == 1
+            assert len(heartbeats) == 2
             assert heartbeats[0].evidence is None
+            assert heartbeats[1].evidence is None
             assert not reported
         else:
             assert not state.containers
             assert not state.volumes
-            assert len(heartbeats) == 2
-            closure = heartbeats[1].evidence
+            assert len(heartbeats) == 3
+            assert heartbeats[0].evidence is None
+            assert heartbeats[1].evidence is None
+            closure = heartbeats[2].evidence
             assert closure is not None
             assert closure.runtime is not None
             assert closure.runtime.scope == EvidenceScope.CONTAINER_CGROUP_V2
