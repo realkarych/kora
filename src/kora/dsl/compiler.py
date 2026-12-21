@@ -45,8 +45,15 @@ class CompileFindings:
             location = finding.location
             if location is None or location.file != SOURCE_LABEL:
                 return finding
-            source = SourceLocation(file=label, line=location.line)
-            return finding.model_copy(update={"location": source})
+            return Diagnostic(
+                code=finding.code,
+                message=finding.message,
+                path=finding.path,
+                location=SourceLocation(file=label, line=location.line),
+                offset=finding.offset,
+                node=finding.node,
+                hint=finding.hint,
+            )
 
         displayed = replace(
             self.diagnostics,

@@ -100,14 +100,12 @@ class RunInputsRoute:
                     ARTIFACT_PREVIEW_MAX_BYTES,
                 )
             params = None
-            if payload is not None and lexical_depth_valid(
-                payload, ARTIFACT_JSON_MAX_DEPTH
-            ):
-                params = OpaqueObject(
-                    decode_run_input_value(
-                        payload, max_bytes=ARTIFACT_PREVIEW_MAX_BYTES
-                    )
+            if payload is not None:
+                decoded = decode_run_input_value(
+                    payload, max_bytes=ARTIFACT_PREVIEW_MAX_BYTES
                 )
+                if lexical_depth_valid(payload, ARTIFACT_JSON_MAX_DEPTH):
+                    params = OpaqueObject(decoded)
             inputs = RunInputs(
                 run_id=run,
                 graph=graph.name,

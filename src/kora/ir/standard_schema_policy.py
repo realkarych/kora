@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Literal, Never, cast
@@ -136,4 +136,4 @@ class SchemaDecision:
     outcome: Literal["valid", "invalid", "refused"]
     reason: Reason | Literal["none"] = "none"
     accounting: SchemaAccounting = SchemaAccounting()
-    issue: ParameterIssue | None = None
+    issue: ParameterIssue | None = field(default=None, repr=False)

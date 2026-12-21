@@ -559,6 +559,7 @@ async def test_inspect_an_older_graph_without_changing_the_default(
         current = await publish(client, revision=2)
         foreign = await publish(client, "alternate")
         path = PATH + "/report"
+        other_path = path.replace("default", "other")
         env = {
             "KORA_URL": origin,
             "KORA_TOKEN": VIEWER_CREDENTIAL,
@@ -606,9 +607,10 @@ async def test_inspect_an_older_graph_without_changing_the_default(
                 await http.get(path, params={"graph_version": version})
                 for version in (foreign, "gv_" + "0" * 26)
             ]
+            denied = await http.get(other_path, params={"graph_version": older})
             hidden.append(
                 await http.get(
-                    path.replace("default", "other"),
+                    other_path,
                     params={"graph_version": older},
                     headers=authorization("other"),
                 )
@@ -647,6 +649,8 @@ async def test_inspect_an_older_graph_without_changing_the_default(
         == "API001"
     )
     assert PRIVATE.encode() not in stderr + cli[0].stdout + cli[1].stdout
+    assert denied.status_code == 404
+    assert denied.json()["error"]["code"] == "API001"
     assert all(
         response.status_code == 404 and response.json()["error"]["code"] == "API001"
         for response in hidden

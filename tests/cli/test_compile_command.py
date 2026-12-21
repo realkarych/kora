@@ -653,7 +653,7 @@ def test_cli_compile_refuses_outside_the_early_grammar(
         "file:private.py",
         "dir\\private.py",
         "a" * 126 + ".py",
-        "..py",
+        "bad..py",
         "a..b.py",
     ],
 )

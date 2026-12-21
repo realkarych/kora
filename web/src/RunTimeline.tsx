@@ -215,7 +215,7 @@ export default function RunTimeline({
         returning.current = null
         follow(null)
       }
-      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination'))) {
+      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
         restore.current = true
       }
       setView(failure)

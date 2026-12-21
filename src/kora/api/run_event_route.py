@@ -122,22 +122,38 @@ DEBUG_KINDS = frozenset(
 def _debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent:
     if fields is None:
         return event
+    selected = event.selected_targets
+    reason = event.reason
     if event.kind == "branch.selected":
-        if isinstance(fields.targets, str):
+        if not isinstance(fields.targets, str):
+            return event
+        try:
+            selected = TARGETS.validate_json(fields.targets)
+        except ValidationError:
+            return event
+    else:
+        for raw in (fields.reason, fields.error_class, fields.deadline, fields.failure):
+            if not isinstance(raw, str):
+                continue
             try:
-                selected = TARGETS.validate_json(fields.targets)
-            except ValidationError:
-                return event
-            return event.model_copy(update={"selected_targets": selected})
-        return event
-    for raw in (fields.reason, fields.error_class, fields.deadline, fields.failure):
-        if isinstance(raw, str):
-            try:
-                safe = REASON.validate_json(raw)
+                reason = REASON.validate_json(raw)
             except ValidationError:
                 continue
-            return event.model_copy(update={"reason": safe})
-    return event
+            break
+        else:
+            return event
+    return RunEvent(
+        id=event.id,
+        kind=event.kind,
+        at=event.at,
+        actor=event.actor,
+        run_id=event.run_id,
+        node_instance_id=event.node_instance_id,
+        attempt_id=event.attempt_id,
+        node_path=event.node_path,
+        selected_targets=selected,
+        reason=reason,
+    )
 
 
 def decode_run_event(row: NativeRunEvent, run: str) -> RunEvent:

@@ -360,13 +360,19 @@ async def test_denied_inputs_skip_storage_and_disconnect_releases_snapshot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing", [True, False])
+@pytest.mark.parametrize(
+    ("side_row", "payload"),
+    [
+        (False, b'{"x":"private-input-canary"}'),
+        (True, b'{"x":"private-input-canary","x":false}'),
+        (True, b'{"x":"private-input-canary'),
+    ],
+    ids=["missing", "duplicate-key", "unterminated"],
+)
 async def test_inputs_fail_closed_on_missing_or_invalid_saved_bytes(
-    database: Database, api_capture: Capture, missing: bool
+    database: Database, api_capture: Capture, side_row: bool, payload: bytes
 ) -> None:
-    binding = await seed(
-        database, params=b'{"x":"private-input-canary","x":false}', side_row=not missing
-    )
+    binding = await seed(database, params=payload, side_row=side_row)
     await token(database, binding.namespace_id, transcripts=True)
     app = create_application(
         StaticTokenAuthenticator({}, database),
