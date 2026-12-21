@@ -25,6 +25,8 @@ export function rememberRecheck(panel: HTMLElement) {
   const active = document.activeElement
   const key = active && panel.contains(active) ? focusKey(active) : null
   const innerOffset = active?.scrollTop ?? 0
+  const selection = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === 'search')
+    ? { start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection } : null
   const disclosures = new Map(Array.from(panel.querySelectorAll('details'), element =>
     [element.dataset.disclosure, element.open] as const))
 
@@ -39,8 +41,11 @@ export function rememberRecheck(panel: HTMLElement) {
     const replacement = key && Array.from(panel.querySelectorAll<HTMLElement>('[data-focus], [data-run], pre'))
       .find(element => focusKey(element) === key)
     if (replacement) {
-      replacement.scrollTop = innerOffset
       replacement.focus({ preventScroll: true })
+      if (selection && (replacement instanceof HTMLTextAreaElement || (replacement instanceof HTMLInputElement && replacement.type === 'search'))) {
+        replacement.setSelectionRange(selection.start, selection.end, selection.direction ?? 'none')
+      }
+      replacement.scrollTop = innerOffset
     } else {
       panel.querySelector<HTMLElement>('[role="alert"][tabindex], h2')?.focus({ preventScroll: true })
     }
@@ -106,7 +111,7 @@ export class RunNavigation {
   }
 
   openList(namespace: string, graph = '', selected = '') {
-    if (graph && !this.displayed) return false
+    if (selected && !this.displayed) return false
     const filters = { graph, target: '', status: '', since: '', until: '' }
     return this.push('/console/session', window.scrollY, { namespace, selected, filters, cursor: null, offset: 0 })
   }

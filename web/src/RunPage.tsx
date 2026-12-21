@@ -228,6 +228,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         expire={expire} close={exitBrowser} position={navigation.listPosition()}
         visit={position => navigate(() => navigation.fromList(position))} />}
       {browser?.view === 'Graphs' && <GraphCatalog initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={endGraphSession}
+        runs={graph => { navigate(() => navigation.openList(browser.namespace, graph)) }}
         close={exitBrowser} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
       {!browser && (!scope || open) && <SessionPanel access={access} dialog={open} close={close}
         browse={(namespace, view) => {

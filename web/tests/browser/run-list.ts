@@ -137,6 +137,49 @@ export async function runListChecks(output: string) {
 
     diagnostics.check()
   }, true)
+
+  await journey('enabled', async (page, diagnostics) => {
+    const queries: URLSearchParams[] = []
+    const search = page.getByRole('searchbox', { name: 'Filter graphs on this page' })
+    const history = page.getByRole('button', { name: 'View runs' })
+    const items = [
+      { graph: 'inventory', graph_version_id: previous.graph_version_id, number: 1 },
+      { graph: run.graph, graph_version_id: run.graph_version_id, number: 2 },
+    ]
+    await page.route(origin + root + 'launchable-graphs?**', route =>
+      route.fulfill({ json: { items, next_cursor: 'more' } }))
+    await page.route(origin + root + 'runs?**', (route, request) => {
+      queries.push(new URL(request.url()).searchParams)
+      return route.fulfill({ json: { items: [run, previous], next_cursor: null, observed_at: observed } })
+    })
+
+    await page.goto(session)
+    await page.getByRole('button', { name: 'default', exact: true }).click()
+    await search.fill('absent')
+
+    assert(await page.getByText('No matching graphs on this page.').isVisible())
+    assert(await page.getByRole('button', { name: 'Next page', exact: true }).isVisible())
+    assert.equal(await history.count(), 0)
+
+    await search.fill(' ORDe ')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+
+    assert.equal(await history.count(), 1)
+    assert(await history.evaluate(el => el === document.activeElement))
+    assert.equal(await history.getAttribute('aria-describedby'), run.graph_version_id)
+    assert.equal(queries.length, 0)
+
+    await page.keyboard.press('Enter')
+    await page.getByText('elena (user)').waitFor()
+
+    assert.equal(queries.length, 1)
+    assert.deepEqual(Object.fromEntries(queries[0] ?? []), { limit: '50', graph: run.graph })
+    assert.equal(await page.locator('[data-run]').count(), 2)
+    assert.equal(page.url(), session)
+    diagnostics.check()
+  })
+
   await journey('Enabled', async (page, diagnostics) => {
     const listing = origin + root + 'runs'
     const button = (name: string) => page.getByRole('button', { name, exact: true })

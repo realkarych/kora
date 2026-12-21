@@ -275,11 +275,38 @@ export async function graphLaunchChecks(output: string) {
     await page.getByText('Full release with input schema').click()
 
     assert.match(await page.locator('pre').innerText(), /"minimum":0\.5/u)
+    await raw.focus()
+    await raw.evaluate(element => {
+      if (element instanceof HTMLTextAreaElement) element.setSelectionRange(2, 8, 'backward')
+    })
     const recheck = page.waitForResponse(origin + details)
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await recheck
 
     assert.equal(await raw.inputValue(), '{"secret":"draft"}')
+    assert(await raw.evaluate(element => element === document.activeElement))
+    assert.deepEqual(await raw.evaluate(element => element instanceof HTMLTextAreaElement
+      && [element.selectionStart, element.selectionEnd, element.selectionDirection]), [2, 8, 'backward'])
+    assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
+
+    const release = new AbortController()
+    read = async route => {
+      await once(release.signal, 'abort')
+      await respond(route, 'request', { ...graph, params_schema: {} })
+    }
+    const rechecking = page.waitForRequest(origin + details)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await rechecking
+    await page.getByText('Loading parameters…').waitFor()
+
+    assert.equal(await raw.count(), 0)
+
+    await back.focus()
+    release.abort()
+    await raw.waitFor()
+
+    assert(await back.evaluate(element => element === document.activeElement))
+
     read = route => respond(route, 'denied')
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await page.getByText(/need Operator access/u).waitFor()

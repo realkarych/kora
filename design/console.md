@@ -58,11 +58,15 @@ Returning to the window hides the review during the access check. Feedback survi
 
 Sign in through OIDC or open the personal console with `kora open` and choose **Graphs** beside a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. An empty page can still offer **Next page**. If the whole list is empty, publish a graph with `kora deploy` and choose **Refresh graphs**. If a publication or rollback changed the default before the form opened, reload the list and choose again.
 
+**Filter graphs on this page** matches part of a graph name, ignoring case. The filter stays in the catalog while inspecting a release and paging. It does not query other pages. Choose **View runs** to see the namespace's run history for that graph across versions.
+
 The [form](../web/src/GraphParameters.tsx) marks the default version and shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. Inside strings, use `\n` for line breaks and `\t` for tabs. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission. Each input references its description and any local error. An invalid submission moves focus to the affected field and scrolls its inline message into view. For a rejected launch, Kora shows the bounded field path, rule and expectation supplied with `API003` when available. Tab into the expanded schema to scroll it with the keyboard.
 
 **Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page without reloading the console and moves keyboard focus to the **Run history** heading. Back returns to **Your session**. The latest event page follows progress automatically. Choose **Reload latest** to check immediately. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. A 403 can arrive after the server records a run. In this case the console clears the form and warns the operator to check for an existing run. Leaving the form discards the key and the draft. Starting again can create a second run.
 
 A 401 or 403 during submission or an access recheck discards the draft and retry key even when the response body is unreadable. A 401 requires a new sign-in. After a 403, check your access and look for the run in **Runs** before submitting again.
+
+Returning to the window hides the form until the console rechecks access to the inspected release. For the same editable release, it restores the draft, selected text and expanded schema unless you moved focus elsewhere during the check.
 
 ### Runs and target history
 
