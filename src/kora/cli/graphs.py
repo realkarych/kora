@@ -105,6 +105,7 @@ def report(
     document: Callable[[Result], JsonObject],
     *,
     unknown_hint: str | None = None,
+    api_hints: Mapping[str, str] | None = None,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
@@ -118,6 +119,8 @@ def report(
     except ApiError as error:
         logger.emit(finished, outcome="api_error", code=error.code)
         typer.echo(error.content.decode("utf-8"))
+        if not as_json and api_hints is not None and error.code in api_hints:
+            _stderr(api_hints[error.code])
         raise typer.Exit(EXIT_FAILURE) from None
     except ClientError as error:
         logger.emit(finished, outcome="client_error", code=error.code)
@@ -186,6 +189,11 @@ def set_default_command(
             f"(number {result.response.number})"
         ),
         lambda result: result.document,
+        api_hints={
+            "API002": (
+                "Check the active default with kora launchable-graphs before retrying."
+            )
+        },
     )
 
 
