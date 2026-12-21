@@ -1023,6 +1023,7 @@ def serve_sqlite_api(
     from kora.api.installed_worker import installed_worker_profile
     from kora.api.run_cost_route import RunCostRoute
     from kora.api.run_event_route import RunEventRoute
+    from kora.api.run_inputs_route import RunInputsRoute
     from kora.api.run_list_route import RunListRoute
     from kora.api.serving import (
         ServingFailure,
@@ -1128,6 +1129,7 @@ def serve_sqlite_api(
             deployment,
             run_list=RunListRoute(database, clock),
             run_cost=RunCostRoute(database, clock),
+            run_inputs=RunInputsRoute(database),
             run_events=RunEventRoute(database, clock),
             console=console.routes(database, clock, authentication)
             if console
@@ -1568,6 +1570,11 @@ def compose_application(
     )
     def launchable_graphs(
         graph: Annotated[str | None, typer.Argument(help="Graph to inspect.")] = None,
+        graph_version: str | None = typer.Option(
+            None,
+            "--graph-version",
+            help="Inspect a specific version without changing the default.",
+        ),
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(
             None, "--limit", help="Registry names per page (1-100)."
@@ -1578,7 +1585,14 @@ def compose_application(
         from kora.cli.launchable_graphs import launchable_command
 
         launchable_command(
-            environment, diagnostics, graph, namespace, limit, cursor, as_json
+            environment,
+            diagnostics,
+            graph,
+            graph_version,
+            namespace,
+            limit,
+            cursor,
+            as_json,
         )
 
     @app.command(
@@ -1715,6 +1729,18 @@ def compose_application(
         from kora.cli.cost import cost_command
 
         cost_command(environment, diagnostics, run, namespace, as_json)
+
+    @app.command(
+        name="inputs", help="Read a bounded preview of a run's saved parameters."
+    )
+    def inputs(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.events import inputs_command
+
+        inputs_command(environment, diagnostics, run, namespace, as_json)
 
     @app.command(name="result", help="Read a successful run's saved JSON output.")
     def result(

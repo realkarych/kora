@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -25,12 +25,13 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Register a graph version | `/api/v1/namespaces/{ns}/graphs/{graph}/versions` | Validate, freeze and identify the accepted version |
 | Select a default | `PUT /api/v1/namespaces/{ns}/graphs/{graph}/default-version` | Check the expected current ID and switch future unpinned starts to an active release |
 | Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
-| Inspect inputs | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the current version, its number and its parameter schema |
+| Inspect a release | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the default or requested version, its number and its parameter schema |
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
 | Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
+| Inspect run inputs | `GET /api/v1/namespaces/{ns}/runs/{run}/inputs` | Require current read and transcript access before previewing saved parameters |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
@@ -125,7 +126,11 @@ Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each inten
 
 Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
 
-Both catalog reads require current namespace read access (Viewer in team mode). They check the active default version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
+To inspect the version pinned by a run, use `kora launchable-graphs weekly_report --graph-version gv_ID --json`, `await client.get_launchable_graph("default", "weekly_report", graph_version="gv_ID")` or operating MCP `kora_launchable_graphs(namespace="default", graph="weekly_report", graph_version="gv_ID")`. These send `GET /api/v1/namespaces/default/launchable-graphs/weekly_report?graph_version=gv_ID`. The optional selector applies only to details. Omitting it still reads the active default.
+
+An explicit lookup can return an active or retired release without changing the default. A missing version or a version outside the readable namespace and named graph returns 404 (`API001`). Duplicate or malformed selectors return 422. Clients check that the returned version matches the request. A retired version remains ineligible for starts and default selection.
+
+Both catalog reads require current namespace read access (Viewer in team mode). They check the selected version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
@@ -197,7 +202,7 @@ Invalid authentication returns 401 (`API007`). Paused bindings and lost permissi
 
 When both the console and graph services are enabled, the [console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
 
-The details response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. An unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
+The details route accepts the same optional `graph_version` selector. The response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. A retired release or an unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
 
 The console POST requires the configured origin, matching CSRF cookie and header, an idempotency key and a JSON body pinning `graph_version`. It rejects secret enforcement overrides and query parameters. The server rechecks the session after reading the body. Both entry points share the [trigger handler](../src/kora/api/run_trigger_route.py), including permission, replay, graph account, input and capacity checks. Viewing a release or receiving a run ID grants no result access.
 
@@ -236,6 +241,14 @@ For a [personal comparison](execution.md#personal-comparison), the result identi
 When the console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and enforces the same status and output permissions. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
+
+### Inspect run inputs
+
+Use `kora inputs run_ID [--namespace NS] [--json]`, operating MCP `kora_inputs(namespace="default", run_id="run_ID")` or `await client.get_run_inputs("default", "run_ID")`. The public bearer route is `GET /api/v1/namespaces/{ns}/runs/{run}/inputs`. The hidden `/console/api/v1` mirror requires a live same-origin session and rejects Authorization headers. Neither accepts a query or request body. Worker listeners expose neither route.
+
+For any run status, the [reader](../src/kora/api/run_inputs_route.py) checks namespace read access and the run's membership first. Missing or inaccessible namespaces and missing or foreign runs return 404 (`API001`). A Viewer without `transcripts` in that namespace receives 403 (`API005`). Both paths forbid caching and enforce a five-second deadline and a 1 MiB response limit.
+
+On success the response includes `run_id`, `graph`, `graph_version_id`, `graph_version_number`, `truncated` and `params`. The preview contains the complete saved parameter object up to 16 KiB and 32 levels, counting the outer object as level one. An empty object is a complete preview. Above either bound, `truncated` is true and `params` is null. The CLI without `--json` prints the parameters or a truncation notice.
 
 ### Find runs
 

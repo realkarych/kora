@@ -15,6 +15,8 @@ type PanelProps<T> = {
   label: string
   title: string
   initial: Task<T>
+  explain?: (failure: InspectionFailure) => string | undefined
+  retryLabel?: string
   smaller?: (load: Load<T>) => void
   reset?: () => void
   back?: (load: Load<T>) => void
@@ -41,7 +43,7 @@ function PanelContent<T>({ value, load, children }: {
   return children(value, load)
 }
 
-export function RunPanel<T>({ scope, label, title, initial, smaller, reset, back, applying, children }: PanelProps<T>) {
+export function RunPanel<T>({ scope, label, title, initial, explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -118,12 +120,12 @@ export function RunPanel<T>({ scope, label, title, initial, smaller, reset, back
         {back && <button type="button" className="inspection-back" onClick={() => { back(load) }}>← Back</button>}
         {view === 'loading' ? <p role="status">{applying ? 'Requesting cancellation…' : 'Loading…'}</p>
           : view.kind === 'failed' ? <>
-            <p role="alert"><code>{view.code}</code> {message(view, applying)}
+            <p role="alert"><code>{view.code}</code> {explain?.(view) ?? message(view, applying)}
               {view.requestId && <> Request <code>{view.requestId}</code></>}
               {view.errorRequestId && view.errorRequestId !== view.requestId && <> Error request <code>{view.errorRequestId}</code></>}
             </p>
             <div className="inspection-controls">
-              <button type="button" onClick={start}>{applying === undefined ? 'Retry from first page' : 'Preview again'}</button>
+              <button type="button" onClick={start}>{retryLabel ?? (applying === undefined ? 'Retry from first page' : 'Preview again')}</button>
               {view.status === 409 && smaller && <button type="button" onClick={() => { smaller(load) }}>Try 10 per page</button>}
             </div>
           </> : <PanelContent value={view.value} load={load}>{children}</PanelContent>}

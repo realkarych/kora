@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page, Route } from 'playwright'
 import { boundInboxChecks } from './bound-inbox.ts'
+import { runInspectionChecks } from './run-inspection.ts'
 import { runListChecks } from './run-list.ts'
 import { webRoot } from './build.ts'
 import { inboxFocusChecks } from './inbox-focus.ts'
@@ -73,6 +74,7 @@ function refusal(status: number, code: string) {
 
 export async function graphLaunchChecks(output: string) {
   await runListChecks(output)
+  await runInspectionChecks(output)
   await boundInboxChecks(output)
   const item = {
     version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,

@@ -41,6 +41,7 @@ from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import TriggerHandler
@@ -207,6 +208,7 @@ class ConsoleRoutes:
         run_events: RunEventRoute | None,
         run_result: RunResultRoute | None,
         run_cost: RunCostRoute | None = None,
+        run_inputs: RunInputsRoute | None = None,
         run_actions: RunActionsRoute | None = None,
         run_artifacts: RunArtifactsRoute | None = None,
         artifact_detail: ArtifactDetailRoute | None = None,
@@ -275,11 +277,14 @@ class ConsoleRoutes:
             )
         if run_actions is not None and run_actions.database is not self.database:
             raise ValueError("Console and actions must use the same database.")
+        if run_inputs is not None and run_inputs.database is not self.database:
+            raise ValueError("Console and inputs must use the same database.")
         if run_cost is not None and run_cost.database is not self.database:
             raise ValueError("Console and cost must use the same database.")
         for name, route in (
             (RouteName.CONSOLE_EVENTS, run_events),
             (RouteName.CONSOLE_COST, run_cost),
+            (RouteName.CONSOLE_INPUTS, run_inputs),
             (RouteName.CONSOLE_ACTIONS, run_actions),
             (RouteName.CONSOLE_RESULT, run_result),
             (RouteName.CONSOLE_RUN_ARTIFACTS, run_artifacts),
@@ -574,6 +579,7 @@ class ConsoleRoutes:
         route: RunEventRoute
         | RunResultRoute
         | RunCostRoute
+        | RunInputsRoute
         | RunActionsRoute
         | RunArtifactsRoute,
     ) -> Callable[[str, str, Request], Awaitable[Response]]:

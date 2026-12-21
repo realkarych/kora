@@ -29,6 +29,16 @@ export function EventKind({ event }: { event: RunEvent }) {
   return <bdi>{displayText(event.kind)}</bdi>
 }
 
+export function EventDetails({ event }: { event: RunEvent }) {
+  return <>
+    {event.node_path && <code className="step-path">{event.node_path}</code>}
+    {event.kind === 'branch.selected' && event.selected_targets && <span className="event-targets">
+      Selected targets <code>{event.selected_targets.join(', ') || 'None'}</code>
+    </span>}
+    {event.reason && <span className="event-reason">Reason <code>{event.reason}</code></span>}
+  </>
+}
+
 export function Actor({ event: { actor } }: { event: RunEvent }) {
   return <div className="event-actor">{actor.kind === 'system'
     ? <span>{actor.component} (system)</span>
@@ -125,6 +135,7 @@ function RelatedEvents({ related, selected }: { related: RunEvent[]; selected?: 
       <strong><EventKind event={event} /></strong>
       {selected === event.id && <span className="source-marker">Selected</span>}
       <HistoryTime timestamp={event.at} />
+      <EventDetails event={event} />
       <code>{event.id}</code>
       <Actor event={event} />
     </li>)}
@@ -207,6 +218,7 @@ export default function EventInspector({ source, stepId, events, attempt, busy, 
     {attempt !== null && source.attempt_id !== attempt && <>
       <h3>Selected event</h3>
       <strong><EventKind event={source} /></strong>
+      <EventDetails event={source} />
       <code>{source.id}</code>
       <Actor event={source} />
     </>}

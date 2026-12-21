@@ -23,3 +23,22 @@
   #event-inspector:modal::backdrop { background: rgb(0 0 0 / 32%); }
   body:has(#event-inspector:modal) { overflow: hidden; }
 }
+
+.run-graph {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.run-graph > strong { font-size: 16px; line-height: 24px; }
+.run-graph > code { color: var(--muted); }
+.run-graph > button { color: var(--accent); font-weight: 600; }
+.run-timeline .step-path { color: var(--text); font-weight: 600; font-size: 14px; }
+.event-reason, .event-targets { display: block; color: var(--muted); line-height: 20px; }
+.run-timeline :is(.event-reason, .event-targets) code { display: inline; color: var(--text); }
+
+@media (max-width: 767px) {
+  .run-graph > code { flex-basis: 100%; }
+}

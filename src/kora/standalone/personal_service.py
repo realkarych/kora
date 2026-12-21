@@ -30,6 +30,7 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.serving import (
@@ -176,6 +177,7 @@ class PersonalService:
                 database, self.identifiers, self.profile.limits, personal_codex=True
             ),
             run_cost=RunCostRoute(database, self.clock),
+            run_inputs=RunInputsRoute(database),
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),

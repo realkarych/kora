@@ -167,14 +167,22 @@ async def run_event_scope(
     return bool(await connection.scalar(statement, {"ns": namespace_id, "run": run_id}))
 
 
+class RunGraph(NamedTuple):
+    name: str
+    version_id: str
+    number: int
+    graph_id: str
+
+
 async def read_event_graph(
     connection: AsyncConnection, namespace_id: str, run_id: str
-) -> tuple[str, str, int]:
+) -> RunGraph:
     statement = (
         select(
             bounded_text(connection, graph.c.name, 128),
             bounded_text(connection, graph_version.c.id, 52),
             graph_version.c.number,
+            bounded_text(connection, graph.c.id, 52),
         )
         .select_from(run)
         .join(graph, graph.c.id == run.c.graph_id)
@@ -192,9 +200,10 @@ async def read_event_graph(
         or type(row[0]) is not str
         or type(row[1]) is not str
         or type(row[2]) is not int
+        or type(row[3]) is not str
     ):
         raise RunEventReadRejected()
-    return row[0], row[1], row[2]
+    return RunGraph(row[0], row[1], row[2], row[3])
 
 
 SQLITE_DEBUG = text("""

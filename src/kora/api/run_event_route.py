@@ -189,6 +189,8 @@ def refusal(
         route = current_exchange().route
         if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):
             message = "The saved result exceeded the read limit."
+        elif route in (RouteName.RUN_INPUTS, RouteName.CONSOLE_INPUTS):
+            message = "The run inputs exceeded the read limit."
         elif route in (RouteName.RUN_COST, RouteName.CONSOLE_COST):
             message = "The run cost exceeded the read limit."
         elif route in (RouteName.LAUNCHABLE_GRAPH, RouteName.CONSOLE_GRAPH):
@@ -351,9 +353,7 @@ class RunEventRoute:
                     None if position is None else position.after,
                     query.limit,
                 )
-                graph, version, number = await read_event_graph(
-                    connection, namespace, run_id
-                )
+                graph = await read_event_graph(connection, namespace, run_id)
                 items = tuple(decode_run_event(row, run) for row in native_rows)
                 metadata = await read_event_details(
                     connection,
@@ -377,9 +377,9 @@ class RunEventRoute:
                     after=items[query.limit - 1].id.removeprefix("event_"),
                 ).encode()
             page = RunEventPage(
-                graph=graph,
-                graph_version_id="gv_" + version,
-                graph_version_number=number,
+                graph=graph.name,
+                graph_version_id="gv_" + graph.version_id,
+                graph_version_number=graph.number,
                 items=tuple(
                     _debug_fields(item, metadata.get(item.id.removeprefix("event_")))
                     for item in items[: query.limit]

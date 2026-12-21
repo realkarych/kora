@@ -102,6 +102,7 @@ from kora.models.run_cancellation import (
 )
 from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, RunEventPage
+from kora.models.run_inputs import INPUTS_BYTES, RunInputs
 from kora.models.run_list import (
     RUN_LIST_BYTES,
     RunListPage,
@@ -169,6 +170,7 @@ CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
 CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
 CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
@@ -340,6 +342,12 @@ class CancelledRun:
 @dataclass(frozen=True, slots=True)
 class SavedRunCost:
     response: RunCostTree
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SavedRunInputs:
+    response: RunInputs
     document: JsonObject
 
 
@@ -851,7 +859,9 @@ class KoraClient:
             query=tuple((key, value) for key, value in values if value is not None),
         )
 
-    async def get_launchable_graph(self, namespace: str, graph: str) -> GraphDetails:
+    async def get_launchable_graph(
+        self, namespace: str, graph: str, *, graph_version: str | None = None
+    ) -> GraphDetails:
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -859,12 +869,15 @@ class KoraClient:
             details = LaunchableGraphDetails.model_validate(value)
             if details.graph != graph:
                 raise ValueError("the response identifies a different graph")
+            if graph_version is not None and details.graph_version_id != graph_version:
+                raise ValueError("the response identifies a different version")
             return GraphDetails(details, value)
 
         return await self._request_json(
             "GET",
             LAUNCHABLE_GRAPH_PATH.format(ns=namespace, graph=graph),
             decode,
+            query=() if graph_version is None else (("graph_version", graph_version),),
             response_limit=GRAPH_RESPONSE_BYTES,
         )
 
@@ -1149,6 +1162,24 @@ class KoraClient:
             ),
             decode,
             response_limit=COST_BYTES,
+        )
+
+    async def get_run_inputs(self, namespace: str, run_id: str) -> SavedRunInputs:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> SavedRunInputs:
+            response = RunInputs.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return SavedRunInputs(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_INPUTS_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=INPUTS_BYTES,
         )
 
     async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:

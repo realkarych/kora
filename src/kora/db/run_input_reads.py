@@ -71,25 +71,22 @@ def _fits(
     return func.pg_catalog.octet_length(value).between(MIN_OBJECT_BYTES, allowance)
 
 
+def _input_columns(
+    dialect: str,
+) -> tuple[ColumnElement[bytes], ColumnElement[bytes], ColumnElement[str]]:
+    if dialect == SQLITE:
+        return SQLITE_PROJECTION, SQLITE_PARAMS, SQLITE_KEY
+    columns = run_inputs.c
+    return columns.cel_projection, columns.params, columns.run_id
+
+
 def run_input_value_statement(
     dialect: str,
     run_id: str,
     field: RunInputField,
     limits: RunInputReadLimits,
 ) -> Executable:
-    if dialect == SQLITE:
-        projection_column, raw_column, key = (
-            SQLITE_PROJECTION,
-            SQLITE_PARAMS,
-            SQLITE_KEY,
-        )
-    else:
-        columns = run_inputs.c
-        projection_column, raw_column, key = (
-            columns.cel_projection,
-            columns.params,
-            columns.run_id,
-        )
+    projection_column, raw_column, key = _input_columns(dialect)
     projection = _fits(dialect, projection_column, limits.projection)
     if field is RunInputField.PROJECTION:
         value = case((projection, projection_column))
@@ -163,3 +160,40 @@ async def acquire_run_input(
     except (_RunInputReadRefused, *SNAPSHOT_NATIVE_ERRORS):
         return None
     return payload
+
+
+async def read_params_preview(
+    connection: AsyncConnection,
+    binding: RunInputBinding,
+    limits: RunInputReadLimits,
+    preview_bytes: int,
+) -> bytes | None:
+    if not valid_run_input_read(RunInputField.PARAMS, limits) or not (
+        MIN_OBJECT_BYTES <= preview_bytes <= limits.params
+    ):
+        raise ValueError("Invalid input preview bounds.")
+    if not await verify_run_input_parent(
+        connection,
+        binding.namespace_id,
+        binding.graph_id,
+        binding.version_id,
+        binding.run_id,
+        max_parent_bytes=limits.parent,
+    ):
+        raise ValueError("Invalid run input parent.")
+    dialect = connection.dialect.name
+    projection, params, key = _input_columns(dialect)
+    fits = _fits(dialect, params, preview_bytes)
+    statement = select(fits, case((fits, params))).where(
+        key == binding.run_id,
+        _fits(dialect, projection, limits.projection),
+        _fits(dialect, params, limits.params),
+    )
+    if dialect == SQLITE:
+        statement = statement.select_from(SQLITE_INPUTS).where(
+            literal_column(SQLITE_RUN_INPUT_KEY)
+        )
+    row = (await connection.execute(statement)).one_or_none()
+    if row is None or (row[0] and type(row[1]) is not bytes):
+        raise ValueError("Invalid run input storage.")
+    return row[1]

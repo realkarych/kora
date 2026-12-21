@@ -108,10 +108,12 @@ type Props = {
   target?: Target
   marker: string
   expire: () => void
+  syncing: boolean
+  syncHistory?: () => void
   denied: (failure: Failure) => void
 }
 
-export default function RunCost({ namespace, run, target, marker, expire, denied }: Props) {
+export default function RunCost({ namespace, run, target, marker, expire, denied, syncing, syncHistory }: Props) {
   const [view, show] = useState<CostRead | 'loading' | null>(null)
   const pending = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement>(null)
@@ -119,7 +121,7 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
 
   async function load() {
     if (marker !== csrfToken()) { expire(); return }
-    if (pending.current) return
+    if (pending.current || syncing) return
     const request = new AbortController()
     pending.current = request
     show('loading')
@@ -132,12 +134,13 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
       if (read.status === 403) { denied(read); return }
     }
     show(read)
+    if (read.kind === 'ready') syncHistory?.()
   }
 
   return <section className="run-cost" aria-label={target ? 'Attempt cost' : 'Run cost'}>
     <div className="cost-heading">
       {!target && <h2>Run cost</h2>}
-      <button type="button" ref={opener} aria-disabled={view === 'loading'} onClick={() => { void load() }}>
+      <button type="button" ref={opener} aria-disabled={syncing || view === 'loading'} onClick={() => { void load() }}>
         {view ? 'Refresh cost' : target ? 'Show attempt cost' : 'Show cost by attempt'}</button>
       {view && <button type="button" onClick={() => {
         pending.current?.abort()

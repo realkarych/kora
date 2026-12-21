@@ -179,6 +179,11 @@ function jsonText(value: unknown, depth = 1): string {
   return '{' + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ':' + jsonText(item, depth + 1)).join(',') + '}'
 }
 
+export function objectText(value: unknown) {
+  if (!isRecord(value) || value instanceof JsonNumber) return null
+  return jsonText(value, 0)
+}
+
 function boundedJson(value: unknown) {
   const text = jsonText(value)
   if (new TextEncoder().encode(text).length > 16384) throw new RunEventsFailure('schema')

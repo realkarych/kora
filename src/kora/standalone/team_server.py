@@ -34,6 +34,7 @@ from kora.api.routes import RouteName
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.serving import (
@@ -744,6 +745,7 @@ def build_team_server_apps(
         run_list=RunListRoute(database, clock),
         run_cancellation=RunCancellationRoutes(database, identifiers, limits),
         run_cost=RunCostRoute(database, clock),
+        run_inputs=RunInputsRoute(database),
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),

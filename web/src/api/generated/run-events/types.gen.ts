@@ -383,6 +383,38 @@ export type RunEventPage = {
 };
 
 /**
+ * RunInputs
+ */
+export type RunInputs = {
+    /**
+     * Graph
+     */
+    graph: string;
+    /**
+     * Graph Version Id
+     */
+    graph_version_id: string;
+    /**
+     * Graph Version Number
+     */
+    graph_version_number: number;
+    /**
+     * Params
+     */
+    params: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+};
+
+/**
  * RuntimeEvidenceDetails
  */
 export type RuntimeEvidenceDetails = {
@@ -601,7 +633,12 @@ export type GetLaunchableGraphData = {
          */
         graph: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Graph Version
+         */
+        graph_version?: string;
+    };
     url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}';
 };
 
@@ -719,3 +756,61 @@ export type ListRunEventsResponses = {
 };
 
 export type ListRunEventsResponse = ListRunEventsResponses[keyof ListRunEventsResponses];
+
+export type GetRunInputsData = {
+    body?: never;
+    path: {
+        /**
+         * Ns
+         */
+        ns: string;
+        /**
+         * Run
+         */
+        run: string;
+    };
+    query?: never;
+    url: '/api/v1/namespaces/{ns}/runs/{run}/inputs';
+};
+
+export type GetRunInputsErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorEnvelope;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorEnvelope;
+    /**
+     * Not Found
+     */
+    404: ApiErrorEnvelope;
+    /**
+     * Conflict
+     */
+    409: ApiErrorEnvelope;
+    /**
+     * Unprocessable Entity
+     */
+    422: ApiErrorEnvelope;
+    /**
+     * Internal Server Error
+     */
+    500: ApiErrorEnvelope;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorEnvelope;
+};
+
+export type GetRunInputsError = GetRunInputsErrors[keyof GetRunInputsErrors];
+
+export type GetRunInputsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RunInputs;
+};
+
+export type GetRunInputsResponse = GetRunInputsResponses[keyof GetRunInputsResponses];

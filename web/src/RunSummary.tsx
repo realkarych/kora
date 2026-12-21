@@ -9,7 +9,7 @@ import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
 import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
-import { EventKind } from './EventInspector'
+import { EventDetails, EventKind } from './EventInspector'
 import './runSteps.css'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
@@ -120,7 +120,8 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
         return <li key={node}>
           <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
           {claimed(events, event) && <span className="step-claim">Attempt claimed</span>}
-          {final && <code>{result.node_path}</code>}
+          <EventDetails event={event} />
+          {final && !event.node_path && <code>{result.node_path}</code>}
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
             aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
             Inspect step <span aria-hidden="true">→</span>
@@ -195,6 +196,7 @@ function Summary({ events, inspectStep, inspecting, saved, children }: StepProps
         {state !== undefined
           ? <RunState run state={state}>{event && <EventKind event={event} />}</RunState>
           : <strong>No run state on this page</strong>}
+        {event && <EventDetails event={event} />}
         {state === 'cancelled' && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>

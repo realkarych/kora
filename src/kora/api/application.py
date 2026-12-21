@@ -46,6 +46,7 @@ from kora.api.routes import (
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
@@ -74,12 +75,14 @@ from kora.models.artifacts import (
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
 from kora.models.graphs import DeployRequest, DeployResponse, Sha256Hex
 from kora.models.launchable_graphs import (
+    GraphVersionQuery,
     LaunchableGraphDetails,
     LaunchableGraphs,
     LaunchableGraphsQuery,
 )
 from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEventPage, RunEventsQuery
+from kora.models.run_inputs import RunInputs
 from kora.models.run_list import RunListPage, RunListQuery
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
@@ -205,6 +208,7 @@ class ApiDispatch:
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
+                    RouteName.RUN_INPUTS,
                     RouteName.RUN_ACTIONS,
                     RouteName.RUN_ARTIFACTS,
                     RouteName.ARTIFACT_DETAIL,
@@ -291,6 +295,7 @@ class ApiDispatch:
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
+                    RouteName.RUN_INPUTS,
                     RouteName.RUN_ACTIONS,
                     RouteName.BOUND_INBOX,
                     RouteName.BOUND_REVIEW,
@@ -397,6 +402,7 @@ def create_application(
     run_list: RunListRoute | None = None,
     run_cancellation: RunCancellationRoutes | None = None,
     run_cost: RunCostRoute | None = None,
+    run_inputs: RunInputsRoute | None = None,
     run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
     run_artifacts: RunArtifactsRoute | None = None,
@@ -464,6 +470,7 @@ def create_application(
                     run_list,
                     run_cancellation,
                     run_cost,
+                    run_inputs,
                     run_actions,
                     run_result,
                     run_artifacts,
@@ -508,6 +515,7 @@ def create_application(
             run_list,
             run_cancellation,
             run_cost,
+            run_inputs,
             run_actions,
             run_result,
             run_artifacts,
@@ -693,6 +701,17 @@ def create_application(
             operation_id="get_launchable_graph",
             response_model=LaunchableGraphDetails,
             responses=graph_errors,
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": "graph_version",
+                        "in": "query",
+                        "schema": GraphVersionQuery.model_json_schema()["properties"][
+                            "graph_version"
+                        ],
+                    }
+                ]
+            },
         )
 
     if worker_registration is not None:
@@ -774,6 +793,18 @@ def create_application(
             methods=["GET"],
             operation_id="get_run_cost",
             response_model=RunCostTree,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
+    if run_inputs is not None:
+        framework.add_api_route(
+            RouteName.RUN_INPUTS.value,
+            run_inputs,
+            methods=["GET"],
+            operation_id="get_run_inputs",
+            response_model=RunInputs,
             responses={
                 status: {"model": ApiErrorEnvelope}
                 for status in (401, 403, 404, 409, 422, 500, 503)
@@ -950,6 +981,7 @@ def create_application(
             bound_inbox=team is not None and bound_inbox is not None,
             run_list=run_list,
             run_cost=run_cost,
+            run_inputs=run_inputs,
             run_actions=run_actions,
             run_artifacts=run_artifacts,
             artifact_detail=artifact_detail,

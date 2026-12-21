@@ -62,6 +62,13 @@ export class RunNavigation {
     return this.runs?.position.namespace === namespace
   }
 
+  graphRuns(namespace: string, graph: string, selected: string) {
+    if (!this.displayed || !this.push('/console/session', window.scrollY) || !this.entry) return false
+    const filters = { graph, target: '', status: '', since: '', until: '' }
+    this.runs = { entry: this.entry, position: { namespace, selected, filters, cursor: null, offset: 0 } }
+    return true
+  }
+
   backToList() {
     const runs = this.runs
     if (!runs || !this.push('/console/session', window.scrollY) || !this.entry) return false

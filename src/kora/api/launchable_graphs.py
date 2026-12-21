@@ -55,6 +55,7 @@ from kora.models.graphs import GRAPH_VERSION_PREFIX, OpaqueObject
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
     GraphName,
+    GraphVersionQuery,
     LaunchableGraph,
     LaunchableGraphDetails,
     LaunchableGraphs,
@@ -126,6 +127,23 @@ def page_selector(raw: bytes, namespace: str) -> tuple[int, str | None]:
     ):
         raise ValueError
     return query.limit, position.after
+
+
+def version_selector(raw: bytes) -> str | None:
+    if not raw:
+        return None
+    if len(raw) > RAW_QUERY_BYTES:
+        raise ValueError
+    pairs = parse_qsl(
+        raw.decode("ascii"),
+        strict_parsing=True,
+        keep_blank_values=True,
+        encoding="ascii",
+        errors="strict",
+        max_num_fields=1,
+    )
+    query = GraphVersionQuery.model_validate(dict(pairs))
+    return query.graph_version.removeprefix(GRAPH_VERSION_PREFIX)
 
 
 def page_entries(
@@ -248,24 +266,32 @@ class LaunchableGraphsRoute:
                     ns,
                     authorized_namespace_ids(principal, NamespaceOperation.READ),
                 )
+                raw = request.scope.get("query_string", b"")
                 if namespace is None:
+                    if name is not None and raw:
+                        return refusal(ApiErrorCode.NOT_FOUND), 0
                     return refusal(ApiErrorCode.FORBIDDEN), 0
                 scoped.set()
                 if body.done() and not body.result():
                     return refusal(ApiErrorCode.VALIDATION), 0
-                raw = request.scope.get("query_string", b"")
+                version_id = None
                 try:
                     if name is None:
                         limit, after = page_selector(raw, namespace)
                     else:
                         GRAPH_NAME.validate_python(name)
-                        if raw:
-                            raise ValueError
+                        version_id = version_selector(raw)
                         limit, after = 1, None
                 except ValueError:
                     return refusal(ApiErrorCode.VALIDATION), 0
                 entries = await read_graph_entries(
-                    connection, namespace, name=name, after=after, limit=limit + 1
+                    connection,
+                    namespace,
+                    name=name,
+                    after=after,
+                    limit=limit + 1,
+                    version_id=version_id,
+                    include_retired=version_id is not None,
                 )
                 items: list[LaunchableGraph] = []
                 examined = 0
@@ -297,7 +323,9 @@ class LaunchableGraphsRoute:
                         )
                         if current_exchange().authorize_run_read is not None:
                             response.headers["X-Kora-Start"] = (
-                                "request"
+                                "unavailable"
+                                if entry.retired
+                                else "request"
                                 if permits(
                                     principal, namespace, NamespaceOperation.START
                                 )

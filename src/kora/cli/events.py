@@ -8,7 +8,12 @@ from kora.client.settings import (
     read_client_settings,
     read_namespace,
 )
-from kora.client.transport import CurrentSession, ListedRunEvents, SavedRunResult
+from kora.client.transport import (
+    CurrentSession,
+    ListedRunEvents,
+    SavedRunInputs,
+    SavedRunResult,
+)
 from kora.models.run_events import SystemEventActor
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.identity import instant_wire
@@ -28,6 +33,15 @@ EVENTS_FINISHED = CATALOG.register(
         CLI_COMPONENT,
         Level.DEBUG,
         "kora events finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+INPUTS_FINISHED = CATALOG.register(
+    EventSpec(
+        "cli.inputs.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "kora inputs finished",
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
@@ -72,6 +86,34 @@ def session_command(
         as_json,
         summary,
         lambda result: result.document,
+    )
+
+
+def inputs_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    run_id: str,
+    namespace: str | None,
+    as_json: bool,
+) -> None:
+    async def call() -> SavedRunInputs:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        resolved_namespace = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            return await client.get_run_inputs(resolved_namespace, run_id)
+
+    report(
+        diagnostics,
+        INPUTS_FINISHED,
+        call,
+        as_json,
+        lambda result: (
+            "Run inputs truncated. Preview unavailable."
+            if result.response.truncated
+            else json.dumps(result.response.params, indent=2)
+        ),
+        lambda result: result.document,
+        api_hints={"API005": "Reading run inputs requires transcript access."},
     )
 
 

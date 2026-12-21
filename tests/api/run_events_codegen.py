@@ -39,6 +39,9 @@ def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> b
     path_item = schema_object(paths[operation_path])
     operation = schema_object(path_item["get"])
     assert operation["operationId"] == "list_run_events"
+    inputs_path = RouteName.RUN_INPUTS.value
+    inputs_get = schema_object(schema_object(paths[inputs_path])["get"])
+    assert inputs_get["operationId"] == "get_run_inputs"
     session_path = RouteName.CURRENT_SESSION.value
     session_get = schema_object(schema_object(paths[session_path])["get"])
     assert session_get["operationId"] == "read_current_session"
@@ -52,7 +55,7 @@ def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> b
     )
     assert launchable["operationId"] == "list_launchable_graphs"
     assert details["operationId"] == "get_launchable_graph"
-    for selected in (operation, session_get, launchable, details):
+    for selected in (operation, inputs_get, session_get, launchable, details):
         responses = schema_object(selected["responses"])
         validation_response = schema_object(responses["422"])
         if validation_response.get("description") == "Unprocessable Content":
@@ -71,6 +74,7 @@ def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> b
     referenced: JsonObject = {}
     selected_paths: JsonObject = {
         operation_path: selected_path,
+        inputs_path: {"get": inputs_get},
         session_path: {"get": session_get},
         RouteName.LAUNCHABLE_GRAPHS.value: {"get": launchable},
         RouteName.LAUNCHABLE_GRAPH.value: {"get": details},

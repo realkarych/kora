@@ -832,6 +832,7 @@ async def test_installed_sqlite_api_serves_health_and_authenticated_schema(
         RouteName.CURRENT_SESSION.value,
         RouteName.RUN_LIST.value,
         RouteName.RUN_COST.value,
+        RouteName.RUN_INPUTS.value,
     }
     assert "servers" not in definition
     for response in disabled:
@@ -1812,6 +1813,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         RouteName.CURRENT_SESSION.value,
         RouteName.RUN_LIST.value,
         RouteName.RUN_COST.value,
+        RouteName.RUN_INPUTS.value,
     }
     assert wrong_namespace.status_code == 403
     assert (

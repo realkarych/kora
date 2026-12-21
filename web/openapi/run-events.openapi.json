@@ -788,6 +788,57 @@
         "title": "RunEventPage",
         "type": "object"
       },
+      "RunInputs": {
+        "additionalProperties": false,
+        "properties": {
+          "graph": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
+            "title": "Graph",
+            "type": "string"
+          },
+          "graph_version_id": {
+            "pattern": "^gv_[0-9A-HJKMNP-TV-Z]{26}$",
+            "title": "Graph Version Id",
+            "type": "string"
+          },
+          "graph_version_number": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Graph Version Number",
+            "type": "integer"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Params"
+          },
+          "run_id": {
+            "pattern": "^run_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "graph",
+          "graph_version_id",
+          "graph_version_number",
+          "truncated",
+          "params"
+        ],
+        "title": "RunInputs",
+        "type": "object"
+      },
       "RuntimeEvidenceDetails": {
         "additionalProperties": false,
         "properties": {
@@ -1200,6 +1251,15 @@
               "title": "Graph",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "graph_version",
+            "schema": {
+              "pattern": "^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+              "title": "Graph Version",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1433,6 +1493,115 @@
           }
         },
         "summary": "Runeventroute"
+      }
+    },
+    "/api/v1/namespaces/{ns}/runs/{run}/inputs": {
+      "get": {
+        "description": "RunInputsRoute(database: kora.db.connection.Database)",
+        "operationId": "get_run_inputs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ns",
+            "required": true,
+            "schema": {
+              "title": "Ns",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunInputs"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Runinputsroute"
       }
     }
   }
