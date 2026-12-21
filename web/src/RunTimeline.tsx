@@ -23,7 +23,7 @@ type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Inspection = Selection & { stepId?: string }
 const changedStep = 'The selected step or attempt has changed. Inspect the step again.'
-const missingEvent = 'The selected event or its attempt is no longer on this page.'
+const missingEvent = 'The inspected event or its attempt is no longer on this page.'
 type Origin = Readonly<{ usage: boolean; cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; quiet?: boolean; label?: string; reload?: boolean; retry?: boolean }

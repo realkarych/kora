@@ -123,6 +123,24 @@ async function sessionReadChecks() {
 export async function liveRunChecks() {
   await sessionReadChecks()
   await journey('disabled', async (page, diagnostics) => {
+    const path = origin + root + 'runs/' + saved.run_id + '/events?**'
+    await page.route(path, route => route.abort('connectionfailed'))
+
+    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    const retry = page.getByRole('button', { name: 'Retry page' })
+    await retry.waitFor()
+
+    assert(await page.getByText('Connection interrupted while loading events. Choose Retry page to check again and resume updates.').isVisible())
+    assert.equal(await page.getByText('Delivery unknown.').count(), 0)
+    await page.unroute(path)
+
+    await retry.press('Enter')
+    await page.getByRole('list', { name: 'Run events' }).waitFor()
+
+    assert.equal(await retry.count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const active = events(run, false)
     const [newest, step, started] = active.items
@@ -210,7 +228,7 @@ export async function liveRunChecks() {
     const active = events(run, false)
     const [latest] = events(run, true).items
     assert(latest)
-    const cancelled = { ...latest, kind: 'run.cancelled' }
+    const cancelled = { ...latest, kind: 'run.cancelled', reason: 'cancelled' }
     let items = active.items.slice(1)
     const methods: string[] = []
     let remaining: number | null = null
@@ -238,6 +256,7 @@ export async function liveRunChecks() {
     await page.clock.runFor(2500)
     await page.locator('.history-list').getByText('run.cancelled').waitFor()
 
+    assert.equal(await page.locator('.event-reason').count(), 0)
     assert(await page.getByText(/ended while the preview was open/u).isVisible())
     assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
 

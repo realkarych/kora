@@ -4,11 +4,11 @@ import { join } from 'node:path'
 import type { Page, Route } from 'playwright'
 import { boundInboxChecks } from './bound-inbox.ts'
 import { runInspectionChecks } from './run-inspection.ts'
-import { runListChecks } from './run-list.ts'
+import { journey, runListChecks } from './run-list.ts'
 import { webRoot } from './build.ts'
 import { inboxFocusChecks } from './inbox-focus.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
-import { contextFor, Diagnostics } from './page.ts'
+import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
 import { events, nestedOutput, saved } from './run-result.ts'
 import { checkSessionRow } from './session-run.ts'
 
@@ -73,7 +73,97 @@ function refusal(status: number, code: string) {
   } } }
 }
 
+async function rejectionChecks(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const ticket = page.getByRole('textbox', { name: /ticket/u })
+    const alert = page.getByRole('alert')
+    const submit = button('Start run')
+    const params_schema = { required: ['ticket'], properties: { ticket: { type: 'string' } } }
+    const invalid = refusal(422, 'API003')
+    invalid.json.error.details = { field_path: 'params.ticket', rule: 'enum', expected: 'enum' }
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' },
+      json: { ...graph, params_schema } }))
+    const release = new AbortController()
+    await page.route(origin + start, async route => {
+      if (!release.signal.aborted) await once(release.signal, 'abort')
+      await route.fulfill(invalid)
+    })
+    await page.setViewportSize({ width: 320, height: 256 })
+    await page.goto(origin + session)
+    await button('default').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+    await ticket.fill('"draft"')
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    try {
+      await submit.press('Enter')
+      await page.getByText('Starting run…').waitFor()
+
+      assert(await submit.evaluate(element => element === document.activeElement))
+      assert.equal(await submit.getAttribute('aria-disabled'), 'true')
+    } finally {
+      release.abort()
+    }
+    await alert.waitFor()
+
+    await checkKeyboardFocus(ticket)
+    assert.equal(await ticket.getAttribute('aria-invalid'), 'true')
+    assert.equal(await ticket.getAttribute('aria-describedby'), 'parameter-help input-error')
+    assert.equal(await alert.getAttribute('id'), 'input-error')
+    assert(await alert.evaluate(element => element.getBoundingClientRect().top >= 0
+      && element.getBoundingClientRect().bottom <= innerHeight))
+    assert.equal(await alert.locator('bdi').textContent(), 'params.ticket — enum')
+    assert(await page.locator('.graph-toolbar span').evaluate(element => element.getBoundingClientRect().height <= 20))
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(output, 'launch-rejected.png') })
+    invalid.json.error.details = { field_path: 'params.unknown', rule: 'required' }
+    await ticket.fill('"revised"')
+
+    assert.equal(await alert.count(), 0)
+    assert.equal(await ticket.getAttribute('aria-invalid'), 'false')
+
+    await submit.press('Enter')
+    await alert.waitFor()
+
+    await checkKeyboardFocus(alert)
+    assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
+    assert.equal(await ticket.inputValue(), '"revised"')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    for (const exit of ['Back to graphs', 'Your session']) {
+      await ticket.fill('"private"')
+      await button(exit).press('Enter')
+      const prompt = page.getByRole('group', { name: 'Discard unsaved parameter values?' })
+      const keep = prompt.getByRole('button', { name: 'Keep editing' })
+
+      await checkKeyboardFocus(keep)
+      if (exit === 'Back to graphs') await page.screenshot({ path: join(output, 'discard-draft-dark.png') })
+      await page.keyboard.press('Enter')
+
+      await checkKeyboardFocus(button(exit))
+      assert.equal(await prompt.count(), 0)
+      assert.equal(await ticket.inputValue(), '"private"')
+      assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length
+        && !JSON.stringify(history.state).includes('private')))
+
+      await button(exit).press('Enter')
+      await button('Discard and leave').press('Enter')
+      if (exit === 'Your session') await button('default').press('Enter')
+      await button('weekly_report Version 7').press('Enter')
+
+      assert.equal(await ticket.inputValue(), '')
+    }
+    await button('Back to graphs').press('Enter')
+    await button('weekly_report Version 7').waitFor()
+
+    assert.equal(await button('Keep editing').count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  })
+}
+
 export async function graphLaunchChecks(output: string) {
+  await rejectionChecks(output)
   await runListChecks(output)
   await runInspectionChecks(output)
   await boundInboxChecks(output)

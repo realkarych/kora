@@ -10,7 +10,8 @@ export function RunInputs({ scope, page }: Props) {
     retryLabel="Retry inputs" explain={failure => failure.status === 403
       ? 'You need transcript access in this namespace to read run inputs.' : undefined}>
     {({ json }) => json === null
-      ? <p role="status">Run inputs truncated. The preview omits parameters over 16 KiB or 32 levels deep.</p>
+      ? <p role="status">Run inputs truncated. The preview omits parameters over 16 KiB or 32 levels deep.
+        Keep a local copy of large inputs to compare individual records later.</p>
       : <JsonEvidence title="Run inputs JSON" json={json} />}
   </RunPanel>
 }

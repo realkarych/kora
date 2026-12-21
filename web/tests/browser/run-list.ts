@@ -109,7 +109,55 @@ export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator
   }
 }
 
+async function returnFromLaunch() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const open = page.locator('[data-run]')
+    const queries: URLSearchParams[] = []
+    const failed = { ...run, graph: 'report', status: 'failed', finished_at: observed }
+    await page.route(origin + root + 'runs?**', (route, request) => {
+      queries.push(new URL(request.url()).searchParams)
+      return route.fulfill({ json: { items: [failed], next_cursor: null, observed_at: observed } })
+    })
+    await page.route(origin + root + 'launchable-graphs/report', route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: failed.graph, graph_version_id: failed.graph_version_id, number: 1, params_schema: {} },
+    }))
+    await page.goto(session)
+    await button('Runs').press('Enter')
+    await open.waitFor()
+
+    assert(await page.getByText(/Choose Refresh for updates/u).isVisible())
+    await page.getByLabel('Graph', { exact: true }).first().fill(failed.graph)
+    await page.getByLabel('Status', { exact: true }).selectOption('failed')
+    await button('Apply filters').press('Enter')
+    await open.waitFor()
+
+    for (const browserBack of [false, true]) {
+      await open.press('Enter')
+      await button('New run on default').press('Enter')
+      await button('Start run').waitFor()
+      await page.goBack()
+      await button('New run on default').waitFor()
+
+      assert.equal(page.url(), origin + '/console/runs/default/' + failed.run_id)
+      assert(await button('Back to runs').isVisible())
+      if (browserBack) await page.goBack()
+      else await button('Back to runs').press('Enter')
+      await open.waitFor()
+
+      assert.equal(page.url(), session)
+      assert.equal(await open.getAttribute('aria-current'), 'true')
+      assert(await open.evaluate(element => element === document.activeElement))
+      assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', graph: failed.graph, status: 'failed' })
+    }
+    assert.equal(queries.length, 4)
+    diagnostics.check()
+  })
+}
+
 export async function runListChecks(output: string) {
+  await returnFromLaunch()
   await journey('disabled', async (page, diagnostics) => {
     const newer = Array.from({ length: 10 }, (_, i) => ({ ...run, run_id: 'run_2' + '0'.repeat(24) + String(9 - i) }))
     const recheck = () => page.evaluate(() => { window.dispatchEvent(new Event('focus')) })

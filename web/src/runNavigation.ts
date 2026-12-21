@@ -63,9 +63,9 @@ export function restoreFocus(element: HTMLElement | null) {
   element?.scrollIntoView({ block: 'nearest' })
 }
 
-function savedList(): RunListPosition | null {
+function savedList(): { entry: string; runs: RunListPosition } | null {
   const state: unknown = history.state
-  if (location.pathname !== '/console/session' || location.hash || location.search || !isRecord(state)
+  if (location.hash || location.search || !isRecord(state)
     || !hasExactKeys(state, ['entry', 'runs']) || typeof state.entry !== 'string' || state.entry.length !== 36
     || !isRecord(state.runs) || !hasExactKeys(state.runs, ['namespace', 'filters', 'cursor', 'selected', 'offset'])) return null
   const { namespace, filters, cursor: page, selected, offset } = state.runs
@@ -77,7 +77,9 @@ function savedList(): RunListPosition | null {
   if (typeof graph !== 'string' || typeof status !== 'string' || typeof target !== 'string'
     || typeof since !== 'string' || typeof until !== 'string') return null
   const values = { graph, status, target, since, until }
-  return filterError(values) ? null : { namespace, filters: values, cursor: page, selected, offset }
+  if (filterError(values) || (location.pathname !== '/console/session'
+    && (!selected || location.pathname !== `/console/runs/${namespace}/${selected}`))) return null
+  return { entry: state.entry, runs: { namespace, filters: values, cursor: page, selected, offset } }
 }
 
 export class RunNavigation {
@@ -105,11 +107,13 @@ export class RunNavigation {
   private runs: RunListPosition | null = null
 
   listPosition() {
-    return savedList()
+    return this.path === '/console/session' ? savedList()?.runs ?? null : null
   }
 
   fromList(position: RunListPosition) {
-    return this.saveList(position) && this.fromSession(position.namespace, position.selected)
+    const { namespace, selected } = position
+    return this.path === '/console/session' && validRunEventsScope(namespace, selected)
+      && this.saveList(position) && this.push(`/console/runs/${namespace}/${selected}`, 0, position)
   }
 
   hasList(namespace: string) {
@@ -170,7 +174,9 @@ export class RunNavigation {
   }
 
   traverse() {
-    const entry: unknown = history.state
+    const saved = savedList()
+    this.runs = saved?.runs ?? null
+    const entry: unknown = saved?.entry ?? history.state
     this.move(window.location.pathname, typeof entry === 'string' && entry.length === 36
       && !location.search && !location.hash ? entry : null, window.scrollY)
   }

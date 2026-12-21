@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
 import { isRecord, validJsonUnicode } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
@@ -11,6 +11,8 @@ type Props = {
   change: (draft: Draft) => void
   submit: (body: string) => void
   locked: boolean
+  pending: boolean
+  failure?: { field?: string; alert: ReactNode }
   canStart: boolean
 }
 
@@ -57,11 +59,13 @@ function jsonError(text: string, fallback: string) {
   return fallback
 }
 
-export default function GraphParameters({ details, draft, change, submit, locked, canStart }: Props) {
+export default function GraphParameters({ details, draft, change, submit, locked, pending, failure, canStart }: Props) {
   const [error, setError] = useState<{ name: string | null; message: string } | null>(null)
   const form = useRef<HTMLFormElement>(null)
   const schema = details.params_schema
   const inputs = fields(schema)
+  const rejected = inputs.find(field => field.name === failure?.field)?.name
+  const invalid = error ? error.name : rejected
   const extra = !inputs.length || schema.additionalProperties !== false
 
   useLayoutEffect(() => {
@@ -97,7 +101,10 @@ export default function GraphParameters({ details, draft, change, submit, locked
       setError({ name: null, message: 'Reduce the request to 4 MiB or less.' })
     } else if (!valid(params, true)) {
       setError({ name: null, message: 'Supply each parameter only once.' })
-    } else submit(body)
+    } else {
+      setError(null)
+      submit(body)
+    }
   }
 
   function editor(name: string | null, index: number, rows: number, placeholder: string, required = false) {
@@ -105,8 +112,8 @@ export default function GraphParameters({ details, draft, change, submit, locked
     const id = `parameter-${String(index)}`
     return <><textarea id={id} data-focus={id} value={draft.get(name) ?? ''} rows={rows}
       autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
-      placeholder={placeholder} readOnly={locked} aria-invalid={error?.name === name}
-      aria-describedby={error?.name === name ? description + ' input-error' : description}
+      placeholder={placeholder} readOnly={locked} aria-invalid={invalid === name}
+      aria-describedby={invalid === name ? description + ' input-error' : description}
       onChange={event => {
         const updated = new Map(draft).set(name, event.currentTarget.value)
         let size = 0
@@ -118,7 +125,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
         setError(null)
         change(updated)
       }} />
-      {error?.name === name && <p id="input-error" role="alert">{error.message}</p>}
+      {invalid === name && (error ? <p id="input-error" role="alert">{error.message}</p> : failure?.alert)}
     </>
   }
 
@@ -144,6 +151,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
       {editor(null, inputs.length, inputs.length ? 2 : 7, '{}')}
     </div>}
     {error?.name === null && !extra && <p id="input-error" tabIndex={-1} role="alert">{error.message}</p>}
-    {canStart && !locked && <button type="submit" data-focus="start">Start run</button>}
+    {!error && rejected === undefined && failure?.alert}
+    {canStart && <button type="submit" data-focus="start" aria-disabled={locked} hidden={locked && !pending}>Start run</button>}
   </form>
 }
