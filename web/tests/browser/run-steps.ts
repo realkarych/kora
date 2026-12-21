@@ -534,7 +534,10 @@ export async function runStepChecks(directory: string) {
     items = [row(9, 'run.future', null, null), row(8, 'node.waiting', peer, null), ...waiting,
       row(5, 'node.running', node.slice(0, -1) + 'A', first), row(4, 'node.skipped', node.slice(0, -1) + 'B', null),
       row(3, 'node.cancel_requested', node.slice(0, -1) + 'C', retry), row(2, 'node.future', node.slice(0, -1) + 'D', null)]
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
     await page.goto(origin + address)
+    await page.clock.runFor(10)
     await opener.press('Enter')
     await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
 
@@ -606,6 +609,7 @@ export async function runStepChecks(directory: string) {
     items = latest
     reads.length = 0
     await page.goto(origin + address)
+    await page.clock.runFor(10)
     await page.getByText(/need transcript access/u).waitFor()
     await page.evaluate(async () => { await document.fonts.ready })
     assert.equal(await page.locator('.run-steps').getByText('Queued · waiting on system').count(), 2)
@@ -633,6 +637,7 @@ export async function runStepChecks(directory: string) {
     assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
     assert.deepEqual(reads, ['?limit=20', '?limit=20&cursor=older', '?limit=20'])
 
+    await page.clock.resume()
     await dialog.getByRole('button', { name: 'Close details' }).press('Enter')
     await opener.waitFor()
 
