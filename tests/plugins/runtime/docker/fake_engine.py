@@ -3,7 +3,6 @@ import secrets
 import socketserver
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -115,7 +114,10 @@ class FakeEngineState:
         return record
 
 
-def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
+def _build_handler(
+    state: FakeEngineState,
+    closing: threading.Event,
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -164,8 +166,8 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
                 override_raw = state.override_raw_body
                 override_status = state.override_status
                 response_marker = state.response_marker
-            if delay > 0:
-                time.sleep(delay)
+            if delay > 0 and closing.wait(delay):
+                return
             if override_status is not None and override_raw is None:
                 encoded = json.dumps({"message": response_marker}).encode("utf-8")
                 self.send_response(override_status)
@@ -399,7 +401,8 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
 
 
 class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+    daemon_threads = False
+    block_on_close = True
 
 
 @dataclass
@@ -413,9 +416,13 @@ def run_fake_engine(
     state: FakeEngineState | None = None,
 ) -> Generator[FakeEngineServer, None, None]:
     active_state = FakeEngineState() if state is None else state
+    closing = threading.Event()
     with tempfile.TemporaryDirectory(prefix="kd-") as directory:
         socket_path = Path(directory) / "e.sock"
-        server = _ThreadingUnixServer(str(socket_path), _build_handler(active_state))
+        server = _ThreadingUnixServer(
+            str(socket_path),
+            _build_handler(active_state, closing),
+        )
         thread = threading.Thread(
             target=server.serve_forever,
             kwargs={"poll_interval": 0.02},
@@ -425,6 +432,7 @@ def run_fake_engine(
         try:
             yield FakeEngineServer(socket_path=socket_path, state=active_state)
         finally:
+            closing.set()
             server.shutdown()
             thread.join(timeout=5)
             server.server_close()
