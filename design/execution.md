@@ -32,6 +32,8 @@ One attempt represents one runtime submission and one unit of usage accounting (
 
 The earliest applicable attempt, subgraph or run deadline governs execution (ADR-0022). The original deadline sets the nominal time to request interruption and, 30 seconds later, forced termination. Actual termination can occur later. Confirm resource release before returning capacity. Track provider rate and quota limits separately from agent failures (ADR-0024).
 
+The [executor](../src/kora/executor/launcher.py) owns both ends of each pipe from creation until a child starts. A failure to create a later pipe or launch the child closes every descriptor already acquired for that step. After a successful launch the executor retains only the parent ends.
+
 ### Docker worker closure contract
 
 Control-plane `attempt_dispatcher` rows remain the sole execution authority; no database migration stores Docker container IDs. The [`DockerRuntime`](../src/kora/plugins/runtime/docker/runtime.py) adapter keeps a host-side fsync-backed [`BindingRegistry`](../src/kora/plugins/runtime/docker/registry.py) (atomic JSON plus `flock`) tying each grant to its execution domain, request digest, nonce, full 64-hex container ID, immutable `sha256:` image digest, and initial `StartedAt` before launch.

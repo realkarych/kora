@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -188,13 +189,20 @@ class ExitWatch:
             self._queue.close()
 
 
+def _pipe(reader: ExitStack, writer: ExitStack) -> tuple[int, int]:
+    read_end, write_end = os.pipe()
+    reader.callback(os.close, read_end)
+    writer.callback(os.close, write_end)
+    return read_end, write_end
+
+
 def spawned(
     argv: tuple[str, ...], cwd: Path, env: Mapping[str, str]
 ) -> tuple["subprocess.Popen[bytes]", int, int, int]:
-    stdin_read, stdin_write = os.pipe()
-    stdout_read, stdout_write = os.pipe()
-    stderr_read, stderr_write = os.pipe()
-    try:
+    with ExitStack() as parent, ExitStack() as child:
+        stdin_read, stdin_write = _pipe(child, parent)
+        stdout_read, stdout_write = _pipe(parent, child)
+        stderr_read, stderr_write = _pipe(parent, child)
         process = subprocess.Popen(
             argv,
             executable=argv[0],
@@ -206,13 +214,7 @@ def spawned(
             close_fds=True,
             shell=False,
         )
-    except OSError:
-        for descriptor in (stdin_write, stdout_read, stderr_read):
-            os.close(descriptor)
-        raise
-    finally:
-        for descriptor in (stdin_read, stdout_write, stderr_write):
-            os.close(descriptor)
+        parent.pop_all()
     return process, stdin_write, stdout_read, stderr_read
 
 

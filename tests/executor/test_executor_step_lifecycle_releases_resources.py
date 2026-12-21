@@ -1,6 +1,8 @@
 import asyncio
+import errno
 import os
 import signal
+import subprocess
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -57,6 +59,38 @@ def spec(code: str, timeout_ns: int, cwd: Path) -> LaunchSpec:
 
 def pid_of(output: bytes) -> int:
     return int(output.split()[0])
+
+
+PIPE_PRESSURE_CHILD = """
+import os
+import resource
+import sys
+from pathlib import Path
+
+from kora.executor.launcher import spawned
+
+limit = resource.RLIMIT_NOFILE
+original = resource.getrlimit(limit)
+before = len(os.listdir("/dev/fd"))
+resource.setrlimit(limit, (int(sys.argv[1]), original[1]))
+try:
+    spawned((sys.executable, "-V"), Path.cwd(), {})
+except OSError as error:
+    failure = error.errno
+finally:
+    resource.setrlimit(limit, original)
+print(failure, len(os.listdir("/dev/fd")) - before)
+"""
+
+
+@pytest.mark.parametrize("limit", [5, 7], ids=["stdout", "stderr"])
+def test_partial_pipe_setup_releases_resources(limit: int) -> None:
+    command = [PYTHON, "-c", PIPE_PRESSURE_CHILD, str(limit)]
+
+    result = subprocess.run(command, capture_output=True, check=False, timeout=10)
+
+    assert result.returncode == 0, result.stderr.decode()
+    assert result.stdout.split() == [str(errno.EMFILE).encode(), b"0"]
 
 
 @pytest.mark.parametrize(
