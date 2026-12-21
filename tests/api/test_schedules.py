@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import event, update
+from sqlalchemy import event, select, update
 from sqlalchemy.util import await_
 
 from kora.api.application import create_application
@@ -15,7 +15,7 @@ from kora.api.weekly import WeeklyRunner
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import namespace
+from kora.db.tables import namespace, trigger_binding
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
@@ -128,6 +128,70 @@ async def test_lossy_parameters_cannot_create_or_replace_weekly_inputs(
     assert (
         inputs["params"] == b'{"count":9007199254740993,"name":"private-weekly-input"}'
     )
+
+
+@pytest.mark.asyncio
+async def test_editing_a_paused_schedule_waits_for_resume_to_use_new_settings(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    await seed_case(database, "default")
+    clock = AuthorityClock(DUE - timedelta(minutes=1))
+    services = deployment_services(database, preparer, HARNESS)
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        services,
+    )
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        original = await publish(client)
+        updated = await publish(client, revision=2)
+    settings = {
+        "graph_version": updated,
+        "day": "sat",
+        "time": "09:15",
+        "timezone": "Europe/Paris",
+    }
+    replacement = {**settings, "params": {"name": "revised"}}
+    runner = WeeklyRunner(services, clock)
+    async with client_for(app) as http:
+        http.headers.update(authorization(CREDENTIAL))
+
+        created = await http.put(SET, json=schedule(original))
+        paused = await http.post(SET + "/pause")
+        edited = await http.put(SET, json=replacement)
+        async with database.read_transaction() as reader:
+            revision = await reader.scalar(select(trigger_binding.c.binding_revision))
+        clock.moment = datetime(2026, 12, 19, 8, 15, tzinfo=UTC)
+        fired_while_paused = await runner.tick()
+        shown = await http.get(PATH)
+        before = await start_rows(database)
+        resumed = await http.post(SET + "/resume")
+        clock.moment += timedelta(weeks=1)
+        fired = await runner.tick()
+        after = await start_rows(database)
+
+    for response in (created, paused, edited, shown, resumed):
+        assert response.status_code == 200, response.text
+    [active] = created.json()["items"]
+    assert active["paused"] is False
+    assert active["next_fire_at"] == "2026-12-18T06:00:00.000000Z"
+    [stopped] = paused.json()["items"]
+    assert stopped["paused"] is True
+    assert stopped["next_fire_at"] is None
+    assert revision == 3
+    assert edited.json() == shown.json() == {"items": [{**stopped, **settings}]}
+    assert not fired_while_paused
+    assert before["run"] == []
+    [active_again] = resumed.json()["items"]
+    assert active_again["paused"] is False
+    assert active_again["next_fire_at"] == "2026-12-26T08:15:00.000000Z"
+    assert fired
+    [saved] = after["run"]
+    [inputs] = after["run_inputs"]
+    assert saved["graph_version_id"] == updated[3:]
+    assert inputs["params"] == b'{"name":"revised"}'
 
 
 @pytest.mark.asyncio

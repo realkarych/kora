@@ -268,6 +268,12 @@ def ir_value(value: str, adapter: TypeAdapter[str], line: int) -> str:
     try:
         return adapter.validate_python(value)
     except ValidationError:
+        if adapter is NODE_ID:
+            raise SourceRefusal(
+                "Identifiers must be 1 to 64 lowercase ASCII letters, digits, "
+                "or underscores starting with a lowercase letter.",
+                line,
+            ) from None
         raise SourceRefusal(
             "A declared value does not satisfy its IR field constraints.", line
         ) from None
@@ -627,7 +633,20 @@ def parameter_graph(
     decorator: ast.Call,
     reserved_names: frozenset[str],
     models: Mapping[str, ModelSpec],
+    *,
+    branching: bool,
 ) -> ParameterGraph:
+    if branching and len(function.body) < 4:
+        raise SourceRefusal(
+            "Declare one agent, two terminal commands and a final branch(...).",
+            function.lineno,
+        )
+    if branching and len(function.body) > 4:
+        raise SourceRefusal(
+            "No statements are allowed after branch(...). Branch targets must be "
+            "terminal steps.",
+            function.body[4].lineno,
+        )
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
     fixed_value(graph["runtime"], "local")
     params: JsonObject = (
@@ -679,7 +698,7 @@ def parameter_graph(
     elif len(function.body) >= 2:
         first = feedback_report(function.body[1], reserved_names, initial)
         reports = (first,)
-        if len(function.body) == 4:
+        if branching:
             second = feedback_report(
                 function.body[2], reserved_names | {first.binding}, initial
             )
@@ -1340,14 +1359,9 @@ def graph_function(
     if not body_statements:
         raise SourceRefusal("Declare one graph function after the imports.")
     trailing = body_statements[-1]
-    branching = (
-        isinstance(trailing, ast.FunctionDef)
-        and len(trailing.body) == 4
-        and any(
-            item.module == "kora"
-            and any(alias.name == "branch" for alias in item.names)
-            for item in import_statements
-        )
+    branching = any(
+        item.module == "kora" and any(alias.name == "branch" for alias in item.names)
+        for item in import_statements
     )
     parameterized = isinstance(trailing, ast.FunctionDef) and len(trailing.body) in (
         1,
@@ -1517,7 +1531,9 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph | CandidateGraph:
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
     if branching or len(function.body) in (1, 2, 3):
-        return parameter_graph(function, decorator, reserved_names, models)
+        return parameter_graph(
+            function, decorator, reserved_names, models, branching=branching
+        )
     if candidate_mode:
         return candidate_graph(function, decorator, reserved_names, models)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
