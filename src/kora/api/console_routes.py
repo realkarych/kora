@@ -185,11 +185,12 @@ class ConsoleRoutes:
 
     @property
     def loopback_https(self) -> bool:
-        return (
-            self.origin is not None
-            and re.fullmatch(r"https://127\.0\.0\.1(?::[1-9][0-9]{0,4})?", self.origin)
-            is not None
+        if self.origin is None:
+            return False
+        match = re.fullmatch(
+            r"https://127\.0\.0\.1(?::([1-9][0-9]{0,4}))?", self.origin
         )
+        return match is not None and (match[1] is None or int(match[1]) <= 65535)
 
     def request_origin(self, request: Request) -> str | None:
         if not self.loopback_http:
@@ -507,11 +508,7 @@ class ConsoleRoutes:
     async def redeem(self, code: str, request: Request) -> Response:
         team = self.authenticate_browser is not None
         expected = REDEMPTION
-        if (
-            not team
-            and (self.loopback_http or self.loopback_https)
-            and "sec-fetch-user" not in request.headers
-        ):
+        if not team and self.loopback_http and "sec-fetch-user" not in request.headers:
             expected = DOCUMENT_NAVIGATION
         if (
             any(
@@ -575,7 +572,12 @@ class ConsoleRoutes:
     def mutation_session(
         self, request: Request
     ) -> tuple[str, ConsoleSession] | Response:
-        if request.headers.getlist("origin") != [self.request_origin(request)]:
+        origin = self.request_origin(request)
+        if (
+            origin is None
+            or "authorization" in request.headers
+            or request.headers.getlist("origin") != [origin]
+        ):
             return console_error(request, ApiErrorCode.FORBIDDEN)
         active = self.session(request)
         if active is None:
@@ -603,9 +605,11 @@ class ConsoleRoutes:
         return response
 
     def same_origin(self, request: Request) -> bool:
-        return request.headers.getlist("sec-fetch-site") == [
-            "same-origin"
-        ] and request.headers.getlist("origin") in ([], [self.request_origin(request)])
+        return (
+            (origin := self.request_origin(request)) is not None
+            and request.headers.getlist("sec-fetch-site") == ["same-origin"]
+            and request.headers.getlist("origin") in ([], [origin])
+        )
 
     def run_read(
         self,

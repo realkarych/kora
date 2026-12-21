@@ -3,7 +3,7 @@ import socket
 import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from hashlib import sha256
 from http.cookies import SimpleCookie
@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from sqlalchemy import Connection, update
 from sqlalchemy import event as sql_events
 from sqlalchemy.util import await_
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from kora.api.application import create_application
@@ -288,12 +289,22 @@ async def test_console_link_redeems_once_and_expires_at_sixty_seconds(
     ] == [True]
 
 
-@pytest.mark.asyncio
-async def test_personal_console_rejects_noncanonical_http_origins(
-    database: Database,
-) -> None:
+@pytest.fixture
+def personal_routes(database: Database) -> ConsoleRoutes:
     auth = StaticTokenAuthenticator({}, database)
-    invalid = [
+    return ConsoleRoutes(
+        HTTP_ORIGIN,
+        ConsoleAssets(b"doc", {}),
+        ConsoleSessions(AuthorityClock()),
+        credential_digest,
+        auth.authenticate_digest,
+        database,
+    )
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
         "http://localhost:8480",
         "http://127.0.0.2:8480",
         "http://[::1]:8480",
@@ -304,33 +315,82 @@ async def test_personal_console_rejects_noncanonical_http_origins(
         HTTP_ORIGIN + "/",
         HTTP_ORIGIN + "\n",
         HTTP_ORIGIN + "@example.org",
-    ]
+    ],
+)
+def test_personal_console_rejects_noncanonical_http_origins(
+    personal_routes: ConsoleRoutes, origin: str
+) -> None:
+    rejection = pytest.raises(ValueError, match="loopback")
 
-    for origin in invalid:
-        with pytest.raises(ValueError, match="loopback"):
-            ConsoleRoutes(
-                origin,
-                ConsoleAssets(b"doc", {}),
-                ConsoleSessions(AuthorityClock()),
-                credential_digest,
-                auth.authenticate_digest,
-                database,
-            )
+    with rejection as error:
+        replace(personal_routes, origin=origin)
+
+    assert origin not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("origin", "valid"),
+    [
+        ("https://127.0.0.1", True),
+        ("https://127.0.0.1:65535", True),
+        ("https://127.0.0.1:65536", False),
+    ],
+)
+def test_loopback_https_port_range(
+    personal_routes: ConsoleRoutes, origin: str, valid: bool
+) -> None:
+    routes = replace(personal_routes, origin=origin)
+
+    loopback = routes.loopback_https
+
+    assert loopback is valid
+
+
+def test_same_origin_requires_a_matching_listener_without_an_origin_header(
+    personal_routes: ConsoleRoutes,
+) -> None:
+    request = Request(
+        {
+            "type": "http",
+            "server": ("127.0.0.1", 8481),
+            "headers": [(b"sec-fetch-site", b"same-origin")],
+        }
+    )
+
+    accepted = personal_routes.same_origin(request)
+
+    assert not accepted
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("origin", [HTTP_ORIGIN, ORIGIN])
-async def test_personal_loopback_redeems_safari_navigation_only_once(
-    database: Database, api_capture: Capture, origin: str
+async def test_personal_https_requires_user_activation(
+    console: ConsoleExercise,
+) -> None:
+    link = await console.issue()
+
+    refused = await console.client.get(link, headers=SAFARI_NAVIGATION)
+    login = await console.redeem(link)
+
+    assert refused.status_code == 403
+    assert "set-cookie" not in refused.headers
+    assert login.status_code == 303
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("origin", "navigation"), [(HTTP_ORIGIN, SAFARI_NAVIGATION), (ORIGIN, REDEMPTION)]
+)
+async def test_personal_loopback_redeems_direct_navigation_only_once(
+    database: Database, api_capture: Capture, origin: str, navigation: dict[str, str]
 ) -> None:
     async with console_exercise(database, api_capture.diagnostics, origin) as console:
         link = await console.issue()
         invalid = [
-            {key: value for key, value in SAFARI_NAVIGATION.items() if key != missing}
+            {key: value for key, value in navigation.items() if key != missing}
             for missing in SAFARI_NAVIGATION
         ]
         invalid.extend(
-            SAFARI_NAVIGATION | extra
+            navigation | extra
             for extra in (
                 {"sec-fetch-site": "same-origin"},
                 {"sec-fetch-site": "cross-site"},
@@ -352,8 +412,8 @@ async def test_personal_loopback_redeems_safari_navigation_only_once(
         duplicate = await console.client.get(
             link, headers=[*REDEMPTION.items(), ("sec-fetch-user", "?1")]
         )
-        login = await console.client.get(link, headers=SAFARI_NAVIGATION)
-        replay = await console.client.get(link, headers=SAFARI_NAVIGATION)
+        login = await console.client.get(link, headers=navigation)
+        replay = await console.client.get(link, headers=navigation)
         page = await console.client.get(CURRENT_SESSION, headers=SAME_ORIGIN)
 
         assert all(r.status_code == 403 for r in [*refused, duplicate])
@@ -808,6 +868,8 @@ async def test_console_session_signout_requires_origin_and_csrf(
         verified = [("origin", origin), ("x-csrf-token", csrf)]
         forged = "0" * 64
         forgeries = [
+            [*verified, *AUTHORIZATION.items()],
+            [*verified, ("authorization", "")],
             [("x-csrf-token", csrf)],
             [("origin", origin)],
             [("origin", origin), ("x-csrf-token", forged)],
@@ -840,6 +902,7 @@ async def test_console_session_signout_requires_origin_and_csrf(
         )
 
         assert all(response.status_code == 403 for response in refusals)
+        assert all("set-cookie" not in response.headers for response in refusals)
         assert duplicate.status_code == 401
         assert success.status_code == 204
         assert not console.client.cookies

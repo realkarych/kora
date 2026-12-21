@@ -344,7 +344,7 @@ export KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
 
 Use `"$base/app/bin/kora" open run_ID` to go directly to a saved run. The CLI sends the bearer token to `POST /api/v1/auth/login-links` and passes a [single-use link](trust.md#namespace-roles) on that exact origin to the browser. HTTP requires the literal address `127.0.0.1` and an explicit port. Leave `KORA_CA_BUNDLE` unset. Avoid port 80 because browsers omit the default port from the origin.
 
-Safari can omit `Sec-Fetch-User` when macOS opens the link. On personal loopback HTTP or HTTPS, Kora accepts that omission only with the exact [navigation headers](trust.md#namespace-roles) for a direct document load. A present value must be `?1`. Requests with `Purpose` or `Sec-Purpose` are refused. Team sign-in links always require `Sec-Fetch-User: ?1` over HTTPS.
+Safari can omit `Sec-Fetch-User` when macOS opens the link. Kora accepts that omission only on personal loopback HTTP with the exact [navigation headers](trust.md#namespace-roles) for a direct document load. A present value must be `?1`. Personal and team HTTPS links always require `Sec-Fetch-User: ?1`. Kora refuses requests with `Purpose` or `Sec-Purpose`.
 
 For HTTPS, restart in the same state directory with a browser-trusted certificate for `127.0.0.1`, its matching private key and a fixed port. Setting any TLS variable or `KORA_API_WEBHOOK_SECRETS` requires the complete HTTPS configuration below. Kora refuses incomplete settings without falling back to HTTP.
 
