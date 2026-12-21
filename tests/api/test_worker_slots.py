@@ -503,6 +503,73 @@ async def test_attempt_cancellation_takes_precedence_over_monitor_failure(
 
 
 @pytest.mark.asyncio
+async def test_attempt_stop_waits_for_in_flight_monitor_heartbeat_before_exit(
+    storage_dir: Path, api_capture: Capture
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    events: list[str] = []
+
+    class SlowMonitor(PersonalClient):
+        async def heartbeat_attempt(
+            self, attempt_id: str, heartbeat: WorkerHeartbeat
+        ) -> HeartbeatResponse:
+            events.append("heartbeat_start")
+            started.set()
+            await release.wait()
+            events.append("heartbeat_end")
+            return HeartbeatResponse.model_validate(
+                {
+                    "lease_until": "2026-12-21T21:00:00Z",
+                    "desired_state": "run",
+                    "mode": "execute",
+                    "permitted_actions": ["report_result"],
+                    "grant_history_verified": None,
+                }
+            )
+
+    class Worker(PersonalWorker):
+        async def run_attempt(self, client: PersonalClient) -> None:
+            heartbeat = WorkerHeartbeat(lease_epoch=1, dispatcher_id="dispatcher")
+            async with self._attempt_stop(client, "attempt", heartbeat):
+                await started.wait()
+                asyncio.get_running_loop().call_later(0.05, release.set)
+            events.append("context_exited")
+
+    class Service(TargetService):
+        def worker(self, recovery: AsyncExitStack) -> Worker:
+            process = self.process_identity().process
+            assert process is not None
+            return Worker(
+                self.executable,
+                storage_dir,
+                self._installation(),
+                registration(process.identity),
+                PersonalChannel(),
+                self.clock,
+                self.stop_requested,
+                recovery,
+            )
+
+    settings, _ = prepare_directory(storage_dir)
+    database = Database(settings)
+    async with AsyncExitStack() as recovery:
+        recovery.push_async_callback(database.close)
+        service = Service(
+            database, storage_dir / "unused", SystemClock(), api_capture.diagnostics
+        )
+        worker = service.worker(recovery)
+        client = await recovery.enter_async_context(
+            SlowMonitor("http://127.0.0.1", "unused")
+        )
+
+        async with asyncio.timeout(5):
+            await worker.run_attempt(client)
+
+    assert events == ["heartbeat_start", "heartbeat_end", "context_exited"]
+
+
+@pytest.mark.asyncio
 async def test_cancel_interrupts_live_personal_turn_and_closes_grant(
     storage_dir: Path, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:

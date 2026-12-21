@@ -76,7 +76,11 @@ class PersonalWorker:
         async def monitor() -> None:
             try:
                 while not stop.is_set():
-                    await asyncio.sleep(1)
+                    try:
+                        await asyncio.wait_for(stop.wait(), timeout=1)
+                        return
+                    except TimeoutError:
+                        pass
                     if stop.is_set():
                         return
                     try:
@@ -98,17 +102,19 @@ class PersonalWorker:
                     stop.set()
 
         active = True
-        watchers = (asyncio.create_task(shutdown()), asyncio.create_task(monitor()))
+        stop_watcher = asyncio.create_task(shutdown())
+        lease_watcher = asyncio.create_task(monitor())
         try:
             yield stop
         finally:
             active = False
-            for watcher in watchers:
-                watcher.cancel()
-            await complete(asyncio.gather(*watchers, return_exceptions=True))
-        for watcher in watchers:
-            if not watcher.cancelled():
-                watcher.result()
+            stop.set()
+            stop_watcher.cancel()
+            await complete(
+                asyncio.gather(stop_watcher, lease_watcher, return_exceptions=True)
+            )
+        if not lease_watcher.cancelled():
+            lease_watcher.result()
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant
