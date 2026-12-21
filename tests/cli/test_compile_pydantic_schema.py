@@ -1106,6 +1106,71 @@ def test_compile_refuses_additional_invalid_pydantic_graphs(
     assert all(error.code == "DSL016" for error in result.diagnostics.errors)
 
 
+def field_source(tmp_path: Path, *fields: str) -> Path:
+    path = tmp_path / "graph.py"
+    path.write_text(
+        "from pydantic import BaseModel, Field\n"
+        "from kora import graph, node\n"
+        "from kora.artifacts import StructuredOutput\n"
+        "class Input(BaseModel):\n"
+        + "".join(f"    {field}\n" for field in fields)
+        + '@graph(namespace="default", runtime="local", params=Input)\n'
+        "def feedback() -> None:\n"
+        '    _a = node.agent("a", harness="codex", prompt="p",'
+        ' inputs={"data": "$params"},'
+        ' output={"summary": StructuredOutput}, output_schema=Input)\n'
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ('query: str = Field(..., default="x")', "Specify Field default once."),
+        ("query: str = Field(..., default=...)", "Specify Field default once."),
+        ("model_dump: str", "protected BaseModel"),
+        ("model_validate_json: int", "protected BaseModel"),
+        ("count: int = Field(gt=0.5)", "whole number"),
+        ("count: int | None = Field(multiple_of=1.5)", "whole number"),
+    ],
+)
+def test_compile_rejects_invalid_pydantic_field_declarations(
+    tmp_path: Path, field: str, message: str
+) -> None:
+    path = field_source(tmp_path, field)
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    (error,) = result.diagnostics.errors
+    assert error.code == "DSL016"
+    assert error.location is not None
+    assert error.location.line == 5
+    assert message in error.message
+
+
+def test_compile_accepts_independent_defaults_and_numeric_constraints(
+    tmp_path: Path,
+) -> None:
+    path = field_source(
+        tmp_path,
+        "count: int = Field(..., ge=1.0)",
+        "score: float = Field(default=..., gt=0.25)",
+        'model_dump_status: str = Field(default="ready")',
+    )
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompiledGraph)
+    schema = child(result.document, "graph", "nodes", "a", "config", "output_schema")
+    assert schema["required"] == ["count", "score"]
+    assert schema["properties"] == {
+        "count": {"type": "integer", "minimum": 1.0},
+        "score": {"type": "number", "exclusiveMinimum": 0.25},
+        "model_dump_status": {"type": "string", "default": "ready"},
+    }
+
+
 def test_compile_refuses_nul_string_in_ast_pydantic_field(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_bytes(

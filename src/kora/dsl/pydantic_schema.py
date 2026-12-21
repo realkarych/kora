@@ -736,10 +736,7 @@ def _parse_ast_annotation(
     raise PydanticSchemaError("Unsupported field type in Pydantic model.", expr.lineno)
 
 
-def _check_constraint_compatibility(
-    annotation: FieldType, keyword: str, line: int
-) -> str:
-    target = annotation.inner if isinstance(annotation, OptionalType) else annotation
+def _check_constraint_compatibility(target: FieldType, keyword: str, line: int) -> str:
     if keyword in LENGTH_KEYWORDS:
         str_key, list_key = LENGTH_KEYWORDS[keyword]
         if isinstance(target, PrimitiveType) and target.json_type == "string":
@@ -792,6 +789,9 @@ def _parse_field_value(
         description: str | None = None
         title: str | None = None
         constraints: dict[str, int | float] = {}
+        target = (
+            annotation.inner if isinstance(annotation, OptionalType) else annotation
+        )
         for keyword in value.keywords:
             key = keyword.arg
             if key is None or key in seen:
@@ -804,7 +804,7 @@ def _parse_field_value(
                     f"Unsupported Field keyword '{key}'.", keyword.lineno
                 )
             if key == "default":
-                if has_default:
+                if value.args:
                     raise PydanticSchemaError(
                         "Specify Field default once.", keyword.lineno
                     )
@@ -820,14 +820,24 @@ def _parse_field_value(
                 title = _ast_string(keyword.value, keyword.lineno)
             elif key in LENGTH_KEYWORDS:
                 schema_key = _check_constraint_compatibility(
-                    annotation, key, keyword.lineno
+                    target, key, keyword.lineno
                 )
                 constraints[schema_key] = _ast_nonnegative_int(keyword.value)
             else:
                 schema_key = _check_constraint_compatibility(
-                    annotation, key, keyword.lineno
+                    target, key, keyword.lineno
                 )
                 number = _ast_number(keyword.value)
+                if (
+                    isinstance(target, PrimitiveType)
+                    and target.json_type == "integer"
+                    and type(number) is float
+                    and not number.is_integer()
+                ):
+                    raise PydanticSchemaError(
+                        "Use a whole number for an int field constraint.",
+                        keyword.lineno,
+                    )
                 if key == "multiple_of" and number <= 0:
                     raise PydanticSchemaError(
                         "Field multiple_of must be positive.", keyword.lineno
@@ -930,6 +940,13 @@ def parse_model_classes(
                 continue
             if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                 name = item.target.id
+                if name.startswith(("model_validate", "model_dump")) and name in vars(
+                    BaseModel
+                ):
+                    raise PydanticSchemaError(
+                        "Do not override a protected BaseModel method.",
+                        item.lineno,
+                    )
                 if (
                     name == "model_config"
                     or name in seen_fields

@@ -73,6 +73,8 @@ The compiler inlines nested models with cycle detection, depth limits and an exp
 
 The compiler refuses recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances. The `kora.dsl.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
 
+Use `Field(...)` for a required field or `Field(default="value")` for a default. Supplying both gives `DSL016` at the declaration. Use whole numbers for bounds and multiples on an `int`, including an optional `int`. Choose field names that do not override protected `BaseModel` methods such as `model_validate` and `model_dump`.
+
 For a manual start, Kora decodes the prepared request and [validates the original parameter values](../src/kora/engine/graph_parameter_evaluation.py) against the saved schema profile. The [parameter tests](../tests/engine/test_graph_parameter_evaluation.py) cover missing values, schema references and resource limits.
 
 A worker claim carries the original parameters and a reference to their run. Admission and replay derive the same binding from the pinned document and run. Artifact inputs keep their own immutable version bindings. A [claim](../tests/api/test_parameter_claim.py) proves input delivery. Installed execution and output publication require separate evidence.
