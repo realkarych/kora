@@ -261,6 +261,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                     OpaqueObject({}),
                     OpaqueObject({"messages": [duplicate, duplicate]}),
                     OpaqueObject({**params, "private": "not permitted"}),
+                    OpaqueObject({"messages": [{**duplicate, "id": "invalid id"}]}),
                 )
             ):
                 with pytest.raises(ApiError) as refused:
@@ -271,6 +272,16 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                         f"bad-params-{pos}",
                     )
                 assert refused.value.status == 422
+                field, rule = [
+                    ("params.messages", "required"),
+                    ("params.messages[1].id", "duplicate_message_id"),
+                    ("params", "additionalProperties"),
+                    ("params.messages[0].id", "invalid_id"),
+                ][pos]
+                assert json.loads(refused.value.content)["error"]["details"] == {
+                    "field_path": field,
+                    "rule": rule,
+                }
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(service.run())
                 try:
@@ -345,14 +356,29 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                     assert status == "failed"
                     with pytest.raises(ApiError) as failure:
                         await operator.get_run_result("default", run_id)
-                    assert failure.value.status == 404
+                    assert failure.value.status == 409
+                    if index == 2:
+                        page = (
+                            await operator.list_run_events("default", run_id)
+                        ).response
+                        failures = [
+                            item for item in page.items if item.kind.endswith(".failed")
+                        ]
+                        assert [item.kind for item in failures] == [
+                            "run.failed",
+                            "node.failed",
+                            "attempt.failed",
+                        ]
+                        assert {item.reason for item in failures} == {
+                            "unknown_message_id"
+                        }
                     continue
                 assert status == "succeeded"
                 result = (await operator.get_run_result("default", run_id)).response
                 assert result.run_id == run_id
                 assert result.graph_version_id == version
                 assert result.node_path == "rank"
-                assert result.attempt_id == ranks[index]
+                assert result.attempt_id == "att_" + ranks[index]
                 assert result.output == expected[index]
                 (usage,) = result.usage
                 assert usage.billing_class == "subscription"
@@ -590,12 +616,12 @@ async def test_typed_branch_runs_only_the_selected_check_and_preserves_usage(
                 if index >= 2:
                     with pytest.raises(ApiError) as failed:
                         await operator.get_run_result("default", run_id)
-                    assert failed.value.status == 404
+                    assert failed.value.status == 409
                     continue
                 result = (await operator.get_run_result("default", run_id)).response
                 assert result.graph_version_id == version
                 assert result.node_path == commands[index].node_path
-                assert result.attempt_id == commands[index].attempt_id
+                assert result.attempt_id == "att_" + commands[index].attempt_id
                 assert result.output == (
                     {"selected": ["A"]}
                     if index == 0

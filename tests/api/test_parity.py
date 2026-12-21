@@ -171,8 +171,10 @@ def test_frontend_auth_exclusion_keeps_deferred_post_visible(tmp_path: Path) -> 
     uncovered = uncovered_operations(paths, root)
 
     assert uncovered == [
+        "cli: GET /api/v1/auth/current-session",
         "cli: POST /api/v1/auth/current-session",
         "cli: POST /api/v1/auth/session",
+        "mcp: GET /api/v1/auth/current-session",
         "mcp: POST /api/v1/auth/current-session",
         "mcp: POST /api/v1/auth/session",
     ]

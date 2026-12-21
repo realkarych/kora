@@ -11,43 +11,65 @@ _TOPICS = ("billing", "delivery")
 
 
 class FeedbackInvalid(ValueError):
-    pass
+    def __init__(self, rule: str = "schema", field_path: str = "params") -> None:
+        super().__init__()
+        self.rule = rule
+        self.field_path = field_path
 
 
-def _object(value: object, fields: set[str]) -> dict[str, object]:
-    if type(value) is not dict or value.keys() != fields:
-        raise FeedbackInvalid()
+REPORT_FAILURES = (
+    "invalid_topic",
+    "unknown_message_id",
+    "duplicate_message_id",
+    "missing_message_id",
+)
+
+
+def _object(value: object, fields: set[str], path: str = "params") -> dict[str, object]:
+    if type(value) is not dict:
+        raise FeedbackInvalid("type", path)
+    if value.keys() != fields:
+        for name in sorted(fields):
+            if name not in value:
+                raise FeedbackInvalid("required", f"{path}.{name}")
+        raise FeedbackInvalid("additionalProperties", path)
     return cast(dict[str, object], value)
 
 
-def _items(value: object, maximum: int) -> list[object]:
-    if type(value) is not list or not 1 <= len(cast(list[object], value)) <= maximum:
-        raise FeedbackInvalid()
+def _items(value: object, maximum: int, path: str = "params") -> list[object]:
+    if type(value) is not list:
+        raise FeedbackInvalid("type", path)
+    if not value:
+        raise FeedbackInvalid("minItems", path)
+    if len(cast(list[object], value)) > maximum:
+        raise FeedbackInvalid("maxItems", path)
     return cast(list[object], value)
 
 
-def _identifier(value: object) -> str:
+def _identifier(value: object, path: str = "params") -> str:
     if type(value) is not str or not _IDENTIFIER.fullmatch(value):
-        raise FeedbackInvalid()
+        raise FeedbackInvalid("invalid_id", path)
     return value
 
 
 def _customers(data: object) -> dict[str, str]:
     messages = _object(data, {"messages"})["messages"]
     customers: dict[str, str] = {}
-    for item in _items(messages, MAX_MESSAGES):
-        message = _object(item, {"id", "customer_id", "text"})
-        identity = _identifier(message["id"])
+    for index, item in enumerate(_items(messages, MAX_MESSAGES, "params.messages")):
+        path = f"params.messages[{index}]"
+        message = _object(item, {"id", "customer_id", "text"}, path)
+        identity = _identifier(message["id"], path + ".id")
+        if identity in customers:
+            raise FeedbackInvalid("duplicate_message_id", path + ".id")
         text = message["text"]
         if (
-            identity in customers
-            or type(text) is not str
+            type(text) is not str
             or not 0 < len(text) <= 16384
             or len(text.encode("utf-8")) > 16384
             or not text.strip()
         ):
-            raise FeedbackInvalid()
-        customers[identity] = _identifier(message["customer_id"])
+            raise FeedbackInvalid("invalid_text", path + ".text")
+        customers[identity] = _identifier(message["customer_id"], path + ".customer_id")
     return customers
 
 
@@ -64,18 +86,20 @@ def build_report(data: object, groups: object) -> dict[str, object]:
         group = _object(item, {"topic", "message_ids"})
         topic = group["topic"]
         if type(topic) is not str or topic not in _TOPICS or topic in topics:
-            raise FeedbackInvalid()
+            raise FeedbackInvalid("invalid_topic")
         members: set[str] = set()
         for raw in _items(group["message_ids"], len(messages)):
             identity = _identifier(raw)
-            if identity not in messages or identity in assigned:
-                raise FeedbackInvalid()
+            if identity not in messages:
+                raise FeedbackInvalid("unknown_message_id")
+            if identity in assigned:
+                raise FeedbackInvalid("duplicate_message_id")
             assigned.add(identity)
             members.add(identity)
         counts[topic] = len({messages[key] for key in members})
         topics[topic] = [key for key in messages if key in members]
     if len(assigned) != len(messages):
-        raise FeedbackInvalid()
+        raise FeedbackInvalid("missing_message_id")
     return {
         "topics": [
             {"topic": topic, "customers": counts[topic], "message_ids": topics[topic]}
@@ -88,12 +112,14 @@ def candidate_ids(data: object) -> list[str]:
     if not isinstance(data, dict) or "items" not in data:
         raise FeedbackInvalid()
     seen: dict[str, None] = {}
-    for item in _items(cast(dict[str, object], data)["items"], MAX_MESSAGES):
+    items = _items(cast(dict[str, object], data)["items"], MAX_MESSAGES, "params.items")
+    for index, item in enumerate(items):
+        path = f"params.items[{index}]"
         if not isinstance(item, dict):
-            raise FeedbackInvalid()
-        key = _identifier(cast(dict[str, object], item).get("id"))
+            raise FeedbackInvalid("type", path)
+        key = _identifier(cast(dict[str, object], item).get("id"), path + ".id")
         if key in seen:
-            raise FeedbackInvalid()
+            raise FeedbackInvalid("duplicate_item_id", path + ".id")
         seen[key] = None
     return list(seen)
 
@@ -159,6 +185,10 @@ def _main() -> int:
         output = json.dumps(report, sort_keys=True, separators=(",", ":")).encode(
             "ascii"
         )
+    except FeedbackInvalid as failure:
+        if failure.rule in REPORT_FAILURES:
+            return 66 + REPORT_FAILURES.index(failure.rule)
+        return 65
     except (ValueError, RecursionError):
         return 65
     os.umask(0o077)

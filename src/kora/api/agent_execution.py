@@ -50,6 +50,7 @@ from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
+from kora.ir.node import ExecutionFailureReason
 from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
@@ -368,6 +369,8 @@ class AgentExecution:
         artifacts: tuple[AgentArtifact, AgentArtifact] | None,
         source_binding_digest: str | None,
         error: ErrorClass | None,
+        *,
+        reason: ExecutionFailureReason | None = None,
     ) -> None:
         async with self._transaction(claim, principal, sealed=True) as (
             authority,
@@ -383,6 +386,8 @@ class AgentExecution:
                 artifacts = None
                 source_binding_digest = None
                 error = ErrorClass.INFRASTRUCTURE
+                if reason is not ExecutionFailureReason.WORKER_SHUTDOWN:
+                    reason = None
             if error is None:
                 if artifacts is None or source_binding_digest is None:
                     raise AgentExecutionRefused()
@@ -400,6 +405,7 @@ class AgentExecution:
                 request_digest=descriptor.digest,
                 source_binding_digest=source_binding_digest,
                 error=error,
+                reason=reason,
                 kind=claim.execution_context.kind,
                 personal_codex=self.team is None,
                 graph=(

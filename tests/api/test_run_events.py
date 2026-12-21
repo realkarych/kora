@@ -1034,3 +1034,90 @@ async def test_event_scope_refusal_precedes_open_oversized_body(
     assert json.loads(request.body)["error"]["code"] == "API001"
     assert b"private-unscoped-body" not in request.body
     assert ledger.outstanding == database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_safe_event_details_and_graph_across_clients(
+    database: Database, api_capture: Capture
+) -> None:
+    async with database.transaction() as writer:
+        scope = await seed_run(writer)
+        cases: tuple[tuple[str, JsonObject], ...] = (
+            ("branch.selected", {"selected_targets": ["review", "notify"]}),
+            ("attempt.failed", {"error_class": "nonzero_exit"}),
+            ("node.failed", {"reason": "config_error"}),
+            ("run.failed", {"deadline": {"reason": "timeout"}}),
+            ("run.cancelled", {"reason": "worker_shutdown"}),
+            ("run.cancellation_requested", {"reason": "nonzero_exit"}),
+            ("node.failed", {"reason": OWNERSHIP_CANARY}),
+            ("branch.selected", {"selected_targets": [OWNERSHIP_CANARY]}),
+            ("attempt.failed", {"reason": "timeout", "private": "x" * 1048576}),
+        )
+        for kind, payload in cases:
+            await seed_event(
+                writer,
+                scope,
+                SYSTEM,
+                0,
+                kind=kind,
+                payload={**payload, "stderr": OWNERSHIP_CANARY, "node_path": "spoofed"},
+            )
+    await _token(database, scope.namespace_id)
+    app, path = observed_events(database, api_capture, scope.run_id)
+    run_id = "run_" + scope.run_id
+
+    async with (
+        running_app(app) as origin,
+        httpx.AsyncClient(base_url=origin, trust_env=False) as client,
+    ):
+        remote = await client.get(path, headers=_authorization())
+        cli = await kora(
+            ["events", run_id, "--namespace", "default"],
+            {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
+        )
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+        try:
+            reply = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_runs",
+                    "arguments": {
+                        "mode": "events",
+                        "namespace": "default",
+                        "run_id": run_id,
+                    },
+                },
+            )
+        finally:
+            code, stderr = await session.close()
+
+    assert code == cli.code == 0
+    assert remote.status_code == 200
+    page = RunEventPage.model_validate_json(remote.content)
+    assert page.graph == "pipeline"
+    assert page.graph_version_number == 1
+    assert page.graph_version_id.startswith("gv_")
+    assert {item.node_path for item in page.items} == {"internal"}
+    assert page.items[-1].selected_targets == ("review", "notify")
+    assert all(item.selected_targets is None for item in page.items[:-1])
+    assert [item.reason for item in reversed(page.items)] == [
+        None,
+        "nonzero_exit",
+        "config_error",
+        "timeout",
+        "cancelled",
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert b"node=internal targets=review, notify" in cli.stdout
+    assert b"node=internal reason=nonzero_exit" in cli.stdout
+    assert cast("JsonObject", reply["result"])["structuredContent"] == remote.json()
+    assert (
+        OWNERSHIP_CANARY.encode()
+        not in remote.content + cli.stdout + cli.stderr + stderr
+    )
+    assert OWNERSHIP_CANARY not in str(api_capture.finish())

@@ -88,7 +88,7 @@ export function validResult(value: unknown, run: string): value is RunResult {
   const { graph_version_id, attempt_id, node_path } = value
   return value.run_id === run && value.status === 'succeeded'
     && typeof graph_version_id === 'string' && exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graph_version_id)
-    && typeof attempt_id === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, attempt_id)
+    && typeof attempt_id === 'string' && exactMatch(/^att_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, attempt_id)
     && typeof node_path === 'string' && exactMatch(/^[!-~]{1,1024}$/u, node_path)
     && isRecord(value.output) && withinOutputDepth(value.output)
     && Array.isArray(value.usage) && value.usage.length <= 64

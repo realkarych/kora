@@ -9,6 +9,7 @@ from kora.api.agent_execution import AgentExecutionRefused
 from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
+from kora.ir.node import ExecutionFailureReason
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
 from kora.models.worker_claims import WorkerClaim
@@ -136,6 +137,7 @@ class PersonalWorker:
         started = self.clock.monotonic_ns()
         outcome: PersonalResult | ReportResult | ErrorClass
         sink = None
+        reason = None
         if isinstance(report, UnavailableReport):
             await complete(asyncio.to_thread(closure.reserve))
             await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
@@ -151,10 +153,16 @@ class PersonalWorker:
                 outcome = ReportResult(
                     raw, (self.clock.monotonic_ns() - started) // 1_000_000
                 )
-            except ReportInvalid:
+            except ReportInvalid as invalid:
                 outcome = ErrorClass.ARTIFACT_INVALID
-            except ReportProcessError:
+                reason = invalid.reason
+            except ReportProcessError as failure:
                 outcome = ErrorClass.COMMAND_FAILED
+                reason = (
+                    ExecutionFailureReason.WORKER_SHUTDOWN
+                    if self.stop.is_set()
+                    else failure.reason
+                )
         elif request is not None:
             sink = PersonalUsageSink()
             try:
@@ -167,6 +175,11 @@ class PersonalWorker:
                     stop=self.stop,
                     closure=closure,
                 )
+                if (
+                    self.stop.is_set()
+                    and turn.result.data.subtype == "codex_interrupted"
+                ):
+                    reason = ExecutionFailureReason.WORKER_SHUTDOWN
                 outcome = prepare_personal_result(
                     turn,
                     sink.ledger,
@@ -177,13 +190,17 @@ class PersonalWorker:
                     duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
                     request_digest=digest,
                 )
-            except PersonalTurnError:
+            except PersonalTurnError as failure:
                 outcome = ErrorClass.HARNESS_ERROR
+                if self.stop.is_set():
+                    reason = ExecutionFailureReason.WORKER_SHUTDOWN
+                elif failure.args == ("server_failed",):
+                    reason = ExecutionFailureReason.NONZERO_EXIT
             except PersonalResultError:
                 outcome = ErrorClass.ARTIFACT_INVALID
         else:
             raise AgentExecutionRefused()
-        delivery = TurnDelivery(attempt, digest, outcome)
+        delivery = TurnDelivery(attempt, digest, outcome, reason)
         await self._finish(client, claim, payload, closure, delivery, sink)
 
     async def _close_unstarted(

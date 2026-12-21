@@ -117,3 +117,21 @@ def test_comparison_rejects_invalid_answers(role: str, answer: object) -> None:
 
     with pytest.raises(FeedbackInvalid):
         checked_report(request)
+
+
+@pytest.mark.parametrize(
+    ("identity", "rule"),
+    [("M1", "duplicate_message_id"), ("private message id", "invalid_id")],
+)
+def test_message_id_failure_reports_only_the_affected_position(
+    identity: str, rule: str
+) -> None:
+    messages = [message(f"M{index}", "C1") for index in range(5)]
+    messages.append(message(identity, "C2"))
+
+    with pytest.raises(FeedbackInvalid) as refused:
+        validate_data({"messages": messages})
+
+    assert refused.value.field_path == "params.messages[5].id"
+    assert refused.value.rule == rule
+    assert identity not in str(refused.value)

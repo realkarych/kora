@@ -19,7 +19,7 @@ from kora.api.artifact_routes import (
 )
 from kora.api.authentication import authenticate_personal_or_service, request_info
 from kora.api.console_assets import ConsoleAssets
-from kora.api.console_session_page import SessionAccess, read_session_page
+from kora.api.console_session_page import SessionAccess
 from kora.api.console_sessions import (
     SESSION_LIFETIME,
     TEAM_SESSION_LIFETIME,
@@ -48,14 +48,12 @@ from kora.db.connection import Database
 from kora.engine.start_acceptance import BrowserStart
 from kora.models.console import (
     CODE_PATTERN,
-    CurrentSessionPage,
     LoginLinkReceipt,
     LoginSelection,
     LoginTarget,
     SessionSelection,
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
-from kora.models.run_events import CURSOR_BYTES, CURSOR_PATTERN, DEFAULT_LIMIT
 from kora.models.runs import TriggerRequest
 from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
 
@@ -158,7 +156,6 @@ class ConsoleRoutes:
         framework: FastAPI,
         run_events: RunEventRoute | None,
         run_result: RunResultRoute | None,
-        inbox: str | None = None,
         run_cost: RunCostRoute | None = None,
         run_actions: RunActionsRoute | None = None,
         run_artifacts: RunArtifactsRoute | None = None,
@@ -183,51 +180,6 @@ class ConsoleRoutes:
         async def page() -> Response:
             return Response(document, media_type="text/html")
 
-        async def current_session(request: Request) -> Response:
-            if not self.same_origin(request):
-                return console_error(request, ApiErrorCode.FORBIDDEN)
-            return await read_session_page(
-                request,
-                self.authorize_session,
-                self.database,
-                self.sessions.clock,
-                inbox,
-            )
-
-        framework.add_api_route(
-            RouteName.CURRENT_SESSION.value,
-            current_session,
-            methods=list(CONSOLE_ROUTES[RouteName.CURRENT_SESSION]),
-            operation_id="read_current_session",
-            response_model=CurrentSessionPage,
-            responses={
-                status: {"model": ApiErrorEnvelope}
-                for status in (401, 403, 409, 422, 500, 503)
-            },
-            openapi_extra={
-                "parameters": [
-                    {
-                        "name": "limit",
-                        "in": "query",
-                        "schema": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": DEFAULT_LIMIT,
-                            "default": DEFAULT_LIMIT,
-                        },
-                    },
-                    {
-                        "name": "cursor",
-                        "in": "query",
-                        "schema": {
-                            "type": "string",
-                            "maxLength": CURSOR_BYTES,
-                            "pattern": CURSOR_PATTERN,
-                        },
-                    },
-                ]
-            },
-        )
         selection = {
             "schema": {
                 "oneOf": [
@@ -603,7 +555,18 @@ class ConsoleRoutes:
         access = await self.authorize_session(request)
         return access if isinstance(access, Response) else None
 
-    async def authorize_session(self, request: Request) -> SessionAccess | Response:
+    async def session_access(self, request: Request) -> SessionAccess | Response:
+        if not self.same_origin(request):
+            return console_error(request, ApiErrorCode.FORBIDDEN)
+        access = await self.authorize_session(request)
+        if isinstance(access, Response):
+            return access
+        session, principal = access
+        return session.page_tag, principal
+
+    async def authorize_session(
+        self, request: Request
+    ) -> tuple[ConsoleSession, Principal] | Response:
         active = self.session(request)
         if active is None:
             return console_error(request, ApiErrorCode.UNAUTHENTICATED)

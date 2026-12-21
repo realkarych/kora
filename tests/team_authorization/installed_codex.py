@@ -353,7 +353,8 @@ async def test_no_output_after_interruption(
 
         assert NativeIdentityReader().read(leader.pid).state is IdentityState.ABSENT
         assert len(list(registry.glob("*.first-closure.v1.json"))) == 1
-        assert result.status_code == 404
+        assert result.status_code == 409
+        assert result.json()["error"]["code"] == "API002"
         assert peer.turns == (0 if fault == "before" else 1)
         assert state == (("failed", False) if fault == "revoke" else ("claimed", True))
         assert worker.execution.confirmed() == (fault == "revoke")

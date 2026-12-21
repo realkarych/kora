@@ -60,6 +60,7 @@ from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.protocols.authentication import Principal
 from tests.api.deployment_cases import (
     ALLOW_AGENT_SECRETS,
@@ -380,18 +381,22 @@ async def test_manual_start_refuses_a_full_backlog(
 @pytest.mark.parametrize(
     ("ir", "params", "refusal"),
     [
-        (None, {"extra": 1}, StartRefusal.PARAMETERS),
+        (
+            None,
+            {"extra": 1},
+            ParameterIssue("params", ParameterRule.ADDITIONAL_PROPERTIES),
+        ),
         (
             with_graph(params={"type": "object", "required": ["required"]}),
             None,
-            StartRefusal.PARAMETERS,
+            ParameterIssue("params.required", ParameterRule.REQUIRED),
         ),
         (
             with_graph(
                 params={"type": "object", "properties": {"extra": {"type": "string"}}}
             ),
             {"extra": 1},
-            StartRefusal.PARAMETERS,
+            ParameterIssue("params.extra", ParameterRule.TYPE),
         ),
         (with_agent_secret(), None, StartRefusal.SECRETS),
     ],
@@ -402,14 +407,14 @@ async def test_manual_start_refuses_parameters_and_secrets(
     evaluator: Evaluator,
     ir: JsonObject | None,
     params: JsonObject | None,
-    refusal: StartRefusal,
+    refusal: StartRefusal | ParameterIssue,
 ) -> None:
     case = await deploy(database, evaluator, ir, ALLOW_AGENT_SECRETS)
 
     result = await start(database, case, params, allow_unenforced_secrets=True)
     rows = await start_rows(database)
 
-    assert result is refusal
+    assert result == refusal
     assert all(not table for table in rows.values())
 
 

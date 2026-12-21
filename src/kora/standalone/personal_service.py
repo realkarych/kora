@@ -90,8 +90,8 @@ from kora.standalone.personal_exchange import (
 from kora.standalone.personal_installation import verify_personal_installation
 from kora.standalone.personal_worker import PersonalWorker
 from kora.standalone.report_result import (
-    accepts_report_params,
-    accepts_selection_params,
+    report_parameter_issue,
+    selection_parameter_issue,
 )
 from kora.standalone.webhook_keys import webhook_keys
 from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
@@ -128,8 +128,8 @@ class PersonalService:
         self.selection = replace(
             deployment_selection(CodexHarness.name, self.capabilities),
             personal_codex=True,
-            accepts_report_params=accepts_report_params,
-            accepts_selection_params=accepts_selection_params,
+            report_parameter_issue=report_parameter_issue,
+            selection_parameter_issue=selection_parameter_issue,
         )
         admission = installed_root_admission(
             database,

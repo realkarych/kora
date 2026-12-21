@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import cast
 
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, ObjectReader
@@ -15,6 +15,7 @@ from kora.engine.parameter_schema_source import (
 )
 from kora.engine.start_records import PreparedManualStartRequest
 from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.standard_parameter_preparation import (
     PreparedStandardParameters,
     StandardParameterInput,
@@ -182,4 +183,7 @@ def validate_graph_parameter_value(
         or work > max_work
     ):
         return SchemaDecision("refused", "evaluation_exhausted")
-    return validate_standard_parameters(request.parameters(), prepared)
+    decision = validate_standard_parameters(request.parameters(), prepared)
+    if decision.outcome == "invalid" and decision.issue is None:
+        return replace(decision, issue=ParameterIssue("params", ParameterRule.SCHEMA))
+    return decision

@@ -16,7 +16,6 @@ FRONTEND_AUTH_OPERATIONS = frozenset(
     {
         ("POST", "/api/v1/auth/login-links"),
         ("GET", "/api/v1/auth/session/{}"),
-        ("GET", "/api/v1/auth/current-session"),
         ("DELETE", "/api/v1/auth/session"),
     }
 )

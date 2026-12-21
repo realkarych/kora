@@ -13,6 +13,7 @@ from kora.client.transport import (
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
     CancelledRun,
+    CurrentSession,
     GraphDetails,
     GraphListing,
     InboxResult,
@@ -65,6 +66,7 @@ ADMIN_IDENTITIES_TOOL = "kora_admin_identities"
 ADMIN_TOKENS_TOOL = "kora_admin_tokens"
 TRIGGER_TOOL = "kora_trigger"
 WEBHOOK_TOOL = "kora_webhook"
+SESSION_TOOL = "kora_session"
 RUNS_TOOL = "kora_runs"
 CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
@@ -133,6 +135,10 @@ class GraphArguments(WireRecord):
     namespace: StrictStr
     graph: StrictStr | None = None
     limit: StrictInt | None = None
+    cursor: StrictStr | None = None
+
+
+class SessionArguments(WireRecord):
     cursor: StrictStr | None = None
 
 
@@ -214,6 +220,14 @@ class OperatingTools:
                     name=TRIGGER_TOOL,
                     description=TRIGGER_DESCRIPTION,
                     input_schema=TRIGGER_SCHEMA,
+                ),
+                types.Tool(
+                    name=SESSION_TOOL,
+                    description=(
+                        "Discover the current user and accessible namespaces. "
+                        "Continue with next_cursor as cursor."
+                    ),
+                    input_schema=SessionArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=RUNS_TOOL,
@@ -350,6 +364,14 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name == SESSION_TOOL:
+            try:
+                session = SessionArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Call kora_session with an optional cursor.")
+            return await self.invoke(
+                SESSION_TOOL, self.client.get_current_session(cursor=session.cursor)
+            )
         if params.name == SCHEDULE_TOOL:
             try:
                 command = ScheduleCommand.model_validate(arguments)
@@ -665,7 +687,8 @@ class OperatingTools:
         self,
         tool: str,
         request: Awaitable[
-            ListedRunEvents
+            CurrentSession
+            | ListedRunEvents
             | ListedRuns
             | ListedActions
             | ListedArtifacts

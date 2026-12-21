@@ -95,7 +95,7 @@ async def check_preview(
     assert preview.run_id == "run_" + rank.run_id
     assert checked["run_id"] == preview.run_id
     assert checked["node_path"] == "rank"
-    assert checked["attempt_id"] == rank.attempt_id
+    assert checked["attempt_id"] == "att_" + rank.attempt_id
     assert (
         checked["graph_version_id"]
         == preview.graph_version_id
@@ -292,7 +292,7 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
     result = RunResult.model_validate(report)
     assert result.run_id == last.run_id
     assert result.graph_version_id == version
-    assert result.attempt_id == rank.attempt_id
+    assert result.attempt_id == "att_" + rank.attempt_id
     assert result.node_path == "rank"
     assert result.output == expected
     assert paused.code == 0

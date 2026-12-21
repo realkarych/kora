@@ -15,7 +15,7 @@ const target = {
   commit_url: 'https://github.com/analytics/orders/commit/' + sha,
 }
 const entry = {
-  version: 2, id: saved.attempt_id, run_id: saved.run_id, graph_version_id: saved.graph_version_id,
+  version: 2, id: saved.attempt_id.slice(4), run_id: saved.run_id, graph_version_id: saved.graph_version_id,
   step: 'review_orders', channel: 'engineering', status: 'pending', deadline: null,
   context_artifact_version_id: null, bound_commit_sha: sha, bound_digests: { row_counts: 'a'.repeat(64) },
   observed_head_sha: null, target_ref: target, form: { question: 'Approve the change to order matching?' },

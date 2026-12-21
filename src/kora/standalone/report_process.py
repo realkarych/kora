@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from kora.db.completion import complete
+from kora.ir.node import ExecutionFailureReason
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
 from kora.protocols.lifetime import ProcessDomain, ProcessLaunch, new_operation_id
@@ -24,16 +25,18 @@ from kora.runner.filesystem import (
     read_private_file,
 )
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
-from kora.standalone.feedback_report import MAX_INPUT_BYTES
+from kora.standalone.feedback_report import MAX_INPUT_BYTES, REPORT_FAILURES
 
-_REVISION = "05a18bc939a205004cb9e4587d58fd2fdd7f648aaa747188eee762bbdb2f25df"
+_REVISION = "adb645ac78430e58829cdc803d3e4f6260a7e3161483d554c349ee36db03ce9c"
 _MODULE = Path(__file__).with_name("feedback_report.py")
 _MAX_SCRIPT_BYTES = 65536
 _MAX_REPORT_BYTES = 256 * 1024
 
 
 class ReportProcessError(Exception):
-    pass
+    def __init__(self, reason: ExecutionFailureReason | None = None) -> None:
+        super().__init__()
+        self.reason = reason
 
 
 class ReportInvalid(ReportProcessError):
@@ -105,8 +108,10 @@ async def _settle(
         raise ReportProcessError()
     if code == 65:
         raise ReportInvalid()
+    if 66 <= code < 66 + len(REPORT_FAILURES):
+        raise ReportInvalid(ExecutionFailureReason(REPORT_FAILURES[code - 66]))
     if code:
-        raise ReportProcessError()
+        raise ReportProcessError(ExecutionFailureReason.NONZERO_EXIT)
 
 
 async def _drive(

@@ -1,3 +1,4 @@
+from kora.ir.parameter_issue import ParameterIssue
 from kora.ir.standard_schema_adapter import evaluate
 from kora.ir.standard_schema_admission import admit
 from kora.ir.standard_schema_policy import (
@@ -41,8 +42,15 @@ def value_decision(
     value_stats = SourceScan(limits, domain, schema=False).measure(value)
     source_stats, sources = prepare_source(source, limits)
     accounting = admit(sources, value_stats, source_stats, domain)
-    valid = evaluate(value, source, sources)
-    return SchemaDecision("valid" if valid else "invalid", accounting=accounting)
+    issues: list[ParameterIssue] = []
+    valid = evaluate(
+        value, source, sources, issues if domain is SchemaDomain.PARAMETERS else None
+    )
+    return SchemaDecision(
+        "valid" if valid else "invalid",
+        accounting=accounting,
+        issue=issues[0] if issues else None,
+    )
 
 
 def validate_standard_schema(

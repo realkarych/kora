@@ -109,7 +109,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
       <p>Latest node event per instance, newest first</p>
       <ul ref={list}>{Array.from(nodes, ([node, event]) => {
         const state = event.kind.slice('node.'.length)
-        const final = result && event.attempt_id === 'att_' + result.attempt_id
+        const final = result && event.attempt_id === result.attempt_id
         const stepId = 'step-' + event.id
         return <li key={node}>
           <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>

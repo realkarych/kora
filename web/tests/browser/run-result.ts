@@ -20,7 +20,7 @@ const observation = {
 }
 export const saved = {
   run_id: first, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN',
-  node_path: 'report', attempt_id: final, status: 'succeeded',
+  node_path: 'report', attempt_id: 'att_' + final, status: 'succeeded',
   output: { topics: [
     { topic: 'delivery', customers: 2, message_ids: ['M1', 'M3', 'M4'] },
     { topic: 'billing', customers: 1, message_ids: ['M2'] },
@@ -34,9 +34,11 @@ export const saved = {
   usage_coverage: { ...observation, version: 1, attribution_gap: false, observation_gap: false },
 }
 const single = {
-  ...saved, run_id: second, node_path: 'triage', attempt_id: earlier,
+  ...saved, run_id: second, node_path: 'triage', attempt_id: 'att_' + earlier,
   output: { M1: 'delivery', M2: 'billing', M3: 'delivery', M4: 'delivery' },
 }
+
+export const eventGraph = { graph: 'report', graph_version_id: saved.graph_version_id, graph_version_number: 1 }
 
 export function events(run: string, finished: boolean) {
   const rows = run === first
@@ -48,7 +50,7 @@ export function events(run: string, finished: boolean) {
     actor: { kind: 'system', component: 'scheduler' }, attempt_id: attempt ? 'att_' + attempt : null,
     node_instance_id: attempt ? 'node_' + (attempt === final ? final : earlier) : null,
   }))
-  return { observed_at: observed, next_cursor: null, items }
+  return { ...eventGraph, observed_at: observed, next_cursor: null, items }
 }
 
 async function appearance(page: Page, directory: string) {

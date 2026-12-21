@@ -20,7 +20,7 @@ from kora.api.artifact_routes import (
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
-from kora.api.console_session_page import take_session_query
+from kora.api.console_session_page import register_session_page, take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_default_route import GraphDefaultRoute
@@ -160,13 +160,20 @@ class ApiDispatch:
             return
         exchange = current_exchange()
         matched = self.catalog.match(scope)
+        session = matched is not None and matched.name is RouteName.CURRENT_SESSION
+        bearer_session = False
+        if session:
+            headers = Request(scope).headers
+            bearer_session = not any(
+                name in headers for name in ("cookie", "origin", "sec-fetch-site")
+            )
         webhook = matched is not None and (
             matched.name in WEBHOOK_MANAGEMENT
             or matched.name is RouteName.DELIVER_WEBHOOK
         )
         if matched is not None and (
             webhook
-            or matched.name in CONSOLE_ROUTES
+            or (matched.name in CONSOLE_ROUTES and self.console is not None)
             or (
                 self.console is not None
                 and self.console.authenticate_browser is not None
@@ -192,6 +199,8 @@ class ApiDispatch:
             if (
                 matched.name
                 in (
+                    RouteName.CURRENT_SESSION,
+                    RouteName.RUN_RESULT,
                     RouteName.RUN_LIST,
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
@@ -238,7 +247,7 @@ class ApiDispatch:
             refusal = registration_forbidden(exchange.request_id, method)
             await refusal(scope, receive, send)
             return
-        if matched is not None and matched.name in PROTECTED_ROUTES:
+        if matched is not None and (matched.name in PROTECTED_ROUTES or bearer_session):
             is_worker_agent = matched.name in WORKER_AGENT_ROUTES
             route_authenticator = self.authenticator
             if is_worker_agent:
@@ -261,7 +270,8 @@ class ApiDispatch:
                     RouteName.USAGE,
                 )
                 else "user",
-                current_authority=private is not None
+                current_authority=bearer_session
+                or private is not None
                 or is_worker_agent
                 or matched.name
                 in (
@@ -911,11 +921,17 @@ def create_application(
             include_in_schema=False,
         )
     if console is not None:
+        register_session_page(
+            framework,
+            console.database,
+            console.sessions.clock,
+            console.session_access,
+            inbox.namespace_id if inbox else None,
+        )
         console.register(
             framework,
             run_events,
             run_result,
-            inbox=inbox.namespace_id if inbox else None,
             bound_inbox=team is not None and bound_inbox is not None,
             run_list=run_list,
             run_cost=run_cost,
@@ -924,6 +940,8 @@ def create_application(
             artifact_detail=artifact_detail,
             artifact_lineage=artifact_lineage,
         )
+    elif run_events is not None:
+        register_session_page(framework, run_events.database, clock, None, None)
     if team is not None:
         team.register(framework)
     if bound_inbox is not None:

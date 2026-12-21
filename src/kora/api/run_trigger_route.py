@@ -14,6 +14,7 @@ from kora.api.errors import (
     dependency_unavailable,
     deployment_validation_error,
     internal_error,
+    parameter_error,
     request_rejection,
 )
 from kora.api.exchange import current_exchange
@@ -29,7 +30,7 @@ from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
 from kora.cel_eval.thread import Evaluator
 from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.db.types import NAME_LENGTH
-from kora.engine.authorization import NamespaceOperation
+from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.start_acceptance import (
     AcceptanceOutcome,
     BrowserStart,
@@ -57,6 +58,7 @@ from kora.engine.start_records import (
 )
 from kora.engine.team_execution import TeamExecution
 from kora.ir.deployment_checks import DeploymentSelection
+from kora.ir.parameter_issue import ParameterIssue
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.runs import RUN_PREFIX, AcceptedRun, SkippedRun, TriggerRequest
@@ -154,12 +156,20 @@ def manual_start_preparation(
 
 
 def start_response(
-    result: StartResult, namespace: str, request_id: str
+    result: StartResult,
+    namespace: str,
+    request_id: str,
+    *,
+    show_parameters: bool = False,
 ) -> ApiErrorEnvelope | Response:
     if result is None:
         return dependency_unavailable(
             DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
         )
+    if isinstance(result, ParameterIssue):
+        if show_parameters:
+            return parameter_error(result, request_id=request_id)
+        return request_rejection(RequestRejection.PARAMETERS, request_id=request_id)
     if isinstance(result, InstallationRefusal):
         return deployment_validation_error(result.diagnostics, request_id=request_id)
     if result is StartRefusal.PARAMETERS_UNAVAILABLE:
@@ -251,7 +261,12 @@ async def _trigger(
         clock=clock.now,
         browser=browser,
     )
-    return start_response(result, namespace_name, request_id)
+    return start_response(
+        result,
+        namespace_name,
+        request_id,
+        show_parameters=permits(principal, namespace_id, NamespaceOperation.READ),
+    )
 
 
 def trigger_handler(

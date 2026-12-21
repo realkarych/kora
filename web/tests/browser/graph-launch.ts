@@ -73,7 +73,7 @@ export async function graphLaunchChecks(output: string) {
   const item = {
     version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,
     deadline: new Date(Date.now() + 42 * 60000).toISOString().replace('Z', '000Z'), id: '01JCE8H63M86YBS2P0NN4R3JDQ',
-    run_id: saved.run_id, graph_version_id: saved.graph_version_id, attempt_id: saved.attempt_id,
+    run_id: saved.run_id, graph_version_id: saved.graph_version_id, attempt_id: saved.attempt_id.slice(4),
     result_id: '01JCE8H63M86YBS2P0NN4R3JDP', session_id: '01JCE8H63M86YBS2P0NN4R3JDR',
     result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), cost_digest: 'c'.repeat(64),
     source_digest: 'd'.repeat(64), schema_digest: 'e'.repeat(64), graph_digest: 'f'.repeat(64),

@@ -293,7 +293,7 @@ async def test_pair_is_atomic_and_read_uses_persisted_usage_without_source(
     assert result.run_id == "run_" + claim.run_id
     assert result.graph_version_id == "gv_" + claim.execution_context.graph_version_id
     assert result.node_path == claim.node_path
-    assert result.attempt_id == claim.attempt_id
+    assert result.attempt_id == "att_" + claim.attempt_id
     assert result.output == case.result.summary
     assert result.usage_coverage == case.result.usage_coverage
     assert result.usage == case.result.usage

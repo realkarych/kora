@@ -829,6 +829,7 @@ async def test_installed_sqlite_api_serves_health_and_authenticated_schema(
     assert set(definition["paths"]) == {
         RouteName.HEALTH.value,
         RouteName.RUN_EVENTS.value,
+        RouteName.CURRENT_SESSION.value,
         RouteName.RUN_LIST.value,
         RouteName.RUN_COST.value,
     }
@@ -955,6 +956,7 @@ async def seed_installed_run_events(
     expected = {
         "run_id": f"run_{run_id}",
         "node_instance_id": f"node_{node_id}",
+        "node_path": "installed",
         "attempt_id": f"att_{attempt_id}",
         "at": START,
     }
@@ -1807,6 +1809,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         RouteName.LAUNCHABLE_GRAPHS.value,
         RouteName.LAUNCHABLE_GRAPH.value,
         RouteName.RUN_EVENTS.value,
+        RouteName.CURRENT_SESSION.value,
         RouteName.RUN_LIST.value,
         RouteName.RUN_COST.value,
     }

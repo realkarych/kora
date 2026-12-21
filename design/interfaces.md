@@ -42,6 +42,12 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
 
+### Discover accessible namespaces
+
+Before selecting a namespace, run `kora session --json`, call operating MCP `kora_session` or use `await client.get_current_session()`. None needs an initial namespace. These clients use a user bearer token with `GET /api/v1/auth/current-session`. The console uses its same-origin session. Worker credentials cannot discover user access.
+
+The [session page](../tests/api/test_session_parity.py) lists up to 100 readable namespaces with a `transcripts` flag for each. The team list requires Viewer access. An empty list means the signed-in user has no readable namespace. Continue with `next_cursor` as CLI `--cursor`, MCP or Python `cursor`, or the HTTP query parameter `cursor`. Each page checks current grants and binds the cursor to that credential or browser session. Use `kora session` for a readable list.
+
 ### Publish a graph from Git
 
 Use the [support topic graph](../examples/support-topic/graph.py) with a Codex-compatible installation. Set `KORA_URL` and your own `KORA_TOKEN`. The author needs Editor in `default`. Deployment takes its namespace and graph name from the compiled document. Check both in review.
@@ -209,15 +215,21 @@ Apply overlap and backlog limits to interactive submissions, schedules and webho
 
 Use the [structured error models](../src/kora/models/errors.py). Retain the machine-readable code, safe details and applicable request identity. Separate invalid input, denied access, conflicts, overload and an unknown outcome. A client must not present unavailable evidence as an empty successful result.
 
+When a graph rejects parameters, a caller with namespace read access receives HTTP 422 (`API003`) with a bounded `details.field_path` and `details.rule`. For example, a duplicate message can report `params.messages[5].id` and `duplicate_message_id`. A path uses declared fields and array positions only. An unknown property stops the path at its containing object. No rejected values, unknown keys or exception messages appear. A caller without read access gets no schema details.
+
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
+
+Use `kora events run_ID` or operating MCP `kora_runs` with `mode="events"` for the history. Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. An event may include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. An interrupted worker records the shutdown reason on the failed attempt, node and run. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
 
 The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
 
-Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
+Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, public `attempt_id` (`att_` followed by the same ID as in history, costs and artifacts), status, output, usage and coverage. An Inbox item's stored attempt ID remains unprefixed. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB.
+
+For `GET /api/v1/namespaces/{ns}/runs/{run}/result`, an absent run, an inaccessible namespace or a run outside it returns 404 (`API001`). A Viewer gets 409 (`API002`) for a run without a successful outcome. The error has `details.next_action` set to `check_runs_or_events` and `details.reason` set to `run_in_progress` for pending or running, `run_failed` for failed or `run_cancelled` for cancelled. This check precedes any output read. Reading successful output requires `transcripts` and returns 403 without that grant. A missing saved result still returns 404.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
-When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and enforces the same status and output permissions. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
 

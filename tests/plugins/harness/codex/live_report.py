@@ -70,7 +70,7 @@ def check_steps(events: RunEventPage, result: RunResult) -> None:
         or set(nodes) != set(attempts)
         or len({node for node, _ in nodes if node is not None}) != 2
         or len({attempt for _, attempt in nodes if attempt is not None}) != 2
-        or f"att_{result.attempt_id}" not in {attempt for _, attempt in nodes}
+        or result.attempt_id not in {attempt for _, attempt in nodes}
     ):
         raise RuntimeError(f"inconsistent steps for {result.run_id}")
 

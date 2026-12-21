@@ -96,6 +96,7 @@ TEAM_ADMIN_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
 )
 STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("GET", "/api/v1/auth/current-session"),
         ("POST", "/api/v1/namespaces/{}/graphs/{}/versions"),
         ("PUT", "/api/v1/namespaces/{}/graphs/{}/default-version"),
         ("POST", "/api/v1/namespaces/{}/graphs/{}/runs"),

@@ -16,10 +16,16 @@
                 "$ref": "#/components/schemas/ConflictDetails"
               },
               {
+                "$ref": "#/components/schemas/ResultConflictDetails"
+              },
+              {
                 "$ref": "#/components/schemas/BacklogDetails"
               },
               {
                 "$ref": "#/components/schemas/ReadProjectionDetails"
+              },
+              {
+                "$ref": "#/components/schemas/ParameterDetails"
               },
               {
                 "$ref": "#/components/schemas/ValidationDetails"
@@ -346,6 +352,43 @@
         "title": "EmptyDetails",
         "type": "object"
       },
+      "ErrorClass": {
+        "enum": [
+          "harness_error",
+          "command_failed",
+          "timeout",
+          "events_exhausted",
+          "budget_exhausted",
+          "artifact_invalid",
+          "attempt_failed",
+          "approval_rejected",
+          "approval_expired",
+          "candidate_moved",
+          "wait_expired",
+          "stalled",
+          "provider_limited",
+          "protected_path_modified",
+          "secret_leak",
+          "integrity_error",
+          "infrastructure",
+          "cancelled",
+          "config_error"
+        ],
+        "title": "ErrorClass",
+        "type": "string"
+      },
+      "ExecutionFailureReason": {
+        "enum": [
+          "worker_shutdown",
+          "nonzero_exit",
+          "invalid_topic",
+          "unknown_message_id",
+          "duplicate_message_id",
+          "missing_message_id"
+        ],
+        "title": "ExecutionFailureReason",
+        "type": "string"
+      },
       "LaunchableGraph": {
         "additionalProperties": false,
         "properties": {
@@ -459,6 +502,57 @@
         "title": "LimitScope",
         "type": "object"
       },
+      "ParameterDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "field_path": {
+            "maxLength": 256,
+            "pattern": "^params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*$",
+            "title": "Field Path",
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/ParameterRule"
+          }
+        },
+        "required": [
+          "field_path",
+          "rule"
+        ],
+        "title": "ParameterDetails",
+        "type": "object"
+      },
+      "ParameterRule": {
+        "enum": [
+          "schema",
+          "type",
+          "required",
+          "additionalProperties",
+          "minProperties",
+          "maxProperties",
+          "minItems",
+          "maxItems",
+          "uniqueItems",
+          "minLength",
+          "maxLength",
+          "minimum",
+          "maximum",
+          "exclusiveMinimum",
+          "exclusiveMaximum",
+          "multipleOf",
+          "enum",
+          "const",
+          "anyOf",
+          "oneOf",
+          "invalid_id",
+          "duplicate_message_id",
+          "duplicate_item_id",
+          "invalid_text",
+          "byte_limit"
+        ],
+        "title": "ParameterRule",
+        "type": "string"
+      },
       "ReadProjectionDetails": {
         "additionalProperties": false,
         "properties": {
@@ -477,6 +571,31 @@
           "run_id"
         ],
         "title": "ReadProjectionDetails",
+        "type": "object"
+      },
+      "ResultConflictDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "next_action": {
+            "const": "check_runs_or_events",
+            "title": "Next Action",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "run_in_progress",
+              "run_failed",
+              "run_cancelled"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "next_action"
+        ],
+        "title": "ResultConflictDetails",
         "type": "object"
       },
       "RunEvent": {
@@ -540,10 +659,52 @@
             ],
             "title": "Node Instance Id"
           },
+          "node_path": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}(?:@[1-9][0-9]{0,2}\\.[a-z][a-z0-9_]{0,63})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Path"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorClass"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutionFailureReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "run_id": {
             "pattern": "^run_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "title": "Run Id",
             "type": "string"
+          },
+          "selected_targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^(\\$fail_attempt|[a-z][a-z0-9_]{0,63})(?![\\s\\S])",
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Targets"
           }
         },
         "required": [
@@ -561,6 +722,22 @@
       "RunEventPage": {
         "additionalProperties": false,
         "properties": {
+          "graph": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
+            "title": "Graph",
+            "type": "string"
+          },
+          "graph_version_id": {
+            "pattern": "^gv_[0-9A-HJKMNP-TV-Z]{26}$",
+            "title": "Graph Version Id",
+            "type": "string"
+          },
+          "graph_version_number": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Graph Version Number",
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RunEvent"
@@ -588,6 +765,9 @@
           }
         },
         "required": [
+          "graph",
+          "graph_version_id",
+          "graph_version_number",
           "items",
           "next_cursor",
           "observed_at"

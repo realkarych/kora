@@ -64,7 +64,10 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
       } else if (pathname === events) {
         eventRequests.push(request.url())
         assert.equal(await request.headerValue('authorization'), null)
-        await route.fulfill({ json: { items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
+        await route.fulfill({ json: {
+          graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1,
+          items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z',
+        } })
       } else if (pathname === '/api/v1/auth/session') {
         requests.push(request.method() + ' ' + request.url())
         assert.equal(await request.headerValue('x-csrf-token'), 'a'.repeat(64))

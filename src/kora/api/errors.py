@@ -8,6 +8,7 @@ from kora.ir.diagnostic_collection import (
     DiagnosticCollection,
     DiagnosticCollectionError,
 )
+from kora.ir.parameter_issue import ParameterIssue
 from kora.models.errors import (
     HTTP_STATUSES as HTTP_STATUSES,
 )
@@ -21,6 +22,7 @@ from kora.models.errors import (
     ConflictDetails,
     EmptyDetails,
     LimitScope,
+    ParameterDetails,
     ValidationDetails,
 )
 from kora.protocols.errors import KoraProtocolError
@@ -126,6 +128,18 @@ def request_rejection(
     if not isinstance(reason, ValidationError) and type(reason) is not RequestRejection:
         raise ValueError("A request rejection classification is required.")
     return definitive_error(ApiErrorCode.VALIDATION, request_id=request_id)
+
+
+def parameter_error(issue: ParameterIssue, *, request_id: str) -> ApiErrorEnvelope:
+    return ApiErrorEnvelope(
+        error=ApiError(
+            code=ApiErrorCode.VALIDATION,
+            message=MESSAGES[ApiErrorCode.VALIDATION],
+            retryable=False,
+            details=ParameterDetails(field_path=issue.field_path, rule=issue.rule),
+            request_id=request_id,
+        )
+    )
 
 
 def internal_error(*, request_id: str) -> ApiErrorEnvelope:

@@ -262,7 +262,9 @@ async def test_reopen(
         )
     revoked = await browser.get(path, headers=viewer)
 
-    assert denied.status_code == restricted.status_code == revoked.status_code == 403
+    assert denied.status_code == 404
+    assert denied.json()["error"]["code"] == "API001"
+    assert restricted.status_code == revoked.status_code == 403
     assert before == 0
     assert response.status_code == 200
     assert len(restarted.storage.reads) == 2

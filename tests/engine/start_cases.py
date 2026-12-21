@@ -48,6 +48,7 @@ from kora.ir.agent_secrets import NamespaceSecretPolicy
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterIssue
 from kora.protocols.authentication import Principal
 from tests.api.deployment_cases import (
     AT,
@@ -68,7 +69,7 @@ from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
 KEY = "start-request-1"
-StartResult = StartAcceptance | StartRefusal | InstallationRefusal
+StartResult = StartAcceptance | StartRefusal | InstallationRefusal | ParameterIssue
 
 
 @dataclass(frozen=True)

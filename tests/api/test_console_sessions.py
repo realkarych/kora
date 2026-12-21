@@ -713,7 +713,7 @@ async def test_console_ingress_is_exact_and_canonical_api_requires_bearer(
         (method, path)
         for method, path in schema_operations(console.catalog)
         if "/auth/" in path
-    } == FRONTEND_AUTH_OPERATIONS
+    } == FRONTEND_AUTH_OPERATIONS | {("GET", CURRENT_SESSION)}
     assert all(
         not path.startswith("/console/") and not path.startswith("/assets/")
         for path in console.catalog

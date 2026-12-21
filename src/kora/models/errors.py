@@ -28,6 +28,7 @@ from kora.ir.diagnostics import (
     Text1024,
     closed_fields,
 )
+from kora.ir.parameter_issue import ParameterRule
 from kora.protocols.worker_heartbeats import (
     DispatcherEvidenceDetails,
     RuntimeEvidenceDetails,
@@ -90,6 +91,22 @@ class ConflictDetails(WireRecord):
         "usage_regression",
         "read_budget_exceeded",
     ]
+
+
+class ParameterDetails(WireRecord):
+    field_path: Annotated[
+        StrictStr,
+        Field(
+            max_length=256,
+            pattern=r"^params(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}|\[[0-9]{1,6}\])*$",
+        ),
+    ]
+    rule: ParameterRule
+
+
+class ResultConflictDetails(WireRecord):
+    reason: Literal["run_in_progress", "run_failed", "run_cancelled"]
+    next_action: Literal["check_runs_or_events"]
 
 
 class LimitScope(WireRecord):
@@ -212,8 +229,10 @@ class ApiError(WireRecord):
     details: (
         EmptyDetails
         | ConflictDetails
+        | ResultConflictDetails
         | BacklogDetails
         | ReadProjectionDetails
+        | ParameterDetails
         | ValidationDetails
         | RuntimeEvidenceDetails
         | DispatcherEvidenceDetails
@@ -233,13 +252,17 @@ class ApiError(WireRecord):
                 raise PydanticCustomError(
                     "api_details", "API error details are invalid."
                 )
-        elif isinstance(self.details, ValidationDetails):
+        elif isinstance(self.details, ValidationDetails | ParameterDetails):
             if self.code != ApiErrorCode.VALIDATION:
                 raise PydanticCustomError(
                     "api_details", "API error details are invalid."
                 )
         elif isinstance(
-            self.details, ConflictDetails | BacklogDetails | ReadProjectionDetails
+            self.details,
+            ConflictDetails
+            | ResultConflictDetails
+            | BacklogDetails
+            | ReadProjectionDetails,
         ):
             if self.code != ApiErrorCode.CONFLICT:
                 raise PydanticCustomError(

@@ -72,6 +72,7 @@ from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
     REDEEM_PATH,
+    CurrentSessionPage,
     LoginTarget,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
@@ -308,6 +309,12 @@ class GraphDetails:
 @dataclass(frozen=True, slots=True)
 class ListedRuns:
     response: RunListPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentSession:
+    response: CurrentSessionPage
     document: JsonObject
 
 
@@ -695,7 +702,7 @@ class KoraClient:
                     or review.item.revision() != review.revision
                     or review.result.run_id != review.item.run_id
                     or review.result.graph_version_id != review.item.graph_version_id
-                    or review.result.attempt_id != review.item.attempt_id
+                    or review.result.attempt_id != "att_" + review.item.attempt_id
                     or review.result.node_path != review.item.agent
                     or digest != review.item.result_digest
                     or sha256(review.cost.model_dump_json().encode()).hexdigest()
@@ -1269,6 +1276,24 @@ class KoraClient:
             decode,
             response_limit=ARTIFACT_PAGE_BYTES,
             query=tuple((name, value) for name, value in values if value is not None),
+        )
+
+    async def get_current_session(self, *, cursor: str | None = None) -> CurrentSession:
+        def decode(value: JsonObject) -> CurrentSession:
+            page = CurrentSessionPage.model_validate(value)
+            if len({item.name for item in page.items}) != len(page.items) or (
+                page.next_cursor is not None
+                and (page.next_cursor == cursor or len(page.items) != DEFAULT_LIMIT)
+            ):
+                raise ValueError("invalid current session page")
+            return CurrentSession(page, value)
+
+        return await self._request_json(
+            "GET",
+            "/api/v1/auth/current-session",
+            decode,
+            response_limit=PAGE_BYTES,
+            query=() if cursor is None else (("cursor", cursor),),
         )
 
     async def list_run_events(
