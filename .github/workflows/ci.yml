@@ -185,7 +185,9 @@ jobs:
         id: unit_collisions
         if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') && runner.os == 'Linux' }}
         run: |
-          printf 'KORA_RUNNER_UBUNTU_APT_NONCE=%s\n' "$(/usr/bin/python3 -I -B -c 'import secrets; print(secrets.token_hex(16))')" >> "$GITHUB_ENV"
+          if [[ $KORA_SCAFFOLD_LANE == local-runtime ]]; then
+            printf 'KORA_RUNNER_UBUNTU_APT_NONCE=%s\n' "$(/usr/bin/python3 -I -B -c 'import secrets; print(secrets.token_hex(16))')" >> "$GITHUB_ENV"
+          fi
           sudo bash scripts/ci/check-local-runtime-unit-collisions.sh root
           bash scripts/ci/check-local-runtime-unit-collisions.sh user
       - name: Stage the locked Pi SDK witness
@@ -197,7 +199,11 @@ jobs:
         if: ${{ (matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2') }}
         run: |
           SECONDS=0
-          sudo --preserve-env=RUNNER_TEMP,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,KORA_RUNNER_UBUNTU_APT_NONCE scripts/ci/prepare-local-runtime-fixtures.sh prepare --runner-ubuntu-apt
+          if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then
+            sudo --preserve-env=RUNNER_TEMP scripts/ci/prepare-local-runtime-fixtures.sh prepare-disk
+          else
+            sudo --preserve-env=RUNNER_TEMP,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,KORA_RUNNER_UBUNTU_APT_NONCE scripts/ci/prepare-local-runtime-fixtures.sh prepare --runner-ubuntu-apt
+          fi
           printf 'Host fixture preparation took %s s\n' "$SECONDS"
       - name: Collect and execute the exact test lane
         id: tests

@@ -884,12 +884,21 @@ def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
     assert len(opted_in) == 1
     location, step_id, lines = opted_in[0]
     assert (location, step_id) == ("ci.yml:scaffold-tests", "preparation")
-    assert f"{NFS_PREPARATION_SUDO}{fixture} prepare {mode}" in lines
+    assert lines == [
+        "SECONDS=0",
+        "if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then",
+        f"  {BUDGET_PRESERVING_SUDO}{fixture} prepare-disk",
+        "else",
+        f"  {NFS_PREPARATION_SUDO}{fixture} prepare {mode}",
+        "fi",
+        "printf 'Host fixture preparation took %s s\\n' \"$SECONDS\"",
+    ]
     assert set(default_preparations) == {
         ("ci.yml:scaffold-tests-macos", "preparation"),
         ("ci.yml:scaffold-tests-macos-general", "preparation"),
     }
     assert 'prepare:Linux) prepare_common; prepare_linux "$@" ;;' in fixture_script
+    assert "prepare-disk:Linux) prepare_root; mount_linux_disk ;;" in fixture_script
     assert 'apt_install.sh" "$@" nfs-kernel-server' in fixture_script
     assert "if [[ ${1:-} == --runner-ubuntu-apt ]]; then" in apt_script
     assert "target=(--scoped-nfs)" in apt_script

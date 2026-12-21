@@ -15,7 +15,7 @@ from scripts.ci.lane_plan import (
     local_runtime_launch_lanes,
 )
 from tests.measurements.storage_evidence_common import EvidenceFailure, junit_nodes
-from tests.scaffold_evidence import CHILD_NAMES
+from tests.scaffold_evidence import CHILD_NAMES, matrix_arguments
 
 ROOT = Path(__file__).resolve().parents[2]
 COHORT_SCRIPT = ROOT / "scripts/ci/ordinary_cohorts.sh"
@@ -156,6 +156,27 @@ def selected_files(arguments: list[str]) -> frozenset[str]:
         if any(is_under(path, root) for root in roots or configured_testpaths())
         and not any(is_under(path, ignore) for ignore in ignored)
     )
+
+
+@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
+def test_linux_disk_lane_leaves_network_filesystem_checks_in_full_lane(
+    python: str,
+) -> None:
+    runtime = "tests/plugins/runtime/local"
+    network = f"{runtime}/test_state_root.py"
+    disk = {f"{runtime}/test_command.py", f"{runtime}/test_first_grant.py"}
+
+    full_lane = selected_files(
+        list(matrix_arguments("ubuntu-24.04", python, "local-runtime"))
+    )
+    disk_lane = selected_files(
+        list(matrix_arguments("ubuntu-24.04", python, "local-runtime-2"))
+    )
+
+    assert network in full_lane
+    assert network not in disk_lane
+    assert disk <= disk_lane
+    assert full_lane.isdisjoint(disk_lane)
 
 
 LANE_NAMES = [

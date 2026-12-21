@@ -12,21 +12,29 @@ require_root() {
   test "$SUDO_UID" != 0
 }
 
-prepare_common() {
+prepare_root() {
   test ! -e "$fixtures"
   test "$(stat -c %u /opt 2>/dev/null || stat -f %u /opt)" = 0
   install -d -o 0 -g 0 -m 0755 "$fixtures"
   touch "$fixtures/prepared"
+  install -d -o 0 -g 0 -m 0755 "$fixtures/small-filesystem"
+}
+
+prepare_common() {
+  prepare_root
   install -d -o nobody -m 0755 "$fixtures/foreign"
   install -d -o nobody -m 0755 "$fixtures/foreign-parent"
   install -d -o "$SUDO_UID" -g "$SUDO_GID" -m 0700 "$fixtures/foreign-parent/child"
-  install -d -o 0 -g 0 -m 0755 "$fixtures/small-filesystem"
+}
+
+mount_linux_disk() {
+  mount -t tmpfs -o "size=16m,mode=0700,uid=$SUDO_UID,gid=$SUDO_GID" kora-small "$fixtures/small-filesystem"
 }
 
 prepare_linux() {
   prepare_service_session
   install -o nobody -m 4755 "$(command -v sleep)" "$fixtures/setuid-sleep"
-  mount -t tmpfs -o "size=16m,mode=0700,uid=$SUDO_UID,gid=$SUDO_GID" kora-small "$fixtures/small-filesystem"
+  mount_linux_disk
   if sysctl -n "$sysctl_key" > "$fixtures/userns.previous" 2>/dev/null; then
     sysctl -q -w "$sysctl_key=0"
   else
@@ -105,7 +113,7 @@ teardown_linux() {
     sysctl -q -w "$sysctl_key=$(cat "$fixtures/userns.previous")"
   fi
   if mountpoint -q "$fixtures/nfs-mount"; then umount -f "$fixtures/nfs-mount"; fi
-  if test -f /etc/exports.d/kora-local-runtime.exports; then
+  if test -d "$fixtures/nfs-export" && test -f /etc/exports.d/kora-local-runtime.exports; then
     rm -f /etc/exports.d/kora-local-runtime.exports
     exportfs -ra
     systemctl stop nfs-kernel-server
@@ -139,6 +147,7 @@ main() {
   fi
   case "$operation:$platform" in
     prepare:Linux) prepare_common; prepare_linux "$@" ;;
+    prepare-disk:Linux) prepare_root; mount_linux_disk ;;
     prepare:Darwin) prepare_common; prepare_darwin ;;
     teardown:Linux) if test -f "$fixtures/prepared"; then teardown_linux; rm -rf "$fixtures"; fi ;;
     teardown:Darwin) if test -f "$fixtures/prepared"; then teardown_darwin; rm -rf "$fixtures"; fi ;;
