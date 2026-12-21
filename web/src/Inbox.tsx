@@ -15,7 +15,8 @@ type Props = {
 export function JsonEvidence({ title, json, disclosures, copy }: {
   title: string; json: string; copy?: boolean; disclosures?: ReadonlyMap<string, boolean>
 }) {
-  const [copied, setCopied] = useState('')
+  const [copied, setCopied] = useState<{ json: string; message: string } | null>(null)
+  if (copied && copied.json !== json) setCopied(null)
   const region = useRef<HTMLPreElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   const key = 'expand-' + title
@@ -43,11 +44,12 @@ export function JsonEvidence({ title, json, disclosures, copy }: {
     {copy && <div className="copy-json">
       <button type="button" onClick={() => {
         const fallback = 'Select the JSON and copy it manually.'
-        if (!('clipboard' in navigator)) { setCopied(fallback); return }
-        void navigator.clipboard.writeText(region.current?.textContent ?? '').then(
-          () => { setCopied('Copied') }, () => { setCopied(fallback) })
+        const browser: { clipboard?: Partial<Clipboard> | null } = navigator
+        if (!browser.clipboard?.writeText) { setCopied({ json, message: fallback }); return }
+        void browser.clipboard.writeText(region.current?.textContent ?? '').then(
+          () => { setCopied({ json, message: 'Copied' }) }, () => { setCopied({ json, message: fallback }) })
       }}>Copy</button>
-      <span aria-live="polite">{copied}</span>
+      <span aria-live="polite">{copied?.message}</span>
     </div>}
     {(clipped || expanded) && <div className="json-overflow">
       <p id={id + 'cue'}>{expanded ? 'Showing the full JSON.' : 'More JSON continues below. Scroll this region or expand it.'}</p>

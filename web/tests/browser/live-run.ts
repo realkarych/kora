@@ -7,6 +7,84 @@ export async function liveRunChecks() {
   await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const path = origin + root + 'runs/' + run
+    const active = events(run, false)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const pending = page.getByText(/The run is still in progress/u)
+    let finished = false
+    let results = 0
+    await page.route(path + '/events?**', route => route.fulfill({
+      json: finished ? events(run, true) : { ...active, items: active.items.slice(1) },
+    }))
+    await page.route(path + '/result', route => {
+      results++
+      return finished ? route.fulfill({ json: { ...saved, output: { revision: results } } })
+        : route.fulfill({ status: 409, json: { error: {
+          code: 'API002', message: 'Still running', location: null, request_id: 'req_running', retryable: true,
+          details: { reason: 'run_in_progress', next_action: 'check_runs_or_events' },
+        } } })
+    })
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + run)
+    await page.clock.runFor(10)
+    await button('Check for result').press('Enter')
+    await pending.waitFor()
+    await page.locator('.run-summary').getByRole('button', { name: /Inspect step/u }).press('Enter')
+    await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+    await button('Follow this attempt').press('Enter')
+
+    finished = true
+    await button('Latest events').press('Enter')
+    await page.locator('.run-summary pre').waitFor()
+    await page.keyboard.press('Escape')
+    await page.clock.runFor(10000)
+
+    assert.equal(results, 2)
+    assert.equal(await pending.count(), 0)
+
+    await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: {} }) })
+    await button('Copy').press('Enter')
+    const fallback = page.getByText('Select the JSON and copy it manually.')
+    await fallback.waitFor()
+    await button('Reload latest').press('Enter')
+    await page.locator('.run-summary pre').filter({ hasText: '"revision": 3' }).waitFor()
+
+    assert.equal(await fallback.count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+    assert.equal(diagnostics.events[0]?.detail, '409')
+  })
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const path = origin + root + 'runs/' + run
+    const active = events(run, false)
+    const [latest] = events(run, true).items
+    assert(latest)
+    let items = active.items.slice(1)
+    await page.route(path + '/events?**', route => route.fulfill({ json: { ...active, items } }))
+    await page.route(path + '/cancel-preview', route => route.fulfill({ json: {
+      run_id: run, run_status: 'running', revision: 'a'.repeat(64), cancellable: true,
+      affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, offset: 0,
+      node_ids: [], attempt_ids: [], next_cursor: null,
+    } }))
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + run)
+    await page.clock.runFor(10)
+    await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
+    await page.getByRole('button', { name: 'Confirm run cancellation' }).waitFor()
+
+    items = [{ ...latest, kind: 'run.cancelled' }, ...items]
+    await page.clock.runFor(2500)
+    await page.locator('.history-list').getByText('run.cancelled').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('.run-header h1:focus').waitFor()
+
+    assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    diagnostics.check()
+  })
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const path = origin + root + 'runs/' + run
     const url = origin + '/console/runs/default/' + run
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const summary = page.locator('.run-summary')

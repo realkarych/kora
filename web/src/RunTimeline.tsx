@@ -220,7 +220,7 @@ export default function RunTimeline({
     if (result.kind === 'page') {
       const finished = terminal(result.page.items)
       if (cursor === null) setLatestTerminal(finished)
-      if (action === 'read' || (finished && (action === 'poll' || action === 'cost'))) revise(value => value + 1)
+      if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       const target = returning.current
       if (target) {

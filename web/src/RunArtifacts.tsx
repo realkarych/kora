@@ -111,7 +111,10 @@ export function RunPanel<T>({ identity, shortcut, hidden, dismissed: onDismiss, 
     show(null)
     onDismiss?.()
     reset?.()
-    if (document.activeElement === document.body || document.activeElement === trigger.current) restoreFocus(trigger.current)
+    const active = document.activeElement
+    if (active === document.body || active === trigger.current || dialog.current?.contains(active)) {
+      restoreFocus(trigger.current ?? document.querySelector<HTMLElement>('.run-header h1'))
+    }
   }
   const locked = applying && view === 'loading'
   return <>
