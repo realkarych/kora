@@ -2,17 +2,28 @@
 .run-list { margin-top: 16px; }
 .filters-toggle, .active-filters { display: none; }
 .runs-toolbar, .runs-caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.run-list .runs-toolbar .open-run { margin: 0; color: var(--accent); }
+.runs-toolbar .run-destination { flex-basis: 100%; margin-top: 0; }
+.active-filters[data-edited="true"] { display: block; padding: 8px 12px; border-left: 3px solid var(--attention); }
+.run-list .active-filters p[role="status"] { padding: 0; }
+.active-filters strong { color: var(--attention); }
+@media (min-width: 768px) {
+  .runs-toolbar .refresh-runs { margin-left: auto; }
+  .active-filters button { display: none; }
+}
 .run-list .run-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  align-items: end;
-  margin: 20px 0;
+  align-items: baseline;
+  margin: 12px 0;
   padding: 16px;
   background: var(--fill-gray);
 }
-.run-list label { flex: 1 1 9rem; min-width: 0; font-weight: bold; }
-.run-list label:has([type="datetime-local"]) { flex-basis: 14rem; }
+.run-filters label { font-weight: bold; }
+.filter-control { flex: 1 1 9rem; min-width: 0; }
+.filter-control:has([type="datetime-local"]) { flex-basis: 14rem; }
+.run-filters > div:last-child { align-self: flex-start; margin-top: 26px; }
 .run-list :is(input, select) {
   display: block;
   width: 100%;
@@ -32,9 +43,11 @@
 .run-list .initiator { white-space: nowrap; }
 .run-list li button strong { overflow-wrap: break-word; }
 .run-list li > div { min-width: 0; }
-.run-list li .version-label { display: block; margin-top: 6px; }
+.run-release { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; color: var(--muted); }
 .run-list [role="alert"] { margin-block: 16px; color: var(--attention); }
-.runs-caption { margin: 24px 0 14px; }
+.run-list .filter-control [role="alert"] { margin: 6px 0 0; }
+.run-list [aria-invalid="true"] { border-color: var(--danger); }
+.runs-caption { margin: 16px 0 10px; }
 .runs-caption code { display: inline; font-size: 15px; }
 .runs-caption span, .runs-columns, .run-list li span, .run-list li time { color: var(--muted); font-size: 13px; }
 .runs-columns, .run-list li {
@@ -44,12 +57,12 @@
   padding: 12px;
 }
 .runs-columns { font-weight: bold; border-bottom: 1px solid var(--line-gray); }
-.run-list li { border-bottom: 1px solid var(--fill-gray); padding-block: 16px; }
+.run-list li { border-bottom: 1px solid var(--fill-gray); }
 .run-list li[data-selected="true"] { background: var(--fill-gray); box-shadow: inset 3px 0 var(--accent); }
 .run-list li time { display: block; margin-top: 4px; }
 @media (min-width: 1081px) {
   .run-list[data-local="true"] :is(.runs-columns, li) { grid-template-columns: 1fr 1.5fr 1fr; }
-  .run-list li > div > span:not(.version-label) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .run-list li > div > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 }
 .run-list li button {
   display: block;
@@ -66,14 +79,21 @@
 @media (max-width: 1080px) {
   .runs-columns { display: none; }
   .run-list ol { border-top: 1px solid var(--line-gray); }
-  .run-list li { grid-template-columns: 1fr 1fr; gap: 12px; }
-  .run-list li span { display: block; }
-  .run-list li > :nth-child(3) { grid-column: 1 / -1; }
+  .run-list li { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+  .run-created span { display: block; }
+  .run-target, .run-initiator, .run-account { display: flex; align-items: baseline; gap: 0 12px; flex-wrap: wrap; }
+  .run-target { grid-column: 1 / -1; align-items: center; }
+  .run-target span, .run-initiator span { min-width: 4rem; }
+  .run-account code { flex-basis: 100%; }
 }
 @media (max-width: 600px) {
-  .run-list li { grid-template-columns: minmax(0, 1fr); }
+  .run-list li { grid-template-columns: minmax(0, 1fr); padding-inline: 4px; }
+  .run-created { display: grid; align-items: center; grid-template-columns: max-content minmax(0, 1fr); column-gap: 6px; }
+  .run-created strong { grid-row: span 2; }
+  .run-created :is(span, time) { text-align: right; margin-top: 0; }
   .run-list .run-filters { padding: 12px; }
-  .run-list label:has([type="datetime-local"]) { flex-basis: 100%; }
+  .filter-control:has([type="datetime-local"]) { flex-basis: 100%; }
+  .run-filters > div:last-child { margin-top: 0; }
 }
 @media (max-width: 767px) {
   .runs-toolbar { justify-content: flex-start; gap: 4px; }

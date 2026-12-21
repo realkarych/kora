@@ -50,13 +50,20 @@ function utc(value: string) {
   return value.length === 16 ? value + ':00.000000Z' : value + '.000000Z'
 }
 
-export function filterError({ graph, target: name, status, since, until }: RunFilters) {
-  if (graph && !exactMatch(namespacePattern, graph)) return 'Use a graph name with lowercase letters, digits and underscores, starting with a letter.'
-  if (name && !target(name)) return 'Use a target key with letters, digits, dots, underscores or hyphens. Separate segments with / or : and start each with a letter or digit.'
-  if (status && !runStatuses.includes(status)) return 'Choose a run status.'
-  if ((since && !instant(utc(since))) || (until && !instant(utc(until)))) return 'Enter valid UTC dates and times.'
-  if (since && until && utc(since) >= utc(until)) return 'The end time must be later than the start time.'
-  return ''
+export function filterError({ graph, target: name, status, since, until }: RunFilters):
+  { field: keyof RunFilters; message: string } | undefined {
+  if (graph && !exactMatch(namespacePattern, graph)) return {
+    field: 'graph', message: 'Start with a lowercase letter. Use lowercase letters, digits and underscores.',
+  }
+  if (name && !target(name)) return {
+    field: 'target', message: 'Start each part with a letter or digit. Use letters, digits, dots, underscores or hyphens. Separate parts with a slash or colon.',
+  }
+  if (status && !runStatuses.includes(status)) return { field: 'status', message: 'Choose a run status.' }
+  if (since && !instant(utc(since))) return { field: 'since', message: 'Enter a valid UTC date and time.' }
+  if (until && !instant(utc(until))) return { field: 'until', message: 'Enter a valid UTC date and time.' }
+  if (since && until && utc(since) >= utc(until)) {
+    return { field: 'until', message: 'The end time must be later than the start time.' }
+  }
 }
 
 const runListBytes = 1024 * 1024

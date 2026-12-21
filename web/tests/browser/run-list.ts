@@ -218,6 +218,8 @@ export async function runListChecks(output: string) {
     assert.equal(await filters.getAttribute('aria-expanded'), 'true')
     assert(await form.isVisible())
     const graphField = page.getByLabel('Graph', { exact: true }).first()
+    const edits = page.getByRole('status').filter({ hasText: 'Filter changes not applied' })
+    const beforeTime = page.getByLabel('Before (UTC)')
     await graphField.fill('unfinished')
     const before = queries.length
 
@@ -227,6 +229,8 @@ export async function runListChecks(output: string) {
     assert.equal(queries.length, before + 1)
     assert.equal(queries.at(-1)?.has('graph'), false)
     assert.equal(await graphField.inputValue(), 'unfinished')
+    assert(await edits.isVisible())
+    assert.match(await edits.innerText(), /Showing all runs/u)
     const target = button('Target history for ' + run.target_key).first()
     await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
     const statusFilter = page.getByRole('combobox', { name: 'Status' })
@@ -261,6 +265,10 @@ export async function runListChecks(output: string) {
     await page.getByRole('alert').getByText(/later/u).waitFor()
 
     assert.equal(queries.length, count)
+    assert(await beforeTime.evaluate(el => el === document.activeElement))
+    assert.equal(await beforeTime.getAttribute('aria-invalid'), 'true')
+    assert(await beforeTime.getAttribute('aria-describedby'))
+    assert.equal(await beforeTime.getAttribute('aria-describedby'), await page.getByRole('alert').getAttribute('id'))
 
     await page.getByLabel('Before (UTC)').fill('2026-12-17T00:00')
     reply = route => route.fulfill(rows([run], 'more'))
@@ -268,6 +276,7 @@ export async function runListChecks(output: string) {
     await button('Apply filters').click()
     await button('Next page').waitFor()
 
+    assert.equal(await edits.count(), 0)
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', graph: run.graph, target: run.target_key,
       status: run.status, since: '2026-12-15T00:00:00.000000Z', until: '2026-12-17T00:00:00.000000Z' })
 
@@ -326,6 +335,23 @@ export async function runListChecks(output: string) {
     assert.equal(queries.at(-1)?.has('cursor'), false)
     assert.equal(queries.at(-1)?.get('target'), run.target_key)
 
+    await page.setViewportSize({ width: 1280, height: 720 })
+    const appliedPage = Object.fromEntries(queries.at(-1) ?? [])
+
+    await statusFilter.selectOption('failed')
+    await button('Refresh runs').click()
+    await open.waitFor()
+
+    assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), appliedPage)
+    assert.equal(await statusFilter.inputValue(), 'failed')
+    assert(await edits.isVisible())
+    assert.match(await edits.innerText(), /Status running/u)
+
+    await statusFilter.selectOption('running')
+
+    assert.equal(await edits.count(), 0)
+    await page.setViewportSize({ width: 320, height: 900 })
+
     await open.press('Enter')
     await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
     await button('Your session').press('Enter')
@@ -350,12 +376,23 @@ export async function runListChecks(output: string) {
     await page.getByText(/No runs in this namespace/u).waitFor()
     assert.equal(queries.at(-1)?.has('target'), false)
     await button('Filters').click()
-    await graphField.fill('draft')
+    await graphField.fill('Draft')
+    const beforeInvalid = queries.length
 
+    await button('Apply filters').click()
+
+    assert.equal(queries.length, beforeInvalid)
+    assert(await graphField.evaluate(el => el === document.activeElement))
+    assert.equal(await graphField.getAttribute('aria-invalid'), 'true')
+    assert.match(await page.getByRole('alert').innerText(), /lowercase letter/u)
+
+    await graphField.fill('draft')
     await button('Clear').click()
     await page.getByText(/No runs in this namespace/u).waitFor()
 
     assert.equal(await graphField.inputValue(), '')
+    assert.equal(await graphField.getAttribute('aria-invalid'), null)
+    assert.equal(await edits.count(), 0)
 
     reply = route => route.fulfill(rows([{ ...run, graph_account_revision: null }]))
 

@@ -86,6 +86,8 @@ When the window regains focus, both **Runs** and **Commit reviews** hide the cur
 
 On a narrow screen, **Filters** opens the form above the first run. Applying valid filters closes the form and shows the active values, including the UTC bounds. **Clear filters** restores the full list. **Refresh runs** reads the current page with its applied filters and keeps unfinished edits in the form.
 
+When the form differs from the query, a notice identifies the filters in use. Choose **Apply filters** to update the list. An invalid filter receives focus and shows the correction beside its field. On small screens each row pairs the status with the creation time and keeps the full run and graph version IDs together.
+
 ### Reading a known run
 
 If a background update replaces the step being inspected, Kora closes the stale inspector and announces the change. Focus returns to the same node's **Inspect step** button if it is still available. The operator can then choose an attempt from the refreshed events.
