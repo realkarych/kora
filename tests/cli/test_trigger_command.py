@@ -68,6 +68,10 @@ async def test_cli_trigger(
             ["trigger", "skeleton", "--idempotency-key", "cli-start"],
             environment | {"KORA_NAMESPACE": NAMESPACE, "KORA_LOG_LEVEL": "DEBUG"},
         )
+        repeated = await kora(
+            ["trigger", "skeleton", "--idempotency-key", "cli-start", "--json"],
+            environment | {"KORA_NAMESPACE": NAMESPACE},
+        )
         changed = await kora(
             ["trigger", "skeleton", "--idempotency-key", "cli-start"]
             + ["--allow-unenforced-secrets"],
@@ -104,8 +108,10 @@ async def test_cli_trigger(
     assert b"private-params" not in parameterized.stderr
     accepted = AcceptedRun.model_validate_json(machine.stdout)
     assert (deployed.code, machine.code, human.code) == (0, 0, 0)
+    assert repeated.stdout == machine.stdout
     assert human.stdout.decode().strip() == (
-        f"accepted run {accepted.run_id} (graph version {accepted.graph_version_id})\n"
+        f"replayed run {accepted.run_id} "
+        f"(graph version {accepted.graph_version_id}, existing run)\n"
         f"Next: kora events {accepted.run_id}  |  kora result {accepted.run_id}"
     )
     records = {str(record["event"]): record for record in human.records()}

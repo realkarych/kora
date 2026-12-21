@@ -7,7 +7,7 @@ import stat
 from collections.abc import Callable
 from contextlib import nullcontext
 from contextvars import Context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
@@ -254,6 +254,7 @@ class DeployedGraphVersion:
 class TriggeredRun:
     response: AcceptedRun | SkippedRun
     document: JsonObject
+    replayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1865,7 +1866,10 @@ class KoraClient:
         if status >= 400:
             raise self._api_error(value, content, status, exchange)
         try:
-            return decode(value)
+            decoded = decode(value)
+            if isinstance(decoded, TriggeredRun):
+                return replace(decoded, replayed=status == 200)
+            return decoded
         except (ValueError, KeyError, TypeError):
             raise exchange.failure(Failure.SCHEMA) from None
 

@@ -3,15 +3,19 @@ import shlex
 from collections.abc import Mapping
 
 import typer
+from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_page, invalid_version, reject_filter
 from kora.cli.graphs import EXIT_USAGE, report
+from kora.client.documents import NAMESPACE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
     read_namespace,
 )
 from kora.client.transport import GraphDetails, GraphListing
+from kora.models.launchable_graphs import GraphVersionQuery
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 FINISHED = CATALOG.register(
@@ -42,6 +46,15 @@ def launchable_command(
         typer.echo("kora: page selectors apply only to the graph list", err=True)
         raise typer.Exit(EXIT_USAGE)
 
+    check_page(namespace, limit, cursor, as_json)
+    if graph is not None and not NAMESPACE.fullmatch(graph):
+        reject_filter("graph", as_json)
+    if graph_version is not None:
+        try:
+            GraphVersionQuery(graph_version=graph_version)
+        except ValidationError:
+            invalid_version(as_json)
+
     async def call() -> GraphListing | GraphDetails:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         ns = read_namespace(environment, namespace)
@@ -60,13 +73,16 @@ def launchable_command(
             params = ""
             if isinstance(required, list):
                 params = "".join(
-                    f" --param {shlex.quote(key)}=<JSON>"
+                    f" --param {shlex.quote(f'{key}=<JSON>')}"
                     for key in required
                     if isinstance(key, str) and key.isprintable() and "=" not in key
                 )
             guidance = "Add --param KEY=JSON for each input."
             if params:
-                guidance = "Replace <JSON> with a JSON value for each required input."
+                guidance = (
+                    "Replace <JSON> inside the quotes with a JSON value "
+                    "for each required input."
+                )
             return (
                 f"{details.graph} v{details.number} {details.graph_version_id}\n"
                 f"Input schema\n{json.dumps(details.params_schema, indent=2)}\n"

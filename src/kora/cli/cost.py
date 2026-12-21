@@ -32,6 +32,11 @@ def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
         and cost.completeness == "complete"
     ):
         return "Cost not yet recorded"
+    suffix = (
+        " (in progress; unsettled)"
+        if isinstance(cost, RunCost) and unsettled and cost.models
+        else ""
+    )
     if cost.pricing_status == "not_billable":
         if cost.completeness == "partial" and (
             isinstance(cost, ModelCost)
@@ -41,7 +46,7 @@ def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
                 or cost.observation_gap_attempts
             )
         ):
-            return "partial (subscription — tokens recorded, no USD estimate)"
+            return "partial (subscription — tokens recorded, no USD estimate)" + suffix
         amount = "subscription (no USD estimate)"
     elif cost.usd_estimate is not None:
         amount = f"estimated USD {cost.usd_estimate}"
@@ -49,7 +54,7 @@ def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
         amount = f"USD unknown (known subtotal USD {cost.known_usd_estimate})"
     else:
         amount = "USD unknown"
-    return f"{amount}, {cost.completeness} coverage"
+    return f"{amount}, {cost.completeness} coverage{suffix}"
 
 
 def _tokens(row: ModelCost | TokenTotals) -> str:

@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_page
 from kora.cli.graphs import report
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -53,6 +54,8 @@ def actions_command(
     as_json: bool,
 ) -> None:
     """Run `kora actions` against the configured HTTP API."""
+
+    check_page(namespace, limit, cursor, as_json)
 
     async def call() -> ListedActions:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)

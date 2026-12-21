@@ -1,9 +1,10 @@
 from collections.abc import Mapping
 
 import typer
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_page
 from kora.cli.graphs import EXIT_USAGE, report
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -11,7 +12,7 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import CancelledRun, RunCancellationPreview
-from kora.models.run_cancellation import CancelRunRequest
+from kora.models.run_cancellation import CancellationCursor, CancelRunRequest
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 FINISHED = CATALOG.register(
@@ -68,6 +69,10 @@ def cancel_command(
         )
         raise typer.Exit(EXIT_USAGE)
 
+    check_page(
+        namespace, None, cursor, as_json, cursor_type=TypeAdapter(CancellationCursor)
+    )
+
     async def call() -> CancelledRun | RunCancellationPreview:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         ns = read_namespace(environment, namespace)
@@ -94,5 +99,9 @@ def cancel_command(
         as_json,
         _summary,
         lambda result: result.document,
+        api_hints={
+            "API006": "Preview the run again with kora cancel --preview. "
+            "Runs that already succeeded or failed cannot be cancelled."
+        },
         unknown_hint="Check the run with --preview before retrying.",
     )

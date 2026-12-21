@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Annotated, TypeVar, cast
 
 import typer
 import typer.main
-from pydantic import TypeAdapter, ValidationError
 
 from kora.cli import (
     CLI_COMPONENT,
@@ -32,28 +31,6 @@ from kora.cli import (
     build_app,
 )
 from kora.cli.app import STDERR_DESCRIPTOR, write_stderr
-from kora.cli.conformance import CONFORMANCE_FINISHED, CommandResult
-from kora.cli.doctor import (
-    DOCTOR_CHECK_FINISHED,
-    DOCTOR_FINISHED,
-    CheckName,
-    CheckResult,
-    DoctorReport,
-)
-from kora.cli.plugins import (
-    LISTING_FINISHED,
-    LISTING_RETAINED,
-    DiscoveryComplete,
-    FailureView,
-    ListingError,
-    LoadedRecord,
-    PluginListing,
-    ProviderHeader,
-    ProviderView,
-    UnavailableRecord,
-    build_plugins_app,
-)
-from kora.db import DB_COMPONENT
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -65,18 +42,14 @@ from kora.observability import (
 )
 from kora.observability.policy import escape_controls, truncate
 from kora.observability.settings import LEVEL_VARIABLE
-from kora.protocols.loading import (
-    LOADING_COMPONENT,
-    PROVIDER_LOADED,
-    PROVIDER_UNAVAILABLE,
-)
-from kora.protocols.metadata import parse_config_schema
 from kora.protocols.time import Clock, SystemClock
 
 if TYPE_CHECKING:
     from ssl import SSLContext
 
     from kora.api.graph_deployment_worker import DeploymentPreparer
+    from kora.cli.doctor import CheckResult, DoctorReport
+    from kora.cli.plugins import PluginListing
     from kora.db.connection import Database, DatabaseSettings
     from kora.ir.json import JsonObject
     from kora.runner.channels import BoundedChannel
@@ -94,7 +67,11 @@ STDOUT_DESCRIPTOR: int = 1
 PROGRAM: str = "kora"
 CONFIGURATION_PREFIX: str = "kora: invalid logging configuration"
 DATABASE_CONFIGURATION_PREFIX: str = "kora: invalid database configuration"
-DATABASE_GROUP: str = DB_COMPONENT
+DATABASE_GROUP: str = "db"
+GRAPH_VERSION_HELP = "Graph version ID (gv_... from deploy or launchable-graphs)."
+CURSOR_HELP = "Continue with the same --limit and filters used on the first page."
+INBOX_HELP = " Requires a team installation (kora serve-team)."
+BOUND_HELP = " Requires commit-bound review routes, unavailable in personal mode."
 MISSING_COMMAND: str = "a command or --version is required"
 CLIENT_CONFIGURATION_PREFIX: str = "kora: invalid client configuration"
 MCP_EXTRA_REQUIRED: str = "kora: the stdio MCP server requires the kora[mcp] extra"
@@ -304,7 +281,7 @@ class InstalledPluginDiscovery:
     def __init__(
         self, diagnostics: ProcessDiagnostics, clock: Clock | None = None
     ) -> None:
-        self._log = diagnostics.logger(LOADING_COMPONENT)
+        self._diagnostics = diagnostics
         self._lifecycle = diagnostics.logger(CLI_COMPONENT)
         self._clock = clock if clock is not None else SystemClock()
         self._process: GatedProcess | None = None
@@ -313,7 +290,8 @@ class InstalledPluginDiscovery:
     def process(self) -> "GatedProcess | None":
         return self._process
 
-    async def discover(self) -> PluginListing:
+    async def discover(self) -> "PluginListing":
+        from kora.cli.plugins import ListingError
         from kora.runner.filesystem import (
             DirectoryAnchor,
             FilesystemError,
@@ -349,7 +327,10 @@ class InstalledPluginDiscovery:
         cwd: "DirectoryAnchor",
         listeners: list[socket.socket],
         identities: list[os.stat_result],
-    ) -> PluginListing:
+    ) -> "PluginListing":
+        from pydantic import ValidationError
+
+        from kora.cli.plugins import LISTING_FINISHED, LISTING_RETAINED, ListingError
         from kora.protocols.lifetime import (
             EnvironmentVariable,
             ProcessDomain,
@@ -481,7 +462,7 @@ class InstalledPluginDiscovery:
         owner: "GatedProcess",
         accepts: tuple[asyncio.Task[tuple[socket.socket, object]], ...],
         readers: list[asyncio.Task[object]],
-        combined: asyncio.Future[tuple[PluginListing, int]] | None,
+        combined: "asyncio.Future[tuple[PluginListing, int]] | None",
         channels: list["BoundedChannel"],
         listeners: list[socket.socket],
         root_path: Path,
@@ -490,6 +471,7 @@ class InstalledPluginDiscovery:
         identities: list[os.stat_result],
         close_started: int,
     ) -> None:
+        from kora.cli.plugins import ListingError
         from kora.runner.channels import ChannelError
         from kora.runner.filesystem import FilesystemError
         from kora.runner.processes import ProcessError
@@ -593,7 +575,19 @@ class InstalledPluginDiscovery:
 
     async def read_result(
         self, channel: "BoundedChannel", deadline: int
-    ) -> PluginListing:
+    ) -> "PluginListing":
+        from pydantic import TypeAdapter
+
+        from kora.cli.plugins import (
+            DiscoveryComplete,
+            FailureView,
+            ListingError,
+            PluginListing,
+            ProviderHeader,
+            ProviderView,
+        )
+        from kora.protocols.metadata import parse_config_schema
+
         providers: list[ProviderView] = []
         failures: list[FailureView] = []
         adapter = TypeAdapter(ProviderHeader | FailureView | DiscoveryComplete)
@@ -623,8 +617,17 @@ class InstalledPluginDiscovery:
                 return PluginListing(tuple(providers), tuple(failures))
 
     async def read_events(self, endpoint: socket.socket, deadline: int) -> int:
+        from pydantic import TypeAdapter
+
+        from kora.cli.plugins import ListingError, LoadedRecord, UnavailableRecord
+        from kora.protocols.loading import (
+            LOADING_COMPONENT,
+            PROVIDER_LOADED,
+            PROVIDER_UNAVAILABLE,
+        )
         from kora.runner.channels import wait_future
 
+        log = self._diagnostics.logger(LOADING_COMPONENT)
         count = 0
         pending = b""
         adapter = TypeAdapter(LoadedRecord | UnavailableRecord)
@@ -656,7 +659,7 @@ class InstalledPluginDiscovery:
                 fields = record.model_dump(
                     mode="json", include=set(spec.fields), exclude_none=True
                 )
-                self._log.emit(spec, **fields)
+                log.emit(spec, **fields)
                 count += 1
                 pending = remainder
             if len(pending) > 16384:
@@ -719,6 +722,9 @@ def conformance(
     fixture_data: str | None,
     harness_output_profile: str | None,
 ) -> None:
+    from pydantic import ValidationError
+
+    from kora.cli.conformance import CONFORMANCE_FINISHED, CommandResult
     from kora.protocols.lifetime import OriginalOutcome
 
     async def invoke() -> CommandResult:
@@ -1175,8 +1181,9 @@ def serve_sqlite_api(
     )
 
 
-def cel_check() -> CheckResult:
+def cel_check() -> "CheckResult":
     from kora.cel_eval.binding import BindingUnavailable, load_binding
+    from kora.cli.doctor import CheckName, CheckResult
 
     try:
         binding = load_binding()
@@ -1187,7 +1194,8 @@ def cel_check() -> CheckResult:
 
 async def database_check(
     environment: Mapping[str, str], settings: DoctorSettings
-) -> CheckResult:
+) -> "CheckResult":
+    from kora.cli.doctor import CheckName, CheckResult
     from kora.db.probe import DatabaseProbeFailure, probe_database
 
     probe = await probe_database(environment, settings.database_deadline_seconds)
@@ -1196,7 +1204,9 @@ async def database_check(
     return CheckResult.passed(CheckName.DATABASE, probe.value)
 
 
-def installation_refused(reason: str) -> tuple[CheckResult, CheckResult]:
+def installation_refused(reason: str) -> "tuple[CheckResult, CheckResult]":
+    from kora.cli.doctor import CheckName, CheckResult
+
     return (
         CheckResult.failed(CheckName.INSTALLATION, reason),
         CheckResult.failed(CheckName.HARNESS, "installation_refused"),
@@ -1208,7 +1218,8 @@ def installation_checks(
     settings: DoctorSettings,
     diagnostics: ProcessDiagnostics,
     state_root: str | None,
-) -> tuple[CheckResult, ...]:
+) -> "tuple[CheckResult, ...]":
+    from kora.cli.doctor import CheckName, CheckResult
     from kora.plugins.runtime.local.harness_probe import (
         HarnessPassed,
         probe_harnesses,
@@ -1254,8 +1265,14 @@ async def doctor_checks(
     log: ComponentLogger,
     diagnostics: ProcessDiagnostics,
     state_root: str | None,
-) -> DoctorReport:
+) -> "DoctorReport":
     from kora.cli.app import UNINSTALLED_VERSION, kora_version
+    from kora.cli.doctor import (
+        DOCTOR_CHECK_FINISHED,
+        CheckName,
+        CheckResult,
+        DoctorReport,
+    )
 
     checks: list[CheckResult] = []
 
@@ -1291,6 +1308,8 @@ def doctor(
     as_json: bool,
     state_root: str | None = None,
 ) -> None:
+    from kora.cli.doctor import DOCTOR_FINISHED
+
     log = diagnostics.logger(CLI_COMPONENT)
     try:
         saved_stdout = os.dup(STDOUT_DESCRIPTOR)
@@ -1344,6 +1363,7 @@ def compose_application(
     doctor_settings: DoctorSettings | None = None,
 ) -> typer.Typer:
     from kora.cli.admin import build_admin_app
+    from kora.cli.plugins import build_plugins_app
 
     app = build_app()
     app.add_typer(build_database_app(environment), name=DATABASE_GROUP)
@@ -1478,11 +1498,17 @@ def compose_application(
     def set_default(
         graph: str,
         graph_version: Annotated[
-            str, typer.Option("--graph-version", help="Active version to select.")
+            str,
+            typer.Option(
+                "--graph-version", help=GRAPH_VERSION_HELP + " Select this version."
+            ),
         ],
         expected_graph_version: Annotated[
             str,
-            typer.Option("--expected-graph-version", help="Current default version."),
+            typer.Option(
+                "--expected-graph-version",
+                help=GRAPH_VERSION_HELP + " Current default version.",
+            ),
         ],
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
@@ -1501,19 +1527,25 @@ def compose_application(
 
     @app.command(
         name="inbox",
-        help="List pending questions or inspect a result.",
+        help="List pending questions or inspect a result." + INBOX_HELP,
     )
     def inbox(
         item: Annotated[str | None, typer.Argument(help="Question ID.")] = None,
         namespace: str | None = typer.Option(None, "--namespace"),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(
+            None,
+            "--cursor",
+            help="Keep the same filters as the first page. The page size is fixed.",
+        ),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.inbox import inbox_command
 
         inbox_command(environment, diagnostics, namespace, item, cursor, as_json)
 
-    @app.command(name="respond", help="Approve or reject an exact Inbox revision.")
+    @app.command(
+        name="respond", help="Approve or reject an exact Inbox revision." + INBOX_HELP
+    )
     def respond(
         item: str,
         revision: str = typer.Option(..., "--revision"),
@@ -1536,12 +1568,16 @@ def compose_application(
 
     @app.command(
         name="bound-inbox",
-        help="List or inspect commit-bound approvals.",
+        help="List or inspect commit-bound approvals." + BOUND_HELP,
     )
     def bound_inbox(
         item: Annotated[str | None, typer.Argument(help="Approval ID.")] = None,
         namespace: str | None = typer.Option(None, "--namespace"),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(
+            None,
+            "--cursor",
+            help="Keep the same filters as the first page. The page size is fixed.",
+        ),
         status: str | None = typer.Option(None, "--status"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
@@ -1553,7 +1589,7 @@ def compose_application(
 
     @app.command(
         name="bound-respond",
-        help="Decide a commit-bound approval revision.",
+        help="Decide a commit-bound approval revision." + BOUND_HELP,
     )
     def bound_respond(
         item: str,
@@ -1585,13 +1621,13 @@ def compose_application(
         graph_version: str | None = typer.Option(
             None,
             "--graph-version",
-            help="Inspect a specific version without changing the default.",
+            help=GRAPH_VERSION_HELP + " Inspect without changing the default.",
         ),
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(
             None, "--limit", help="Registry names per page (1-100)."
         ),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.launchable_graphs import launchable_command
@@ -1619,7 +1655,9 @@ def compose_application(
     def trigger(
         graph: str,
         namespace: str | None = typer.Option(None, "--namespace"),
-        graph_version: str | None = typer.Option(None, "--graph-version"),
+        graph_version: str | None = typer.Option(
+            None, "--graph-version", help=GRAPH_VERSION_HELP
+        ),
         idempotency_key: str | None = typer.Option(None, "--idempotency-key"),
         param: Annotated[
             list[str] | None,
@@ -1652,14 +1690,17 @@ def compose_application(
         name="schedule",
         help=(
             "Set, show, pause or resume a weekly schedule. "
-            "kora schedule set requires --graph-version, --day, --time and --timezone."
+            "kora schedule set requires --graph-version, --day, --time and --timezone. "
+            "Updating a paused schedule with set keeps it paused until resume."
         ),
     )
     def schedule(
         action: str,
         graph: str,
         namespace: str | None = typer.Option(None, "--namespace"),
-        graph_version: str | None = typer.Option(None, "--graph-version"),
+        graph_version: str | None = typer.Option(
+            None, "--graph-version", help=GRAPH_VERSION_HELP
+        ),
         day: str | None = typer.Option(None, "--day", help="mon through sun"),
         time: str | None = typer.Option(None, "--time", help="Local HH:MM"),
         timezone: str | None = typer.Option(None, "--timezone", help="IANA time zone"),
@@ -1740,7 +1781,13 @@ def compose_application(
             as_json,
         )
 
-    @app.command(name="cost", help="Inspect saved costs by attempt and model.")
+    @app.command(
+        name="cost",
+        help=(
+            "Inspect saved costs by attempt and model. Check even failed and cancelled "
+            "runs. Early totals may be unsettled."
+        ),
+    )
     def cost(
         run: str,
         namespace: str | None = typer.Option(None, "--namespace"),
@@ -1752,7 +1799,10 @@ def compose_application(
 
     @app.command(
         name="inputs",
-        help="Preview saved run inputs. Limits are 16 KiB and 32 levels.",
+        help=(
+            "Preview saved run inputs. Limits are 16 KiB and 32 levels. "
+            "Keep a local copy of large inputs for later comparison."
+        ),
     )
     def inputs(
         run: str,
@@ -1763,7 +1813,13 @@ def compose_application(
 
         inputs_command(environment, diagnostics, run, namespace, as_json)
 
-    @app.command(name="result", help="Read a successful run's saved JSON output.")
+    @app.command(
+        name="result",
+        help=(
+            "Read a successful run's saved JSON output. For a failed run, "
+            "inspect kora events, kora artifacts and kora inputs."
+        ),
+    )
     def result(
         run: str,
         namespace: str | None = typer.Option(None, "--namespace"),
@@ -1779,7 +1835,11 @@ def compose_application(
         name="session", help="Show the current user and accessible namespaces."
     )
     def session(
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(
+            None,
+            "--cursor",
+            help="Keep the same filters as the first page. The page size is fixed.",
+        ),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.events import session_command
@@ -1801,7 +1861,7 @@ def compose_application(
         limit: str | None = typer.Option(
             None, "--limit", help="Page size from 1 to 100 (default 50)."
         ),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.run_list import runs_command
@@ -1825,7 +1885,7 @@ def compose_application(
         run: str,
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
         follow: bool = typer.Option(
             False, "--follow", help="Unavailable in this profile."
         ),
@@ -1842,7 +1902,7 @@ def compose_application(
         run: str,
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.action_status import actions_command
@@ -1856,7 +1916,7 @@ def compose_application(
         run: str,
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.artifacts import artifacts_command
@@ -1890,7 +1950,7 @@ def compose_application(
         ],
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
-        cursor: str | None = typer.Option(None, "--cursor"),
+        cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.artifacts import lineage_command
@@ -2081,6 +2141,8 @@ def main(
         "cel",
         "client",
         "conformance.lifetime",
+        DATABASE_GROUP,
+        "protocols.loading",
         "engine",
         "mcp",
         "scheduler",
@@ -2106,6 +2168,8 @@ def main(
     try:
         with ThreadFailureHook(log):
             try:
+                if application is None and arguments == ["--version"]:
+                    application = build_app()
                 exit_code = run_application(
                     application
                     or compose_application(environment, diagnostics, doctor_settings),

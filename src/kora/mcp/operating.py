@@ -6,6 +6,7 @@ from mcp.server import ServerRequestContext
 from pydantic import StrictBool, StrictInt, StrictStr, ValidationError
 
 from kora.client import ApiError, ClientError, KoraClient
+from kora.client.run_filters import EXPECTED, invalid_filter
 from kora.client.transport import (
     IDEMPOTENCY_KEY,
     AdminResult,
@@ -36,7 +37,7 @@ from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_er
 from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
-from kora.models.launchable_graphs import VersionId
+from kora.models.launchable_graphs import GraphName, VersionId
 from kora.models.run_cancellation import (
     CancellationCursor,
     CancellationReason,
@@ -70,6 +71,7 @@ TRIGGER_TOOL = "kora_trigger"
 WEBHOOK_TOOL = "kora_webhook"
 SESSION_TOOL = "kora_session"
 RUNS_TOOL = "kora_runs"
+LIST_FILTERS = frozenset({"graph", "target", "status", "since", "until"})
 CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
 INPUTS_TOOL = "kora_inputs"
@@ -161,13 +163,14 @@ class CancelArguments(ResultArguments):
 
 class EventArguments(ResultArguments):
     mode: Literal["events"]
+    namespace: GraphName
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
 
 
 class RunListArguments(RunListQuery):
     mode: Literal["list"]
-    namespace: StrictStr
+    namespace: GraphName
 
 
 def runs_schema() -> dict[str, object]:
@@ -250,7 +253,9 @@ class OperatingTools:
                     description=(
                         "Preview a run cancellation. Continue with cursor. "
                         "To confirm, pass preview=false and the exact revision. "
-                        "Running attempts may still require verified cleanup."
+                        "Running attempts may still require verified cleanup. "
+                        "API006 means the run changed since preview or is already "
+                        "terminal (cancellable=false)."
                     ),
                     input_schema=CancelArguments.model_json_schema(),
                 ),
@@ -317,7 +322,9 @@ class OperatingTools:
                     description=(
                         "Manage one weekly schedule. Set needs graph_version, day "
                         "(mon to sun), time (HH:MM), timezone (IANA) and optional "
-                        "params. Show, pause and resume use namespace and graph."
+                        "params. Show, pause and resume use namespace and graph. "
+                        "New schedules start active. Updating a paused schedule "
+                        "with set preserves paused=true until you call resume."
                     ),
                     input_schema=ScheduleCommand.model_json_schema(),
                 ),
@@ -329,25 +336,31 @@ class OperatingTools:
                 types.Tool(
                     name="kora_inbox",
                     description="List questions. Pass item to inspect evidence and "
-                    "revision, or cursor for the next page.",
+                    "revision, or cursor for the next page. "
+                    "Requires a team installation (kora serve-team).",
                     input_schema=InboxArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name="kora_respond",
                     description="Submit the user's explicit approval or rejection "
-                    "using the exact reviewed revision.",
+                    "using the exact reviewed revision. "
+                    "Requires a team installation (kora serve-team).",
                     input_schema=AnswerArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name="kora_bound_inbox",
                     description="List commit-bound approvals or inspect one approval "
-                    "by item ID, including invalidation reason and observed head.",
+                    "by item ID, including invalidation reason and observed head. "
+                    "Requires commit-bound review routes, unavailable in personal "
+                    "mode even when the session shows approve=true.",
                     input_schema=BoundInboxArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name="kora_bound_respond",
                     description="Submit the user's explicit approval or rejection "
-                    "for an exact commit-bound approval revision.",
+                    "for an exact commit-bound approval revision. "
+                    "Requires commit-bound review routes, unavailable in personal "
+                    "mode even when the session shows approve=true.",
                     input_schema=BoundAnswerArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -644,11 +657,46 @@ class OperatingTools:
                     cursor=traversal.cursor,
                 ),
             )
-        if params.name == RUNS_TOOL and arguments.get("mode") == "list":
+        if params.name == RUNS_TOOL:
+            mode = arguments.get("mode")
+            if mode not in ("events", "list"):
+                return usage_error(
+                    "Call kora_runs with mode='events' or mode='list' and a namespace."
+                )
+            if mode == "events":
+                if not LIST_FILTERS.isdisjoint(arguments):
+                    return usage_error(
+                        "kora_runs in events mode does not accept list filters "
+                        "(graph, target, status, since, until); pass only namespace, "
+                        "run_id, and optional limit or cursor."
+                    )
+                try:
+                    events = EventArguments.model_validate(arguments)
+                except ValidationError:
+                    return usage_error(
+                        "Call kora_runs in events mode with a namespace and run ID."
+                    )
+                return await self.invoke(
+                    RUNS_TOOL,
+                    self.client.list_run_events(
+                        events.namespace,
+                        events.run_id,
+                        limit=None if events.limit is None else str(events.limit),
+                        cursor=events.cursor,
+                    ),
+                )
+            if "run_id" in arguments:
+                return usage_error(
+                    "kora_runs in list mode does not accept run_id; use mode='events' "
+                    "to read events for one run, or omit run_id to list runs."
+                )
             try:
                 listing = RunListArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error("Invalid namespace run list arguments.")
+            except ValidationError as error:
+                field = invalid_filter(error, arguments)
+                if field is None:
+                    return usage_error("Invalid namespace run list arguments.")
+                return usage_error(f"Invalid {field} (expected {EXPECTED[field]}).")
             return await self.invoke(
                 RUNS_TOOL,
                 self.client.list_runs(
@@ -662,22 +710,6 @@ class OperatingTools:
                     if "limit" in listing.model_fields_set
                     else None,
                     cursor=listing.cursor,
-                ),
-            )
-        if params.name == RUNS_TOOL:
-            try:
-                events = EventArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Call kora_runs in events mode with a namespace and run ID."
-                )
-            return await self.invoke(
-                RUNS_TOOL,
-                self.client.list_run_events(
-                    events.namespace,
-                    events.run_id,
-                    limit=None if events.limit is None else str(events.limit),
-                    cursor=events.cursor,
                 ),
             )
         namespace, graph = arguments.get("namespace"), arguments.get("graph")

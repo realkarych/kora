@@ -180,6 +180,12 @@ async def test_operating_tools_publish_plain_object_schemas() -> None:
         assert phrase in str(runs["description"])
     descriptions = {str(tool["name"]): str(tool["description"]) for tool in tools}
     assert "API003" in descriptions["kora_trigger"]
+    assert "API006" in descriptions["kora_cancel"]
+    assert "paused=true" in descriptions["kora_schedule"]
+    for name in ("kora_inbox", "kora_respond"):
+        assert "kora serve-team" in descriptions[name]
+    for name in ("kora_bound_inbox", "kora_bound_respond"):
+        assert "approve=true" in descriptions[name]
     assert "kora_runs" in descriptions["kora_result"]
     assert child(missing_id, "result")["isError"] is True
 
@@ -369,3 +375,44 @@ async def test_result_conflict_names_the_events_tool_and_retains_api_details(
     assert 'kora_runs using mode="events"' in str(result["content"])
     assert "run_id" in str(result["content"])
     assert "kora_events" not in str(result["content"])
+
+
+@pytest.mark.asyncio
+async def test_run_filter_errors_name_only_known_fields() -> None:
+    session = await start(
+        {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"
+    )
+    instant = "2026-11-05T00:00:00Z"
+    cases: list[tuple[JsonObject, str]] = [
+        ({"mode": "events", "graph": None}, "does not accept list filters"),
+        ({"run_id": "private"}, "does not accept run_id"),
+        ({"mode": "private"}, "mode='events' or mode='list'"),
+        ({"namespace": "private-value"}, "Invalid namespace"),
+        ({"limit": 101}, "1 to 100"),
+        ({"since": "private"}, "UTC RFC 3339"),
+        ({"until": "2026-02-30T00:00:00Z"}, "Invalid until"),
+        ({"status": "private"}, "Invalid status"),
+        ({"since": instant, "until": instant}, "since < until"),
+        ({"private-key": "private"}, "Invalid namespace run list arguments"),
+    ]
+    results: list[JsonObject] = []
+
+    try:
+        for fields, _ in cases:
+            response = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_runs",
+                    "arguments": {"mode": "list", "namespace": "default", **fields},
+                },
+            )
+            results.append(child(response, "result"))
+    finally:
+        code, stderr = await session.close()
+
+    assert code == 0
+    assert b"private" not in stderr
+    for (_, expected), result in zip(cases, results, strict=True):
+        assert result["isError"] is True
+        assert expected in str(result["content"])
+        assert "private" not in str(result)

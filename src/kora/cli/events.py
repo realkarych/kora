@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_page
 from kora.cli.graphs import report
 from kora.cli.output import human_json, invalid_argument, safe_text
 from kora.client.settings import (
@@ -109,7 +110,9 @@ def inputs_command(
         as_json,
         lambda result: (
             "Run inputs exceed the 16 KiB or 32-level preview limit. "
-            "Preview unavailable (the run still used the full saved inputs)."
+            "Preview unavailable (the run still used the full saved inputs). "
+            "Keep a local copy of large inputs if you need to inspect "
+            "individual records later."
             if result.response.truncated
             else human_json(result.response.params, indent=2)
         ),
@@ -157,7 +160,9 @@ def result_command(
     )
 
 
-def _summary(result: ListedRunEvents) -> str:
+def _summary(
+    result: ListedRunEvents, run_id: str, namespace: str | None, limit: str | None
+) -> str:
     lines: list[str] = []
     for event in result.response.items:
         actor = event.actor
@@ -176,7 +181,14 @@ def _summary(result: ListedRunEvents) -> str:
             fields.append(f"reason={event.reason}")
         lines.append(" ".join(fields))
     if result.response.next_cursor is not None:
-        lines.append(f"Next cursor {result.response.next_cursor}")
+        if limit is None:
+            lines.append(f"Next cursor {result.response.next_cursor}")
+        else:
+            scope = f" --namespace {namespace}" if namespace is not None else ""
+            lines.append(
+                f"Continue with kora events {run_id}{scope} --limit {limit} "
+                f"--cursor {result.response.next_cursor}"
+            )
     return "\n".join(lines) if lines else "No events."
 
 
@@ -202,6 +214,8 @@ def events_command(
             },
         )
 
+    check_page(namespace, limit, cursor, as_json)
+
     async def call() -> ListedRunEvents:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)
@@ -218,6 +232,6 @@ def events_command(
         EVENTS_FINISHED,
         call,
         as_json,
-        _summary,
+        lambda result: _summary(result, run_id, namespace, limit),
         lambda result: result.document,
     )

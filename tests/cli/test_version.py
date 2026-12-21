@@ -8,7 +8,12 @@ from tests.cel_eval.children import isolated_path, isolated_site, run_child
 CHECK_VERSION_FLAG: str = """
 from kora.__main__ import main
 
-raise SystemExit(main(["--version"], {}))
+result = main(["--version"], {})
+
+assert not {"pydantic", "kora.db", "kora.cli.admin", "kora.cli.conformance",
+            "kora.cli.plugins", "kora.cli.doctor", "kora.protocols.loading",
+            "kora.protocols.metadata"}.intersection(sys.modules)
+raise SystemExit(result)
 """
 
 CHECK_DOCTOR_VERSION: str = """

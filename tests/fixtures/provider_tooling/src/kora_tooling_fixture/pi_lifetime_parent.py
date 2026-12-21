@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 from typing import ClassVar
 
-from kora.__main__ import CLI_COMPONENT, CONFORMANCE_FINISHED, run_interruptible
-from kora.cli.conformance import CommandResult
+from kora.__main__ import CLI_COMPONENT, run_interruptible
+from kora.cli.conformance import CONFORMANCE_FINISHED, CommandResult
 from kora.conformance.command import ConformanceCommand
 from kora.conformance.lifetime import (
     CLOSURE_REPORT_BYTES,
