@@ -1132,6 +1132,13 @@ def field_source(tmp_path: Path, *fields: str) -> Path:
         ("model_validate_json: int", "protected BaseModel"),
         ("count: int = Field(gt=0.5)", "whole number"),
         ("count: int | None = Field(multiple_of=1.5)", "whole number"),
+        ("count: int = Field(lt=1e25)", "whole number"),
+        (f"count: int | None = Field(ge={-float(2**63)})", "whole number"),
+        pytest.param(
+            f"score: float = Field(gt={2**1100})", "float range", id="float-overflow"
+        ),
+        (f"query: str = Field(min_length={2**64})", "length"),
+        (f"items: list[str] | None = Field(max_length={2**64})", "length"),
     ],
 )
 def test_compile_rejects_invalid_pydantic_field_declarations(
@@ -1169,6 +1176,26 @@ def test_compile_accepts_independent_defaults_and_numeric_constraints(
         "score": {"type": "number", "exclusiveMinimum": 0.25},
         "model_dump_status": {"type": "string", "default": "ready"},
     }
+
+
+def test_compile_preserves_supported_large_pydantic_constraints(
+    tmp_path: Path,
+) -> None:
+    path = field_source(
+        tmp_path,
+        f"count: int = Field(ge={-(2**63)}, lt={2**128})",
+        "score: float = Field(gt=1e25)",
+        f"items: list[str] = Field(max_length={2**64 - 1})",
+    )
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompiledGraph)
+    properties = child(result.document, "graph", "params", "properties")
+    assert child(properties, "count")["minimum"] == -(2**63)
+    assert child(properties, "count")["exclusiveMaximum"] == 2**128
+    assert child(properties, "score")["exclusiveMinimum"] == 1e25
+    assert child(properties, "items")["maxItems"] == 2**64 - 1
 
 
 def test_compile_refuses_nul_string_in_ast_pydantic_field(tmp_path: Path) -> None:
