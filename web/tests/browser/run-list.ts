@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Locator, Page, Route } from 'playwright'
+import { webRoot } from './build.ts'
+import { Ownership, checkCleanup } from './ownership.ts'
+import { contextFor, Diagnostics } from './page.ts'
+import { chooseRun } from './session-run.ts'
+import { events, saved } from './run-result.ts'
+
+export const origin = 'https://127.0.0.1:44443'
+export const session = origin + '/console/session'
+export const root = '/console/api/v1/namespaces/default/'
+export const csrf = 'b'.repeat(64)
+const observed = '2026-12-16T09:00:00.123456Z'
+const run = {
+  run_id: saved.run_id, graph: 'orders', graph_version_id: saved.graph_version_id,
+  target_key: 'warehouse:orders/eu', status: 'running', initiator: { kind: 'user', owner: 'elena' },
+  graph_account_id: saved.attempt_id, graph_account_revision: 3, created_at: observed, started_at: observed, finished_at: null,
+}
+const previous = { ...run, graph_version_id: 'gv_' + '0'.repeat(26), initiator: null, graph_account_id: null,
+  graph_account_revision: null, run_id: 'run_' + '0'.repeat(26), status: 'failed' }
+const account = { owner: 'reviewer', approve: false, platform: false, observed_at: observed,
+  next_cursor: null, items: [{ name: 'default', transcripts: true }] }
+
+export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>) {
+  const assets = join(webRoot, '../src/kora/api/static')
+  const html = (await readFile(join(assets, 'index.html'), 'utf8')).replace('</head>',
+    '<meta name="kora-auth-mode" content="oidc" /><meta name="kora-bound-inbox" content="' + marker + '" /></head>')
+  const owner = new Ownership()
+  owner.origin = origin
+  const diagnostics = new Diagnostics()
+  try {
+    const context = await contextFor(await owner.startBrowser(), origin, diagnostics)
+    const page = await context.newPage()
+    await context.addCookies([{ url: origin, name: '__Host-kora_csrf', value: csrf, secure: true, sameSite: 'Strict' }])
+    await page.addInitScript(() => {
+      const fetch = window.fetch.bind(window)
+      window.fetch = (input, init) => {
+        const req = new Request(input, init)
+        if (req.url.startsWith(location.origin + '/console/api/v1/') && (req.cache !== 'no-store'
+          || req.credentials !== 'same-origin' || req.mode !== 'same-origin' || req.redirect !== 'error')) {
+          throw new Error('Invalid console request policy')
+        }
+        return fetch(input, init)
+      }
+    })
+    await page.route(origin + '/**', async (route, request) => {
+      const path = new URL(request.url()).pathname
+      assert.equal(await request.headerValue('authorization'), null)
+      if (path === '/console/session' || path.startsWith('/console/runs/')) {
+        await route.fulfill({ body: html, contentType: 'text/html' })
+      } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
+        await route.fulfill({ path: join(assets, path) })
+      } else if (path === '/api/v1/auth/current-session') {
+        await route.fulfill({ json: account })
+      } else if (path === root + 'runs/' + saved.run_id + '/events') {
+        await route.fulfill({ json: events(saved.run_id, false) })
+      } else {
+        diagnostics.add('unexpected', path)
+        await route.abort()
+      }
+    })
+    await check(page, diagnostics)
+    await context.close()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+}
+
+export async function appearance(page: Page, output: string, name: string) {
+  await page.evaluate(async () => { await document.fonts.ready })
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    for (const width of [1280, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({ path: join(output, `${name}-${colorScheme}-${String(width)}.png`), fullPage: true })
+    }
+  }
+}
+
+export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator, replaced: Locator) {
+  for (const control of [toolbar, replaced, null]) {
+    if (control) await control.focus()
+    else await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+    const offset = await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight - innerHeight - 30)
+      return window.scrollY
+    })
+
+    const during = await loaded.evaluate(element => {
+      const active = document.activeElement
+      window.dispatchEvent(new Event('focus'))
+      return { hidden: !element.isConnected, keptFocus: active === document.activeElement }
+    })
+    await loaded.waitFor()
+
+    assert(offset > 0)
+    assert(during.hidden)
+    if (control !== replaced) assert(during.keptFocus)
+    if (control) assert(await control.evaluate(element => element === document.activeElement))
+    else assert(await page.evaluate(() => document.activeElement === document.body))
+    assert.equal(await page.evaluate(() => window.scrollY), offset)
+  }
+}
+
+export async function runListChecks(output: string) {
+  await journey('Enabled', async (page, diagnostics) => {
+    const listing = origin + root + 'runs'
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const rows = (items: object[], next_cursor: string | null = null) => ({ json: { items, next_cursor, observed_at: observed } })
+    let reply = (route: Route) => route.fulfill(rows([run, previous]))
+    const queries: URLSearchParams[] = []
+    await page.route(listing + '?**', async (route, request) => {
+      assert.equal(request.method(), 'GET')
+      assert.equal(await request.headerValue('authorization'), null)
+      assert.equal(new URL(request.url()).origin, origin)
+      queries.push(new URL(request.url()).searchParams)
+      await reply(route)
+    })
+
+    await page.goto(session)
+    await button('Runs').waitFor()
+
+    assert.equal(await button('Commit reviews').count(), 0)
+
+    await button('Runs').press('Enter')
+    await page.getByText('elena (user)').waitFor()
+
+    assert.equal(await page.getByText(/Unknown$/u).count(), 2)
+    assert(await page.getByText(run.graph_account_id).isVisible())
+
+    await appearance(page, output, 'run-list')
+    const target = button('Target history for ' + run.target_key).first()
+    await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
+    const statusFilter = page.getByRole('combobox', { name: 'Status' })
+    await statusFilter.focus()
+
+    await statusFilter.evaluate(element => {
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      escape.preventDefault()
+      element.dispatchEvent(escape)
+    })
+
+    assert(await statusFilter.isVisible())
+
+    await target.press('Enter')
+    await page.getByText(/Target history across versions/u).waitFor()
+    await page.getByText(previous.graph_version_id).waitFor()
+
+    assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', target: run.target_key })
+
+    const count = queries.length
+    await page.getByLabel('Graph', { exact: true }).first().fill('orders')
+    await statusFilter.selectOption('running')
+    await page.getByLabel('From (UTC)').fill('2026-12-15T00:00')
+    await page.getByLabel('Before (UTC)').fill('2026-12-14T00:00')
+
+    await button('Apply filters').click()
+    await page.getByRole('alert').getByText(/later/u).waitFor()
+
+    assert.equal(queries.length, count)
+
+    await page.getByLabel('Before (UTC)').fill('2026-12-17T00:00')
+    reply = route => route.fulfill(rows([run], 'more'))
+
+    await button('Apply filters').click()
+    await button('Next page').waitFor()
+
+    assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', graph: run.graph, target: run.target_key,
+      status: run.status, since: '2026-12-15T00:00:00.000000Z', until: '2026-12-17T00:00:00.000000Z' })
+
+    reply = route => route.fulfill(rows([run]))
+    const open = page.getByRole('button', { name: new RegExp(saved.run_id, 'u') })
+
+    await button('Next page').press('Enter')
+    await open.waitFor()
+
+    assert(await button('First page').isVisible())
+    assert.equal(queries.at(-1)?.get('cursor'), 'more')
+
+    await open.focus()
+    const offset = await page.evaluate(() => scrollY)
+
+    await open.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+    await page.goBack()
+    await open.waitFor()
+
+    assert.equal(queries.at(-1)?.get('cursor'), 'more')
+    assert.equal(await open.getAttribute('aria-current'), 'true')
+    assert(await open.evaluate(el => el === document.activeElement))
+    assert.equal(await page.evaluate(() => scrollY), offset)
+    assert.equal(page.url(), session)
+
+    await open.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+    await button('Back to runs').click()
+    await open.waitFor()
+
+    assert.equal(await page.getByLabel('Target', { exact: true }).inputValue(), run.target_key)
+
+    await button('First page').click()
+    await open.waitFor()
+
+    assert.equal(queries.at(-1)?.has('cursor'), false)
+    assert.equal(queries.at(-1)?.get('target'), run.target_key)
+
+    await open.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+    await button('Your session').press('Enter')
+    const id = await chooseRun(page, 'default', saved.run_id)
+
+    await id.press('Enter')
+    await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
+
+    assert.equal(await button('Back to runs').count(), 0)
+
+    await button('Your session').press('Enter')
+    await button('Runs').press('Enter')
+    await open.waitFor()
+    reply = route => route.fulfill(rows([]))
+
+    await button('Target history for ' + run.target_key).click()
+
+    await page.getByText(/No runs match/u).waitFor()
+
+    await button('Clear').click()
+
+    await page.getByText(/No runs in this namespace/u).waitFor()
+
+    reply = route => route.fulfill(rows([{ ...run, graph_account_revision: null }]))
+
+    await button('Refresh runs').click()
+
+    await page.getByText(/response was invalid/u).waitFor()
+    diagnostics.check()
+
+    for (const [status, message] of [[503, 'Service unavailable'], [403, 'don’t have access'], [401, 'Sign in to view']] as const) {
+      reply = route => route.fulfill({ status, body: 'private details', headers: { 'X-Request-ID': 'req_runs' } })
+
+      await button('Refresh runs').click()
+      await page.getByText(message, { exact: false }).waitFor()
+
+      assert(!await page.getByText('private details').count())
+      if (status !== 401) assert(await page.getByText('Request req_runs').isVisible())
+    }
+
+    assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), ['503', '403', '401'])
+    assert(diagnostics.events.every(event => event.kind === 'http' || event.kind === 'console'
+      || (event.kind === 'requestfailed' && event.detail === 'net::ERR_ABORTED')))
+  })
+}

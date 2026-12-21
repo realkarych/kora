@@ -238,6 +238,15 @@ An editor publishes the [review graph](../examples/review/graph.py) from Git and
 
 The browser uses loopback HTTPS and receives real Kora responses. The fixture supplies locally signed OIDC replies, a fixed clock and a recorded supervisor with synthetic output, usage and process evidence. Expect partial usage coverage and no dollar estimate. No external account, live model or paid quota is involved.
 
+For the opt-in [commit review check](../tests/team_authorization/installed_bound_inbox.py), use the same Linux setup and wheel build with this final command inside the subshell.
+
+```sh
+PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
+  "$app/bin/python" -I -m pytest tests/team_authorization/installed_bound_inbox.py
+```
+
+This check serves the installed console from a fixture application that explicitly mounts the [commit-bound Inbox](console.md#commit-reviews). Stock `kora serve-team` currently mounts only the unbound Inbox. In [Chromium](../web/tests/browser/team-bound-inbox.ts), approving an unchanged head should record the reviewer, revision and feedback. If the candidate moves before approval, expect HTTP 409, an invalidated request with the new head and no recorded decision or approver.
+
 ### Installed team Codex with local responses
 
 Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. The test is the sole reader of `KORA_TEST_TEAM_CODEX`. The service has no environment switch for this profile.

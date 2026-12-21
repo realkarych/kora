@@ -1,0 +1,491 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Browser, Page, Route } from 'playwright'
+import { webRoot } from './build.ts'
+import { contextFor, Diagnostics } from './page.ts'
+
+const origin = 'https://127.0.0.1:44443'
+const assets = join(webRoot, '../src/kora/api/static')
+const base = '/console/api/v1/namespaces/default/'
+const key = (index: number) => String(index).padStart(26, '0')
+const run = 'run_' + key(1)
+const path = base + 'runs/' + run + '/'
+const url = origin + '/console/runs/default/' + run
+const marker = 'a'.repeat(64)
+const at = '2026-12-16T09:00:00.123456Z'
+const revision = 'b'.repeat(64)
+const source = {
+  id: 'art_' + key(1), node_instance_id: 'node_' + key(2), attempt_id: 'att_' + key(3),
+  run_id: run, output_name: 'weekly_report', type_name: 'StructuredOutput',
+  status: 'published', size: 2048, payload_state: 'present', contract_digest: '1'.repeat(64),
+  digest: '2'.repeat(64), payload_digest: '3'.repeat(64), worker_id: 'worker-01', image_digest: null,
+  created_at: at, updated_at: at,
+}
+const peer = { ...source, id: 'art_' + key(9), run_id: 'run_' + key(2), output_name: 'messages', attempt_id: null }
+const detail = {
+  ...source, validation_result: { outcome: 'valid' }, digest_selection: { fields: [''] },
+  preview: null, preview_redacted: false, preview_truncated: false, preview_source: 'inline',
+}
+const upstream = {
+  artifact_version_id: source.id, consumed_artifact_version_id: peer.id, input_name: 'feedback',
+  relation: 'consumed', artifact: peer, created_at: at,
+}
+const impact = {
+  run_id: run, run_status: 'running', revision, cancellable: true, affected_nodes: 50,
+  affected_attempts: 1, outstanding_attempts: 2, offset: 0, next_cursor: revision + '.50',
+  node_ids: Array.from({ length: 50 }, (_, i) => 'node_' + key(i)), attempt_ids: [],
+}
+const item = {
+  approval_id: key(1), node_instance_id: source.node_instance_id, step: 'publish_changes',
+  bound_commit_sha: '4'.repeat(40), observed_head_sha: '4'.repeat(40), action_kind: 'draft_change_request',
+  status: 'reconciled', confirmed_draft: true, external_id: '42', number: 17,
+  url: 'https://github.com/example/project/pull/17', reason: 'reconciled_after_unknown',
+  error_class: null, observed_at: at,
+}
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const press = (page: Page, name: string) => button(page, name).press('Enter')
+const escape = (page: Page) => page.keyboard.press('Escape')
+
+async function appearance(page: Page, directory: string, name: string) {
+  const dialog = page.locator('.inspection')
+  await page.evaluate(async () => { await document.fonts.ready })
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    for (const width of [1280, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+
+      assert(await dialog.evaluate(element => [element, ...element.querySelectorAll('.inspection-body, pre, code')]
+        .every(node => node.scrollWidth <= node.clientWidth)))
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.screenshot({ path: join(directory, name + '-' + colorScheme + '-' + String(width) + '.png') })
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
+}
+
+export async function runArtifactChecks(browser: Browser, directory: string) {
+  const diagnostics = new Diagnostics()
+  const context = await contextFor(browser, origin, diagnostics)
+  const page = await context.newPage()
+  const documentText = await readFile(join(assets, 'index.html'), 'utf8')
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const error = dialog.getByRole('alert')
+  const requests: string[] = []
+  let capability = false
+  let read = (route: Route) => route.fulfill({ json: detail })
+  let list = [source]
+  let next: string | null = null
+  let edge = upstream
+  let actions: unknown[] = [item]
+  let tooLarge = false
+  let actionCursor: string | null = null
+  let previewPage: unknown = impact
+  let apply = (route: Route) => route.fulfill({ status: 409, contentType: 'application/json', body: 'private' })
+  let staleCursor = false
+  let cancelled = false
+  let restricted = false
+  const header = { 'X-Request-ID': 'req_synthetic' }
+  const session = { owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: true }],
+    next_cursor: null, observed_at: at }
+  const event = { id: 'event_' + key(1), kind: 'node.started', run_id: run, at,
+    actor: { kind: 'system', component: 'scheduler' }, attempt_id: source.attempt_id, node_instance_id: source.node_instance_id }
+  const envelope = { observed_at: at, next_cursor: null }
+
+  await context.addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic', secure: true,
+    httpOnly: true, sameSite: 'Strict' }])
+  await page.route(origin + '/**', async (route, request) => {
+    const { pathname, search } = new URL(request.url())
+    if (request.url() === url) {
+      const hint = capability ? '<meta name="kora-artifacts" content="enabled" />' : ''
+      return route.fulfill({ body: documentText.replace('</head>', hint + '</head>'), contentType: 'text/html',
+        headers: { 'Set-Cookie': '__Host-kora_csrf=' + marker + '; Secure; Path=/; SameSite=Strict' } })
+    }
+    if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(pathname)) return route.fulfill({ path: join(assets, pathname) })
+    if (pathname === '/api/v1/auth/current-session') return route.fulfill({ json: session })
+    if (pathname === path + 'events') return route.fulfill({ json: { ...envelope, items: [event] } })
+
+    requests.push(pathname + search)
+    assert.equal(await request.headerValue('authorization'), null)
+    assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
+    assert.equal(request.method(), pathname === path + 'cancel' ? 'POST' : 'GET')
+    if (pathname === path + 'artifacts' && tooLarge && search !== '?limit=10') {
+      return route.fulfill({ status: 409, headers: { 'X-Request-ID': key(7) }, json: {
+        error: { code: 'API002', message: 'private', location: null, details: {}, retryable: false, request_id: 'req_' + marker },
+      } })
+    }
+    if (pathname === path + 'artifacts') return route.fulfill({ json: { ...envelope,
+      items: search.includes('cursor=more') ? [source] : list, next_cursor: next } })
+    if (pathname === base + 'artifacts/' + source.id) return read(route)
+    if (pathname === base + 'artifacts/art_' + key(5)) return route.fulfill({ json: detail })
+    if (pathname === base + 'artifacts/' + peer.id) return route.fulfill({ json: { ...detail, ...peer } })
+    if (pathname === base + 'artifacts/' + source.id + '/lineage') {
+      const direction = new URLSearchParams(search).get('direction')
+      const downstream = { ...upstream, artifact_version_id: peer.id, consumed_artifact_version_id: source.id }
+      return route.fulfill({ json: { ...envelope, artifact_id: source.id, direction,
+        items: [direction === 'upstream' ? edge : downstream] } })
+    }
+    if (pathname === path + 'actions') {
+      if (search === '?limit=100&cursor=older') {
+        return route.fulfill({ json: { ...envelope, run_id: run, items: [{ ...item, approval_id: key(6) }] } })
+      }
+      return route.fulfill({ json: { ...envelope, run_id: run, items: actions, next_cursor: actionCursor } })
+    }
+    if (pathname === path + 'cancel-preview') {
+      if (restricted) return route.fulfill({ status: 403, headers: header, contentType: 'application/json', body: 'private' })
+      if (cancelled) return route.fulfill({ json: { ...impact, run_status: 'cancelled', cancellable: false,
+        affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, node_ids: [], next_cursor: null } })
+      if (!search) return route.fulfill({ json: previewPage })
+      assert.equal(search, '?cursor=' + revision + '.50')
+      if (staleCursor) return route.fulfill({ status: 409, json: { error: {
+        code: 'API006', message: 'Conflict', location: null, details: {}, request_id: 'req_stale', retryable: false,
+      } } })
+      return route.fulfill({ json: { ...impact, offset: 50, node_ids: [], attempt_ids: [source.attempt_id], next_cursor: null } })
+    }
+    if (pathname === path + 'cancel') {
+      assert.equal(await request.headerValue('x-csrf-token'), marker)
+      assert.equal(await request.headerValue('content-type'), 'application/json')
+      assert.deepEqual(request.postDataJSON(), { revision })
+      return apply(route)
+    }
+    diagnostics.add('unexpected', pathname)
+    return route.abort()
+  })
+
+  await page.goto(url)
+  await button(page, 'Preview cancellation').waitFor()
+
+  assert.equal(await button(page, 'Show run artifacts').count(), 0)
+  capability = true
+  await page.reload()
+  await button(page, 'Show run artifacts').waitFor()
+  assert.equal(requests.length, 0)
+
+  await press(page, 'Show run artifacts')
+  await output.waitFor()
+  await appearance(page, directory, 'artifact-list')
+  await output.press('Enter')
+  await preview.waitFor()
+
+  assert.equal(await preview.innerText(), 'null')
+  assert(await dialog.locator('h2').evaluate(element => element === document.activeElement))
+  assert.deepEqual(await dialog.locator('dl').first().locator('code').allTextContents(),
+    [source.contract_digest, source.digest, source.payload_digest])
+  await appearance(page, directory, 'artifact')
+  for (const direction of ['Upstream', 'Downstream']) {
+    await press(page, direction)
+    const row = dialog.getByRole('button', { name: /messages/u })
+    await row.press('Enter')
+    await dialog.getByText(peer.run_id).waitFor()
+
+    assert.equal(await preview.innerText(), 'null')
+    await press(page, '← Back')
+    await row.waitFor()
+    assert(await row.evaluate(element => element === document.activeElement))
+    await press(page, '← Back')
+    await preview.waitFor()
+    assert(await button(page, direction).evaluate(element => element === document.activeElement))
+  }
+
+  edge = { ...upstream, consumed_artifact_version_id: source.id }
+  await press(page, 'Upstream')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), /CLT003/u)
+  assert.equal(await dialog.getByText(peer.run_id).count(), 0)
+  await escape(page)
+  assert(await button(page, 'Show run artifacts').evaluate(element => element === document.activeElement))
+
+  for (const [change, notice] of [
+    [{ preview_redacted: true, preview_source: null }, 'Preview redacted'],
+    [{ preview_source: null }, 'No preview was recorded'],
+    [{ preview_truncated: true }, 'Preview truncated'],
+    [{ run_id: peer.run_id }, 'CLT003'],
+    [{ id: peer.id }, 'CLT003'],
+    [{ preview_redacted: true, preview: 'private' }, 'CLT003'],
+    [{ preview: 'x'.repeat(16384) }, 'CLT003'],
+    [{ preview: JSON.parse('['.repeat(32) + '0' + ']'.repeat(32)) as unknown }, 'CLT003'],
+  ] as const) {
+    read = route => route.fulfill({ json: { ...detail, ...change } })
+
+    await press(page, 'Show run artifacts')
+    await output.press('Enter')
+    await dialog.getByText(new RegExp(notice, 'u')).first().waitFor()
+
+    assert.equal(await preview.count(), 0)
+    assert.doesNotMatch(await dialog.innerText(), /private/u)
+    await escape(page)
+  }
+
+  const raw = '['.repeat(31) + '9007199254740993,"<img>\u202e"' + ']'.repeat(31)
+  read = route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(detail).replace('"preview":null', '"preview":' + raw) })
+  list = [source]
+
+  await press(page, 'Show run artifacts')
+  await output.press('Enter')
+  await preview.waitFor()
+
+  assert.match(await preview.innerText(), /9007199254740993,"<img>\\u202e"/u)
+  assert.equal(await dialog.locator('img, a').count(), 0)
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await preview.count(), 0)
+
+  const delays = new AbortController()
+  const pending = page.waitForRequest(origin + base + 'artifacts/' + source.id)
+  read = async route => {
+    await once(delays.signal, 'abort')
+    await route.fulfill({ json: { ...detail, preview: 'discarded' } })
+  }
+  const previous = Array.from({ length: 8 }, (_, i) => ({
+    ...source, id: 'art_' + key(i), output_name: 'record-' + String(i),
+  }))
+  list = previous
+  await press(page, 'Show run artifacts')
+  const fifth = dialog.getByRole('button', { name: /record-5/u })
+  await fifth.focus()
+  const scroll = await dialog.locator('.inspection-body').evaluate(node => node.scrollTop)
+  await fifth.press('Enter')
+  await error.waitFor()
+  await press(page, '← Back')
+  await fifth.waitFor()
+
+  assert(scroll > 0)
+  assert(await fifth.evaluate(element => document.activeElement === element))
+  assert.equal(await dialog.locator('.inspection-body').evaluate(node => node.scrollTop), scroll)
+  const before = await dialog.boundingBox()
+  await dialog.getByRole('button', { name: /record-1/u }).press('Enter')
+  const held = await pending
+  const stopped = page.waitForEvent('requestfailed', { predicate: request => request === held })
+  await dialog.getByText('Loading…').waitFor()
+
+  assert.deepEqual(await dialog.boundingBox(), before)
+  await press(page, '← Back')
+  await fifth.waitFor()
+  delays.abort()
+  assert.equal((await stopped).failure()?.errorText, 'net::ERR_ABORTED')
+  assert.doesNotMatch(await dialog.innerText(), /discarded/u)
+  await escape(page)
+  assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
+
+  list = [{ ...source, id: 'art_' + key(0), attempt_id: 'att_' + key(4) }]
+  next = 'more'
+  await page.locator('.inspect-event').press('Enter')
+  await page.locator('.relation').press('Enter')
+  await press(page, 'Show attempt artifacts')
+  await dialog.getByText(/No artifacts for this attempt/u).waitFor()
+
+  assert.equal(await output.count(), 0)
+  await press(page, 'Next page')
+  await error.waitFor()
+  assert.match(await error.innerText(), /CLT003/u)
+  await press(page, 'Retry from first page')
+  await button(page, 'Next page').waitFor()
+  next = null
+  await press(page, 'Next page')
+  await output.focus()
+
+  await page.setViewportSize({ width: 375, height: 900 })
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => { resolve() })))
+
+  assert(await output.evaluate(element => element === document.activeElement))
+  assert.equal(await page.locator('#event-inspector:modal').count(), 0)
+  await escape(page)
+  await page.locator('#event-inspector:modal').waitFor()
+  assert(await button(page, 'Show attempt artifacts').evaluate(element => element === document.activeElement))
+  await escape(page)
+  await page.setViewportSize({ width: 1280, height: 900 })
+
+  await press(page, 'Show external actions')
+  const link = dialog.getByRole('link', { name: /draft PR #17/u })
+  await link.waitFor()
+
+  assert.equal(await link.getAttribute('href'), item.url)
+  assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+  await appearance(page, directory, 'action')
+  await escape(page)
+  await page.reload()
+  await press(page, 'Show external actions')
+  await link.waitFor()
+  assert.match(await dialog.innerText(), /Reconciled/u)
+
+  actionCursor = 'older'
+  actions = ['created', 'observed', 'refused', 'unknown', 'pending_dispatch'].map((status, index) => ({
+    ...item, status, url: null, approval_id: key(index), confirmed_draft: index < 2 ? true : index === 2 ? false : null,
+    reason: index < 2 ? 'draft_observed' : index === 2 ? 'candidate_moved' : null,
+    number: index < 2 ? 17 : null, external_id: index < 2 ? '42' : null,
+  }))
+
+  await press(page, 'Refresh actions')
+  await dialog.getByText(/Pending dispatch/u).waitFor()
+
+  assert.equal(await dialog.getByRole('link').count(), 0)
+  assert.equal(await dialog.getByText('No verified PR link available.').count(), 5)
+  await press(page, 'Next page')
+  await link.waitFor()
+
+  assert.equal(await dialog.getByText(key(6)).count(), 1)
+  actionCursor = null
+  actions = [item]
+  await press(page, 'First page')
+  await button(page, 'Refresh actions').waitFor()
+
+  for (const change of [{ url: item.url + '?invalid' }, { number: 18 }, { observed_head_sha: '5'.repeat(40) }]) {
+    actions = [{ ...item, ...change }]
+
+    await press(page, 'Refresh actions')
+    await error.waitFor()
+
+    assert.equal(await dialog.getByRole('link').count(), 0)
+    actions = [item]
+    await press(page, 'Retry from first page')
+    await link.waitFor()
+  }
+  await escape(page)
+  assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
+
+  previewPage = { ...impact, affected_attempts: 3 }
+  await press(page, 'Preview cancellation')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), /CLT003/u)
+  assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+  previewPage = impact
+  await press(page, 'Preview again')
+  await dialog.getByText(revision).waitFor()
+  await appearance(page, directory, 'cancellation')
+  staleCursor = true
+
+  await press(page, 'Next page')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), /run changed.*req_stale/u)
+  assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+  staleCursor = false
+  await press(page, 'Preview again')
+  await press(page, 'Next page')
+  await dialog.getByText(source.attempt_id).waitFor()
+
+  assert.deepEqual(await dialog.locator('dd').allTextContents(), ['50', '1', '2'])
+  assert.equal(requests.filter(request => request === path + 'cancel').length, 0)
+  await press(page, 'Confirm run cancellation')
+  await error.waitFor()
+  assert.match(await error.innerText(), /run changed/u)
+  assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+
+  apply = route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' })
+  await press(page, 'Preview again')
+  await press(page, 'Confirm run cancellation')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), /Access denied/u)
+  assert.equal(await page.locator('.history-list').count(), 1)
+  apply = route => route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 2 } })
+  await press(page, 'Preview again')
+  await press(page, 'Confirm run cancellation')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), /could not be confirmed/u)
+  assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+  apply = route => route.fulfill({ json: { run_id: run, status: 'cancellation_requested', outstanding_attempts: 2 } })
+  await press(page, 'Preview again')
+  await press(page, 'Confirm run cancellation')
+  await dialog.getByText('Cancellation requested').waitFor()
+
+  assert.match(await dialog.innerText(), /unconfirmed/u)
+  assert.equal(requests.filter(request => request === path + 'cancel').length, 4)
+  cancelled = true
+  await press(page, 'Refresh preview')
+  await dialog.getByText('No attempts remain outstanding.').waitFor()
+  assert.doesNotMatch(await dialog.innerText(), /Cleanup confirmed/u)
+  assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+  restricted = true
+  await press(page, 'Refresh preview')
+  await error.waitFor()
+  assert.match(await error.innerText(), /Access denied.*req_synthetic/u)
+  assert.equal(await page.locator('.history-list').count(), 1)
+  await escape(page)
+
+  list = [source]
+  tooLarge = true
+  await press(page, 'Show run artifacts')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), new RegExp(key(7), 'u'))
+  assert.doesNotMatch(await error.innerText(), /private|req_/u)
+  await press(page, 'Try 10 per page')
+  await output.waitFor()
+
+  assert.equal(requests.at(-1), path + 'artifacts?limit=10')
+  read = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
+  await output.press('Enter')
+  await page.getByText(/Sign in to view/u).waitFor()
+
+  assert.equal(await page.locator('.history-list, dialog').count(), 0)
+  const statuses = ['409', '409', '403', '403', '409', '401']
+  assert.deepEqual(diagnostics.events.map(event => event.kind),
+    ['requestfailed', ...statuses.flatMap(() => ['http', 'console'])])
+  assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), statuses)
+  await page.reload()
+  cancelled = false
+  restricted = false
+  const notice = page.getByText(/Cancellation delivery is unknown/u)
+  const confirm = button(page, 'Confirm run cancellation')
+  const alternative = button(page, 'Show external actions')
+  for (const interruption of ['escape', 'focus']) {
+    const release = new AbortController()
+    const replied = new AbortController()
+    apply = async route => {
+      await once(release.signal, 'abort')
+      await route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 0 } })
+      replied.abort()
+    }
+    const posts = requests.filter(request => request === path + 'cancel').length
+    await press(page, 'Preview cancellation')
+    await confirm.waitFor()
+    const pending = page.waitForRequest(origin + path + 'cancel')
+
+    await confirm.evaluate(element => {
+      if (!(element instanceof HTMLButtonElement)) throw new Error('Expected a confirmation button')
+      element.click()
+      element.click()
+    })
+    const request = await pending
+    const aborted = page.waitForEvent('requestfailed', { predicate: candidate => candidate === request })
+    await dialog.getByText('Requesting cancellation…').waitFor()
+    if (interruption === 'escape') {
+      await escape(page)
+      await escape(page)
+    } else {
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    }
+    await dialog.waitFor({ state: 'detached' })
+    await notice.waitFor()
+    await alternative.focus()
+    const settled = once(replied.signal, 'abort')
+    release.abort()
+    await settled
+
+    assert.equal((await aborted).failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(requests.filter(request => request === path + 'cancel').length, posts + 1)
+    assert.equal(await dialog.count(), 0)
+    assert(await alternative.evaluate(element => document.activeElement === element))
+    assert(await notice.isVisible())
+  }
+
+  apply = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
+  await press(page, 'Preview cancellation')
+  await confirm.waitFor()
+  assert.equal(await notice.count(), 0)
+
+  await confirm.press('Enter')
+  await page.getByText(/Sign in to view/u).waitFor()
+
+  assert.equal(await page.locator('.history-list, dialog').count(), 0)
+  assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
+    ['requestfailed', 'requestfailed', 'http', 'console'])
+  await context.close()
+}
