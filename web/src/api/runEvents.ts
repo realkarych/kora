@@ -194,7 +194,7 @@ function eventPage(value: unknown, run: string, limit: number): value is ListRun
 
 function safeCorrelation(value: string | null, token: string | undefined): string | null {
   return value !== null && (token === undefined || !value.includes(token))
-    && exactMatch(requestIdPattern, value) ? value : null
+    && (exactMatch(requestIdPattern, value) || exactMatch(ulidPattern, value)) ? value : null
 }
 
 function errorEnvelope(value: unknown, status: number): value is ErrorEnvelope {

@@ -18,7 +18,7 @@ The [browser clients](../web/src/api/runEvents.ts) use the page’s own origin. 
 
 The [session client](../web/src/api/currentSession.ts) reads `kora_csrf` only on personal loopback HTTP. On HTTPS it always requires `__Host-kora_csrf`. A missing or duplicate CSRF cookie prevents use of the session. Signing out clears the matching [cookie pair](trust.md#namespace-roles).
 
-When a current session, event or result read returns HTTP 401, the console clears the signed-in view even if the bounded body read fails. A superseded read cannot sign out the current view. Diagnostics use local messages and omit request IDs containing the session's CSRF value.
+When a current session, event or result read returns HTTP 401, the console clears the signed-in view even if the bounded body read fails. A superseded read cannot sign out the current view. Diagnostics use local messages and show validated request IDs, including the ULIDs issued by personal and team servers. IDs containing the session's CSRF value are omitted.
 
 Personal HTTP requests that change state, including sign-out, use `strict-origin` so Safari sends the exact Origin. These requests stay on the same origin and refuse redirects. The page keeps its `no-referrer` policy for navigation.
 

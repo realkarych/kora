@@ -5,6 +5,28 @@ import { events, saved } from './run-result.ts'
 
 async function sessionReadChecks() {
   await journey('disabled', async (page, diagnostics) => {
+    const header = '01JCE8H63M86YBS2P0NN4R3JDH'
+    const body = '01JCE8H63M86YBS2P0NN4R3JDK'
+    const endpoint = origin + '/api/v1/auth/current-session?**'
+    for (const valid of [true, false]) {
+      const requestId = valid ? header : '8' + header.slice(1)
+      const errorId = valid ? body : body.slice(0, -1) + 'I'
+      await page.route(endpoint, route => route.fulfill({ status: 422, headers: { 'X-Request-ID': requestId },
+        json: { error: { code: 'API003', request_id: errorId, message: 'private', location: null,
+          details: {}, retryable: false } } }))
+
+      await page.goto(session)
+      await page.getByText('API003', { exact: true }).waitFor()
+
+      const text = await page.locator('main').innerText()
+      assert.equal(text.includes(requestId), valid)
+      assert.equal(text.includes(errorId), valid)
+      assert(!text.includes('private'))
+      await page.unroute(endpoint)
+    }
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const history = origin + '/console/runs/default/' + run
     const path = origin + root + 'runs/' + run
