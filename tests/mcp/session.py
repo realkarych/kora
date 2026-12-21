@@ -47,7 +47,7 @@ class StdioSession:
         )
         return self.sequence
 
-    async def response(self, sequence: int) -> JsonObject:
+    async def response(self, sequence: int | str) -> JsonObject:
         stdout = self.process.stdout
         assert stdout is not None
         while True:
