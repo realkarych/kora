@@ -58,7 +58,8 @@ async def _weekly_request(request: Request) -> WeeklyRequest:
         return WeeklyRequest.model_validate(parsed)
     except ValidationError as error:
         if any(
-            issue["loc"] == ("timezone",) for issue in error.errors(include_input=False)
+            issue["loc"] == ("timezone",)
+            for issue in error.errors(include_input=False, include_context=False)
         ):
             raise BodyRejected(RequestRejection.PARAMETERS, INVALID_TIMEZONE) from None
         raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE) from None

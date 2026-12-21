@@ -85,7 +85,7 @@ def schedule_command(
         except ValidationError as error:
             invalid = {
                 issue["loc"][0]
-                for issue in error.errors(include_input=False)
+                for issue in error.errors(include_input=False, include_context=False)
                 if issue["loc"]
             }
             flags = [
