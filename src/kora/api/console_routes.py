@@ -348,8 +348,11 @@ class ConsoleRoutes:
                     MAX_REQUEST_BYTES,
                     parse_float=parameter_float,
                 )
-            except BodyRejected:
-                return console_error(request, ApiErrorCode.VALIDATION)
+            except BodyRejected as rejected:
+                return error_response(
+                    rejected.envelope(current_exchange().request_id),
+                    method=request.method,
+                )
             if body.graph_version is None or body.allow_unenforced_secrets:
                 return console_error(request, ApiErrorCode.VALIDATION)
             access = await self.authorize_session(request)

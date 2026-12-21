@@ -273,6 +273,10 @@ class WorkerAgentHttpRoute:
             methods=["POST"],
             operation_id="worker_agent_seal",
             response_model=WorkerAgentSealResponse,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
             openapi_extra={
                 "requestBody": {
                     "required": True,
@@ -290,6 +294,10 @@ class WorkerAgentHttpRoute:
             methods=["POST"],
             operation_id="worker_agent_complete",
             response_model=WorkerAgentCompleteResponse,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
             openapi_extra={
                 "requestBody": {
                     "required": True,

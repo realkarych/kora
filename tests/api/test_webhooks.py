@@ -275,7 +275,13 @@ async def test_management_and_delivery_are_opt_in_local_https_only(
         visible = await http.get(MANAGE + "/status", headers=authorization())
 
     assert empty.json() == {"items": []}
-    assert "/api/v1/hooks/{ns}/{graph}/{trigger_name}" in schema.json()["paths"]
+    delivery = schema.json()["paths"]["/api/v1/hooks/{ns}/{graph}/{trigger_name}"][
+        "post"
+    ]
+    assert "security" not in delivery
+    assert delivery["responses"]["409"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ApiErrorEnvelope"
+    }
     assert absent.status_code == disabled.status_code == missing.status_code == 404
     assert (
         foreign.status_code
@@ -324,6 +330,9 @@ async def test_delivery_requires_exact_signed_bytes_and_single_headers(
             await http.post(HOOK, content=body, headers=signed(hooks.clock, body))
             for body in (
                 b"[]",
+                b"false",
+                b'{"count":1e400}',
+                b'{"items":[{"value":9007199254740993.0}]}',
                 b"{",
                 b"{}",
                 b'{"name":1}',
@@ -350,6 +359,24 @@ async def test_delivery_requires_exact_signed_bytes_and_single_headers(
         r.status_code == 401 and r.json()["error"]["code"] == "API007" for r in refused
     )
     assert all(r.status_code == 422 for r in [*errors, query, key])
+    for response in errors[:2]:
+        assert response.json()["error"]["details"] == {
+            "field_path": "params",
+            "rule": "type",
+            "expected": "object",
+        }
+    assert errors[2].json()["error"]["details"] == {
+        "field_path": "params.count",
+        "rule": "number_range",
+        "expected": "finite number within double range",
+    }
+    assert errors[3].json()["error"]["details"] == {
+        "field_path": "params.items[0].value",
+        "rule": "number_precision",
+        "expected": "number preserving integer precision",
+    }
+    assert "1e400" not in errors[2].text
+    assert "9007199254740993" not in errors[3].text
     assert not any(before.values())
     assert accepted.status_code == 201
     assert future.status_code == 200

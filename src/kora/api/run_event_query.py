@@ -5,9 +5,11 @@ from urllib.parse import parse_qsl
 
 from pydantic import Field, StrictStr
 
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.models.errors import WireRecord
 from kora.models.run_events import (
     CURSOR_BYTES,
+    CURSOR_PATTERN,
     ULID_PATTERN,
     EventLimit,
     RunEventsQuery,
@@ -35,27 +37,61 @@ class RunEventPosition(WireRecord):
         )
 
 
-def parse_event_query(raw: bytes) -> RunEventsQuery:
-    if len(raw) > RAW_QUERY_BYTES:
-        raise ValueError("invalid run event page selector")
+INVALID_CURSOR = ParameterIssue(
+    "cursor", ParameterRule.INVALID_CURSOR, "cursor from the same query"
+)
+INVALID_LIMIT = ParameterIssue(
+    "limit", ParameterRule.INVALID_LIMIT, "integer from 1 to 100"
+)
+UNSUPPORTED_FOLLOW = ParameterIssue(
+    "follow", ParameterRule.UNSUPPORTED_OPTION, "omit follow"
+)
+
+
+class InvalidPageParameter(ValueError):
+    def __init__(self, issue: ParameterIssue) -> None:
+        super().__init__(issue.rule.value)
+        self.issue = issue
+
+
+def page_parameters(
+    raw: bytes, max_bytes: int, max_fields: int, *, events: bool
+) -> dict[str, str]:
+    if len(raw) > max_bytes:
+        raise ValueError("invalid run page selector")
     pairs = parse_qsl(
         raw.decode("ascii"),
         keep_blank_values=True,
         strict_parsing=True,
         encoding="ascii",
         errors="strict",
-        max_num_fields=3,
+        max_num_fields=max_fields,
     )
     values = dict(pairs)
-    limit = values.get("limit", "100")
-    if (
-        len(values) != len(pairs)
-        or values.keys() - RunEventsQuery.model_fields.keys()
-        or values.get("follow", "false") != "false"
-        or re.fullmatch(r"[1-9][0-9]{0,2}", limit) is None
+    if "follow" in values and (not events or values["follow"] != "false"):
+        raise InvalidPageParameter(UNSUPPORTED_FOLLOW)
+    if len(values) != len(pairs):
+        raise ValueError("invalid run page selector")
+    limit = values.get("limit")
+    if limit is not None and (
+        not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or int(limit) > 100
     ):
+        raise InvalidPageParameter(INVALID_LIMIT)
+    cursor = values.get("cursor")
+    if cursor is not None and (
+        len(cursor) > CURSOR_BYTES or not re.fullmatch(CURSOR_PATTERN, cursor)
+    ):
+        raise InvalidPageParameter(INVALID_CURSOR)
+    return values
+
+
+def parse_event_query(raw: bytes) -> RunEventsQuery:
+    values = page_parameters(raw, RAW_QUERY_BYTES, 3, events=True)
+    if values.keys() - RunEventsQuery.model_fields.keys():
         raise ValueError("invalid run event page selector")
-    return RunEventsQuery(limit=int(limit), cursor=values.get("cursor"))
+    return RunEventsQuery(
+        limit=int(values.get("limit", "100")), cursor=values.get("cursor")
+    )
 
 
 def decode_event_position(
@@ -64,10 +100,13 @@ def decode_event_position(
     cursor = query.cursor
     if cursor is None:
         return None
-    data = base64.b64decode(
-        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-    )
-    position = RunEventPosition.model_validate_json(data)
+    try:
+        data = base64.b64decode(
+            cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
+        )
+        position = RunEventPosition.model_validate_json(data)
+    except ValueError:
+        raise InvalidPageParameter(INVALID_CURSOR) from None
     if (
         position.namespace != namespace
         or position.run != run
@@ -75,5 +114,5 @@ def decode_event_position(
         or position.after > position.ceiling
         or position.encode() != cursor
     ):
-        raise ValueError("invalid run event page selector")
+        raise InvalidPageParameter(INVALID_CURSOR)
     return position

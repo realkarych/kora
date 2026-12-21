@@ -1,5 +1,6 @@
 import asyncio
-from contextlib import AsyncExitStack
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -59,6 +60,55 @@ class PersonalWorker:
 
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
+
+    @asynccontextmanager
+    async def _attempt_stop(
+        self, client: PersonalClient, attempt: str, heartbeat: WorkerHeartbeat
+    ) -> AsyncGenerator[asyncio.Event, None]:
+        stop = asyncio.Event()
+        if self.stop.is_set():
+            stop.set()
+
+        async def shutdown() -> None:
+            await self.stop.wait()
+            stop.set()
+
+        async def monitor() -> None:
+            try:
+                while not stop.is_set():
+                    await asyncio.sleep(1)
+                    if stop.is_set():
+                        return
+                    try:
+                        lease = await client.heartbeat_attempt(attempt, heartbeat)
+                    except ApiError as error:
+                        if (
+                            error.code == ApiErrorCode.STALE_GRANT
+                            or cancelled_completion(error)
+                        ):
+                            return
+                        detail = error.body.get("error")
+                        if isinstance(detail, dict) and detail.get("retryable") is True:
+                            continue
+                        raise
+                    if lease.desired_state != "run" or lease.mode != "execute":
+                        return
+            finally:
+                if active:
+                    stop.set()
+
+        active = True
+        watchers = (asyncio.create_task(shutdown()), asyncio.create_task(monitor()))
+        try:
+            yield stop
+        finally:
+            active = False
+            for watcher in watchers:
+                watcher.cancel()
+            await complete(asyncio.gather(*watchers, return_exceptions=True))
+            for watcher in watchers:
+                if not watcher.cancelled():
+                    watcher.result()
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant
@@ -144,15 +194,20 @@ class PersonalWorker:
             outcome = ErrorClass.ARTIFACT_INVALID
         elif report is not None:
             try:
-                raw = await run_report(
-                    payload=report.stdin(),
-                    deadline=asyncio.get_running_loop().time() + budget,
-                    stop=self.stop,
-                    closure=closure,
-                )
+                async with self._attempt_stop(
+                    client, attempt, heartbeat
+                ) as attempt_stop:
+                    raw = await run_report(
+                        payload=report.stdin(),
+                        deadline=asyncio.get_running_loop().time() + budget,
+                        stop=attempt_stop,
+                        closure=closure,
+                    )
                 outcome = ReportResult(
                     raw, (self.clock.monotonic_ns() - started) // 1_000_000
                 )
+            except (ApiError, ClientError):
+                outcome = ErrorClass.INFRASTRUCTURE
             except ReportInvalid as invalid:
                 outcome = ErrorClass.ARTIFACT_INVALID
                 reason = invalid.execution_reason
@@ -166,15 +221,18 @@ class PersonalWorker:
         elif request is not None:
             sink = PersonalUsageSink()
             try:
-                turn = await self.turn(
-                    executable=self.executable,
-                    prompt=request.prompt,
-                    output_schema=request.schema,
-                    sink=sink,
-                    deadline=asyncio.get_running_loop().time() + budget,
-                    stop=self.stop,
-                    closure=closure,
-                )
+                async with self._attempt_stop(
+                    client, attempt, heartbeat
+                ) as attempt_stop:
+                    turn = await self.turn(
+                        executable=self.executable,
+                        prompt=request.prompt,
+                        output_schema=request.schema,
+                        sink=sink,
+                        deadline=asyncio.get_running_loop().time() + budget,
+                        stop=attempt_stop,
+                        closure=closure,
+                    )
                 if (
                     self.stop.is_set()
                     and turn.result.data.subtype == "codex_interrupted"
@@ -190,6 +248,8 @@ class PersonalWorker:
                     duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
                     request_digest=digest,
                 )
+            except (ApiError, ClientError):
+                outcome = ErrorClass.INFRASTRUCTURE
             except PersonalTurnError as failure:
                 outcome = ErrorClass.HARNESS_ERROR
                 if self.stop.is_set():
@@ -281,6 +341,7 @@ class PersonalWorker:
         if (
             closed.desired_state != "run"
             or closed.grant_history_verified != claim.grant_history
+            or "report_result" not in closed.permitted_actions
         ):
             raise AgentExecutionRefused()
         self.channel.delivery = delivery

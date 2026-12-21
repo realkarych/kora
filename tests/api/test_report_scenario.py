@@ -622,6 +622,7 @@ async def test_typed_branch_runs_only_the_selected_check_and_preserves_usage(
                 "http://127.0.0.1", issued.cli_credential, asgi_app=app
             ) as operator,
         ):
+            history = (await operator.list_run_events("default", runs[2])).response
             for index, run_id in enumerate(runs):
                 async with database.read_transaction() as reader:
                     nodes = {
@@ -732,3 +733,13 @@ async def test_typed_branch_runs_only_the_selected_check_and_preserves_usage(
             assert redirected.value.status == 503
     finally:
         await database.close_sqlite_serving()
+
+    assert [
+        (item.kind, item.reason)
+        for item in history.items
+        if item.kind.endswith(".failed")
+    ] == [
+        ("run.failed", "unknown_candidate_id"),
+        ("node.failed", "unknown_candidate_id"),
+        ("attempt.failed", "unknown_candidate_id"),
+    ]

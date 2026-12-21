@@ -45,6 +45,8 @@ _EVENT_REASONS = {
     ReportFailure.UNKNOWN_MESSAGE_ID: ExecutionFailureReason.UNKNOWN_MESSAGE_ID,
     ReportFailure.DUPLICATE_MESSAGE_ID: ExecutionFailureReason.DUPLICATE_MESSAGE_ID,
     ReportFailure.MISSING_MESSAGE_ID: ExecutionFailureReason.MISSING_MESSAGE_ID,
+    ReportFailure.UNKNOWN_CANDIDATE_ID: ExecutionFailureReason.UNKNOWN_CANDIDATE_ID,
+    ReportFailure.DUPLICATE_CANDIDATE_ID: ExecutionFailureReason.DUPLICATE_CANDIDATE_ID,
 }
 
 

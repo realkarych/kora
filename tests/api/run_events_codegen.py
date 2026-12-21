@@ -91,7 +91,10 @@ def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> b
         if key not in {"paths", "components"}
     }
     selected_document["paths"] = selected_paths
-    selected_document["components"] = {"schemas": referenced}
+    selected_document["components"] = {
+        "schemas": referenced,
+        "securitySchemes": schema_object(document["components"])["securitySchemes"],
+    }
     return (json.dumps(selected_document, indent=2, sort_keys=True) + "\n").encode(
         "utf-8"
     )

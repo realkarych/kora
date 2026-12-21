@@ -175,6 +175,11 @@ async def test_run_events_show_one_settled_outcome_across_real_clients(
     )
     assert refusal.code == 1
     assert json.loads(refusal.stdout)["error"]["code"] == "API003"
+    assert json.loads(refusal.stdout)["error"]["details"] == {
+        "field_path": "follow",
+        "rule": "unsupported_option",
+        "expected": "omit follow",
+    }
     assert code == 0
     page = RunEventPage.model_validate_json(remote.content)
     [historical] = [row for row in page.items if row.id == f"event_{saved_actor_id}"]

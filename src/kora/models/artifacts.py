@@ -24,6 +24,7 @@ from kora.models.run_events import (
     DEFAULT_LIMIT,
     ULID_PATTERN,
     AttemptIdentity,
+    EventNodePath,
     NodeIdentity,
     RunIdentity,
 )
@@ -88,6 +89,7 @@ class ArtifactSummary(WireRecord):
     id: ArtifactIdentity
     run_id: RunIdentity
     node_instance_id: NodeIdentity
+    node_path: EventNodePath | None = None
     attempt_id: AttemptIdentity | None
     output_name: ArtifactName
     type_name: ArtifactName

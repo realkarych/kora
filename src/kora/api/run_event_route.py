@@ -11,12 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
-from kora.api.errors import MESSAGES
+from kora.api.errors import MESSAGES, parameter_error
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.responses import error_response
 from kora.api.routes import RouteName
 from kora.api.run_event_query import (
+    InvalidPageParameter,
     RunEventPosition,
     decode_event_position,
     parse_event_query,
@@ -41,6 +42,7 @@ from kora.db.run_event_reads import (
 from kora.db.run_failure_summary import ENCODINGS
 from kora.db.types import normalise_timestamp
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
+from kora.ir.parameter_issue import ParameterIssue
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.errors import (
     ApiError,
@@ -191,6 +193,12 @@ def decode_run_event(row: NativeRunEvent, run: str) -> RunEvent:
     )
 
 
+def page_refusal(issue: ParameterIssue) -> Response:
+    return error_response(
+        parameter_error(issue, request_id=current_exchange().request_id), method="GET"
+    )
+
+
 def refusal(
     code: ApiErrorCode,
     details: ConflictDetails
@@ -216,7 +224,9 @@ def refusal(
     error = ApiError(
         code=code,
         message=message,
-        retryable=code is ApiErrorCode.UNAVAILABLE,
+        retryable=code is ApiErrorCode.UNAVAILABLE
+        or isinstance(details, ResultConflictDetails)
+        and details.reason == "run_in_progress",
         details=details or EmptyDetails(),
         request_id=current_exchange().request_id,
     )
@@ -358,6 +368,8 @@ class RunEventRoute:
                 try:
                     query = parse_event_query(request.scope.get("query_string", b""))
                     position = decode_event_position(query, namespace, run_id)
+                except InvalidPageParameter as error:
+                    return page_refusal(error.issue), 0
                 except ValueError:
                     return refusal(ApiErrorCode.VALIDATION), 0
                 observed_at = self.clock.now()

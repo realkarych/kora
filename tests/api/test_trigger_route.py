@@ -1,3 +1,4 @@
+import asyncio
 import json
 from hashlib import sha256
 
@@ -134,7 +135,29 @@ async def test_trigger_openapi_describes_optional_replay_key(
         response = await client.get("/api/v1/openapi.json", headers=headers)
 
     assert response.status_code == 200
-    operation = child(parse_json_object(response.json()), "paths", path, "post")
+    document = parse_json_object(response.json())
+    assert child(document, "components", "securitySchemes", "BearerAuth") == {
+        "type": "http",
+        "scheme": "bearer",
+    }
+    paths = child(document, "paths")
+    assert "security" not in child(paths, "/healthz", "get")
+    assert "HTTPValidationError" not in child(document, "components", "schemas")
+    for route, verbs in paths.items():
+        if not route.startswith("/api/v1/"):
+            continue
+        assert isinstance(verbs, dict)
+        for action in verbs.values():
+            assert isinstance(action, dict)
+            assert action["security"] == [{"BearerAuth": []}]
+            assert child(
+                action, "responses", "422", "content", "application/json", "schema"
+            ) == {"$ref": "#/components/schemas/ApiErrorEnvelope"}
+    operation = child(paths, path, "post")
+    for status in ("409", "503"):
+        assert child(
+            operation, "responses", status, "content", "application/json", "schema"
+        ) == {"$ref": "#/components/schemas/ApiErrorEnvelope"}
     parameters = operation["parameters"]
     assert isinstance(parameters, list)
     [key] = [
@@ -151,6 +174,47 @@ async def test_trigger_openapi_describes_optional_replay_key(
         "pattern": "^[!-~]+$",
     }
     assert "replay" in str(key["description"]).lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [False, True])
+async def test_concurrent_triggers_share_one_receipt(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    mismatch: bool,
+) -> None:
+    headers, namespace_id = await user(database)
+    await deployed(database, evaluator, namespace_id)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    together = asyncio.Barrier(2)
+
+    async def post(client: httpx.AsyncClient, allow: bool) -> httpx.Response:
+        await together.wait()
+        return await client.post(
+            RUNS,
+            json={"params": {}, "allow_unenforced_secrets": allow},
+            headers=keyed(headers, "shared"),
+        )
+
+    async with client_for(app) as client:
+        pair = await asyncio.gather(post(client, False), post(client, mismatch))
+    rows = await start_rows(database)
+
+    assert sorted(response.status_code for response in pair) == (
+        [201, 409] if mismatch else [200, 201]
+    )
+    created, duplicate = sorted(pair, key=lambda response: response.status_code != 201)
+    assert len(rows["run"]) == len(rows["receipt"]) == 1
+    if mismatch:
+        assert error_of(duplicate).error.code == "API004"
+    else:
+        assert duplicate.json() == created.json()
+        assert created.json()["run_id"] == f"run_{rows['run'][0]['id']}"
+    assert not preparer.busy
 
 
 @pytest.mark.asyncio
@@ -543,7 +607,7 @@ async def test_trigger_route_refuses_while_preparation_is_busy(
             {"messages": [{"id": 1, KEY_POISON: INPUT_POISON}]},
             "params.messages[0]",
             "additionalProperties",
-            "no additional properties",
+            "allowed properties: id",
         ),
         ({"messages": [], KEY_POISON: INPUT_POISON}, "params", "type", "integer"),
         (

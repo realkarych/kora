@@ -115,6 +115,12 @@ async def test_lossy_parameters_cannot_create_or_replace_weekly_inputs(
     for response in (refused, replacement):
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "API003"
+        assert response.json()["error"]["details"] == {
+            "field_path": "params.count",
+            "rule": "number_precision",
+            "expected": "number preserving integer precision",
+        }
+        assert "9007199254740992.5" not in response.text
     assert empty.json() == {"items": []}
     assert accepted.status_code == 200
     assert fired
@@ -338,9 +344,10 @@ async def test_schedule_operations_match_over_http_cli_and_operating_mcp(
                 if action == "pause":
                     clock.moment = DUE
                     assert not await WeeklyRunner(services, clock).tick()
-            invalid = await http.put(
-                SET, json={**schedule(version), "timezone": "../etc"}
-            )
+            invalid = [
+                await http.put(SET, json={**schedule(version), "timezone": zone})
+                for zone in ("../etc", "Unknown/Zone", "", "z" * 129)
+            ]
             bad_input = await http.put(SET, json={**schedule(version), "params": {}})
             shown = await http.get(PATH)
         finally:
@@ -349,7 +356,16 @@ async def test_schedule_operations_match_over_http_cli_and_operating_mcp(
     assert code == 0
     assert PRIVATE.encode() not in stderr
     assert all(api == cli == tool for api, cli, tool in records)
-    assert invalid.status_code == bad_input.status_code == 422
+    assert bad_input.status_code == 422
+    for response in invalid:
+        assert response.status_code == 422
+        assert response.json()["error"]["details"] == {
+            "field_path": "timezone",
+            "rule": "invalid_timezone",
+            "expected": "valid IANA timezone",
+        }
+        assert "../etc" not in response.text
+        assert "Unknown/Zone" not in response.text
     assert shown.json()["items"][0]["next_fire_at"] == "2026-12-25T06:00:00.000000Z"
     assert PRIVATE not in str(records)
     assert not (await start_rows(database))["run"]

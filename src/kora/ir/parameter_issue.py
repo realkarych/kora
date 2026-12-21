@@ -30,6 +30,12 @@ class ParameterRule(StrEnum):
     DUPLICATE_ITEM_ID = "duplicate_item_id"
     INVALID_TEXT = "invalid_text"
     BYTE_LIMIT = "byte_limit"
+    NUMBER_PRECISION = "number_precision"
+    NUMBER_RANGE = "number_range"
+    INVALID_CURSOR = "invalid_cursor"
+    INVALID_LIMIT = "invalid_limit"
+    UNSUPPORTED_OPTION = "unsupported_option"
+    INVALID_TIMEZONE = "invalid_timezone"
 
 
 @dataclass(frozen=True, slots=True)

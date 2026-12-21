@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from functools import partial
+from weakref import WeakValueDictionary
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
@@ -41,6 +42,7 @@ from kora.engine.start_acceptance import (
     StartResult,
     accept_manual_start,
     acquire_manual_start,
+    prepare_start,
 )
 from kora.engine.start_facts import (
     InstallationRefusal,
@@ -208,6 +210,7 @@ def start_response(
 async def _trigger(
     services: GraphServices,
     selection: ManualStartSelection,
+    pending: WeakValueDictionary[tuple[str, str, str], asyncio.Lock],
     clock: Clock,
     request: Request,
     principal: Principal,
@@ -231,7 +234,7 @@ async def _trigger(
                 request, TriggerRequest, MAX_REQUEST_BYTES, parse_float=parameter_float
             )
         except BodyRejected as rejected:
-            return request_rejection(rejected.reason, request_id=request_id)
+            return rejected.envelope(request_id)
 
     async def graph_unit(connection: AsyncConnection) -> str | None:
         return await graph_id_by_name(connection, namespace_id, graph_name)
@@ -253,17 +256,50 @@ async def _trigger(
     except StartRecordRejected:
         return request_rejection(RequestRejection.PARAMETERS, request_id=request_id)
     key = services.identifiers.new() if key is None else key
-    result = await accept_manual_start(
-        selection,
-        principal,
-        start,
-        key,
-        manual_start_preparation(services, start, key),
-        deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
-        identifiers=services.identifiers,
-        clock=clock.now,
-        browser=browser,
-    )
+    deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
+    gate = pending.setdefault((namespace_id, graph_id, key), asyncio.Lock())
+    prepare = manual_start_preparation(services, start, key)
+    acquired = False
+
+    async def prepare_once(
+        candidate: StartCandidate, cutoff: float
+    ) -> StartAcceptance | StartFactsResult | None:
+        nonlocal acquired
+        if not acquired:
+            concurrent = gate.locked()
+            try:
+                async with asyncio.timeout_at(cutoff):
+                    await gate.acquire()
+            except TimeoutError:
+                return StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
+            acquired = True
+            if concurrent:
+                return await prepare_start(
+                    selection,
+                    principal,
+                    start,
+                    key,
+                    prepare,
+                    deadline=cutoff,
+                    browser=browser,
+                )
+        return await prepare(candidate, cutoff)
+
+    try:
+        result = await accept_manual_start(
+            selection,
+            principal,
+            start,
+            key,
+            prepare_once,
+            deadline=deadline,
+            identifiers=services.identifiers,
+            clock=clock.now,
+            browser=browser,
+        )
+    finally:
+        if acquired:
+            gate.release()
     return start_response(
         result,
         namespace_name,
@@ -276,6 +312,9 @@ def trigger_handler(
     services: GraphServices, clock: Clock, *, team: bool = False
 ) -> TriggerHandler:
     selection = services.start_selection(clock)
+    pending: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = (
+        WeakValueDictionary()
+    )
 
     async def trigger(
         request: Request,
@@ -302,7 +341,15 @@ def trigger_handler(
                 method=request.method,
             )
         result = await _trigger(
-            services, selection, clock, request, principal, (ns, graph), body, browser
+            services,
+            selection,
+            pending,
+            clock,
+            request,
+            principal,
+            (ns, graph),
+            body,
+            browser,
         )
         if isinstance(result, ApiErrorEnvelope):
             return error_response(result, method=request.method)

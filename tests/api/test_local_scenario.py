@@ -404,6 +404,11 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
     assert standalone_events[0]["component"] == "standalone"
     assert standalone_events[0]["level"] == "ERROR"
     assert standalone_events[0]["reason"] == expected_reason.value
+    assert standalone_events[0].get("hint") == (
+        "Use realpath and pass the resolved path to the executable."
+        if expected_stderr
+        else None
+    )
     assert len(api_events) == 1
     assert api_events[0]["reason"] == "worker_configuration"
     assert output.out == ""

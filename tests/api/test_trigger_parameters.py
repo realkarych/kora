@@ -66,7 +66,12 @@ async def test_lossy_float_cannot_create_or_replay_a_trigger_receipt(
     for response in (refused, collision):
         assert response.status_code == 422
         assert error_of(response).error.code == "API003"
-        assert error_of(response).error.details.model_dump() == {}
+        assert error_of(response).error.details.model_dump() == {
+            "field_path": "params.count",
+            "rule": "number_precision",
+            "expected": "number preserving integer precision",
+        }
+        assert "9007199254740993" not in response.text
     assert (accepted.status_code, replay.status_code) == (201, 200)
     assert accepted.json() == replay.json()
     assert (conflict.status_code, error_of(conflict).error.code) == (409, "API004")
@@ -87,7 +92,7 @@ async def test_trigger_refuses_integer_rounding_in_nested_untyped_parameters(
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
-    tokens = (
+    precision = (
         b"-9007199254740993.0",
         b"9007199254740992.5",
         b"9.007199254740993e15",
@@ -95,6 +100,8 @@ async def test_trigger_refuses_integer_rounding_in_nested_untyped_parameters(
         b"1000000000000000128.0",
         b"1.0000000000000001",
         b"0.99999999999999999",
+    )
+    outside_range = (
         b"-1e-400",
         b"1e400",
         b"1e-" + b"9" * 100_000,
@@ -108,15 +115,50 @@ async def test_trigger_refuses_integer_rounding_in_nested_untyped_parameters(
                 content=b'{"params":{"nested":[' + token + b"]}}",
                 headers=keyed(headers, "nested"),
             )
-            for token in tokens
+            for token in (*precision, *outside_range)
         ]
     rows = await start_rows(database)
 
-    for response in responses:
+    for token, response in zip((*precision, *outside_range), responses, strict=True):
         assert response.status_code == 422
         assert error_of(response).error.code == "API003"
+        assert error_of(response).error.details.model_dump() == {
+            "field_path": "params.nested[0]",
+            "rule": "number_precision" if token in precision else "number_range",
+            "expected": "number preserving integer precision"
+            if token in precision
+            else "finite number within double range",
+        }
+        assert token not in response.content
     assert not any(rows.values())
     assert not preparer.busy
+
+
+@pytest.mark.asyncio
+async def test_numeric_refusals_stop_at_unsafe_keys_and_do_not_echo_input(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    headers, _ = await user(database)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    body = b'{"params":{"items":[{"private-key":{"secret":1e400}}]}}'
+    malformed = b'{"graph_version":1e400,"params":{"valid":2.5}}'
+
+    async with client_for(app) as client:
+        response = await client.post(RUNS, content=body, headers=headers)
+        outside = await client.post(RUNS, content=malformed, headers=headers)
+
+    assert outside.status_code == 422
+    assert error_of(outside).error.details.model_dump() == {}
+    assert response.status_code == 422
+    assert error_of(response).error.details.model_dump() == {
+        "field_path": "params.items[0]",
+        "rule": "number_range",
+        "expected": "finite number within double range",
+    }
+    rendered = response.text + str(api_capture.finish())
+    assert all(raw not in rendered for raw in ("private-key", "secret", "1e400"))
 
 
 @pytest.mark.asyncio

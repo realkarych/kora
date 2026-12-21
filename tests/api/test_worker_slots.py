@@ -441,3 +441,95 @@ async def test_personal_worker_reuses_slot_after_unstarted_and_closed_cancellati
     assert receipts == ["cancellation_requested", "cancelled"]
     assert len(replies.started) == 2
     assert [states[key] for key in attempts] == ["cancelled", "cancelled", "succeeded"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_interrupts_live_personal_turn_and_closes_grant(
+    storage_dir: Path, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    deploy = await target_graph(storage_dir)
+    replies = TargetReplies(storage_dir, 1, interrupt=True)
+    retired = asyncio.Event()
+
+    class Worker(PersonalWorker):
+        turn = staticmethod(replies.turn)
+
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            await super().execute(client, claim)
+            assert self.channel.claim is None
+            assert not self.stop.is_set()
+            retired.set()
+
+    class Service(TargetService):
+        worker_type = Worker
+
+    database = Database(settings, observe_sqlite_serving=True)
+    service = Service(database, storage_dir / "unused", clock, api_capture.diagnostics)
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            await service.recover()
+            await operator.deploy("default", deploy)
+            accepted = (
+                await operator.trigger(
+                    "default",
+                    "targets",
+                    TriggerRequest(params=OpaqueObject({"target": "live"})),
+                    "live",
+                )
+            ).response
+            assert isinstance(accepted, AcceptedRun)
+            run_id = accepted.run_id
+
+            async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+                tasks.create_task(service.run())
+                try:
+                    while not any(replies.barrier.iterdir()):
+                        await asyncio.sleep(0.01)
+                    preview = await operator.preview_run_cancellation("default", run_id)
+                    receipt = await operator.cancel_run(
+                        "default",
+                        run_id,
+                        CancelRunRequest(revision=preview.response.revision),
+                    )
+                    await asyncio.wait_for(retired.wait(), 8)
+                finally:
+                    service.stop()
+            history = (await operator.list_run_events("default", run_id)).response
+            cost = (await operator.get_run_cost("default", run_id)).response
+            async with database.read_transaction() as reader:
+                grant = (
+                    await reader.execute(
+                        select(
+                            attempt.c.status,
+                            attempt.c.lease_owner,
+                            attempt.c.lease_until,
+                            attempt_dispatcher.c.closed_at,
+                            attempt_dispatcher.c.evidence,
+                        ).join(
+                            attempt_dispatcher,
+                            attempt_dispatcher.c.attempt_id == attempt.c.id,
+                        )
+                    )
+                ).one()
+    finally:
+        await database.close_sqlite_serving()
+
+    assert receipt.response.status == "cancellation_requested"
+    assert replies.interrupted == replies.started == {"live"}
+    assert grant.status == "cancelled"
+    assert grant.lease_owner is grant.lease_until is None
+    assert grant.closed_at is not None
+    assert grant.evidence is not None
+    assert cost.token_totals.input_tokens == 50
+    assert all(item.reason != "worker_shutdown" for item in history.items)
+    assert database.units_in_flight() == 0
