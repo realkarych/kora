@@ -1,6 +1,6 @@
 import {
   apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure,
-  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
+  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type BrowserSession, type Exchange, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
@@ -106,13 +106,14 @@ export type ResultRead = ReadFailure | { kind: 'ready'; result: RunResult; json:
 
 export async function readRunResult(
   namespace: string, run: string, graphVersion: string, signal: AbortSignal, onForbidden: () => void,
+  session: BrowserSession,
 ): Promise<ResultRead> {
   const origin = window.location.origin
   if (!allowedBrowserOrigin(origin) || !validRunEventsScope(namespace, run)) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
   }
   const budget = runBudget(signal, 5000)
-  const exchange = { requestId: null, errorText: null }
+  const exchange: Exchange = { requestId: null, errorText: null, session: { ...session, signal } }
   try {
     budget.check()
     const response = await readResponse(async () => {

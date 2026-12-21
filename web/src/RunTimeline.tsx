@@ -206,7 +206,8 @@ export default function RunTimeline({
         ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
     request.signal.addEventListener('abort', () => { window.clearTimeout(timer) }, { once: true })
-    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: 20, signal: request.signal })
+    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: 20, signal: request.signal },
+      { marker, expire })
     window.clearTimeout(timer)
     if (request.signal.aborted || owned.current !== request) return
     owned.current = null

@@ -275,7 +275,8 @@ function localFailure(error: unknown, requestId: string | null): ReadFailure {
   return { kind: 'client-error', code, reason, requestId }
 }
 
-type Exchange = { requestId: string | null; errorText: string | null }
+export type BrowserSession = { marker: string; expire: () => void }
+export type Exchange = { requestId: string | null; errorText: string | null; session?: BrowserSession & { signal?: AbortSignal } }
 
 export function apiFailure(
   status: number, error: unknown, exchange: Exchange, token?: string,
@@ -284,7 +285,7 @@ export function apiFailure(
   if (errorText === null || !errorEnvelope(error, status) || !validJsonUnicode(error)) {
     throw new RunEventsFailure('status_envelope')
   }
-  const errorRequestId = safeCorrelation(error.error.request_id, token)
+  const errorRequestId = safeCorrelation(error.error.request_id, token ?? exchange.session?.marker)
   return { kind: 'api-error', status, error, responseText: errorText, requestId, errorRequestId }
 }
 
@@ -293,10 +294,15 @@ export async function readResponse(
   allowCreated = false, bodyLimit?: number,
 ): Promise<Response> {
   const response = await fetchPage().catch(() => { throw new RunEventsFailure('connection') })
-  exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token)
-  const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
-  exchange.errorText = detached.errorText
-  return detached.response
+  const { session } = exchange
+  exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token ?? session?.marker)
+  try {
+    const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
+    exchange.errorText = detached.errorText
+    return detached.response
+  } finally {
+    if (response.status === 401 && session && !session.signal?.aborted) session.expire()
+  }
 }
 
 function runBudget(caller: AbortSignal | undefined, duration = deadlineMs) {
@@ -314,11 +320,12 @@ function runBudget(caller: AbortSignal | undefined, duration = deadlineMs) {
   return { signal, check, release: () => { globalThis.clearTimeout(timer) } }
 }
 
-async function readPage(input: RequestInput, browser: boolean): Promise<RunEventsResult> {
+async function readPage(input: RequestInput, browser: boolean, session?: BrowserSession): Promise<RunEventsResult> {
   const budget = runBudget(input.signal)
   const exchange: Exchange = {
     requestId: null,
     errorText: null,
+    session: session && { ...session, signal: input.signal },
   }
   try {
     budget.check()
@@ -384,8 +391,9 @@ export function readRunEvents(input: RunEventsRequest): Promise<RunEventsResult>
   return readPage(input, false)
 }
 
-export function readBrowserRunEvents(input: BrowserSelection): Promise<RunEventsResult> {
-  return readPage({ ...input, authorization: undefined, origin: window.location.origin, fetch: request => window.fetch(request) }, true)
+export function readBrowserRunEvents(input: BrowserSelection, session?: BrowserSession): Promise<RunEventsResult> {
+  return readPage({ ...input, authorization: undefined, origin: window.location.origin, fetch: request => window.fetch(request) },
+    true, session)
 }
 
 export { cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern, runBudget, validJsonUnicode }

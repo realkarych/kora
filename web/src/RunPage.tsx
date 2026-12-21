@@ -82,7 +82,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     discard()
     const request = new AbortController()
     read.current = request
-    const result = await sessionPage(position, request.signal)
+    const result = await sessionPage(position, request.signal, { marker, expire })
     if (read.current !== request) return
     read.current = null
     if (marker !== csrfToken() || (result.kind === 'api-error' && result.error.error.code === 'API009')) {

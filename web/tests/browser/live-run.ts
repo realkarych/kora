@@ -1,9 +1,104 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { journey, origin, root } from './run-list.ts'
+import { csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
+async function sessionReadChecks() {
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const history = origin + '/console/runs/default/' + run
+    const path = origin + root + 'runs/' + run
+    const latest = path + '/events?**'
+    const signIn = page.getByRole('link', { name: 'Sign in with OIDC' })
+    const account = page.getByRole('button', { name: 'Account and access, reviewer' })
+    const headers = { 'X-Request-ID': 'req_header_' + csrf }
+    const error = { code: 'API003', request_id: 'req_body_' + csrf, message: 'private: ' + csrf,
+      details: {}, location: null, retryable: false }
+    for (const [url, endpoint] of [
+      [session, origin + '/api/v1/auth/current-session?**'],
+      [history, latest],
+      [history, path + '/result'],
+    ] as const) {
+      if (endpoint === path + '/result') {
+        await page.route(latest, route => route.fulfill({ json: events(run, true) }))
+      }
+      await page.route(endpoint, route => route.fulfill({ status: 422, headers, json: { error } }))
+
+      await page.goto(url)
+      await page.getByText('API003', { exact: true }).waitFor()
+
+      assert(!(await page.locator('main').innerText()).includes(csrf))
+      await page.unroute(endpoint)
+      await page.route(endpoint, async route => {
+        if (endpoint === latest) await account.waitFor()
+        await route.fulfill({ status: 401, headers, body: '{', contentType: 'application/json' })
+      })
+
+      await page.reload()
+      await signIn.waitFor()
+
+      assert.equal(await page.locator('.history-list, .run-summary, .account-summary').count(), 0)
+      assert(!(await page.locator('main').innerText()).includes(csrf))
+      await page.unroute(endpoint)
+    }
+    await page.unroute(latest)
+    const reload = page.getByRole('button', { name: 'Reload latest' })
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    for (const mode of ['html', 'interrupted', 'deadline', 'superseded']) {
+      await page.goto(history)
+      await page.clock.runFor(10)
+      await account.waitFor()
+      await reload.waitFor()
+      await page.evaluate(mode => {
+        const fetch = window.fetch.bind(window)
+        window.fetch = (input, init) => {
+          const request = new Request(input, init)
+          if (!request.url.includes('/events?')) return fetch(input, init)
+          const contentType = mode === 'html' ? 'text/html' : 'application/json'
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (mode === 'html') controller.close()
+              else if (mode === 'interrupted') controller.error(new TypeError('Interrupted'))
+              else {
+                document.body.dataset.read = 'held'
+                request.signal.addEventListener('abort', () => {
+                  document.body.dataset.read = 'aborted'
+                  controller.error(new TypeError('Aborted'))
+                }, { once: true })
+              }
+            },
+          })
+          return Promise.resolve(new Response(body, { status: 401, headers: { 'Content-Type': contentType } }))
+        }
+      }, mode)
+
+      await reload.press('Enter')
+      if (mode === 'deadline' || mode === 'superseded') {
+        await page.locator('body[data-read="held"]').waitFor()
+        if (mode === 'deadline') await page.clock.runFor(15000)
+        else await page.getByRole('button', { name: 'Your session' }).press('Enter')
+        await page.locator('body[data-read="aborted"]').waitFor()
+      }
+      if (mode === 'superseded') {
+        await page.clock.runFor(10)
+        await page.getByRole('button', { name: 'default', exact: true }).waitFor()
+
+        assert.equal(await signIn.count(), 0)
+        continue
+      }
+      await signIn.waitFor()
+
+      assert.equal(await page.locator('.history-list, .run-summary').count(), 0)
+    }
+
+    assert.deepEqual(diagnostics.events.map(event => event.kind),
+      Array<string[]>(3).fill(['http', 'console', 'http', 'console']).flat())
+  })
+}
+
 export async function liveRunChecks() {
+  await sessionReadChecks()
   await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const active = events(run, false)

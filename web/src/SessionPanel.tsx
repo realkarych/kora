@@ -27,8 +27,10 @@ function AccessError({ result }: { result: Exclude<SessionResult, { kind: 'ready
   const bodyId = result.kind === 'api-error' ? result.errorRequestId : null
   return <div role="status">
     {result.kind === 'api-error' ? <>
-      <p><code>{result.error.error.code}</code> <bdi>{result.error.error.message}</bdi></p>
-      {result.error.error.code === 'API003' && <p>The list has changed. Start again from the first page.</p>}
+      <p><code>{result.error.error.code}</code> {result.error.error.code === 'API003'
+        ? 'The list has changed. Start again from the first page.'
+        : result.error.error.code === 'API005' ? 'You no longer have access to this list.'
+          : 'Could not read your access. Choose Retry to check again.'}</p>
     </> : <>
       <p><code>{result.code}</code> {localMessages[result.code]}</p>
       <p>{delivery(result)}</p>

@@ -250,7 +250,7 @@ function Result({ namespace, run, graphVersion, marker, expire, revokeReview, ev
           if (csrfToken() === marker) revokeReview()
           else expire()
         })
-      })
+      }, { marker, expire })
       if (aborted()) return
       if (csrfToken() !== marker || (response.kind === 'api-error' && response.status === 401)) {
         expire()
