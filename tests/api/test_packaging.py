@@ -2341,6 +2341,14 @@ def test_installed_api_refuses_unprepared_sqlite_before_bind(
     assert result.stdout == b""
     assert refusal_reason(result) == reason
     assert PRIVATE_MARKER.encode() not in result.stderr
+    hints = [line for line in result.stderr.splitlines() if line.startswith(b"kora:")]
+    if case == "missing-url":
+        assert hints == [
+            b"kora: Set KORA_PERSONAL_CODEX=/real/path/to/codex for personal mode "
+            b"or KORA_DATABASE_URL for a configured database."
+        ]
+    else:
+        assert not hints
     if case == "missing-file":
         assert not database_file.exists()
 

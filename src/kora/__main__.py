@@ -31,6 +31,7 @@ from kora.cli import (
     THREAD_FAILED,
     build_app,
 )
+from kora.cli.app import STDERR_DESCRIPTOR, write_stderr
 from kora.cli.conformance import CONFORMANCE_FINISHED, CommandResult
 from kora.cli.doctor import (
     DOCTOR_CHECK_FINISHED,
@@ -87,7 +88,6 @@ EXIT_SOFTWARE: int = 70
 EXIT_CONFIGURATION: int = 78
 EXIT_INTERRUPT: int = 130
 EXIT_STATUS_MASK: int = 0xFF
-STDERR_DESCRIPTOR: int = 2
 STDOUT_DESCRIPTOR: int = 1
 PROGRAM: str = "kora"
 CONFIGURATION_PREFIX: str = "kora: invalid logging configuration"
@@ -143,17 +143,6 @@ Outcome = TypeVar("Outcome")
 class DoctorSettings:
     database_deadline_seconds: float = DOCTOR_DATABASE_DEADLINE_SECONDS
     home: Callable[[], Path] = Path.home
-
-
-def write_stderr(text: str) -> None:
-    data = text.encode("utf-8", errors="replace")
-    view = memoryview(data)
-    try:
-        while view:
-            written = os.write(STDERR_DESCRIPTOR, view)
-            view = view[written:]
-    except OSError:
-        return
 
 
 def write_usage(usage: str, message: str) -> None:
@@ -912,6 +901,7 @@ def serve_api(
         refuse,
     )
     from kora.db.connection import (
+        DATABASE_URL_VARIABLE,
         DatabaseConfigurationError,
         Dialect,
         read_database_settings,
@@ -944,6 +934,11 @@ def serve_api(
     try:
         settings = read_database_settings(environment)
     except DatabaseConfigurationError:
+        if DATABASE_URL_VARIABLE not in environment:
+            write_stderr(
+                "kora: Set KORA_PERSONAL_CODEX=/real/path/to/codex for personal mode "
+                "or KORA_DATABASE_URL for a configured database.\n"
+            )
         return refuse(log, ServingRefusal.DATABASE_CONFIGURATION, EXIT_CONFIGURATION)
     scheduler = environment.get(SCHEDULER_VARIABLE)
     worker_uncertainty = environment.get(API_WORKER_UNCERTAINTY_VARIABLE)
@@ -1621,7 +1616,13 @@ def compose_application(
             as_json,
         )
 
-    @app.command(name="schedule", help="Set, show, pause or resume a weekly schedule.")
+    @app.command(
+        name="schedule",
+        help=(
+            "Set, show, pause or resume a weekly schedule. "
+            "kora schedule set requires --graph-version, --day, --time and --timezone."
+        ),
+    )
     def schedule(
         action: str,
         graph: str,

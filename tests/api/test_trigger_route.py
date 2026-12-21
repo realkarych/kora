@@ -13,7 +13,7 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.known_run_observation import read_known_run_usage
 from kora.db.tables import api_token, graph_version, namespace
 from kora.ir.agent_secrets import NamespaceSecretPolicy
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, parse_json_object
 from kora.models.errors import ApiErrorEnvelope, ValidationDetails
 from kora.models.runs import AcceptedRun, SkippedRun
 from kora.protocols.authentication import Principal
@@ -115,6 +115,39 @@ def with_overlap(overlap: str) -> JsonObject:
 
 async def empty(database: Database) -> bool:
     return all(not table for table in (await start_rows(database)).values())
+
+
+@pytest.mark.asyncio
+async def test_trigger_openapi_describes_optional_replay_key(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    headers, _ = await user(database)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    path = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
+
+    async with client_for(app) as client:
+        response = await client.get("/api/v1/openapi.json", headers=headers)
+
+    assert response.status_code == 200
+    operation = child(parse_json_object(response.json()), "paths", path, "post")
+    parameters = operation["parameters"]
+    assert isinstance(parameters, list)
+    [key] = [
+        item
+        for item in parameters
+        if isinstance(item, dict) and item.get("name") == "Idempotency-Key"
+    ]
+    assert key["in"] == "header"
+    assert key["required"] is False
+    assert key["schema"] == {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "^[!-~]+$",
+    }
+    assert "replay" in str(key["description"]).lower()
 
 
 @pytest.mark.asyncio
