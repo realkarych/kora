@@ -85,6 +85,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   let actionCursor: string | null = null
   let previewPage: unknown = impact
   let apply = (route: Route) => route.fulfill({ status: 409, contentType: 'application/json', body: 'private' })
+  let staleCursor = false
   let cancelled = false
   let restricted = false
   const header = { 'X-Request-ID': 'req_synthetic' }
@@ -139,6 +140,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
         affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, node_ids: [], next_cursor: null } })
       if (!search) return route.fulfill({ json: previewPage })
       assert.equal(search, '?cursor=' + revision + '.50')
+      if (staleCursor) return route.fulfill({ status: 409, json: { error: {
+        code: 'API006', message: 'Conflict', location: null, details: {}, request_id: 'req_stale', retryable: false,
+      } } })
       return route.fulfill({ json: { ...impact, offset: 50, node_ids: [], attempt_ids: [source.attempt_id], next_cursor: null } })
     }
     if (pathname === path + 'cancel') {
@@ -282,10 +286,18 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await button(page, 'Next page').waitFor()
   next = null
   await press(page, 'Next page')
-  await output.waitFor()
+  await output.focus()
+
+  await page.setViewportSize({ width: 375, height: 900 })
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => { resolve() })))
+
+  assert(await output.evaluate(element => element === document.activeElement))
+  assert.equal(await page.locator('#event-inspector:modal').count(), 0)
   await escape(page)
+  await page.locator('#event-inspector:modal').waitFor()
   assert(await button(page, 'Show attempt artifacts').evaluate(element => element === document.activeElement))
   await escape(page)
+  await page.setViewportSize({ width: 1280, height: 900 })
 
   await press(page, 'Show external actions')
   const link = dialog.getByRole('link', { name: /draft PR #17/u })
@@ -345,6 +357,15 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await press(page, 'Preview again')
   await dialog.getByText(revision).waitFor()
   await appearance(page, directory, 'cancellation')
+  staleCursor = true
+
+  await press(page, 'Next page')
+  await error.waitFor()
+
+  assert.match(await error.innerText(), /run changed.*req_stale/u)
+  assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+  staleCursor = false
+  await press(page, 'Preview again')
   await press(page, 'Next page')
   await dialog.getByText(source.attempt_id).waitFor()
 
@@ -378,7 +399,8 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.filter(request => request === path + 'cancel').length, 4)
   cancelled = true
   await press(page, 'Refresh preview')
-  await dialog.getByText(/Cleanup confirmed/u).waitFor()
+  await dialog.getByText('No attempts remain outstanding.').waitFor()
+  assert.doesNotMatch(await dialog.innerText(), /Cleanup confirmed/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
   restricted = true
   await press(page, 'Refresh preview')
@@ -403,9 +425,67 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await page.getByText(/Sign in to view/u).waitFor()
 
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
-  const statuses = ['409', '403', '403', '409', '401']
+  const statuses = ['409', '409', '403', '403', '409', '401']
   assert.deepEqual(diagnostics.events.map(event => event.kind),
     ['requestfailed', ...statuses.flatMap(() => ['http', 'console'])])
   assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), statuses)
+  await page.reload()
+  cancelled = false
+  restricted = false
+  const notice = page.getByText(/Cancellation delivery is unknown/u)
+  const confirm = button(page, 'Confirm run cancellation')
+  const alternative = button(page, 'Show external actions')
+  for (const interruption of ['escape', 'focus']) {
+    const release = new AbortController()
+    const replied = new AbortController()
+    apply = async route => {
+      await once(release.signal, 'abort')
+      await route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 0 } })
+      replied.abort()
+    }
+    const posts = requests.filter(request => request === path + 'cancel').length
+    await press(page, 'Preview cancellation')
+    await confirm.waitFor()
+    const pending = page.waitForRequest(origin + path + 'cancel')
+
+    await confirm.evaluate(element => {
+      if (!(element instanceof HTMLButtonElement)) throw new Error('Expected a confirmation button')
+      element.click()
+      element.click()
+    })
+    const request = await pending
+    const aborted = page.waitForEvent('requestfailed', { predicate: candidate => candidate === request })
+    await dialog.getByText('Requesting cancellation…').waitFor()
+    if (interruption === 'escape') {
+      await escape(page)
+      await escape(page)
+    } else {
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    }
+    await dialog.waitFor({ state: 'detached' })
+    await notice.waitFor()
+    await alternative.focus()
+    const settled = once(replied.signal, 'abort')
+    release.abort()
+    await settled
+
+    assert.equal((await aborted).failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(requests.filter(request => request === path + 'cancel').length, posts + 1)
+    assert.equal(await dialog.count(), 0)
+    assert(await alternative.evaluate(element => document.activeElement === element))
+    assert(await notice.isVisible())
+  }
+
+  apply = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
+  await press(page, 'Preview cancellation')
+  await confirm.waitFor()
+  assert.equal(await notice.count(), 0)
+
+  await confirm.press('Enter')
+  await page.getByText(/Sign in to view/u).waitFor()
+
+  assert.equal(await page.locator('.history-list, dialog').count(), 0)
+  assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
+    ['requestfailed', 'requestfailed', 'http', 'console'])
   await context.close()
 }

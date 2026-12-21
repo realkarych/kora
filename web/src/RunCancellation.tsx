@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { RunScope } from './api/artifacts'
 import { cancelRun, previewCancellation, type Preview, type Receipt } from './api/runCancellation'
 import { RunPanel } from './RunArtifacts'
@@ -6,15 +6,23 @@ import RunState from './RunState'
 
 function Cleanup({ outstanding }: { outstanding: number }) {
   return outstanding ? <p>Outstanding attempts: {outstanding}. Cleanup is still unconfirmed.</p>
-    : <p>Cleanup confirmed. No attempts remain outstanding.</p>
+    : <p>No attempts remain outstanding.</p>
 }
 
-export default function RunCancellation(scope: RunScope) {
+type Props = RunScope & { uncertain: (value: boolean) => void }
+
+export default function RunCancellation({ uncertain, ...scope }: Props) {
+  const submitting = useRef(false)
   const [applying, apply] = useState(false)
   return <RunPanel<Preview | Receipt> scope={scope} title="Run cancellation" label="Preview cancellation"
-    initial={previewCancellation(scope)} applying={applying} reset={() => { apply(false) }}>
+    initial={async signal => {
+      const preview = await previewCancellation(scope)(signal)
+      if (!signal.aborted && preview.kind === 'ready') uncertain(false)
+      return preview
+    }} applying={applying} reset={() => { submitting.current = false; apply(false) }}>
     {(result, load) => {
       const refresh = <button type="button" onClick={() => {
+        submitting.current = false
         apply(false)
         load(previewCancellation(scope))
       }}>Refresh preview</button>
@@ -44,8 +52,13 @@ export default function RunCancellation(scope: RunScope) {
           <div className="inspection-controls">
             {refresh}
             <button type="button" className="confirm-cancel" onClick={() => {
+              if (submitting.current) return
+              submitting.current = true
               apply(true)
-              load(cancelRun(scope, result.revision))
+              load(signal => {
+                signal.addEventListener('abort', () => { uncertain(true) }, { once: true })
+                return cancelRun(scope, result.revision)(signal)
+              })
             }}>Confirm run cancellation</button>
           </div>
           {total > 0 && <>

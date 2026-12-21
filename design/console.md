@@ -76,9 +76,9 @@ Choose **Show external actions** to read [recorded outcomes](interfaces.md#inspe
 
 ### Cancelling a run
 
-Choose **Preview cancellation** to review the whole run, including when reading an earlier event page. Check the exact number of unfinished nodes, new stop requests and outstanding attempts. The last count includes attempts already stopping. Review up to 50 affected IDs per page. **Confirm run cancellation** submits the displayed revision. A changed revision requires a new preview. If delivery is uncertain, check a fresh preview before acting again.
+Choose **Preview cancellation** to review the whole run, including when reading an earlier event page. Check the exact number of unfinished nodes, new stop requests and outstanding attempts. The last count includes attempts already stopping. Review up to 50 affected IDs per page. **Confirm run cancellation** submits the displayed revision. A changed revision requires a new preview. If the dialog closes or the window rechecks access during submission, Kora warns that delivery is unknown. Open a fresh preview before acting again.
 
-A cancellation request stops new work and closes waits. Completed work and published artifacts remain. **Cancellation requested** means attempts still need cleanup. Refresh the preview to check for zero outstanding attempts, then reload the timeline for the latest events. A refusal can reflect missing operator rights and leaves the signed-in session available.
+A cancellation request stops new work and closes waits. Completed work and published artifacts remain. **Cancellation requested** means attempts still need cleanup. Refresh the preview to check for zero outstanding attempts, then reload the timeline for the latest events. Zero outstanding attempts does not certify physical resource release. A refusal can reflect missing operator rights and leaves the signed-in session available.
 
 The [run inspectors](../web/src/RunArtifacts.tsx) fetch only when opened. Rechecking access, leaving the run or signing out closes them and aborts pending requests. Reopen to check the latest state. The server checks the session and CSRF token when applying cancellation.
 

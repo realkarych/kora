@@ -56,10 +56,17 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
     const fallback = document.querySelector<HTMLElement>('.run-header h1')
     const compact = window.matchMedia('(max-width: 1279px)')
     const display = () => {
+      if (dialog.querySelector('.inspection[open]')) return
       dialog.close()
       if (stepId || compact.matches) dialog.showModal()
       else dialog.show()
       heading.current?.focus({ preventScroll: true })
+    }
+    const resume = (event: Event) => {
+      if (event.target === dialog || !dialog.open || dialog.matches(':modal') === (!!stepId || compact.matches)) return
+      const active = document.activeElement
+      display()
+      if (active instanceof HTMLElement && dialog.contains(active)) active.focus({ preventScroll: true })
     }
     let escaped = false
     const escape = (event: KeyboardEvent) => {
@@ -71,9 +78,11 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
     }
     display()
     compact.addEventListener('change', display)
+    dialog.addEventListener('close', resume, true)
     window.addEventListener('keydown', escape)
     return () => {
       compact.removeEventListener('change', display)
+      dialog.removeEventListener('close', resume, true)
       window.removeEventListener('keydown', escape)
       const restore = escaped || dialog.contains(document.activeElement)
       dialog.close()

@@ -98,6 +98,7 @@ export default function RunTimeline({
   namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
+  const [uncertainCancellation, setUncertainCancellation] = useState(false)
   const [selection, select] = useState<Inspection | null>(null)
   const [origin, follow] = useState<Origin | null>(null)
   const returning = useRef<Origin | null>(null)
@@ -323,8 +324,11 @@ export default function RunTimeline({
     {!source && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
       {artifacts && <RunArtifacts {...scope} />}
       <ActionStatus {...scope} />
-      <RunCancellation {...scope} />
+      <RunCancellation {...scope} uncertain={setUncertainCancellation} />
     </div>}
+    {uncertainCancellation && inspectable && !source && <p role="status">
+      Cancellation delivery is unknown. Preview cancellation again to check this run.
+    </p>}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>

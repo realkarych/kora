@@ -33,35 +33,33 @@ function message({ status, code }: InspectionFailure, applying?: boolean) {
   return 'Could not read this record. Try again later.'
 }
 
+function PanelContent<T>({ value, load, children }: {
+  value: T
+  load: Load<T>
+  children: PanelProps<T>['children']
+}) {
+  return children(value, load)
+}
+
 export function RunPanel<T>({ scope, label, title, initial, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const opener = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
-  const [request, setRequest] = useState<{ task: Task<T>; restore?: ReturnPoint } | null>(null)
+  const pending = useRef<AbortController | null>(null)
+  const returning = useRef<ReturnPoint | undefined>(undefined)
+  const visible = view !== null
   const { marker, expire } = scope
 
+  useLayoutEffect(() => () => { pending.current?.abort() }, [])
   useLayoutEffect(() => {
-    if (!request) return
-    if (marker !== csrfToken()) { expire(); return }
-    const controller = new AbortController()
-    void request.task(controller.signal).then(result => {
-      if (controller.signal.aborted) return
-      if (marker !== csrfToken() || (result.kind === 'failed' && result.status === 401)) {
-        expire()
-        return
-      }
-      show(result)
-    })
-    return () => { controller.abort() }
-  }, [request, marker, expire])
+    if (visible) dialog.current?.showModal()
+  }, [visible])
 
   useLayoutEffect(() => {
     const panel = dialog.current
-    if (!panel || !view) return
-    if (!panel.open) panel.showModal()
-    const point = view !== 'loading' && view.kind === 'ready' && request?.restore
+    if (!panel?.open || !view) return
+    const point = view !== 'loading' && view.kind === 'ready' && returning.current
     const target = point && document.getElementById(point.id)
     if (point && target && panel.contains(target) && body.current) {
       body.current.scrollTop = point.scroll
@@ -70,32 +68,51 @@ export function RunPanel<T>({ scope, label, title, initial, smaller, reset, back
       if (body.current) body.current.scrollTop = 0
       if (document.activeElement !== panel.querySelector('.inspection-close')) heading.current?.focus({ preventScroll: true })
     }
-  }, [request, view])
+  }, [view])
 
   const load: Load<T> = (task, restore) => {
-    setRequest({ task, restore })
+    if (marker !== csrfToken()) { expire(); return }
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    returning.current = restore
     show('loading')
+    void task(controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      if (marker !== csrfToken() || (result.kind === 'failed' && result.status === 401)) {
+        expire()
+        return
+      }
+      if (!dialog.current?.open) return
+      pending.current = null
+      show(result)
+    })
   }
+
   function start() {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal()
     reset?.()
     load(initial)
   }
-  function close() {
-    if (applying && view === 'loading') return
-    setRequest(null)
-    dialog.current?.close()
+  function dismissed() {
+    if (dialog.current?.open) return
+    pending.current?.abort()
+    pending.current = null
     show(null)
     reset?.()
-    opener.current?.focus({ preventScroll: true })
   }
+  const locked = applying && view === 'loading'
   return <>
-    <button type="button" ref={opener} aria-haspopup="dialog" onClick={start}>{label}</button>
+    <button type="button" aria-haspopup="dialog" onClick={start}>{label}</button>
     {view && <dialog ref={dialog} className="inspection" aria-labelledby="inspection-title"
-      onCancel={event => { event.preventDefault(); event.stopPropagation(); close() }}>
+      onClose={dismissed} onCancel={event => {
+        event.stopPropagation()
+        if (locked) event.preventDefault()
+      }}>
       <div className="inspection-head">
         <h2 tabIndex={-1} id="inspection-title" ref={heading}>{title}</h2>
-        <button type="button" className="inspection-close" aria-disabled={applying && view === 'loading'}
-          aria-label="Close inspection" onClick={close}>×</button>
+        <button type="button" className="inspection-close" aria-disabled={locked}
+          aria-label="Close inspection" onClick={() => { if (!locked) dialog.current?.close() }}>×</button>
       </div>
       <div className="inspection-body" ref={body}>
         {back && <button type="button" className="inspection-back" onClick={() => { back(load) }}>← Back</button>}
@@ -109,7 +126,7 @@ export function RunPanel<T>({ scope, label, title, initial, smaller, reset, back
               <button type="button" onClick={start}>{applying === undefined ? 'Retry from first page' : 'Preview again'}</button>
               {view.status === 409 && smaller && <button type="button" onClick={() => { smaller(load) }}>Try 10 per page</button>}
             </div>
-          </> : children(view.value, load)}
+          </> : <PanelContent value={view.value} load={load}>{children}</PanelContent>}
       </div>
     </dialog>}
   </>
