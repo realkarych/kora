@@ -110,6 +110,30 @@ export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator
 
 export async function runListChecks(output: string) {
   await journey('disabled', async (page, diagnostics) => {
+    const refresh = page.getByRole('button', { name: 'Refresh access' })
+    const names = page.getByRole('heading', { name: 'Namespaces' })
+    let reads = 0
+    await page.route(origin + '/api/v1/auth/current-session**', route =>
+      route.fulfill({ json: reads++ === 0 ? { ...account, items: [] } : account }))
+    await page.setViewportSize({ width: 320, height: 740 })
+
+    await page.goto(session)
+    await page.getByText('No namespaces available.').waitFor()
+
+    assert(await page.getByText(/Viewer access/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Runs' }).count(), 0)
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+    await refresh.press('Enter')
+    await page.getByRole('button', { name: 'Runs' }).waitFor()
+
+    assert.equal(reads, 2)
+    assert.equal(await refresh.count(), 0)
+    assert(await names.evaluate(el => el === document.activeElement))
+    diagnostics.check()
+  })
+
+  await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     let items = [run]
     await page.route(origin + root + 'runs?**', route => route.fulfill({ json: { items, next_cursor: null, observed_at: observed } }))

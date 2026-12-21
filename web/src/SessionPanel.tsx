@@ -11,6 +11,7 @@ type Theme = typeof themes[number]
 type Props = {
   access: SessionResult | null
   dialog: boolean
+  team: boolean
   close: () => void
   openRun: (namespace: string, run: string) => boolean
   signOut: () => void
@@ -62,7 +63,7 @@ export function SessionPreferences({ theme, chooseTheme, signOut }: Pick<Props, 
   </div>
 }
 
-export default function SessionPanel({ access, dialog, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
+export default function SessionPanel({ access, dialog, team, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
   const commits = !dialog && boundEnabled()
   const panel = useRef<HTMLDialogElement>(null)
   const summary = useRef<HTMLDivElement>(null)
@@ -132,9 +133,14 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
         {page && <p>Observed <HistoryTime timestamp={page.observed_at} />{!dialog && <> · <bdi>{zone}</bdi></>}</p>}
       </div>
       {!access ? <LoadingAccess /> : access.kind === 'ready' ? <>
-        {access.page.items.length === 0
-          ? <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
-          : <table>
+        {access.page.items.length === 0 ? <>
+          <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
+          {!access.continued && <>
+            <p>{team ? 'Check the signed-in account and ask for Viewer access to a namespace.'
+              : 'Check that the account above has read access to a namespace.'}</p>
+            <button type="button" onClick={() => { read(null) }}>Refresh access</button>
+          </>}
+        </> : <table>
             <thead><tr><th scope="col">Name</th><th scope="col">Transcripts</th>
               {!dialog && <th scope="col">Actions</th>}
             </tr></thead>
