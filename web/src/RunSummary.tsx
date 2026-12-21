@@ -11,7 +11,7 @@ import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
 import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
-import { EventDetails, EventKind } from './EventInspector'
+import { EventDetails, EventKind, HistoryTime } from './EventInspector'
 import './runSteps.css'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
@@ -90,12 +90,16 @@ function reviewRequested(events: RunEvent[], wait: RunEvent) {
     && events.find(event => event.node_instance_id === node && event.kind.startsWith('node.')) === wait
 }
 
-function activeAttempt(events: RunEvent[], queued: RunEvent) {
+function attemptUpdate(events: RunEvent[], queued: RunEvent) {
   if (queued.kind !== 'node.queued' || queued.attempt_id === null) return
   const latest = events.find(event => event.node_instance_id === queued.node_instance_id
     && event.attempt_id === queued.attempt_id)
-  if (latest?.kind === 'attempt.claimed') return 'running'
-  if (latest?.kind === 'attempt.retired' || latest?.kind === 'attempt.dispatcher_closed') return 'finishing'
+  if (!latest?.kind.startsWith('attempt.')) return
+  if (latest.kind === 'attempt.claimed') return { event: latest, state: 'running', note: 'Attempt claimed' }
+  if (latest.kind === 'attempt.retired' || latest.kind === 'attempt.dispatcher_closed') {
+    return { event: latest, state: 'finishing', note: 'Attempt closing' }
+  }
+  return { event: latest, observation: latest.kind }
 }
 
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
@@ -120,22 +124,33 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
   return <div className="run-steps">
     {nodes.size > 0 && <>
       <h2>Step events on this page</h2>
-      <p>Latest node event per instance, newest first</p>
+      <p>Latest visible updates, ordered by node event</p>
       <ul ref={list}>{Array.from(nodes, ([node, event]) => {
-        const active = activeAttempt(events, event)
-        const state = active ?? event.kind.slice('node.'.length)
+        const update = attemptUpdate(events, event)
+        const evidence = update?.event ?? event
+        const state = update?.state ?? event.kind.slice('node.'.length)
         const final = result && event.attempt_id === result.attempt_id
+        const path = event.node_path ?? evidence.node_path ?? (final ? result.node_path : null)
         const stepId = 'step-' + node
         return <li key={node}>
-          <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
-          {active && <span className="step-claim">{active === 'running' ? 'Attempt claimed' : 'Attempt closing'}</span>}
-          <EventDetails event={event} />
-          {final && !event.node_path && <code>{result.node_path}</code>}
+          <div className="step-context" id={stepId + '-context'}>
+            <div className="step-status">
+              <RunState state={state} observation={update?.observation} review={reviewRequested(events, event)}>
+                <EventKind event={evidence} />
+              </RunState>
+              {update?.note && <span className="step-claim">{update.note}</span>}
+            </div>
+            <EventDetails event={{ ...evidence, node_path: path }} />
+          </div>
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
+            aria-describedby={stepId + '-context ' + stepId + '-time'}
             aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
             Inspect step <span aria-hidden="true">→</span>
           </button>
-          <code>{node}</code>
+          <div className="step-record">
+            <span id={stepId + '-time'}><HistoryTime timestamp={evidence.at} /></span>
+            <code>{node}</code>
+          </div>
         </li>
       })}</ul>
     </>}

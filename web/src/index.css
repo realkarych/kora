@@ -450,10 +450,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .run-steps { padding-left: 28px; border-left: 1px solid var(--fill-gray); }
 .run-steps p, .run-summary dt { color: var(--muted); font-size: 13px; }
 .run-steps ul { margin: 8px 0 0; padding: 0; list-style: none; }
-.run-steps li { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding-block: 12px; }
 .run-steps li, .run-steps details { border-top: 1px solid var(--fill-gray); }
-.run-timeline .run-steps li .inspect-step { margin-block: 0; }
-.run-steps li code:last-child { flex-basis: 100%; }
 .run-steps dd { margin: 2px 0 12px; }
 
 @media (max-width: 959px) {

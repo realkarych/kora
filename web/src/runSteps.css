@@ -1,5 +1,28 @@
+.run-steps li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding-block: 6px 10px;
+}
+.step-context, .step-status, .step-record {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.step-record {
+  grid-column: 1 / -1;
+  row-gap: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 16px;
+}
+@media (min-width: 768px) {
+  .run-summary[data-output="false"] :is(.step-status, .step-record > span) { flex-basis: 13rem; }
+}
 .run-steps li .inspect-step {
-  margin: -8px -8px -8px auto;
+  margin-right: -8px;
   padding: 4px 8px;
   border-color: transparent;
   color: var(--accent);

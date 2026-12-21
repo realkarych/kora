@@ -215,6 +215,59 @@ async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
   assert.equal(await steps.getByText('Queued · waiting on system').count(), 2)
   assert.equal(await steps.locator('[data-state="running"]').count(), 1)
   assert.equal(await steps.locator('[data-state="queued"]').count(), 2)
+
+  const recovery = row(9, 'attempt.recovery_required', node, retry)
+  const uncertain = row(8, 'attempt.execution_unknown', node, retry)
+  const admitted = { ...queued, at: failed.at }
+  show([recovery, uncertain, admitted])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await page.locator('.history-list').getByText(recovery.kind).waitFor()
+
+  assert(await steps.getByText('Recovery required').isVisible())
+  assert.equal(await steps.locator('[data-state="queued"]').count(), 0)
+  assert.equal(await steps.locator('time').getAttribute('datetime'), recovery.at)
+
+  for (const [kind, label] of [
+    ['attempt.execution_unknown', 'Execution state unknown'],
+    ['attempt.execution_observed', 'Execution observed'],
+    ['attempt.failed', 'Attempt failed'],
+    ['attempt.cancelled', 'Attempt cancelled'],
+    ['attempt.succeeded', 'Attempt succeeded'],
+    ['attempt.lost', 'Attempt lost'],
+    ['attempt.future', 'Unknown state · attempt.future'],
+  ] as const) {
+    show([row(9, kind, node, retry), row(8, 'attempt.claimed', node, retry), admitted])
+
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.locator('.history-list li').first().getByText(kind).waitFor()
+
+    assert.equal(await steps.locator('.run-state').innerText(), label)
+    assert.equal(await steps.locator('[data-state="queued"], [data-state="running"]').count(), 0)
+  }
+
+  show([row(9, recovery.kind, node, first), row(8, recovery.kind, sibling, retry), admitted,
+    row(6, recovery.kind, node, retry)])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await steps.getByText('Queued · waiting on system').waitFor()
+
+  assert.equal(await steps.getByText('Recovery required').count(), 0)
+  assert.equal(await steps.locator('time').getAttribute('datetime'), admitted.at)
+
+  const attemptFailure = { ...row(9, 'attempt.failed', node, retry), reason: 'provider_limited' }
+  const named = { ...admitted, node_path: 'classify' }
+  show([attemptFailure, named])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await steps.getByText('Attempt failed').waitFor()
+
+  assert.equal(await steps.locator('.step-path').innerText(), named.node_path)
+  assert.equal(await steps.locator('.event-reason code').innerText(), attemptFailure.reason)
+  const opener = steps.getByRole('button', { name: 'Inspect step ' + node })
+  assert(await opener.evaluate(button => button.getAttribute('aria-describedby')?.split(' ')
+    .map(id => document.getElementById(id)?.textContent).join(' ').includes('provider_limited')))
+
   for (const kind of ['attempt.retired', 'attempt.dispatcher_closed']) {
     show([row(9, kind, node, retry), row(8, 'attempt.claimed', node, retry), queued])
 
