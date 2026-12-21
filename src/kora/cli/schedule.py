@@ -1,10 +1,14 @@
 from collections.abc import Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
+from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import EXIT_USAGE, report
-from kora.cli.parameters import trigger_parameters
+from kora.cli.output import invalid_argument
+from kora.cli.parameters import NumericParameterError, trigger_parameters
+from kora.client.parameters import NUMBER_RULE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -77,9 +81,31 @@ def schedule_command(
                     **({"params": trigger_parameters(params)} if params else {}),
                 }
             )
-        except (ValueError, RecursionError):
-            typer.echo("kora: invalid schedule arguments", err=True)
+        except NumericParameterError as error:
+            invalid_argument(f"{error.path}: {NUMBER_RULE}", as_json)
+        except ValidationError as error:
+            invalid = {
+                issue["loc"][0]
+                for issue in error.errors(include_input=False)
+                if issue["loc"]
+            }
+            flags = [
+                "--" + name.replace("_", "-") for name in fields if name in invalid
+            ]
+            problem = ", ".join(flags) or "schedule arguments"
+            typer.echo(f"kora: invalid {problem}", err=True)
             raise typer.Exit(EXIT_USAGE) from None
+        except (ValueError, RecursionError):
+            typer.echo("kora: invalid --param (expected KEY=JSON)", err=True)
+            raise typer.Exit(EXIT_USAGE) from None
+        if command.timezone is not None:
+            try:
+                ZoneInfo(command.timezone)
+            except (ZoneInfoNotFoundError, OSError, ValueError):
+                typer.echo(
+                    "kora: invalid --timezone (expected an IANA time zone)", err=True
+                )
+                raise typer.Exit(EXIT_USAGE) from None
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:
             return await client.schedule(command)

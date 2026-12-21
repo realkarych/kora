@@ -11,7 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextlib import ExitStack, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, version
@@ -57,12 +57,14 @@ from kora.db import DB_COMPONENT
 from kora.observability import (
     CATALOG,
     ComponentLogger,
+    Level,
     LoggingConfigurationError,
     ProcessDiagnostics,
     configure_process,
     read_logging_settings,
 )
 from kora.observability.policy import escape_controls, truncate
+from kora.observability.settings import LEVEL_VARIABLE
 from kora.protocols.loading import (
     LOADING_COMPONENT,
     PROVIDER_LOADED,
@@ -1350,7 +1352,15 @@ def compose_application(
         build_plugins_app(InstalledPluginDiscovery(diagnostics)), name="plugins"
     )
 
-    @app.command(name="api", help="Serve the configured local SQLite API.")
+    @app.command(
+        name="api",
+        help=(
+            "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
+            "to the absolute path of the real Codex executable. Start in a private "
+            "working directory and reuse it for .kora-data. Protect stdout on first "
+            "startup because it contains credentials."
+        ),
+    )
     def serve_api_command(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
     ) -> None:
@@ -1358,6 +1368,7 @@ def compose_application(
 
     @app.command(
         name="serve-team",
+        short_help="Serve the team API over HTTPS.",
         help="Serve the TLS-protected team API and server-side storage.",
     )
     def serve_team_command(
@@ -1450,6 +1461,7 @@ def compose_application(
 
     @app.command(
         name="deploy",
+        short_help="Deploy a compiled JSON or YAML graph.",
         help="Deploy a compiled JSON or YAML graph without external command files.",
     )
     def deploy(
@@ -1489,7 +1501,7 @@ def compose_application(
 
     @app.command(
         name="inbox",
-        help="List pending questions or inspect one result and its evidence.",
+        help="List pending questions or inspect a result.",
     )
     def inbox(
         item: Annotated[str | None, typer.Argument(help="Question ID.")] = None,
@@ -1524,7 +1536,7 @@ def compose_application(
 
     @app.command(
         name="bound-inbox",
-        help="List commit-bound approvals or inspect one approval and its state.",
+        help="List or inspect commit-bound approvals.",
     )
     def bound_inbox(
         item: Annotated[str | None, typer.Argument(help="Approval ID.")] = None,
@@ -1541,7 +1553,7 @@ def compose_application(
 
     @app.command(
         name="bound-respond",
-        help="Approve or reject an exact commit-bound approval revision.",
+        help="Decide a commit-bound approval revision.",
     )
     def bound_respond(
         item: str,
@@ -1600,7 +1612,8 @@ def compose_application(
         help=(
             "Start a deployed graph with validated parameters. Replaying an accepted "
             "start with the same --idempotency-key and arguments returns the original "
-            "pending receipt. Use kora runs or kora events for the current state."
+            "pending receipt. Use kora runs or kora events for the current state. "
+            "API003 validation failures do not consume the idempotency key."
         ),
     )
     def trigger(
@@ -1650,7 +1663,10 @@ def compose_application(
         day: str | None = typer.Option(None, "--day", help="mon through sun"),
         time: str | None = typer.Option(None, "--time", help="Local HH:MM"),
         timezone: str | None = typer.Option(None, "--timezone", help="IANA time zone"),
-        param: Annotated[list[str] | None, typer.Option("--param")] = None,
+        param: Annotated[
+            list[str] | None,
+            typer.Option("--param", metavar="KEY=JSON", help="Repeat for each input."),
+        ] = None,
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.schedule import schedule_command
@@ -1703,7 +1719,11 @@ def compose_application(
         revision: str | None = typer.Option(
             None, "--revision", help="Require this preview revision."
         ),
-        reason: str | None = typer.Option(None, "--reason"),
+        reason: str | None = typer.Option(
+            None,
+            "--reason",
+            help="Kept private and omitted from public events. Avoid secrets.",
+        ),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.run_cancellation import cancel_command
@@ -1731,7 +1751,8 @@ def compose_application(
         cost_command(environment, diagnostics, run, namespace, as_json)
 
     @app.command(
-        name="inputs", help="Read a bounded preview of a run's saved parameters."
+        name="inputs",
+        help="Preview saved run inputs. Limits are 16 KiB and 32 levels.",
     )
     def inputs(
         run: str,
@@ -1861,7 +1882,12 @@ def compose_application(
     )
     def lineage(
         artifact_id: str,
-        direction: Annotated[LineageDirectionOption, typer.Option("--direction")],
+        direction: Annotated[
+            LineageDirectionOption,
+            typer.Option(
+                "--direction", metavar="DIRECTION", help="upstream or downstream"
+            ),
+        ],
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
         cursor: str | None = typer.Option(None, "--cursor"),
@@ -1884,7 +1910,7 @@ def compose_application(
 
     @app.command(
         name="open",
-        help="Sign in to the console or open a specific run in your browser.",
+        help="Open the console or a run in your browser.",
     )
     def open_console(
         run: Annotated[
@@ -1896,7 +1922,12 @@ def compose_application(
 
         open_console_command(environment, diagnostics, run, namespace)
 
-    @app.command(name="mcp", help="Serve the kora MCP tools over stdio.")
+    @app.command(
+        name="mcp",
+        help="Serve the Kora MCP tools over stdio. "
+        "Set KORA_MCP_TOKEN for authentication. Use kora_session on the "
+        "operating server to discover accessible namespaces.",
+    )
     def serve_mcp_command(
         server: Annotated[McpServerName, typer.Option("--server")],
         url: str | None = typer.Option(None, "--url"),
@@ -1931,7 +1962,13 @@ def compose_application(
     @app.command(name="doctor", help="Check the local installation prerequisites.")
     def check_installation(
         as_json: bool = typer.Option(False, "--json"),
-        state_root: str | None = typer.Option(None, "--state-root"),
+        state_root: str | None = typer.Option(
+            None,
+            "--state-root",
+            help="Local runner directory with runner.json. "
+            "This check does not apply to the personal API working directory "
+            "or .kora-data.",
+        ),
     ) -> None:
         doctor(
             diagnostics,
@@ -1966,7 +2003,10 @@ def run_application(
             return EXIT_USAGE
         get_usage = getattr(getattr(error, "ctx", None), "get_usage", None)
         usage = str(get_usage()) if callable(get_usage) else ""
-        write_usage(usage, error.format_message())
+        message = error.format_message()
+        if isinstance(error, typer.BadParameter) and not error.message:
+            message = message.replace("\n\t", " ")
+        write_usage(usage, message)
         return error.exit_code
     return EXIT_SUCCESS
 
@@ -2051,6 +2091,14 @@ def main(
     except LoggingConfigurationError as error:
         write_stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n")
         return EXIT_CONFIGURATION
+    commands = arguments[1:] if arguments[:1] == ["--"] else arguments
+    if (
+        commands
+        and commands[0]
+        not in {"api", "serve-team", "worker", "mcp", "db", "plugins", "conformance"}
+        and LEVEL_VARIABLE not in environment
+    ):
+        settings = replace(settings, level=Level.ERROR)
     diagnostics = configure_process(CLI_COMPONENT, settings, new_instance_id(), utc_now)
     log = diagnostics.logger(CLI_COMPONENT, name="kora.cli")
     log.emit(PROCESS_STARTED)

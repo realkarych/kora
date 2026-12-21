@@ -1,5 +1,6 @@
 import ast
 import tokenize
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from io import StringIO
@@ -166,6 +167,9 @@ class CandidateGraph:
 def preflight(source: str) -> None:
     closing: list[str] = []
     count = 0
+    excess_line: int | None = None
+    recent: deque[str] = deque(maxlen=4)
+    uses_model = False
     try:
         for token in tokenize.generate_tokens(StringIO(source).readline):
             kind, spelling = token.type, token.string
@@ -173,12 +177,17 @@ def preflight(source: str) -> None:
             if kind in (tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER):
                 continue
             count += 1
+            recent.append(spelling)
+            if (
+                len(recent) == 4
+                and recent[0] == "class"
+                and recent[2] == "("
+                and spelling == "BaseModel"
+            ):
+                uses_model = True
             if count > MAX_TOKENS:
-                raise SourceRefusal(
-                    f"Python source exceeds the {MAX_TOKENS}-token limit.",
-                    line,
-                    hint=PREFLIGHT_LIMIT_HINT,
-                )
+                excess_line = excess_line or line
+                continue
             if kind == tokenize.STRING:
                 if not spelling.startswith(("'", '"')) or "\\" in spelling:
                     raise SourceRefusal(
@@ -215,6 +224,17 @@ def preflight(source: str) -> None:
         raise SourceRefusal(
             "Python source does not tokenize as supported syntax.", error.lineno
         ) from None
+    if excess_line is not None:
+        hint = (
+            "Trim unused BaseModel fields and move long prose out of the schema."
+            if uses_model
+            else PREFLIGHT_LIMIT_HINT
+        )
+        raise SourceRefusal(
+            f"Python source has {count} tokens, over the {MAX_TOKENS}-token limit.",
+            excess_line,
+            hint=hint,
+        )
     if closing:
         raise SourceRefusal("Python source must have balanced delimiters.")
 
@@ -275,6 +295,11 @@ def fields(
                 "This declaration has an unsupported keyword.",
                 keyword.lineno,
                 unknown_code,
+                hint="Supported keywords: "
+                + ", ".join(sorted(required.union(optional)))
+                + "."
+                if unknown_code == "DSL011"
+                else None,
             )
         result[name] = keyword.value
     if not required <= result.keys():
@@ -296,6 +321,10 @@ def assignment(
             and isinstance(call, ast.Call)
         ):
             return target.id, call
+    if isinstance(statement, ast.Expr) and is_node_call(statement.value, "agent"):
+        raise SourceRefusal(
+            "Assign the node.agent(...) call to a variable.", statement.lineno
+        )
     raise SourceRefusal(
         "Declare the agent and command with distinct local assignments.",
         statement.lineno,
@@ -579,7 +608,12 @@ def parameter_agent(
         and literal(inputs.keys[0], inputs.lineno) == "data"
         and literal(inputs.values[0], inputs.lineno) == "$params"
     ):
-        raise SourceRefusal("Bind data to $params.", inputs.lineno, "DSL003")
+        raise SourceRefusal(
+            "Bind input key 'data' to $params.",
+            inputs.lineno,
+            "DSL003",
+            hint='Use inputs={"data": "$params"}.',
+        )
     output_schema = schema_argument(
         config["output_schema"], models, include_dialect=True
     )

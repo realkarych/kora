@@ -54,10 +54,21 @@ def webhook_command(
 
     def summary(result: WebhookResult) -> str:
         if not result.response.items:
+            if action == "set":
+                return (
+                    "Webhook updated. Ask a Viewer for the binding ID, then create "
+                    "WEBHOOK_<binding_id> with mode 0600 in KORA_API_WEBHOOK_SECRETS."
+                )
             return "No webhook binding." if action == "show" else "Webhook updated."
         item = result.response.items[0]
         state = "paused" if item.paused else "active"
-        return f"{item.name} {item.binding_id} {state}"
+        text = f"{item.name} {item.binding_id} {state}"
+        if action == "set":
+            text += (
+                f"\nNext: create WEBHOOK_{item.binding_id} with mode 0600 "
+                "in the KORA_API_WEBHOOK_SECRETS directory."
+            )
+        return text
 
     report(
         diagnostics, FINISHED, call, as_json, summary, lambda result: result.document

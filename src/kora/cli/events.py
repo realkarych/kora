@@ -1,8 +1,8 @@
-import json
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import report
+from kora.cli.output import human_json, invalid_argument, safe_text
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -108,9 +108,10 @@ def inputs_command(
         call,
         as_json,
         lambda result: (
-            "Run inputs truncated. Preview unavailable."
+            "Run inputs exceed the 16 KiB or 32-level preview limit. "
+            "Preview unavailable (the run still used the full saved inputs)."
             if result.response.truncated
-            else json.dumps(result.response.params, indent=2)
+            else human_json(result.response.params, indent=2)
         ),
         lambda result: result.document,
         api_hints={"API005": "Reading run inputs requires transcript access."},
@@ -130,18 +131,28 @@ def result_command(
         async with settings.client(diagnostics) as client:
             return await client.get_run_result(resolved_namespace, run_id)
 
+    run = safe_text(run_id)
     report(
         diagnostics,
         RESULT_FINISHED,
         call,
         as_json,
-        lambda result: json.dumps(result.response.output),
+        lambda result: human_json(result.response.output),
         lambda result: result.document,
         api_hints={
+            "API002.run_in_progress": (
+                f"Run is still in progress. Check kora events {run} and retry "
+                f"kora result {run} once complete."
+            ),
+            "API002.run_failed": (
+                f"Run failed. Inspect kora events {run}, kora artifacts {run}, "
+                f"and kora inputs {run}."
+            ),
+            "API002.run_cancelled": f"Run was cancelled. Inspect kora events {run}.",
             "API001": (
                 "Check the run status with kora runs or kora events. "
                 "Saved results require a successful run and transcript access."
-            )
+            ),
         },
     )
 
@@ -179,6 +190,13 @@ def events_command(
     follow: bool,
     as_json: bool,
 ) -> None:
+    if follow:
+        invalid_argument(
+            "--follow is not supported yet. Poll with kora events <run_id>.",
+            as_json,
+            exit_code=1,
+        )
+
     async def call() -> ListedRunEvents:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)
@@ -188,7 +206,6 @@ def events_command(
                 run_id,
                 limit=limit,
                 cursor=cursor,
-                follow=follow,
             )
 
     report(

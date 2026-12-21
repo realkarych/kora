@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import EXIT_CONFIGURATION, EXIT_FAILURE, EXIT_USAGE
 from kora.client import ApiError, ClientError
+from kora.client.errors import CertificateVerificationError
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     ClientConfigurationError,
@@ -111,6 +112,8 @@ def open_console_command(
         ) from None
     except ValidationError:
         raise fail("selection", "invalid run selection.", EXIT_USAGE) from None
+    except CertificateVerificationError as error:
+        raise fail("link_refused", f"{error.code}: {error}", EXIT_FAILURE) from None
     except (ApiError, ClientError):
         raise fail(
             "link_refused", "could not obtain a browser sign-in link.", EXIT_FAILURE

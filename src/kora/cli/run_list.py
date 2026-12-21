@@ -27,16 +27,22 @@ def _summary(result: ListedRuns) -> str:
     for item in result.response.items:
         actor = item.initiator
         initiator = "unknown" if actor is None else f"{actor.kind} {actor.owner}"
-        account = (
-            "unknown"
-            if item.graph_account_id is None
-            else f"{item.graph_account_id} revision {item.graph_account_revision}"
-        )
-        lines.append(
-            f"{instant_wire(item.created_at)} {item.run_id} {item.graph} "
-            f"{item.graph_version_id} {item.status} target {item.target_key or '-'} "
-            f"initiator {initiator} account {account}"
-        )
+        fields = [
+            instant_wire(item.created_at),
+            item.run_id,
+            item.graph,
+            item.graph_version_id,
+            item.status,
+        ]
+        if item.target_key is not None:
+            fields.append(f"target {item.target_key}")
+        fields.append(f"initiator {initiator}")
+        if item.graph_account_id is not None:
+            fields.append(
+                f"account {item.graph_account_id} "
+                f"revision {item.graph_account_revision}"
+            )
+        lines.append("  ".join(fields))
     if result.response.next_cursor is not None:
         lines.append(f"Next cursor {result.response.next_cursor}")
     return "\n".join(lines) or "No matching runs."

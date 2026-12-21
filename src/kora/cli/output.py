@@ -1,0 +1,70 @@
+import json
+import re
+from collections.abc import Mapping
+from typing import NoReturn
+
+import typer
+
+from kora.client import ApiError
+from kora.observability.policy import truncate
+
+UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+
+
+def _escape(match: re.Match[str]) -> str:
+    return f"\\u{ord(match[0]):04x}"
+
+
+def human_json(value: object, *, indent: int | None = None) -> str:
+    rendered = json.dumps(value, ensure_ascii=False, indent=indent)
+    return "\n".join(UNSAFE.sub(_escape, line) for line in rendered.split("\n"))
+
+
+def safe_text(text: str) -> str:
+    return truncate(UNSAFE.sub(_escape, text[:1024]))
+
+
+def api_message(error: ApiError, hints: Mapping[str, str] | None) -> str:
+    record = error.body.get("error")
+    if not isinstance(record, dict):
+        return f"kora: {error.code}: {error}"
+    message = record.get("message")
+    text = safe_text(message) if isinstance(message, str) else str(error)
+    lines = [f"kora: {error.code}: {text}"]
+    details = record.get("details")
+    hint_key = error.code
+    if isinstance(details, dict):
+        for key in ("field_path", "rule", "expected", "reason", "next_action"):
+            value = details.get(key)
+            if isinstance(value, str):
+                lines.append(f"  {key}: {safe_text(value)}")
+        reason = details.get("reason")
+        if isinstance(reason, str) and hints and f"{error.code}.{reason}" in hints:
+            hint_key = f"{error.code}.{reason}"
+        findings = details.get("errors")
+        if isinstance(findings, list):
+            for finding in findings[:10]:
+                if isinstance(finding, dict):
+                    code, message = finding.get("code"), finding.get("message")
+                    if isinstance(code, str) and isinstance(message, str):
+                        lines.append(f"  {safe_text(code)}: {safe_text(message)}")
+    if hints and hint_key in hints:
+        lines.append(hints[hint_key])
+    return "\n".join(lines)
+
+
+def invalid_argument(message: str, as_json: bool, *, exit_code: int = 2) -> NoReturn:
+    if as_json:
+        error: dict[str, object] = {
+            "origin": "client",
+            "code": "API003",
+            "message": message,
+            "location": None,
+            "retryable": False,
+            "details": {},
+            "request_id": None,
+        }
+        typer.echo(json.dumps({"error": error}))
+    else:
+        typer.echo(f"kora: {message}", err=True)
+    raise typer.Exit(exit_code)

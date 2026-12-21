@@ -1,3 +1,4 @@
+import json
 import math
 from typing import cast
 
@@ -77,7 +78,13 @@ def test_float_token_limit_and_extreme_exponents_preserve_exact_zero() -> None:
 
 @pytest.mark.asyncio
 async def test_lossy_trigger_and_schedule_arguments_fail_before_client_setup() -> None:
-    common = ["--namespace", "default", "--json", "--param", "x=9007199254740993.0"]
+    common = [
+        "--namespace",
+        "default",
+        "--json",
+        "--param",
+        "ledger=9007199254740993.0",
+    ]
     schedule = [
         "schedule",
         "set",
@@ -95,8 +102,25 @@ async def test_lossy_trigger_and_schedule_arguments_fail_before_client_setup() -
     trigger = await kora(["trigger", "report", *common], {})
     scheduled = await kora([*schedule, *common], {})
 
-    assert (trigger.code, trigger.stdout) == (2, b"")
-    assert (scheduled.code, scheduled.stdout) == (2, b"")
-    assert b"invalid trigger arguments" in trigger.stderr
-    assert b"invalid schedule arguments" in scheduled.stderr
-    assert b"9007199254740993" not in trigger.stderr + scheduled.stderr
+    for result in (trigger, scheduled):
+        assert (result.code, result.stderr) == (2, b"")
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "API003"
+        assert "params.ledger" in error["message"]
+        assert "precision" in error["message"]
+        assert "9007199254740993" not in str(error)
+
+
+@pytest.mark.asyncio
+async def test_overflow_names_only_a_safe_parameter() -> None:
+    args = ["trigger", "report", "--param"]
+
+    named = await kora([*args, "ledger=1e400"], {})
+    unsafe = await kora([*args, "private\x1b[31m=1e400"], {})
+
+    assert named.code == unsafe.code == 2
+    assert b"params.ledger" in named.stderr
+    assert b"finite float range" in named.stderr
+    assert b"exact integer" in named.stderr
+    assert b"1e400" not in named.stderr + unsafe.stderr
+    assert b"private" not in unsafe.stderr

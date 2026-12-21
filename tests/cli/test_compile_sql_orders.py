@@ -231,9 +231,12 @@ def test_python_graphs_share_the_1024_token_limit(
     assert isinstance(refused, CompileFindings)
     (error,) = refused.diagnostics.errors
     assert error.code == "DSL016"
+    assert "1025 tokens" in error.message
     assert "1024-token limit" in error.message
     assert error.hint is not None
     assert "BaseModel" in error.hint
+    if example == EXAMPLE:
+        assert "Trim unused" in error.hint
 
 
 @pytest.mark.parametrize(

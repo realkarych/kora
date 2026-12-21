@@ -173,6 +173,7 @@ async def test_cli_compile_deploys_and_starts_the_checked_example(
         saved_run = (await reader.execute(select(run))).one()
 
     assert (first.code, repeated.code, changed.code, wrong_harness.code) == (0, 0, 0, 0)
+    assert first.stderr == repeated.stderr == b""
     assert first.stdout == repeated.stdout
     assert first.stdout.endswith(b"\n")
     assert not first.stdout.endswith(b"\n\n")
@@ -637,6 +638,8 @@ def test_cli_compile_refuses_outside_the_early_grammar(
     assert finding.code == code
     assert finding.location is not None
     assert (finding.location.file, finding.location.line) == ("bad.py", line)
+    if code == "DSL011":
+        assert finding.hint == "Supported keywords: cmd."
     assert b"graph.py" not in result.stderr
     assert str(tmp_path).encode() not in result.stderr
     assert (details.warnings, details.errors_omitted, details.warnings_omitted) == (
@@ -716,7 +719,10 @@ async def test_cli_compile_enforces_source_byte_and_token_limits(
         assert [item.code for item in findings_from(result).errors] == ["DSL016"]
     (byte_error,) = findings_from(byte_refusal).errors
     (token_error,) = findings_from(token_refusal).errors
-    assert "64 KiB limit" in byte_error.message
+    assert "65537 bytes" in byte_error.message
+    assert "65536-byte limit" in byte_error.message
+    assert byte_error.location is not None
+    assert byte_error.location.file == "oversized.py"
     assert byte_error.hint is None
     assert "1024-token limit" in token_error.message
     assert token_error.hint == (

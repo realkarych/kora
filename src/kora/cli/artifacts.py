@@ -1,8 +1,8 @@
-import json
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import report
+from kora.cli.output import human_json, safe_text
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -67,33 +67,35 @@ def format_artifact_page(page: ArtifactPage) -> str:
 
 def format_artifact_detail(detail: ArtifactDetail) -> str:
     """Format an artifact detail record for human-readable CLI output."""
+    name = safe_text(detail.type_name)
     lines = [
-        f"{detail.id} ({detail.output_name}: {detail.type_name})",
+        f"{detail.id} ({safe_text(detail.output_name)}: {name})",
         f"Run  {detail.run_id}",
         f"Node  {detail.node_instance_id}",
         f"Attempt  {detail.attempt_id or 'none'}",
-        f"Status  {detail.status} ({detail.payload_state}, {detail.size}B)",
-        f"Digest  {detail.digest}",
-        f"Payload digest  {detail.payload_digest}",
-        f"Contract digest  {detail.contract_digest}",
+        f"Status  {detail.status} ({safe_text(detail.payload_state)}, {detail.size}B)",
         f"Created  {instant_wire(detail.created_at)}",
         f"Updated  {instant_wire(detail.updated_at)}",
     ]
     if detail.worker_id is not None:
-        lines.append(f"Worker  {detail.worker_id}")
-    if detail.image_digest is not None:
-        lines.append(f"Image digest  {detail.image_digest}")
+        lines.append(f"Worker  {safe_text(detail.worker_id)}")
     if detail.preview_redacted:
         lines.append("Preview  redacted (transcripts access required)")
     elif detail.preview_truncated:
         lines.append(f"Preview  truncated ({detail.preview_source})")
     elif detail.preview_source is not None:
-        lines.append(
-            f"Preview ({detail.preview_source})  "
-            f"{json.dumps(detail.preview, ensure_ascii=False)}"
-        )
+        lines.append(f"Preview ({detail.preview_source})  {human_json(detail.preview)}")
     else:
-        lines.append("Preview  none")
+        lines.append(f"Preview: not recorded for {name} artifacts")
+    lines.extend(
+        [
+            f"Digest  {detail.digest}",
+            f"Payload digest  {detail.payload_digest}",
+            f"Contract digest  {detail.contract_digest}",
+        ]
+    )
+    if detail.image_digest is not None:
+        lines.append(f"Image digest  {safe_text(detail.image_digest)}")
     return "\n".join(lines)
 
 

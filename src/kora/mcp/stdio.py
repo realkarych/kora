@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -25,6 +26,7 @@ from kora.client.errors import (
     local_validation_error,
     validation_findings,
 )
+from kora.client.parameters import NUMBER_RULE, parameter_path
 from kora.client.settings import ClientSettings
 from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
@@ -49,8 +51,9 @@ DEPLOY_SCHEMA: dict[str, object] = {
     "additionalProperties": False,
 }
 DEPLOY_DESCRIPTION = (
-    "Register a graph version from a compiled graph document without command "
-    "files. Returns the API response with the version identity and digests. An "
+    "Register a graph version from a local file path without external command "
+    "files. Write the compiled IR document returned by kora_compile to a file first. "
+    "Returns the API response with the version identity and digests. An "
     "equal document returns the existing version with reused true."
 )
 COMPILE_TOOL = "kora_compile"
@@ -64,8 +67,9 @@ COMPILE_SCHEMA: dict[str, object] = {
     "additionalProperties": False,
 }
 COMPILE_DESCRIPTION = (
-    "Compile a local Python graph to JSON IR. Returns the compiled document or "
-    "validation findings. The tool parses the source without running it or "
+    "Compile a local Python graph to JSON IR. Returns the compiled IR document or "
+    "validation findings. Write the document to a file and pass its local file path "
+    "to kora_deploy. The tool parses the source without running it or "
     "contacting the API."
 )
 GraphCompiler = Callable[[Path], CompiledGraph | CompileFindings]
@@ -243,42 +247,60 @@ SERVER_NAMES: dict[str, str] = {
 }
 
 
-_parameter_numbers_valid = ContextVar("parameter_numbers_valid", default=False)
+_numeric_error = ContextVar[str | None]("numeric_error", default="params")
+
+
+def _invalid_path(value: JsonValue, path: str) -> str | None:
+    if isinstance(value, float) and math.isnan(value):
+        return path
+    if isinstance(value, dict):
+        for key, child in value.items():
+            found = _invalid_path(child, parameter_path(path, key))
+            if found is not None:
+                return found
+    if isinstance(value, list):
+        for index, child in enumerate(value):
+            indexed = f"{path}[{index}]"
+            found = _invalid_path(child, indexed if len(indexed) <= 256 else path)
+            if found is not None:
+                return found
+    return None
 
 
 class _OperatingInput(AsyncFile[str]):
     async def readline(self) -> str:
         line = await super().readline()
-        valid = True
+        invalid = False
 
-        def check_number(token: str) -> None:
-            nonlocal valid
-            if valid:
-                try:
-                    parameter_float(token)
-                except ValueError:
-                    valid = False
+        def check_number(token: str) -> float:
+            nonlocal invalid
+            try:
+                return parameter_float(token)
+            except ValueError:
+                invalid = True
+                return math.nan
 
+        _numeric_error.set("params")
         try:
             request: JsonValue = json.loads(
                 line, parse_float=check_number, parse_constant=check_number
             )
+            if not invalid:
+                _numeric_error.set(None)
+                return line
+            if isinstance(request, dict) and request.get("method") == "tools/call":
+                params = request.get("params")
+                if isinstance(params, dict) and params.get("name") in (
+                    TRIGGER_TOOL,
+                    SCHEDULE_TOOL,
+                ):
+                    arguments = params.pop("arguments", None)
+                    if isinstance(arguments, dict):
+                        path = _invalid_path(arguments.get("params"), "params")
+                        _numeric_error.set(path or "params")
+                    return json.dumps(request)
         except (ValueError, RecursionError):
-            _parameter_numbers_valid.set(False)
             return line
-        _parameter_numbers_valid.set(valid)
-        if (
-            not valid
-            and isinstance(request, dict)
-            and request.get("method") == "tools/call"
-        ):
-            params = request.get("params")
-            if isinstance(params, dict) and params.get("name") in (
-                TRIGGER_TOOL,
-                SCHEDULE_TOOL,
-            ):
-                params.pop("arguments", None)
-                return json.dumps(request)
         return line
 
 
@@ -311,11 +333,9 @@ async def serve_stdio(
                 context: ServerRequestContext[object],
                 params: types.CallToolRequestParams,
             ) -> types.CallToolResult:
-                if (
-                    params.name in (TRIGGER_TOOL, SCHEDULE_TOOL)
-                    and not _parameter_numbers_valid.get()
-                ):
-                    return usage_error("Invalid numeric parameter.")
+                path = _numeric_error.get()
+                if params.name in (TRIGGER_TOOL, SCHEDULE_TOOL) and path is not None:
+                    return usage_error(f"{path}: {NUMBER_RULE}")
                 return await tools.call_tool(context, params)
 
             server = Server(

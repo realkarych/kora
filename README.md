@@ -118,11 +118,13 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 ### Personal CLI quickstart
 
-On an Apple silicon Mac, start in a trusted checkout with `uv`, the [build prerequisites](design/verification.md#run-the-feedback-graph-on-a-mac) and [Codex 0.179.0 signed in with ChatGPT](design/verification.md#codex-with-a-chatgpt-subscription). A run uses your subscription. For a fresh installation, set `codex` to the absolute path of the executable itself and keep the service running in this terminal.
+On an Apple silicon Mac, start in a trusted checkout with `uv`, [Node 24](web/.node-version), [pnpm](web/package.json) and `realpath` on your `PATH`. Sign in to Codex 0.179.0 with ChatGPT. A run uses your subscription. Use `realpath` to resolve a Homebrew symlink to the native Codex executable. If your `codex` command is a wrapper, use the absolute path of the native binary instead.
+
+For a fresh installation, keep the service running in this terminal. Its working directory holds `.kora-data`. This walkthrough uses `$base/personal` throughout. The separate verification script uses `$base/feedback` for its own runs. Protect stdout from the first start because it contains the only copy of the CLI and MCP tokens.
 
 ```sh
 base="$HOME/.local/share/kora"
-codex=/absolute/path/to/codex-aarch64-apple-darwin
+codex="$(realpath "$(command -v codex)")"
 scripts/install_personal.sh "$base/app"
 (
   set -euC
@@ -133,12 +135,13 @@ scripts/install_personal.sh "$base/app"
 )
 ```
 
-When the service logs `api.serving_bound`, open a second terminal in the checkout. Protect the credentials file because Kora prints the tokens only on first startup. Start your own `graph.py` from the [feedback example](examples/feedback/graph.py).
+When the service logs `api.serving_bound`, open a second terminal in the checkout. Keep the private credentials file for restarts. Open the local Console with `kora open` and start your own `graph.py` from the [feedback example](examples/feedback/graph.py).
 
 ```sh
 base="$HOME/.local/share/kora"
 export PATH="$base/app/bin:$PATH" KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
 export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")"
+kora open
 mkdir "$HOME/my-kora-graph" &&
   cp examples/feedback/graph.py "$HOME/my-kora-graph/graph.py" &&
   cd "$HOME/my-kora-graph"
@@ -156,6 +159,31 @@ kora runs --graph support_topics
 ```
 
 Replace `run_ID` with the ID from the trigger receipt. Check `kora events run_ID` until the run finishes. After `run.succeeded`, use `kora result run_ID --json` to check that M1 and M4 are `delivery` and M2 and M3 are `billing`.
+
+### Receive a signed webhook locally
+
+After publishing `support_topics`, stop the HTTP service. Use a trusted certificate for `127.0.0.1` and its matching private key. Restart in the same working directory with all HTTPS settings and a separate private directory for webhook keys. Replace the certificate paths below. Each restart writes stdout to a new private file and preserves the original `credentials` file.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir -p -m 700 "$base/webhook-keys"
+  cd "$base/personal"
+  output="$(mktemp ./startup.XXXXXX)"
+  KORA_PERSONAL_CODEX="$codex" KORA_API_CONSOLE=1 \
+    KORA_API_HTTPS_ORIGIN=https://127.0.0.1:8000 \
+    KORA_API_TLS_CERT_FILE=/path/to/cert.pem KORA_API_TLS_KEY_FILE=/path/to/key.pem \
+    KORA_API_WEBHOOK_SECRETS="$base/webhook-keys" \
+    exec "$base/app/bin/kora" api --port 8000 >"$output"
+)
+```
+
+In the second terminal keep `KORA_TOKEN` and `KORA_NAMESPACE`. Set `KORA_URL=https://127.0.0.1:8000` and export it. For a private CA, also export `KORA_CA_BUNDLE` with the path to the issuing CA file. The browser verifies the certificate independently.
+
+1. Run `kora webhook set support_topics orders`. Use the returned binding ID to create `$base/webhook-keys/WEBHOOK_<binding_id>` with mode `0600`. Provision the [same private key](design/trust.md#webhook-permissions) to the sender.
+2. Send the four message parameters as one [signed JSON delivery](design/interfaces.md#receive-a-local-webhook) to `https://127.0.0.1:8000/api/v1/hooks/default/support_topics/orders`. Check the receipt and inspect the run with `kora events run_ID`.
+3. After the first delivery succeeds, try `kora webhook pause support_topics orders`. Pausing blocks new deliveries and retries. Use `kora webhook resume support_topics orders` to accept them again.
 
 ### More examples
 

@@ -150,10 +150,8 @@ async def test_cli_deploy_without_files(
     assert response.reused
     assert envelope.error.code == "API003"
     assert plain_refusal.code == 1
-    assert (
-        ApiErrorEnvelope.model_validate_json(plain_refusal.stdout).error.code
-        == "API003"
-    )
+    assert plain_refusal.stdout == b""
+    assert plain_refusal.stderr.startswith(b"kora: API003: ")
     assert b"KORA_TOKEN" not in human.stderr + machine.stderr + refusal.stderr
     assert token.encode() not in human.stderr + machine.stderr + refusal.stderr
 
@@ -250,7 +248,8 @@ async def test_cli_deploy_refuses_locally_before_sending(tmp_path: Path) -> None
     assert (unconfigured.code, unconfigured.stdout) == (78, b"")
     assert b"KORA_TOKEN: missing" in unconfigured.stderr
     assert (invalid.code, invalid.stdout) == (2, b"")
-    assert b"not_json" in invalid.stderr
+    assert b"not valid JSON" in invalid.stderr
+    assert b"kora compile" in invalid.stderr
     assert unreachable.code == 1
     assert record["error"]["origin"] == "client"
     assert record["error"]["code"] == "CLT001"
@@ -258,4 +257,23 @@ async def test_cli_deploy_refuses_locally_before_sending(tmp_path: Path) -> None
     assert (refused_origin.code, refused_origin.stdout) == (78, b"")
     assert b"KORA_URL: invalid" in refused_origin.stderr
     assert levelled.code == 1
-    assert b"CLT001" in quiet.stderr
+    assert (
+        quiet.stderr == b"kora: CLT001: The API connection could not be established.\n"
+    )
+    assert b"client.request" in levelled.stderr
+
+
+@pytest.mark.asyncio
+async def test_deploy_distinguishes_absent_and_empty_files(tmp_path: Path) -> None:
+    env = {"KORA_URL": "http://127.0.0.1:8000", "KORA_TOKEN": "token"}
+    empty = tmp_path / "empty.json"
+    empty.touch()
+
+    missing = await kora(["deploy", str(tmp_path / "private.json")], env)
+    invalid = await kora(["deploy", str(empty)], env)
+
+    assert missing.code == invalid.code == 2
+    assert b"file not found" in missing.stderr
+    assert b"input is empty or not valid JSON" in invalid.stderr
+    assert b"kora compile" in invalid.stderr
+    assert str(tmp_path).encode() not in missing.stderr + invalid.stderr

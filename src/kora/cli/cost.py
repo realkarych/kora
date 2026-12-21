@@ -24,8 +24,24 @@ FINISHED = CATALOG.register(
 )
 
 
-def _price(cost: RunCost | ModelCost) -> str:
+def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
+    if (
+        isinstance(cost, RunCost)
+        and unsettled
+        and not cost.models
+        and cost.completeness == "complete"
+    ):
+        return "Cost not yet recorded"
     if cost.pricing_status == "not_billable":
+        if cost.completeness == "partial" and (
+            isinstance(cost, ModelCost)
+            or not (
+                cost.missing_report_attempts
+                or cost.attribution_gap_attempts
+                or cost.observation_gap_attempts
+            )
+        ):
+            return "partial (subscription — tokens recorded, no USD estimate)"
         amount = "subscription (no USD estimate)"
     elif cost.usd_estimate is not None:
         amount = f"estimated USD {cost.usd_estimate}"
@@ -54,7 +70,7 @@ def _tokens(row: ModelCost | TokenTotals) -> str:
 def _details(cost: RunCost, prefix: str) -> list[str]:
     lines: list[str] = []
     if cost.observed_at is not None:
-        lines.append(f"{prefix}Observed {cost.observed_at.isoformat()}")
+        lines.append(f"{prefix}Observed (oldest): {cost.observed_at.isoformat()}")
     if cost.missing_report_attempts:
         lines.append(f"{prefix}Missing reports {cost.missing_report_attempts}")
     if cost.attribution_gap_attempts or cost.observation_gap_attempts:
@@ -73,24 +89,37 @@ def _details(cost: RunCost, prefix: str) -> list[str]:
 
 def _summary(saved: SavedRunCost) -> str:
     tree = saved.response
+    attempts = [attempt for node in tree.nodes for attempt in node.attempts]
+    unsettled = any(attempt.unsettled for attempt in attempts)
+    total = _price(tree.cost, unsettled=unsettled)
+    if (
+        unsettled
+        and not tree.cost.models
+        and tree.cost.completeness == "complete"
+        and all(attempt.status in {"created", "claimed"} for attempt in attempts)
+    ):
+        total = "No attempts have started yet — cost not yet recorded"
     lines = [
         f"{tree.run_id} at {tree.cost.as_of.isoformat()}",
-        f"Run total  {_price(tree.cost)}",
-        f"Tokens  {_tokens(tree.token_totals)}",
+        f"Run total  {total}",
+        f"  Tokens  {_tokens(tree.token_totals)}",
         *_details(tree.cost, "  "),
     ]
     if not tree.nodes:
         lines.append("No attempts recorded.")
     for node in tree.nodes:
-        lines.append(f"Step {node.node_path}  {_price(node.cost)}")
+        node_price = _price(
+            node.cost, unsettled=any(item.unsettled for item in node.attempts)
+        )
+        lines.append(f"  Step {node.node_path}  {node_price}")
         for item in node.attempts:
             cause = f" ({item.cancel_cause})" if item.cancel_cause else ""
-            unsettled = ", unsettled" if item.unsettled else ""
+            state = ", unsettled" if item.unsettled else ""
             lines.append(
-                f"  {item.node_path} #{item.number} {item.status}{cause}{unsettled}  "
-                f"{item.attempt_id}  {_price(item.cost)}"
+                f"    {item.node_path} #{item.number} {item.status}{cause}{state}  "
+                f"{item.attempt_id}  {_price(item.cost, unsettled=item.unsettled)}"
             )
-            lines.extend(_details(item.cost, "    "))
+            lines.extend(_details(item.cost, "      "))
     return "\n".join(lines)
 
 

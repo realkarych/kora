@@ -211,6 +211,9 @@ async def test_client_checks_tls_before_sending_credentials(
             with pytest.raises(ClientError) as refusal:
                 await client.openapi()
 
+    assert "TLS certificate verification failed" in str(refusal.value)
+    assert "KORA_CA_BUNDLE" in str(refusal.value)
+    assert str(tmp_path) not in str(refusal.value)
     assert refusal.value.reason is Failure.TLS
     assert refusal.value.outcome is Outcome.NOT_SENT
     assert seen == []
