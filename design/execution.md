@@ -84,6 +84,8 @@ Run cancellation stops new work. The earliest run, wrapper or attempt deadline w
 
 ## Operator cancellation
 
+Renewing a worker lease alone leaves the cancellation preview valid, including its remaining pages. The revision tracks the attempt's owner and lease epoch, grant history and its verification, claim source revision, execution and recovery state. A new grant or sealing a request invalidates the preview even when the list of affected attempts stays the same.
+
 The [run cancellation transaction](../src/kora/engine/run_cancellation.py) takes the run lock, checks live namespace grants and compares the [preview revision](interfaces.md#cancel-a-run). It acquires capacity locks before changing state. The request event and logical cancellation commit together. The earliest run, active wrapper or attempt deadline takes precedence through commit. A preview that crosses an unprocessed deadline is stale. Once the scheduler records the timeout, a fresh cancellation preserves the prior timeout cause. The scheduler still owns target release.
 
 A grant, an execution handle or an uncertain runtime keeps the reservation charged. For an installed top-level attempt, Kora checks closure evidence whether the worker’s final heartbeat arrived just before cancellation or arrives afterwards. The engine checks the original live lease, single dispatcher, verified grant history, request binding and runtime evidence before closing the attempt. It preserves usage and closure evidence without publishing late output or inventing a worker result. Incomplete evidence or multiple dispatchers leave the attempt in recovery. A no-runner receipt requires both an absent execution handle and an absent prior observation, including when the request was already sealed.

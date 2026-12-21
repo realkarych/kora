@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 from typing import cast
 
 import httpx
@@ -45,7 +46,7 @@ from tests.db.closing import until
 from tests.db.seed import Seeder
 from tests.engine.cancellation_support import pending_cancellation
 from tests.engine.claim_support import WORKER_BYTES, ClaimCase
-from tests.engine.heartbeat_support import self_closure
+from tests.engine.heartbeat_support import heartbeat_body, self_closure
 from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
@@ -280,13 +281,18 @@ async def test_active_cancel_paging_and_verified_worker_release(
                 runtime=None, dispatchers=(closure,), publication=None
             ),
         )
+        pulse = heartbeat_body(grant)
 
         first = (await operator.preview_run_cancellation(NAMESPACE, run_id)).response
+        clock.moment += timedelta(seconds=1)
+        renewed = await worker.heartbeat_attempt(grant.attempt_id, pulse)
         second = (
             await operator.preview_run_cancellation(
                 NAMESPACE, run_id, cursor=first.next_cursor
             )
         ).response
+        clock.moment += timedelta(seconds=1)
+        latest = await worker.heartbeat_attempt(grant.attempt_id, pulse)
         command = CancelRunRequest(revision=first.revision)
         receipt = await operator.cancel_run(NAMESPACE, run_id, command)
         with pytest.raises(ApiError) as stale:
@@ -324,6 +330,7 @@ async def test_active_cancel_paging_and_verified_worker_release(
         repeated = await operator.cancel_run(NAMESPACE, run_id, command)
         final = (await operator.preview_run_cancellation(NAMESPACE, run_id)).response
 
+    assert latest.lease_until > renewed.lease_until
     assert first.revision == second.revision
     assert first.affected_nodes == second.affected_nodes == 52
     assert first.affected_attempts == second.affected_attempts == 1
