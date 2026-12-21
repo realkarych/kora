@@ -61,6 +61,8 @@ The [artifact documents](../knowledge/specs/artifacts/) include machine-readable
 | `AgentSession` | Retain provider and session evidence subject to content permissions and capture limits |
 | `PreviousAttempt` | Identify prior evidence for a retry without changing or taking ownership of the original |
 
+[VcsRef validation](../src/kora/ir/vcs_ref.py) checks the shape of all fields before enforcing the combined 524,288-byte UTF-8 limit on changed paths. An invalid path or principal still reports a shape error even if earlier paths already exceed the byte budget. A path component may start with a dot, but it cannot be empty, `.` or `..`.
+
 In the [weekly report](../examples/weekly-report/graph.py), the report and command receipt bind to the sealed request, the source summary version and the checked Python module. The local receipt uses that module's SHA-256 for both revision fields. There is no Git checkout. The command emits its report in a file, with empty stream captures.
 
 Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
