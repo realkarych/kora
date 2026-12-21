@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import type { Page, Request, Route } from 'playwright'
+import type { Locator, Page, Request, Route } from 'playwright'
 import { runArtifactChecks } from './run-artifacts.ts'
 import { runCostChecks } from './run-cost.ts'
 import { webRoot } from './build.ts'
@@ -80,6 +80,47 @@ async function appearance(page: Page, directory: string) {
   assert.deepEqual(counts, ['Unknown', '256', 'Unknown', '143', '34'])
   assert.match(await usage.innerText(), /partial coverage/u)
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+}
+
+async function overflow(page: Page, summary: Locator) {
+  const settle = () => page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) })
+  }))
+  const output = summary.locator('pre')
+  const expand = summary.getByRole('button', { name: 'Expand full JSON' })
+  const collapse = summary.getByRole('button', { name: 'Collapse JSON' })
+  const cue = summary.getByText('More JSON continues below. Scroll this region or expand it.')
+  await page.setViewportSize({ width: 320, height: 400 })
+  await expand.waitFor()
+
+  assert.equal(await output.getAttribute('aria-describedby'), await cue.getAttribute('id'))
+  assert.equal(await expand.getAttribute('aria-controls'), await output.getAttribute('id'))
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+  assert(await output.evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).maxHeight !== 'none'))
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await output.focus()
+  await page.keyboard.press('PageDown')
+  const scrolled = await page.waitForFunction(() => (document.activeElement?.scrollTop ?? 0) > 0)
+  await scrolled.dispose()
+
+  assert(await output.evaluate(el => el === document.activeElement && el.scrollTop > 0))
+  await expand.press('Enter')
+  await collapse.waitFor()
+  await settle()
+
+  assert(await collapse.evaluate(el => el === document.activeElement && el.getAttribute('aria-expanded') === 'true'))
+  assert(await output.evaluate(el => getComputedStyle(el).maxHeight === 'none' && el.scrollHeight <= el.clientHeight + 1))
+  assert.equal(await output.getAttribute('aria-describedby'), null)
+  assert.equal(await cue.count(), 0)
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await page.keyboard.press('Enter')
+  await expand.waitFor()
+  await settle()
+
+  assert(await expand.evaluate(el => el === document.activeElement))
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+  assert(await output.evaluate(el => el.scrollHeight > el.clientHeight))
+  await page.setViewportSize({ width: 320, height: 900 })
 }
 
 function refusal(status: number, code: string) {
@@ -218,6 +259,7 @@ export async function runResultChecks(directory: string) {
 
       assert.deepEqual(JSON.parse(await output.innerText()), nested)
     }
+    await overflow(page, summary)
 
     const before = reads
     finished = false

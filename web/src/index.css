@@ -52,6 +52,7 @@ p {
   --muted: light-dark(#525d6a, #b6becc);
   --accent: light-dark(#155ab2, #89bdff);
   --positive: light-dark(#06754d, #75dfb3);
+  --danger: light-dark(#ba2424, #ff9c9c);
   --attention: light-dark(#865400, #ffc46e);
   --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
@@ -115,6 +116,7 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .run-timeline button:hover { background: var(--fill-gray); }
 .run-timeline button:disabled, .run-timeline button[aria-disabled="true"] { cursor: wait; }
 .run-timeline :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.run-timeline :is(a[href], button, summary, input, select, textarea, [tabindex]) { scroll-margin-block: 8px; }
 
 .run-brand {
   display: flex;
@@ -389,7 +391,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .run-state { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); }
 .run-state svg { flex: none; }
 .run-state[data-shape="success"] { color: var(--positive); }
-.run-state[data-shape="failure"] { color: light-dark(#ba2424, #ff9c9c); }
+.run-state[data-shape="failure"] { color: var(--danger); }
 .run-state:is([data-shape="cancelled"], [data-shape="inactive"], [data-shape="unknown"]) { color: var(--muted); }
 .output-heading { margin: 10px 0 16px; align-items: baseline; }
 .output-heading h2 { font-size: 24px; line-height: 32px; }
@@ -476,6 +478,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .graph-toolbar h2 { font-size: 18px; }
 .graph-toolbar button { order: 1; margin-left: auto; }
 .graph-toolbar span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.graph-catalog p[role="status"] code { display: inline; }
 .graph-catalog ul { margin: 20px 0; list-style: none; padding: 0; max-width: 48rem; }
 .graph-catalog li button {
   display: flex;
@@ -591,3 +594,16 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .review-decision { border-top: 1px solid var(--line-gray); }
 }
 .inbox p code, .inbox h3 code { display: inline; }
+
+.json-evidence { min-width: 0; }
+.run-timeline .json-evidence pre[data-expanded] { max-height: none; }
+.json-evidence[data-clipped] pre { border-bottom: 2px dashed var(--line-gray); }
+.run-timeline .json-overflow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: -4px 0 12px;
+}
+.run-timeline .json-overflow p { flex: 1 1 14rem; min-width: 0; margin: 0; color: var(--muted); font-size: 13px; }
+.run-timeline .json-overflow button { flex: none; }

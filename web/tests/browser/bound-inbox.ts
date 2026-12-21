@@ -89,6 +89,33 @@ export async function boundInboxChecks(output: string) {
     await appearance(page, output, 'bound-review')
     await checkRecheck(page, submit, button('Refresh'), page.getByRole('region', { name: 'Changed paths' }))
 
+    const paths = Array.from({ length: 40 }, (_, index) => 'queries/report-' + String(index) + '.sql')
+    current = { ...entry, target_ref: { ...target, changed_paths: paths } }
+    await button('Refresh').press('Enter')
+    await page.getByText('Changed paths (40)').press('Enter')
+    const expand = button('Expand full JSON')
+    const collapse = button('Collapse JSON')
+
+    await expand.press('Enter')
+    await checkRecheck(page, submit, button('Refresh'), collapse)
+
+    assert.equal(await collapse.getAttribute('aria-expanded'), 'true')
+    assert.equal(await page.getByRole('region', { name: 'Changed paths' }).innerText(), paths.join('\n'))
+
+    await collapse.press('Enter')
+    await checkRecheck(page, submit, button('Refresh'), expand)
+
+    assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+
+    await expand.focus()
+    current = entry
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.getByText('Changed paths (2)').waitFor()
+    await expand.waitFor({ state: 'detached' })
+
+    assert(await page.getByRole('region', { name: 'Changed paths' }).evaluate(el => el === document.activeElement))
+
     await feedback.fill('Checked the report')
     const offset = await page.evaluate(() => scrollY)
     const focus = async () => {

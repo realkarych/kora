@@ -84,6 +84,12 @@ function reviewRequested(events: RunEvent[], wait: RunEvent) {
     && events.find(event => event.node_instance_id === node && event.kind.startsWith('node.')) === wait
 }
 
+function claimed(events: RunEvent[], queued: RunEvent) {
+  const latest = events.find(event => event.node_instance_id === queued.node_instance_id)
+  return queued.kind === 'node.queued' && latest?.kind === 'attempt.claimed'
+    && queued.attempt_id !== null && latest.attempt_id === queued.attempt_id
+}
+
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
   const list = useRef<HTMLUListElement>(null)
   useLayoutEffect(() => {
@@ -113,6 +119,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
         const stepId = 'step-' + event.id
         return <li key={node}>
           <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
+          {claimed(events, event) && <span className="step-claim">Attempt claimed</span>}
           {final && <code>{result.node_path}</code>}
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
             aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>

@@ -106,8 +106,13 @@ body:has(.inspection[open]) { overflow: hidden; }
 .artifact-row span[aria-hidden] { position: absolute; right: 10px; top: 16px; font-size: 20px; color: var(--accent); }
 .inspection-body .impact { padding: 12px; background: var(--fill-gray); grid-template-columns: 1fr auto; }
 .impact dd { font-weight: bold; font-variant-numeric: tabular-nums; }
-.inspection-body .confirm-cancel { color: var(--canvas); background: var(--text); font-weight: bold; }
-.inspection-body .confirm-cancel:hover { background: var(--text); text-decoration: underline; }
+.inspection-body .confirm-cancel {
+  color: var(--canvas);
+  background: var(--danger);
+  border-color: var(--danger);
+  font-weight: bold;
+}
+.inspection-body .confirm-cancel:hover { background: var(--danger); text-decoration: underline; }
 .draft-list h3 code { font-size: 15px; line-height: 22px; }
 .draft-list a { display: inline-block; padding-block: 10px; color: var(--accent); text-underline-offset: 3px; }
 .draft-state { color: var(--positive); }
