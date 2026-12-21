@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -14,12 +15,19 @@ from kora.api.run_result_route import RunResultUnavailable
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.conformance.common import context_for
+from kora.db.artifact_reads import (
+    ARTIFACT_JSON_MAX_DEPTH,
+    PREVIEW_MAX_BYTES,
+    read_artifact_detail,
+)
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import artifact_version, attempt, run, usage_record, worker
 from kora.engine.locks import TransitionLocks
 from kora.ir import ErrorClass
 from kora.ir.graph_json import ObjectReader
+from kora.ir.json import JsonObject
+from kora.ir.structured_json import encode_snapshot
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
 from kora.models.worker_claims import WorkerClaim
@@ -29,6 +37,7 @@ from kora.plugins.harness.codex.personal_result import (
     PersonalResult,
     PersonalUsageSink,
     prepare_personal_result,
+    source_digest,
 )
 from kora.plugins.harness.codex.terminal_result import TerminalResult
 from kora.plugins.harness.codex.usage_events import CodexUsageEvents, UsageStamp
@@ -39,6 +48,7 @@ from kora.protocols.evidence import (
     NormalCompletionQuiescence,
 )
 from kora.protocols.harness import OutputCandidate, ResultData
+from kora.protocols.storage_models import ContentRef
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.agent_artifacts import (
@@ -302,6 +312,77 @@ async def test_pair_is_atomic_and_read_uses_persisted_usage_without_source(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["exact", "oversized", "deep", "nul"])
+async def test_published_summary_preview_bounds(
+    case: Case, database: Database, boundary: str
+) -> None:
+    claim = case.claim
+    summary, session = case.artifacts
+    text = "Ж" * ((PREVIEW_MAX_BYTES - len(b'{"text":""}')) // 2) + "x"
+    value: JsonObject = {"text": text}
+    data = encode_snapshot(value)
+    assert len(data) == PREVIEW_MAX_BYTES
+    if boundary == "oversized":
+        data = encode_snapshot({"text": text + "x"})
+    elif boundary == "deep":
+        data = (
+            b'{"text":'
+            + b"[" * ARTIFACT_JSON_MAX_DEPTH
+            + b"]" * ARTIFACT_JSON_MAX_DEPTH
+            + b"}"
+        )
+    elif boundary == "nul":
+        data = encode_snapshot({"text": "\x00"})
+    digest = sha256(data).hexdigest()
+    ref = ContentRef.model_validate_json(summary.storage_ref)
+    address = ref.address.model_copy(update={"payload_digest": "sha256:" + digest})
+    content = ref.model_copy(update={"address": address, "total_size": len(data)})
+    changed = replace(
+        summary,
+        digest=digest,
+        payload_digest=digest,
+        size=len(data),
+        payload=data,
+        storage_ref=content.canonical_bytes().decode("ascii"),
+    )
+    binding = source_digest(
+        claim.attempt_id,
+        claim.node_path,
+        case.descriptor.digest,
+        case.result.model,
+        digest,
+        session.digest,
+    )
+    await case.execution.seal(claim, case.principal, case.descriptor)
+
+    async with database.transaction() as connection:
+        await TransitionLocks(connection).acquire_run(claim.run_id)
+        await case.save_usage(connection)
+        await case.records.publish(
+            connection, claim, (changed, session), source_binding_digest=binding
+        )
+    async with database.read_transaction() as reader:
+        row = (
+            await reader.execute(
+                select(artifact_version.c.id, artifact_version.c.inline).where(
+                    artifact_version.c.output_name == "summary"
+                )
+            )
+        ).one()
+        detail = await read_artifact_detail(
+            reader, claim.namespace_id, row.id, include_preview=True
+        )
+
+    assert detail is not None
+    assert detail.summary.payload_digest == digest
+    assert detail.summary.size == len(data)
+    assert detail.preview_source == ("inline" if boundary == "exact" else None)
+    assert detail.preview == row.inline == (value if boundary == "exact" else None)
+    assert detail.preview_redacted is False
+    assert detail.preview_truncated is False
+
+
+@pytest.mark.asyncio
 async def test_cancelled_and_invalid_publication_leave_no_records(
     case: Case, database: Database
 ) -> None:
@@ -326,10 +407,13 @@ async def test_cancelled_and_invalid_publication_leave_no_records(
             replace(summary, attempt_id="other"),
             replace(summary, contract_digest="f" * 64),
             replace(summary, storage_ref=session.storage_ref),
+            replace(summary, payload=None),
+            replace(summary, payload=b"{}"),
+            replace(summary, payload=b"x" * summary.size),
         ):
             with pytest.raises(RunResultUnavailable):
                 await replace(case, artifacts=(changed, session)).publish(connection)
-        changed_session = replace(session, session_payload=b"{}")
+        changed_session = replace(session, payload=b"{}")
         with pytest.raises(RunResultUnavailable):
             await replace(case, artifacts=(summary, changed_session)).publish(
                 connection

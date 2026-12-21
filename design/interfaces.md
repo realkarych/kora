@@ -288,6 +288,8 @@ All three endpoints forbid caching, recheck current namespace grants on every re
 | `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access and accepts no query parameters. Each of `validation_result`, `digest_selection` and the JSON preview has a 16 KiB limit and maximum depth of 32. Viewing the preview requires result (`transcripts`) access. |
 | `GET /artifacts/{art}/lineage` | `kora lineage art_ID --direction upstream\|downstream [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_lineage` (`namespace`, `artifact_id`, `direction`, optional `limit`, `cursor`) | Requires read access. `direction` is required (`upstream` or `downstream`). `limit` 1–100 (default 100), scoped keyset cursor in ascending `(input_name, peer_artifact_id)` order. Returns edges only when both anchor and peer are published in the requested namespace. |
 
+Newly published `StructuredOutput` summaries and reports can include a complete inline preview. A published summary remains inspectable if a later step fails. When publication omits an over-limit value, there is no preview source. Truncation indicates that an existing source exceeded the read limits.
+
 Artifact detail always includes all four preview fields. Interpret the flags and source together, since a complete JSON value can itself be `null`.
 
 | Preview state | `preview_redacted` | `preview_truncated` | `preview_source` | `preview` |

@@ -10,6 +10,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.artifact_reads import ARTIFACT_JSON_MAX_DEPTH, PREVIEW_MAX_BYTES
 from kora.db.cost_reads import (
     COVERAGE_BYTE_LIMIT,
     CostReadRefused,
@@ -60,9 +61,16 @@ from kora.ir.feedback import (
 )
 from kora.ir.graph_json import GraphValueRejected, TextBudget
 from kora.ir.inbox import inbox_step
-from kora.ir.json import JsonObject
+from kora.ir.json import (
+    CanonicalBudget,
+    JsonObject,
+    JsonShapeError,
+    JsonValue,
+    parse_value,
+)
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
+from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.observability.errors import raise_safe
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
@@ -87,8 +95,7 @@ class AgentArtifact:
     storage_ref: str
     validation_result: JsonObject
     digest_selection: JsonObject
-    session_payload: bytes | None = None
-    summary_payload: bytes | None = None
+    payload: bytes | None = None
     version_id: str | None = None
 
 
@@ -727,6 +734,29 @@ async def read_report_records(
     return SavedReport(source, report, receipt)
 
 
+def _verified_payload(item: AgentArtifact) -> bytes:
+    data = item.payload
+    if (
+        type(data) is not bytes
+        or len(data) != item.size
+        or sha256(data).hexdigest() != item.payload_digest
+    ):
+        raise AgentRecordsRefused()
+    return data
+
+
+def _inline_preview(data: bytes) -> JsonValue:
+    value = decode_strict_json(data, PREVIEW_MAX_BYTES, ARTIFACT_JSON_MAX_DEPTH)
+    if isinstance(value, JsonRefusal):
+        return None
+    try:
+        return parse_value(
+            value, ARTIFACT_JSON_MAX_DEPTH, 1, CanonicalBudget(PREVIEW_MAX_BYTES)
+        )
+    except JsonShapeError:
+        return None
+
+
 async def publish_agent_records(
     connection: AsyncConnection,
     publication: AgentPublication,
@@ -791,15 +821,12 @@ async def publish_agent_records(
                 "script_revision" if publication.kind == "command" else "model",
             )
         }
-        data = artifacts[1].session_payload
-        if (
-            publication.source_binding_digest != validation["source_binding_digest"]
-            or any(item.validation_result != expected for item in artifacts)
-            or type(data) is not bytes
-            or len(data) != artifacts[1].size
-            or sha256(data).hexdigest() != artifacts[1].payload_digest
-        ):
+        if publication.source_binding_digest != validation[
+            "source_binding_digest"
+        ] or any(item.validation_result != expected for item in artifacts):
             raise AgentRecordsRefused()
+        structured = _verified_payload(artifacts[0])
+        data = _verified_payload(artifacts[1])
         lineage_source: ReportSource | None = None
         if publication.kind == "command":
             saved = await read_agent_records(
@@ -842,6 +869,9 @@ async def publish_agent_records(
                         "digest": item.digest,
                         "storage_ref": item.storage_ref,
                         "size": item.size,
+                        "inline": _inline_preview(structured)
+                        if item.type_name == "StructuredOutput"
+                        else None,
                         "payload_digest": item.payload_digest,
                         "status": "published",
                         "payload_state": "present",
