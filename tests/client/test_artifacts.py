@@ -51,7 +51,7 @@ class SeededArtifacts:
     downstream_id: str
 
 
-async def _seed(database: Database) -> SeededArtifacts:
+async def seed_artifacts(database: Database) -> SeededArtifacts:
     async with database.transaction() as writer:
         seed = Seeder(writer)
         ns = await seed.namespace("default")
@@ -128,7 +128,7 @@ async def _seed(database: Database) -> SeededArtifacts:
     return SeededArtifacts(ns, run_id, up_id, down_id)
 
 
-def _app(database: Database, capture: Capture) -> ApiExchange:
+def artifact_app(database: Database, capture: Capture) -> ApiExchange:
     clock = AuthorityClock(START)
     return create_application(
         StaticTokenAuthenticator({}, database),
@@ -149,9 +149,9 @@ def _context() -> ServerRequestContext[object]:
 async def test_cli_client_and_mcp_parity_for_artifacts_and_lineage(
     database: Database, api_capture: Capture
 ) -> None:
-    seeded = await _seed(database)
+    seeded = await seed_artifacts(database)
     await token(database, seeded.namespace_id, transcripts=True)
-    app = _app(database, api_capture)
+    app = artifact_app(database, api_capture)
     tools_names = ("kora_artifacts", "kora_artifact", "kora_lineage")
 
     async with KoraClient(
@@ -231,11 +231,24 @@ async def test_cli_client_and_mcp_parity_for_artifacts_and_lineage(
         artifact = f"art_{seeded.downstream_id}"
         cli_page = await kora(["artifacts", run, "--limit", "1", "--json"], env)
         cli_detail = await kora(["artifact", artifact, "--json"], env)
+        human_page = await kora(["artifacts", run], env)
+        human_detail = await kora(["artifact", artifact], env)
         cli_lineage = await kora(
             ["lineage", artifact, "--direction", "upstream", "--json"], env
         )
 
     assert (cli_page.code, cli_detail.code, cli_lineage.code) == (0, 0, 0)
+    assert human_page.code == human_detail.code == 0
+    assert human_page.stderr == human_detail.stderr == b""
+    assert f"node=draft {page_client.response.items[0].node_instance_id}" in (
+        human_page.stdout.decode()
+    )
+    assert f"node=report {detail_client.response.node_instance_id}" in (
+        human_page.stdout.decode()
+    )
+    assert f"Step  report\nNode  {detail_client.response.node_instance_id}" in (
+        human_detail.stdout.decode()
+    )
     assert json.loads(cli_page.stdout) == page_client.document
     assert json.loads(cli_detail.stdout) == detail_client.document
     assert json.loads(cli_lineage.stdout) == upstream_client.document
@@ -249,6 +262,9 @@ async def test_cli_client_and_mcp_parity_for_artifacts_and_lineage(
     assert page_client.response.next_cursor is not None
     assert len(page_next.response.items) == 1
     assert page_next.response.next_cursor is None
+    assert page_client.response.items[0].node_path == "draft"
+    assert detail_client.response.node_path == "report"
+    assert upstream_client.response.items[0].artifact.node_path == "draft"
     assert detail_client.response.preview == {"topics": ["billing"]}
     assert detail_client.response.preview_redacted is False
     assert [
@@ -270,9 +286,9 @@ async def test_cli_client_and_mcp_parity_for_artifacts_and_lineage(
 async def test_client_rejects_invalid_target_and_redacts_without_transcripts(
     database: Database, api_capture: Capture
 ) -> None:
-    seeded = await _seed(database)
+    seeded = await seed_artifacts(database)
     await token(database, seeded.namespace_id, transcripts=False)
-    app = _app(database, api_capture)
+    app = artifact_app(database, api_capture)
 
     async with KoraClient(
         "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
@@ -290,9 +306,9 @@ async def test_client_rejects_invalid_target_and_redacts_without_transcripts(
 async def test_client_rejects_substituted_run_id_in_artifact_page(
     database: Database, api_capture: Capture
 ) -> None:
-    seeded = await _seed(database)
+    seeded = await seed_artifacts(database)
     await token(database, seeded.namespace_id, transcripts=True)
-    app = _app(database, api_capture)
+    app = artifact_app(database, api_capture)
     async with KoraClient(
         "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
     ) as source:

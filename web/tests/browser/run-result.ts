@@ -145,7 +145,7 @@ async function overflow(page: Page, summary: Locator) {
 function refusal(status: number, code: string, details: Record<string, string> = {}) {
   return { status, json: { error: {
     code, message: status === 401 ? 'Authentication is required.' : 'private error details',
-    location: null, details, request_id: 'req_synthetic', retryable: false,
+    location: null, details, request_id: 'req_synthetic', retryable: details.reason === 'run_in_progress',
   } } }
 }
 

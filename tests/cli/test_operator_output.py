@@ -195,6 +195,7 @@ async def test_result_conflicts_offer_status_specific_next_steps(
 ) -> None:
     error = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
     record = error.model_dump(mode="json")
+    record["error"]["retryable"] = reason == "run_in_progress"
     record["error"]["details"] = {
         "reason": reason,
         "next_action": "check_runs_or_events",
@@ -461,6 +462,7 @@ async def test_artifact_preview_precedes_digests_and_distinguishes_null(
         "id": identity,
         "run_id": RUN,
         "node_instance_id": "node_" + "2" * 26,
+        "node_path": "report@2.summarize" if source else None,
         "attempt_id": "att_" + "3" * 26,
         "output_name": "summary",
         "type_name": "StructuredOutput" if source else "AgentSession",
@@ -489,6 +491,9 @@ async def test_artifact_preview_precedes_digests_and_distinguishes_null(
     assert human.code == machine.code == 0
     assert json.loads(machine.stdout) == document
     text = human.stdout.decode()
+    assert human.stderr == machine.stderr == b""
+    assert ("Step  report@2.summarize\nNode  node_" in text) is bool(source)
+    assert "Step  None" not in text
     assert text.index(expected) < text.index("Digest")
     assert "\u202e" not in text
     assert "\x7f" not in text

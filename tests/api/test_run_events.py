@@ -1050,6 +1050,8 @@ async def test_safe_event_details_and_graph_across_clients(
         cases: tuple[tuple[str, JsonObject], ...] = (
             ("branch.selected", {"selected_targets": ["review", "notify"]}),
             ("attempt.failed", {"error_class": "nonzero_exit"}),
+            ("attempt.failed", {"reason": "unknown_candidate_id"}),
+            ("attempt.failed", {"reason": "duplicate_candidate_id"}),
             ("node.failed", {"reason": "config_error"}),
             ("run.failed", {"deadline": {"reason": "timeout"}}),
             ("run.cancelled", {"reason": "worker_shutdown"}),
@@ -1110,6 +1112,8 @@ async def test_safe_event_details_and_graph_across_clients(
     assert [item.reason for item in reversed(page.items)] == [
         None,
         "nonzero_exit",
+        "unknown_candidate_id",
+        "duplicate_candidate_id",
         "config_error",
         "timeout",
         "cancelled",
@@ -1120,6 +1124,9 @@ async def test_safe_event_details_and_graph_across_clients(
     ]
     assert b"node=internal targets=review, notify" in cli.stdout
     assert b"node=internal reason=nonzero_exit" in cli.stdout
+    assert b"node=internal reason=unknown_candidate_id" in cli.stdout
+    assert b"node=internal reason=duplicate_candidate_id" in cli.stdout
+    assert cli.stderr == b""
     assert cast("JsonObject", reply["result"])["structuredContent"] == remote.json()
     assert (
         OWNERSHIP_CANARY.encode()

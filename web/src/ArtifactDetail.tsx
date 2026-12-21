@@ -37,6 +37,7 @@ export default function ArtifactDetail({ item, follow }: Props) {
     <h3>Producer</h3>
     <dl>
       <dt>Run</dt><dd><code>{item.run_id}</code></dd>
+      {item.node_path && <><dt>Step</dt><dd><code>{item.node_path}</code></dd></>}
       <dt>Node</dt><dd><code>{item.node_instance_id}</code></dd>
       <dt>Attempt</dt><dd><code>{item.attempt_id ?? 'None recorded'}</code></dd>
       {item.worker_id && <><dt>Worker</dt><dd><code><ArtifactName value={item.worker_id} /></code></dd></>}

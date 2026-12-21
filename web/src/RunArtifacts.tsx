@@ -191,6 +191,7 @@ function ArtifactRow({ item, edge, open }: { item: Artifact; edge?: Edge; open: 
       <strong><ArtifactName value={item.output_name} /> <span>· <ArtifactName value={item.type_name} /></span></strong>
       <code>{item.id}</code>
       {edge && <code>{item.run_id}</code>}
+      {item.node_path && <span>Step <bdi>{item.node_path}</bdi></span>}
       <code>{item.node_instance_id}</code>
       <code>{item.attempt_id ?? 'No attempt recorded'}</code>
       <span>Published · {item.size} bytes · <ArtifactName value={item.payload_state} /></span>

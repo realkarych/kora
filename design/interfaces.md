@@ -28,7 +28,7 @@ The authenticated `/api/v1/openapi.json` describes bearer-protected operations w
 | Select a default | `PUT /api/v1/namespaces/{ns}/graphs/{graph}/default-version` | Check the expected current ID and switch future unpinned starts to an active release |
 | Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
 | Inspect a release | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the default or requested version, its number and its parameter schema |
-| Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
+| Start one run | `POST /api/v1/namespaces/{ns}/graphs/{graph}/runs` | Send `{"params": ...}` with an optional `graph_version` in the body and an optional `Idempotency-Key` header. Resolve an authorized version and record the start receipt. |
 | Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
@@ -85,7 +85,7 @@ kora trigger support_topic --namespace default --graph-version gv_ID \
   --param 'message="Late delivery"' --idempotency-key ticket-123 --json
 ```
 
-For authoring MCP, call `kora_compile` with the extracted `path` and `format` set to `json`. Save its successful `structuredContent` as JSON without reordering keys and pass that file's `path` to `kora_deploy`. Use [operating MCP](#start-a-published-graph) for inspection and submission.
+For authoring MCP, call `kora_compile` with the extracted Python file’s `path` and `format` set to `json`. On success, write the compiled document in `structuredContent` to a local JSON file without reordering keys. Call `kora_deploy` with that file’s path, such as `{"path": "/work/release/graph.json"}`. The deploy tool reads the compiled file itself. Use [operating MCP](#start-a-published-graph) for inspection and submission.
 
 For an existing compiled YAML definition, use `kora deploy graph.yaml --json` or pass the same path to `kora_deploy`. Both clients accept one regular UTF-8 file up to 4 MiB. They read JSON first. The `.yaml` and `.yml` extensions also allow a single YAML 1.2 document with string keys and JSON values. Dates and timestamps stay strings. Quote text that resembles a boolean, number or null. Tags, anchors, aliases, merge keys, duplicate keys and nonfinite numbers are rejected locally.
 
@@ -125,6 +125,8 @@ kora open run_ID
 Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment or rollback can change the next lookup. Pinning the version preserves the schema you inspected.
 
 Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
+
+A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. Correct the inputs and resubmit with the same key.
 
 If concurrent starts on one API instance find no receipt for the same namespace, graph and key, the later request waits for the first within the five-second read budget. Each request checks authorization and the saved receipt. When the first creates a run (201), a matching request returns the same run ID (200). Different arguments return 409 (`API004`). A full backlog returns 409 (`API002`). If the wait expires or preparation is unavailable, retry the 503 (`API011`) with the same key and input.
 
@@ -234,7 +236,9 @@ Run and event pages report `invalid_cursor` for an invalid or mismatched cursor,
 
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
-Use `kora events run_ID` or operating MCP `kora_runs` with `mode="events"` for the history. Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. Public [run events](../src/kora/models/run_events.py) include the event ID, kind, time, actor, run ID and any node instance and attempt IDs. An event may also include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. A report that selects an unknown or repeated candidate records `unknown_candidate_id` or `duplicate_candidate_id` on the failed attempt, node and run. A service shutdown that interrupts a worker records `worker_shutdown` on those events. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
+Read history with `kora events run_ID` or operating MCP `kora_runs` with `mode="events"`, `namespace` and `run_id`. If you have only the run ID, call `kora_session` with `{}` to find accessible namespaces. Select the run’s namespace and follow `next_cursor` with `cursor` for older events. Graph, target, time and status filters apply only to `mode="list"`.
+
+Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. Public [run events](../src/kora/models/run_events.py) include the event ID, kind, time, actor, run ID and any node instance and attempt IDs. An event may also include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. A report that selects an unknown or repeated candidate records `unknown_candidate_id` or `duplicate_candidate_id` on the failed attempt, node and run. A service shutdown that interrupts a worker records `worker_shutdown` on those events. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
 
 The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
 
@@ -291,6 +295,8 @@ Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace
 
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
+The [local Codex harness](data.md#cost-of-one-useful-result) reports `completeness=partial` even when `observation_gap_attempts` and `attribution_gap_attempts` are both zero. Kora detected no gaps in those cases, but token snapshots cannot prove they cover the whole turn. Treat the counts as a known subtotal. Pricing is independent of coverage. Subscription-only usage is `not_billable` and has no USD estimate.
+
 A run outside the selected namespace returns 404. Reads have five seconds, 2,048 joined rows and 1 MiB of JSON. An attempt without model rows occupies one row. Exceeding the bounds returns a conflict. Invalid or unsupported legacy accounting data fails the read. The [offline tests](../tests/api/test_run_cost.py) reopen both metadata databases after a failed attempt, successful retry and discarded alternative, compare the clients and revoke access.
 
 ### Inspect external actions
@@ -323,7 +329,7 @@ All three endpoints forbid caching, recheck current namespace grants on every re
 | `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access and accepts no query parameters. Each of `validation_result`, `digest_selection` and the JSON preview has a 16 KiB limit and maximum depth of 32. Viewing the preview requires result (`transcripts`) access. |
 | `GET /artifacts/{art}/lineage` | `kora lineage art_ID --direction upstream\|downstream [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_lineage` (`namespace`, `artifact_id`, `direction`, optional `limit`, `cursor`) | Requires read access. `direction` is required (`upstream` or `downstream`). `limit` 1–100 (default 100), scoped keyset cursor in ascending `(input_name, peer_artifact_id)` order. Returns edges only when both anchor and peer are published in the requested namespace. |
 
-Artifact summaries, details and the peer summary on each lineage edge include the producer’s optional `node_path`. The path uses the same bounds as a run event and is null when unavailable or invalid. It identifies a node in the artifact’s own run.
+Artifact summaries, details and the peer summary on each lineage edge include the producer’s optional `node_path`. The path uses the same bounds as a run event and is null when unavailable or invalid. It identifies a node in the artifact’s own run. The CLI and console show the step path alongside the node instance ID when available. Both MCP output formats preserve the path.
 
 Newly published `StructuredOutput` summaries and reports can include a complete inline preview. A published summary remains inspectable if a later step fails. When publication omits an over-limit value, there is no preview source. Truncation indicates that an existing source exceeded the read limits.
 

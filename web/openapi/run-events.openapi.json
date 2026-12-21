@@ -384,7 +384,9 @@
           "invalid_topic",
           "unknown_message_id",
           "duplicate_message_id",
-          "missing_message_id"
+          "missing_message_id",
+          "unknown_candidate_id",
+          "duplicate_candidate_id"
         ],
         "title": "ExecutionFailureReason",
         "type": "string"
@@ -520,7 +522,7 @@
           },
           "field_path": {
             "maxLength": 256,
-            "pattern": "^params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*$",
+            "pattern": "^(?:params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*|cursor|limit|follow|timezone)$",
             "title": "Field Path",
             "type": "string"
           },
@@ -561,7 +563,13 @@
           "duplicate_message_id",
           "duplicate_item_id",
           "invalid_text",
-          "byte_limit"
+          "byte_limit",
+          "number_precision",
+          "number_range",
+          "invalid_cursor",
+          "invalid_limit",
+          "unsupported_option",
+          "invalid_timezone"
         ],
         "title": "ParameterRule",
         "type": "string"
@@ -996,6 +1004,17 @@
         "title": "ValidationDetails",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "SessionCookie": {
+        "in": "cookie",
+        "name": "__Host-kora_session",
+        "type": "apiKey"
+      }
     }
   },
   "info": {
@@ -1100,6 +1119,14 @@
             "description": "Service Unavailable"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "SessionCookie": []
+          }
+        ],
         "summary": "Current Session"
       }
     },
@@ -1227,6 +1254,11 @@
             "description": "Service Unavailable"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Page"
       }
     },
@@ -1344,6 +1376,11 @@
             "description": "Service Unavailable"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Details"
       }
     },
@@ -1492,6 +1529,11 @@
             "description": "Service Unavailable"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Runeventroute"
       }
     },
@@ -1601,6 +1643,11 @@
             "description": "Service Unavailable"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Runinputsroute"
       }
     }

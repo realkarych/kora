@@ -53,13 +53,14 @@ LINEAGE_FINISHED = CATALOG.register(
 
 def format_artifact_page(page: ArtifactPage) -> str:
     """Format a page of artifact summaries for human-readable CLI output."""
-    lines = [
-        (
-            f"{instant_wire(item.created_at)} {item.id} {item.output_name} "
-            f"{item.type_name} {item.size}B {item.payload_state} {item.digest[:12]}"
+    lines: list[str] = []
+    for item in page.items:
+        step = f"node={item.node_path} " if item.node_path else ""
+        lines.append(
+            f"{instant_wire(item.created_at)} {item.id} {safe_text(item.output_name)} "
+            f"{safe_text(item.type_name)} {item.size}B {safe_text(item.payload_state)} "
+            f"{item.digest[:12]} {step}{item.node_instance_id}"
         )
-        for item in page.items
-    ]
     if page.next_cursor is not None:
         lines.append(f"Next cursor {page.next_cursor}")
     return "\n".join(lines) if lines else "No artifacts."
@@ -71,6 +72,7 @@ def format_artifact_detail(detail: ArtifactDetail) -> str:
     lines = [
         f"{detail.id} ({safe_text(detail.output_name)}: {name})",
         f"Run  {detail.run_id}",
+        *([f"Step  {detail.node_path}"] if detail.node_path else []),
         f"Node  {detail.node_instance_id}",
         f"Attempt  {detail.attempt_id or 'none'}",
         f"Status  {detail.status} ({safe_text(detail.payload_state)}, {detail.size}B)",

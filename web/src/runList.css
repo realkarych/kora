@@ -4,7 +4,7 @@
 .run-timeline .return-runs { margin: 12px 12px 0 0; }
 .run-list { margin-top: 20px; }
 .runs-toolbar, .runs-caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
-.run-list form[aria-label="Filter runs"] {
+.run-list .run-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
@@ -76,6 +76,6 @@
   .access-list:has(.run-choices) tr > :nth-child(3) { width: 34%; }
   .access-list:has(.run-choices) tr > :nth-child(2) { width: 32%; }
   .run-list li { grid-template-columns: minmax(0, 1fr); }
-  .run-list form[aria-label="Filter runs"] { padding: 12px; }
+  .run-list .run-filters { padding: 12px; }
   .run-list label:has([type="datetime-local"]) { flex-basis: 100%; }
 }

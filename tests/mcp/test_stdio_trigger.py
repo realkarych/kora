@@ -287,15 +287,18 @@ async def test_mcp_trigger(
 
 
 @pytest.mark.asyncio
-async def test_result_conflict_names_the_events_tool_and_retains_api_details() -> None:
+@pytest.mark.parametrize("reason", ["run_failed", "run_in_progress", "run_cancelled"])
+async def test_result_conflict_names_the_events_tool_and_retains_api_details(
+    reason: str,
+) -> None:
     document: JsonObject = {
         "error": {
             "code": "API002",
             "message": "Operation conflicts with current state.",
-            "details": {"reason": "run_failed", "next_action": "check_runs_or_events"},
+            "details": {"reason": reason, "next_action": "check_runs_or_events"},
             "request_id": "req_saved",
             "location": None,
-            "retryable": False,
+            "retryable": reason == "run_in_progress",
         }
     }
 

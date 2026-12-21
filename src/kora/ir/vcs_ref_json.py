@@ -76,30 +76,36 @@ def finite_float(token: str) -> float:
 
 
 class NumericParameterError(ValueError):
-    def __init__(self, rule: ParameterRule) -> None:
+    def __init__(self, rule: ParameterRule, message: str) -> None:
         self.rule = rule
         self.expected = {
             ParameterRule.NUMBER_PRECISION: "number preserving integer precision",
             ParameterRule.NUMBER_RANGE: "finite number within double range",
         }[rule]
-        super().__init__(rule.value)
+        super().__init__(message)
 
 
 def parameter_float(token: str) -> float:
     if len(token) > MAX_PARAMETER_FLOAT_CHARS:
-        raise NumericParameterError(ParameterRule.NUMBER_RANGE)
+        raise NumericParameterError(
+            ParameterRule.NUMBER_RANGE, "parameter number is too long"
+        )
     value = float(token)
     if not math.isfinite(value):
-        raise NumericParameterError(ParameterRule.NUMBER_RANGE)
+        raise NumericParameterError(ParameterRule.NUMBER_RANGE, "nonfinite JSON number")
     if not value.is_integer():
         return value
     if value == 0:
         if token.lower().partition("e")[0].strip("-0."):
-            raise NumericParameterError(ParameterRule.NUMBER_RANGE)
+            raise NumericParameterError(
+                ParameterRule.NUMBER_RANGE, "parameter number underflows to zero"
+            )
         return value
     integer = int(value)
     if Decimal(token) != integer or Decimal(repr(value)) != integer:
-        raise NumericParameterError(ParameterRule.NUMBER_PRECISION)
+        raise NumericParameterError(
+            ParameterRule.NUMBER_PRECISION, "parameter number loses integer precision"
+        )
     return value
 
 

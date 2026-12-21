@@ -137,7 +137,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       if (marker !== csrfToken()) { expire(); return false }
       return visit({ namespace, filters, cursor, selected, offset })
     }} />
-    <form aria-label="Filter runs" autoComplete="off" onSubmit={event => { event.preventDefault(); apply(draft) }}>
+    <form className="run-filters" aria-label="Filter runs" autoComplete="off" onSubmit={event => { event.preventDefault(); apply(draft) }}>
       <label>Graph<input maxLength={64} spellCheck={false} {...field('graph')} /></label>
       {!personal && <label>Target<input maxLength={256} spellCheck={false} {...field('target')} /></label>}
       <label>Status<select {...field('status')}><option value="">All statuses</option>

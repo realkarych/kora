@@ -18,12 +18,12 @@ const at = '2026-12-16T09:00:00.123456Z'
 const revision = 'b'.repeat(64)
 const source = {
   id: 'art_' + key(1), node_instance_id: 'node_' + key(2), attempt_id: 'att_' + key(3),
-  run_id: run, output_name: 'weekly_report', type_name: 'StructuredOutput',
+  run_id: run, node_path: 'report@2.rank', output_name: 'weekly_report', type_name: 'StructuredOutput',
   status: 'published', size: 2048, payload_state: 'present', contract_digest: '1'.repeat(64),
   digest: '2'.repeat(64), payload_digest: '3'.repeat(64), worker_id: 'worker-01', image_digest: null,
   created_at: at, updated_at: at,
 }
-const peer = { ...source, id: 'art_' + key(9), run_id: 'run_' + key(2), output_name: 'messages', attempt_id: null }
+const peer = { ...source, id: 'art_' + key(9), run_id: 'run_' + key(2), node_path: null, output_name: 'messages', attempt_id: null }
 const detail = {
   ...source, validation_result: { outcome: 'valid' }, digest_selection: { fields: [''] },
   preview: null, preview_redacted: false, preview_truncated: false, preview_source: 'inline',
@@ -170,11 +170,15 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await press(page, 'Show run artifacts')
   await output.waitFor()
+  assert.equal(await output.getByText(source.node_path, { exact: true }).count(), 1)
+  assert.equal(await output.getByText(source.node_instance_id, { exact: true }).count(), 1)
   await appearance(page, directory, 'artifact-list')
   await output.press('Enter')
   await preview.waitFor()
 
   assert.equal(await preview.innerText(), 'null')
+  assert.deepEqual(await dialog.locator('dl').first().locator('code').allTextContents(),
+    [run, source.node_path, source.node_instance_id, source.attempt_id, source.worker_id])
   assert(await dialog.locator('h2').evaluate(element => element === document.activeElement))
   assert.deepEqual(await dialog.locator('dl').nth(1).locator('code').allTextContents(),
     [source.contract_digest, source.digest, source.payload_digest])
@@ -186,6 +190,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await dialog.getByText(peer.run_id).waitFor()
 
     assert.equal(await preview.innerText(), 'null')
+    assert.equal(await dialog.getByText('Step', { exact: true }).count(), 0)
     await press(page, '← Back')
     await row.waitFor()
     assert(await row.evaluate(element => element === document.activeElement))
@@ -217,6 +222,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     [{ preview_truncated: true }, 'Preview truncated'],
     [{ run_id: peer.run_id }, 'CLT003'],
     [{ id: peer.id }, 'CLT003'],
+    [{ node_path: 'private\npath' }, 'CLT003'],
+    [{ node_path: undefined, preview_source: null }, 'No preview was recorded'],
+    [{ unexpected: 'private' }, 'CLT003'],
     [{ preview_redacted: true, preview: 'private' }, 'CLT003'],
     [{ preview: 'x'.repeat(16384) }, 'CLT003'],
     [{ preview: JSON.parse('['.repeat(32) + '0' + ']'.repeat(32)) as unknown }, 'CLT003'],

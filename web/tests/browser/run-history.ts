@@ -137,7 +137,7 @@ const evidence = {
   stage: 'certificate',
   checks: [] as string[],
   sessionReads: { started: 0, settled: 0, confirmed: 0 },
-  timers: { deadlines: 0, removed: 0, loading: 0, fired: 0, remaining: 0 },
+  timers: { deadlines: 0, removed: 0, loading: 0, polls: 0, fired: 0, remaining: 0 },
   diagnostics: { pageError: 0, warning: 0, error: 0, validatedReadTerminations: 0 },
   nativeSignIn: {
     step: 'start' as SignInStep,
@@ -925,12 +925,18 @@ async function retryEarlier(page: Page): Promise<void> {
     return response
   })
   await recoveryAppearance(page, 'recovered')
-  await checkPageRead(page, async (observed, began) => {
+  await withPageReads(page, eventPath, read => read(async (observed, began) => {
     await refresh(page).click()
-    const read = await observed
-    await latest(page, read, began)
-    return read.response
-  })
+    const latestRead = await observed
+    await latest(page, latestRead, began)
+    return latestRead.response
+  }, undefined, async () => {
+    await page.getByText('Refreshing…', { exact: true }).waitFor()
+    await assertPageRows(page, canonicalEarlierRows, 'UTC')
+    assert.equal(await page.locator('.history-notice').textContent(), '')
+    assert.equal(await page.locator('.history-freshness[data-stale=true]').count(), 0)
+  }))
+  assert.equal(await page.getByText('Refreshing…', { exact: true }).isVisible(), false)
   evidence.checks.push('earlier-retry-then-latest')
 }
 
@@ -1343,6 +1349,7 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
       const id = data.timerId
       if (typeof id !== 'number') continue
       if (event.name === 'TimerInstall') {
+        if (data.timeout === 2500) counters.polls++
         if (data.timeout !== 15_000 && data.timeout !== 1000) continue
         if (active.size >= 128 || active.has(id)) {
           rejectDiagnostic('timer-overlap', retryOnly ? 'event' : 'access')
@@ -1374,7 +1381,8 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
     assert.equal(counters.deadlines, navigating ? 6 : retryOnly || attemptHistory ? 3 : 14)
     assert.equal(counters.removed, counters.deadlines)
     if (retryOnly || navigating || attemptHistory) {
-      assert.equal(counters.loading, 3)
+      if (retryOnly) assert.deepEqual([counters.loading, counters.polls], [2, 1])
+      else assert.equal(counters.loading, 3)
       assert.equal(pendingReads.get(page)?.size, 0)
     } else assert(counters.loading > 0 && counters.fired > 0)
     assert.equal(active.size, 0)
