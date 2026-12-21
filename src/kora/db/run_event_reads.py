@@ -268,12 +268,21 @@ async def read_event_details(
 async def read_result_status(
     connection: AsyncConnection, namespace_id: str, run_id: str
 ) -> str | None:
-    statement = text("""
-        SELECT CASE WHEN status IN
-                    ('pending', 'running', 'failed', 'cancelled', 'succeeded')
-                    THEN status END
-        FROM run WHERE namespace_id = :ns AND id = :run
-    """)
+    statement = (
+        text("""
+            SELECT CASE WHEN status IN
+                        ('pending', 'running', 'failed', 'cancelled', 'succeeded')
+                        THEN status END
+            FROM main.run WHERE namespace_id = :ns AND id = :run
+        """)
+        if connection.dialect.name == SQLITE
+        else text("""
+            SELECT CASE WHEN status IN
+                        ('pending', 'running', 'failed', 'cancelled', 'succeeded')
+                        THEN status END
+            FROM run WHERE namespace_id = :ns AND id = :run
+        """)
+    )
     value: object = await connection.scalar(
         statement, {"ns": namespace_id, "run": run_id}
     )

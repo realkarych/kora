@@ -272,15 +272,20 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                         f"bad-params-{pos}",
                     )
                 assert refused.value.status == 422
-                field, rule = [
-                    ("params.messages", "required"),
-                    ("params.messages[1].id", "duplicate_message_id"),
-                    ("params", "additionalProperties"),
-                    ("params.messages[0].id", "invalid_id"),
+                field, rule, expectation = [
+                    ("params.messages", "required", "required field"),
+                    (
+                        "params.messages[1].id",
+                        "duplicate_message_id",
+                        "unique identifier",
+                    ),
+                    ("params", "additionalProperties", "no additional properties"),
+                    ("params.messages[0].id", "invalid_id", "identifier"),
                 ][pos]
                 assert json.loads(refused.value.content)["error"]["details"] == {
                     "field_path": field,
                     "rule": rule,
+                    "expected": expectation,
                 }
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(service.run())

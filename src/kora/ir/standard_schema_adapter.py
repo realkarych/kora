@@ -14,7 +14,8 @@ from referencing import Registry, Resource, Specification
 from referencing._core import Resolver
 from referencing.jsonschema import DRAFT202012
 
-from kora.ir.parameter_issue import ParameterIssue, ParameterRule
+from kora.ir.parameter_issue import MAX_EXPECTED_LENGTH, ParameterIssue, ParameterRule
+from kora.ir.schema_keywords import SIMPLE_TYPES
 from kora.ir.standard_schema_source import Sources
 from kora.ir.standard_schema_values import View
 
@@ -46,6 +47,44 @@ class Extend(Protocol):
         *,
         type_checker: TypeChecker,
     ) -> Factory: ...
+
+
+_BOUNDS = {
+    ParameterRule.MINIMUM: ">= ",
+    ParameterRule.MAXIMUM: "<= ",
+    ParameterRule.EXCLUSIVE_MINIMUM: "> ",
+    ParameterRule.EXCLUSIVE_MAXIMUM: "< ",
+    ParameterRule.MULTIPLE_OF: "multiple of ",
+    ParameterRule.MIN_LENGTH: "length >= ",
+    ParameterRule.MAX_LENGTH: "length <= ",
+    ParameterRule.MIN_ITEMS: "items >= ",
+    ParameterRule.MAX_ITEMS: "items <= ",
+    ParameterRule.MIN_PROPERTIES: "properties >= ",
+    ParameterRule.MAX_PROPERTIES: "properties <= ",
+}
+_EXPECTATIONS = {
+    ParameterRule.REQUIRED: "required field",
+    ParameterRule.ADDITIONAL_PROPERTIES: "no additional properties",
+    ParameterRule.UNIQUE_ITEMS: "unique items",
+    ParameterRule.ENUM: "enum",
+    ParameterRule.CONST: "const",
+    ParameterRule.ANY_OF: "at least one matching schema",
+    ParameterRule.ONE_OF: "exactly one matching schema",
+}
+
+
+def _expectation(rule: ParameterRule, argument: object) -> str | None:
+    if rule is ParameterRule.TYPE:
+        types = cast("list[object]", argument) if type(argument) is list else [argument]
+        names = [name for name in types if type(name) is str and name in SIMPLE_TYPES]
+        return " or ".join(names) if names and len(names) == len(types) else None
+    if rule in _BOUNDS and type(argument) in (int, Fraction):
+        number = (
+            repr(float(argument)) if isinstance(argument, Fraction) else str(argument)
+        )
+        expected = _BOUNDS[rule] + number
+        return expected if len(expected) <= MAX_EXPECTED_LENGTH else None
+    return _EXPECTATIONS.get(rule)
 
 
 def _parameter_issue(error: ValidationError) -> ParameterIssue:
@@ -93,7 +132,7 @@ def _parameter_issue(error: ValidationError) -> ParameterIssue:
                 and len(path) + len(missing) < 256
             ):
                 path += "." + missing
-    return ParameterIssue(path, rule)
+    return ParameterIssue(path, rule, _expectation(rule, error.validator_value))
 
 
 def boolean_decision(

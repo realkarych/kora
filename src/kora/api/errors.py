@@ -136,7 +136,9 @@ def parameter_error(issue: ParameterIssue, *, request_id: str) -> ApiErrorEnvelo
             code=ApiErrorCode.VALIDATION,
             message=MESSAGES[ApiErrorCode.VALIDATION],
             retryable=False,
-            details=ParameterDetails(field_path=issue.field_path, rule=issue.rule),
+            details=ParameterDetails(
+                field_path=issue.field_path, rule=issue.rule, expected=issue.expected
+            ),
             request_id=request_id,
         )
     )

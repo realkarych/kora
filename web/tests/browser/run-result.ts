@@ -84,10 +84,10 @@ async function appearance(page: Page, directory: string) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 }
 
-function refusal(status: number, code: string) {
+function refusal(status: number, code: string, details: Record<string, string> = {}) {
   return { status, json: { error: {
     code, message: status === 401 ? 'Authentication is required.' : 'private error details',
-    location: null, details: {}, request_id: 'req_synthetic', retryable: false,
+    location: null, details, request_id: 'req_synthetic', retryable: false,
   } } }
 }
 
@@ -266,6 +266,25 @@ export async function runResultChecks(directory: string) {
       } else assert.equal(request.failure(), null)
     }
 
+    const conflicts = [
+      ['run_in_progress', 'The run is still in progress. No result has been saved yet. Check Runs or events for updates.'],
+      ['run_failed', 'The run failed without saving a result. Check Runs or events for details.'],
+      ['run_cancelled', 'The run was cancelled without saving a result. Check Runs or events for details.'],
+      ['read_projection_too_large', 'The saved result exceeded the read limit.'],
+    ] as const
+    for (const [reason, message] of conflicts) {
+      const details: Record<string, string> = reason === 'read_projection_too_large'
+        ? { reason, run_id: first } : { reason, next_action: 'check_runs_or_events' }
+      respond = route => route.fulfill(refusal(409, 'API002', details))
+
+      await summary.getByRole('button', { name: 'Retry result' }).click()
+      const failure = summary.locator('p').filter({ hasText: 'API002' })
+      await failure.waitFor()
+
+      assert.equal(await failure.innerText(), `API002 ${message} Request req_synthetic`)
+      assert.equal(await output.count(), 0)
+    }
+
     for (const [status, code] of [[404, 'API001'], [403, 'API005'], [401, 'API009']] as const) {
       respond = route => route.fulfill(refusal(status, code))
 
@@ -280,7 +299,8 @@ export async function runResultChecks(directory: string) {
     assert.equal(failed.length, expectedAborts.length)
     expectedAborts.forEach((request, index) => { assert.equal(failed[index], request) })
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
-      'http', 'console', ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
+      'http', 'console', ...expectedAborts.map(() => 'requestfailed'),
+      ...conflicts.flatMap(() => ['http', 'console']), 'http', 'console', 'http', 'console', 'http', 'console',
     ])
     await context.close()
   } finally {

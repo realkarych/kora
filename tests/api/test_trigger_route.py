@@ -490,19 +490,35 @@ async def test_trigger_route_refuses_while_preparation_is_busy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("params", "path", "rule"),
+    ("params", "path", "rule", "expected"),
     [
-        ({}, "params.messages", "required"),
-        ({"messages": INPUT_POISON}, "params.messages", "type"),
-        ({"messages": [{"id": 1}, {}]}, "params.messages[1].id", "required"),
-        ({"messages": [{"id": INPUT_POISON}]}, "params.messages[0].id", "type"),
+        ({}, "params.messages", "required", "required field"),
+        ({"messages": INPUT_POISON}, "params.messages", "type", "array"),
+        (
+            {"messages": [{"id": 1}, {}]},
+            "params.messages[1].id",
+            "required",
+            "required field",
+        ),
+        (
+            {"messages": [{"id": INPUT_POISON}]},
+            "params.messages[0].id",
+            "type",
+            "integer",
+        ),
         (
             {"messages": [{"id": 1, KEY_POISON: INPUT_POISON}]},
             "params.messages[0]",
             "additionalProperties",
+            "no additional properties",
         ),
-        ({"messages": [], KEY_POISON: INPUT_POISON}, "params", "type"),
-        ({"messages": [], KEY_POISON: {"id": INPUT_POISON}}, "params", "type"),
+        ({"messages": [], KEY_POISON: INPUT_POISON}, "params", "type", "integer"),
+        (
+            {"messages": [], KEY_POISON: {"id": INPUT_POISON}},
+            "params",
+            "type",
+            "integer",
+        ),
     ],
 )
 async def test_trigger_schema_refusals_only_expose_declared_paths(
@@ -513,6 +529,7 @@ async def test_trigger_schema_refusals_only_expose_declared_paths(
     params: JsonObject,
     path: str,
     rule: str,
+    expected: str,
 ) -> None:
     headers, namespace_id = await user(database)
     ir = skeleton_ir()
@@ -539,7 +556,11 @@ async def test_trigger_schema_refusals_only_expose_declared_paths(
     assert response.status_code == 422
     error = error_of(response).error
     assert error.code == "API003"
-    assert error.details.model_dump(mode="json") == {"field_path": path, "rule": rule}
+    assert error.details.model_dump(mode="json") == {
+        "field_path": path,
+        "rule": rule,
+        "expected": expected,
+    }
     rendered = response.text + str(api_capture.finish())
     assert all(marker not in rendered for marker in (INPUT_POISON, KEY_POISON, POISON))
     assert await empty(database)
@@ -600,7 +621,11 @@ async def test_trigger_parameter_details_match_cli_and_mcp(
     for envelope in (json.loads(cli.stdout), child(result, "structuredContent")):
         error = child(envelope, "error")
         assert error["code"] == "API003"
-        assert error["details"] == {"field_path": "params.amount", "rule": "type"}
+        assert error["details"] == {
+            "field_path": "params.amount",
+            "rule": "type",
+            "expected": "integer",
+        }
     assert INPUT_POISON.encode() not in cli.stdout + cli.stderr + stderr
     assert INPUT_POISON not in str(response) + str(api_capture.finish())
     assert await empty(database)

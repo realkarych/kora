@@ -6,15 +6,22 @@ from typing import cast
 
 MAX_INPUT_BYTES = 1024 * 1024
 MAX_MESSAGES = 1000
+_ITEMS_EXPECTED = f"array of 1..{MAX_MESSAGES} items"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _TOPICS = ("billing", "delivery")
 
 
 class FeedbackInvalid(ValueError):
-    def __init__(self, rule: str = "schema", field_path: str = "params") -> None:
+    def __init__(
+        self,
+        rule: str = "schema",
+        field_path: str = "params",
+        expected: str | None = None,
+    ) -> None:
         super().__init__()
         self.rule = rule
         self.field_path = field_path
+        self.expected = expected
 
 
 REPORT_FAILURES = (
@@ -27,28 +34,29 @@ REPORT_FAILURES = (
 
 def _object(value: object, fields: set[str], path: str = "params") -> dict[str, object]:
     if type(value) is not dict:
-        raise FeedbackInvalid("type", path)
+        raise FeedbackInvalid("type", path, "object")
     if value.keys() != fields:
         for name in sorted(fields):
             if name not in value:
-                raise FeedbackInvalid("required", f"{path}.{name}")
-        raise FeedbackInvalid("additionalProperties", path)
+                raise FeedbackInvalid("required", f"{path}.{name}", "required field")
+        raise FeedbackInvalid("additionalProperties", path, "no additional properties")
     return cast(dict[str, object], value)
 
 
 def _items(value: object, maximum: int, path: str = "params") -> list[object]:
+    expected = _ITEMS_EXPECTED if maximum == MAX_MESSAGES else None
     if type(value) is not list:
-        raise FeedbackInvalid("type", path)
+        raise FeedbackInvalid("type", path, expected)
     if not value:
-        raise FeedbackInvalid("minItems", path)
+        raise FeedbackInvalid("minItems", path, expected)
     if len(cast(list[object], value)) > maximum:
-        raise FeedbackInvalid("maxItems", path)
+        raise FeedbackInvalid("maxItems", path, expected)
     return cast(list[object], value)
 
 
 def _identifier(value: object, path: str = "params") -> str:
     if type(value) is not str or not _IDENTIFIER.fullmatch(value):
-        raise FeedbackInvalid("invalid_id", path)
+        raise FeedbackInvalid("invalid_id", path, "identifier")
     return value
 
 
@@ -60,7 +68,9 @@ def _customers(data: object) -> dict[str, str]:
         message = _object(item, {"id", "customer_id", "text"}, path)
         identity = _identifier(message["id"], path + ".id")
         if identity in customers:
-            raise FeedbackInvalid("duplicate_message_id", path + ".id")
+            raise FeedbackInvalid(
+                "duplicate_message_id", path + ".id", "unique identifier"
+            )
         text = message["text"]
         if (
             type(text) is not str
@@ -68,7 +78,11 @@ def _customers(data: object) -> dict[str, str]:
             or len(text.encode("utf-8")) > 16384
             or not text.strip()
         ):
-            raise FeedbackInvalid("invalid_text", path + ".text")
+            raise FeedbackInvalid(
+                "invalid_text",
+                path + ".text",
+                "nonblank string up to 16384 UTF-8 bytes",
+            )
         customers[identity] = _identifier(message["customer_id"], path + ".customer_id")
     return customers
 
@@ -109,17 +123,23 @@ def build_report(data: object, groups: object) -> dict[str, object]:
 
 
 def candidate_ids(data: object) -> list[str]:
-    if not isinstance(data, dict) or "items" not in data:
-        raise FeedbackInvalid()
+    if not isinstance(data, dict):
+        raise FeedbackInvalid("type", "params", "object")
+    if "items" not in data:
+        raise FeedbackInvalid("required", "params.items", _ITEMS_EXPECTED)
     seen: dict[str, None] = {}
     items = _items(cast(dict[str, object], data)["items"], MAX_MESSAGES, "params.items")
     for index, item in enumerate(items):
         path = f"params.items[{index}]"
         if not isinstance(item, dict):
-            raise FeedbackInvalid("type", path)
-        key = _identifier(cast(dict[str, object], item).get("id"), path + ".id")
+            raise FeedbackInvalid("type", path, "object")
+        if "id" not in item:
+            raise FeedbackInvalid("required", path + ".id", "identifier")
+        key = _identifier(cast(dict[str, object], item)["id"], path + ".id")
         if key in seen:
-            raise FeedbackInvalid("duplicate_item_id", path + ".id")
+            raise FeedbackInvalid(
+                "duplicate_item_id", path + ".id", "unique identifier"
+            )
         seen[key] = None
     return list(seen)
 

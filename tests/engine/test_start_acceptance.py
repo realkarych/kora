@@ -384,19 +384,23 @@ async def test_manual_start_refuses_a_full_backlog(
         (
             None,
             {"extra": 1},
-            ParameterIssue("params", ParameterRule.ADDITIONAL_PROPERTIES),
+            ParameterIssue(
+                "params",
+                ParameterRule.ADDITIONAL_PROPERTIES,
+                "no additional properties",
+            ),
         ),
         (
             with_graph(params={"type": "object", "required": ["required"]}),
             None,
-            ParameterIssue("params.required", ParameterRule.REQUIRED),
+            ParameterIssue("params.required", ParameterRule.REQUIRED, "required field"),
         ),
         (
             with_graph(
                 params={"type": "object", "properties": {"extra": {"type": "string"}}}
             ),
             {"extra": 1},
-            ParameterIssue("params.extra", ParameterRule.TYPE),
+            ParameterIssue("params.extra", ParameterRule.TYPE, "string"),
         ),
         (with_agent_secret(), None, StartRefusal.SECRETS),
     ],

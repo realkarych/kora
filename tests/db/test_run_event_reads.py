@@ -22,6 +22,7 @@ from kora.db.run_event_reads import (
     CORRUPT_KEY,
     NativeRunEvents,
     RunEventReadRejected,
+    read_result_status,
     read_run_event_page,
     run_event_scope,
     run_event_statement,
@@ -32,7 +33,7 @@ from kora.models.run_events import RunEvent
 from tests.db.seed import START, Seeder
 from tests.db.test_grant_history_reads import plan_nodes
 from tests.db.test_graph_read_admission import executed_queries
-from tests.support.databases import encoded_sqlite_settings
+from tests.support.databases import encoded_sqlite_settings, sqlite_settings
 
 SYSTEM: JsonObject = {"kind": "system", "component": "scheduler"}
 USER: JsonObject = {"kind": "user", "owner": '"' * 256, "token_id": "\\" * 256}
@@ -581,3 +582,22 @@ async def test_saved_actor_guards_preserve_exact_values_and_refuse_malformed_jso
             for identity in (wide_raw, extra_key, wrong_type, wrong_root, numeric_id)
         )
         assert keyed[long_string].actor is not None
+
+
+@pytest.mark.asyncio
+async def test_sqlite_result_status_ignores_temporary_run_table(tmp_path: Path) -> None:
+    settings = sqlite_settings(tmp_path / "results.db")
+    await upgrade_database(settings)
+    database = Database(settings)
+    try:
+        async with database.transaction() as writer:
+            scope = await seed_run(writer)
+            await writer.execute(
+                text("CREATE TEMP TABLE run (namespace_id, id, status)")
+            )
+
+            status = await read_result_status(writer, scope.namespace_id, scope.run_id)
+
+        assert status == "running"
+    finally:
+        await database.close()

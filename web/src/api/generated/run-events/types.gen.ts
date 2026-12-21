@@ -259,6 +259,10 @@ export type LimitScope = {
  */
 export type ParameterDetails = {
     /**
+     * Expected
+     */
+    expected?: string | null;
+    /**
      * Field Path
      */
     field_path: string;

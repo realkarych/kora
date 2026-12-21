@@ -28,7 +28,7 @@ from kora.ir.diagnostics import (
     Text1024,
     closed_fields,
 )
-from kora.ir.parameter_issue import ParameterRule
+from kora.ir.parameter_issue import MAX_EXPECTED_LENGTH, ParameterRule
 from kora.protocols.worker_heartbeats import (
     DispatcherEvidenceDetails,
     RuntimeEvidenceDetails,
@@ -102,6 +102,10 @@ class ParameterDetails(WireRecord):
         ),
     ]
     rule: ParameterRule
+    expected: (
+        Annotated[StrictStr, Field(max_length=MAX_EXPECTED_LENGTH, pattern=r"^[ -~]+$")]
+        | None
+    ) = None
 
 
 class ResultConflictDetails(WireRecord):

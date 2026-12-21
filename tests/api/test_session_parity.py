@@ -53,7 +53,8 @@ async def test_session_discovery_and_continuation_without_a_namespace(
         env = {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL}
         page = await client.get_current_session()
         cursor = page.response.next_cursor
-        assert cursor is not None
+        if cursor is None:
+            raise AssertionError("Expected a second session page.")
         continuation = await client.get_current_session(cursor=cursor)
         human = await kora(["session"], env)
         session = await start(

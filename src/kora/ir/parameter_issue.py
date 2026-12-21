@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+MAX_EXPECTED_LENGTH = 128
+
 
 class ParameterRule(StrEnum):
     SCHEMA = "schema"
@@ -34,3 +36,12 @@ class ParameterRule(StrEnum):
 class ParameterIssue:
     field_path: str
     rule: ParameterRule
+    expected: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.expected is not None and (
+            not 1 <= len(self.expected) <= MAX_EXPECTED_LENGTH
+            or not self.expected.isascii()
+            or not self.expected.isprintable()
+        ):
+            raise ValueError("Invalid parameter expectation")

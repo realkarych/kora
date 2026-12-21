@@ -29,7 +29,9 @@ def selection_parameter_issue(payload: bytes) -> ParameterIssue | None:
     try:
         candidate_ids(decode_run_input_value(payload, max_bytes=65536))
     except FeedbackInvalid as failure:
-        return ParameterIssue(failure.field_path, ParameterRule(failure.rule))
+        return ParameterIssue(
+            failure.field_path, ParameterRule(failure.rule), failure.expected
+        )
     except RunInputValueRejected:
         return ParameterIssue("params", ParameterRule.SCHEMA)
     return None
@@ -39,7 +41,9 @@ def report_parameter_issue(payload: bytes) -> ParameterIssue | None:
     try:
         validate_data(decode_run_input_value(payload, max_bytes=65536))
     except FeedbackInvalid as failure:
-        return ParameterIssue(failure.field_path, ParameterRule(failure.rule))
+        return ParameterIssue(
+            failure.field_path, ParameterRule(failure.rule), failure.expected
+        )
     except RunInputValueRejected:
         return ParameterIssue("params", ParameterRule.SCHEMA)
     return None
