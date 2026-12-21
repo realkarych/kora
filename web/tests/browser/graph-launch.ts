@@ -380,6 +380,48 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal(await page.locator('[data-personal]').count(), 0)
     assert(await page.getByText(/check whether it started/u).isVisible())
+    for (const action of ['start', 'focus']) {
+      for (const status of [401, 403]) {
+        const denied = (route: Route) => route.fulfill({ status, contentType: 'application/json',
+          headers: { 'X-Request-ID': action === 'start' ? 'req_denied' : 'req_' + csrf },
+          body: action === 'start' ? 'private refusal' : '{}' })
+        read = route => respond(route)
+        submit = action === 'start' ? denied : route => route.fulfill({ status: 201, json: {} })
+        await page.goto(origin + session)
+        await inspect(page)
+        await field.fill(messages)
+
+        await send.click()
+        if (action === 'focus') {
+          await retry.waitFor()
+          read = denied
+          await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+        }
+        await page.getByText(status === 401 ? /Sign in to view/u : /original run may have started/u).waitFor()
+
+        assert.equal(await field.count(), 0)
+        assert.equal(await retry.count(), 0)
+        assert.equal(await send.count(), 0)
+        assert.equal(await page.getByText(/private refusal/u).count(), 0)
+        if (status === 401) {
+          assert.equal(await page.locator('[data-personal]').count(), 0)
+          assert(await page.getByText(/check whether it started/u).isVisible())
+        } else {
+          assert.equal(await page.getByText('req_denied').count(), action === 'start' ? 1 : 0)
+          assert.equal(await page.getByText(csrf).count(), 0)
+          assert(await page.getByText('HTTP 403').isVisible())
+          read = route => respond(route)
+
+          await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+
+          assert.equal(await field.inputValue(), '')
+          assert(!await field.isEditable())
+          assert.equal(await retry.count(), 0)
+          assert.equal(await send.count(), 0)
+        }
+      }
+    }
+    assert.equal(submissions.length, 12)
     reviewing = true
     const reviewButton = page.getByRole('button', { name: 'Review in Inbox' })
     await page.goto(origin + run)
@@ -462,7 +504,7 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
     assert.equal(await page.locator('textarea').count(), 0)
-    const errors = ['422', '403', '503', '403', '503', '403', '401', '409']
+    const errors = ['422', '403', '503', '403', '503', '403', '401', '401', '403', '401', '403', '409']
     assert.deepEqual(diagnostics.events.map(event => event.kind),
       [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)

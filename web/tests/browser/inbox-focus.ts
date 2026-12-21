@@ -53,6 +53,16 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await page.goto(origin + '/console/runs/default/' + item.run_id)
   await open.press('Enter')
   await feedback.fill(draft)
+  const reread = page.waitForResponse(question)
+
+  await page.getByRole('button', { name: 'Refresh question' }).press('Enter')
+  await reread
+
+  assert.equal(await feedback.inputValue(), draft)
+  assert.equal(await page.getByRole('button', { name: 'All questions' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Refresh Inbox' }).count(), 0)
+  assert.equal(await page.locator('.run-header .run-id').textContent(), item.run_id)
+  assert(await page.locator('.inbox article').getByText(item.run_id).isVisible())
   const eventsReady = await hold(page, history, waiting)
   const accessReady = await hold(page, session, account, { 'X-Kora-Inbox': 'default' })
   const stale = await hold(page, question, { ...review, revision: 'a'.repeat(64) })

@@ -213,10 +213,12 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     save(null)
     show({ kind: 'error', message: 'The deadline has passed.' })
   }
-  const list = () => { send({ kind: 'list', cursor: origin.current?.cursor }) }
+  const refresh = () => {
+    send(initial ? { kind: 'read', ...initial } : { kind: 'list', cursor: origin.current?.cursor })
+  }
   const back = () => {
     if (view?.kind === 'page' || initial) close()
-    else if (view) list()
+    else if (view) refresh()
   }
   return <section className="graph-catalog inbox" ref={region} data-personal="" aria-label="Inbox"
     onKeyDown={event => {
@@ -227,9 +229,9 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     }}>
     <div className="graph-toolbar">
       <button type="button" onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
-      <button type="button" disabled={!view || checking} onClick={list}>
-        {view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
-      </button>
+      {(!initial || view?.kind !== 'finished') && <button type="button" disabled={!view || checking} onClick={refresh}>
+        {initial ? 'Refresh question' : view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
+      </button>}
     </div>
     {!view && <p tabIndex={-1}>Checking Inbox…</p>}
     {view?.kind === 'error' && <div className="inbox-error" role="alert" tabIndex={-1}>

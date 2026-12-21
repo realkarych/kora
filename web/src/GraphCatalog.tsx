@@ -8,7 +8,7 @@ import GraphParameters, { type Draft } from './GraphParameters'
 type Props = {
   initialGraph?: string; namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
 }
-type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' }>
+type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' | 'access-error' }>
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
 
@@ -17,7 +17,8 @@ function interrupted(result: GraphView) {
 }
 
 function FailureMessage({ failure, starting }: { failure: Failure; starting: boolean }) {
-  const code = failure.kind === 'api-error' ? failure.error.error.code : failure.code
+  const code = failure.kind === 'api-error' ? failure.error.error.code
+    : failure.kind === 'access-error' ? 'HTTP ' + String(failure.status) : failure.code
   const messages: Record<string, string> = {
     API001: starting ? 'This release is no longer available.' : 'This graph or catalog is unavailable.',
     API002: starting ? 'Kora could not accept this run. Check capacity and try again later.' : 'The graph read exceeded its limit.',
@@ -26,7 +27,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
     API005: starting ? 'Check Operator access, the graph account and worker availability.' : 'You no longer have access to these graphs.',
     API011: 'The service is unavailable.',
   }
-  const message = failure.kind === 'client-error' ? localMessages[failure.code] : messages[code] ?? 'The request failed.'
+  const message = failure.kind === 'client-error' ? localMessages[failure.code]
+    : messages[failure.status === 403 ? 'API005' : code] ?? 'The request failed.'
   return <div role="alert"><p><code>{code}</code> {message}</p>
     {failure.kind === 'api-error' && failure.validation && <p><bdi>{failure.validation}</bdi></p>}
     {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
@@ -62,7 +64,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     const result = await graphRequest(namespace, action, marker, controller.signal)
     if (request.current !== controller || !current()) return
     request.current = null
-    if (result.kind === 'api-error' && result.status === 401) { expire(); return }
+    if ('status' in result && result.status === 401) { expire(); return }
     if (!interrupted(result) && (result.kind !== 'release' || result.access !== 'request')) {
       setDraft(new Map())
       setOutcome(previous => previous?.kind === 'unknown' || previous?.kind === 'unconfirmed'
@@ -118,11 +120,11 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     request.current = null
     if (result.kind === 'accepted') {
       if (!visit(result.run)) window.location.assign(`/console/runs/${namespace}/${result.run}`)
-    } else if (result.kind === 'api-error' && result.status === 401) {
+    } else if ('status' in result && result.status === 401) {
       expire()
     } else if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
       setOutcome({ kind: 'unknown', retry: action, failure: result })
-    } else if (result.kind === 'api-error' && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
+    } else if ('status' in result && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
       setDraft(new Map())
       setView({ kind: 'refused', failure: result })
       setOutcome(outcome?.kind === 'unknown' || result.status === 403 ? { kind: 'unconfirmed' } : null)
@@ -159,7 +161,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
       <p role="alert">The default version changed. Reload the list to check the selected release.</p>
       <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
     </>}
-    {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'refused') && <>
+    {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'access-error' || view?.kind === 'refused') && <>
       <FailureMessage failure={view.kind === 'refused' ? view.failure : view} starting={view.kind === 'refused'} />
       {view.kind !== 'refused' && interrupted(view) && <>
         {outcome?.kind === 'unknown' && <p role="status">The run may have started. Recheck access before retrying.</p>}
