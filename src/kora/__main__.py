@@ -2092,9 +2092,9 @@ def main(
         write_stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n")
         return EXIT_CONFIGURATION
     commands = arguments[1:] if arguments[:1] == ["--"] else arguments
-    command = commands[0] if commands else None
     if (
-        command
+        (commands or application is None)
+        and (commands[0] if commands else None)
         not in {"api", "serve-team", "worker", "mcp", "db", "plugins", "conformance"}
         and LEVEL_VARIABLE not in environment
     ):
