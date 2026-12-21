@@ -32,14 +32,17 @@ function Tokens({ counts }: { counts: Counts }) {
   })}</dl>
 }
 
-function waiting(cost: Cost, unsettled: boolean) {
-  return unsettled && !cost.models.length && cost.missing_report_attempts === 0
+type Attempt = CostTree['nodes'][number]['attempts'][number]
+
+function pendingUsage(cost: Cost, attempts: Attempt[]) {
+  if (cost.models.length || cost.missing_report_attempts || !attempts.some(item => item.unsettled)) return null
+  return attempts.every(item => item.status === 'created' || item.status === 'claimed')
+    ? 'Waiting for attempt to start (no usage recorded yet)'
+    : 'No usage recorded yet'
 }
 
-const pendingUsage = 'Waiting for attempt to start (no usage recorded yet)'
-
-function coverage(cost: Cost, unsettled: boolean) {
-  return waiting(cost, unsettled) ? pendingUsage : amount(cost) + ' · ' + cost.completeness + ' usage coverage'
+function coverage(cost: Cost, attempts: Attempt[]) {
+  return pendingUsage(cost, attempts) ?? amount(cost) + ' · ' + cost.completeness + ' usage coverage'
 }
 
 function Breakdown({ cost }: { cost: Cost }) {
@@ -61,14 +64,13 @@ function Breakdown({ cost }: { cost: Cost }) {
   </>
 }
 
-type Attempt = CostTree['nodes'][number]['attempts'][number]
 type Target = { attempt: string; node: string | null }
 
 function AttemptCost({ item, selected = false }: { item: Attempt; selected?: boolean }) {
   return <div className="cost-attempt">
     <div className="cost-heading">
       <RunState state={item.status} attempt={item.node_path + ' #' + String(item.number)} />
-      <span>{coverage(item.cost, item.unsettled)}</span>
+      <span>{coverage(item.cost, [item])}</span>
     </div>
     {item.cancel_cause && <p>Cancellation requested · {item.cancel_cause}</p>}
     {item.unsettled && <p>Unsettled · resource release is unconfirmed.</p>}
@@ -78,16 +80,17 @@ function AttemptCost({ item, selected = false }: { item: Attempt; selected?: boo
 }
 
 function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
+  const attempts = tree.nodes.flatMap(node => node.attempts)
   if (target) {
-    const item = tree.nodes.flatMap(node => node.attempts).find(row => row.attempt_id === target.attempt
+    const item = attempts.find(row => row.attempt_id === target.attempt
       && (target.node === null || row.node_instance_id === target.node))
     return item ? <AttemptCost item={item} selected />
       : <p role="status">This attempt is missing from the run cost report.</p>
   }
-  const pending = waiting(tree.cost, tree.nodes.some(node => node.attempts.some(item => item.unsettled)))
+  const pending = pendingUsage(tree.cost, attempts)
   return <>
     <div className="cost-total">
-      <div><strong>Run total</strong>{pending ? <p>{pendingUsage}</p>
+      <div><strong>Run total</strong>{pending ? <p>{pending}</p>
         : <><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p></>}
         <p>Read <CostTime timestamp={tree.cost.as_of} /></p></div>
       {!pending && <Tokens counts={tree.token_totals} />}
@@ -95,7 +98,7 @@ function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
     <Breakdown cost={tree.cost} />
     {!tree.nodes.length && <p>No attempts recorded.</p>}
     {tree.nodes.map(node => <section key={node.node_path}>
-      <h3>Step {node.node_path} · {coverage(node.cost, node.attempts.some(item => item.unsettled))}</h3>
+      <h3>Step {node.node_path} · {coverage(node.cost, node.attempts)}</h3>
       {node.attempts.map(item => <AttemptCost key={item.attempt_id} item={item} />)}
     </section>)}
   </>

@@ -255,6 +255,25 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto(origin + address)
   await page.getByText(/need transcript access/u).waitFor()
+  const empty = { ...failure.cost, models: [], usd_estimate: '0', known_usd_estimate: '0', observed_at: null }
+  const created = { ...failure, node_path: 'triage[0]', status: 'created', unsettled: true, cost: empty }
+  const running = { ...created, node_path: 'triage[1]', node_instance_id: peer, attempt_id: retry, status: 'running' }
+  const totals = { input_tokens: 0, cached_input_tokens: 0, cache_creation_tokens: 0, output_tokens: 0, reasoning_tokens: 0,
+    unknown_token_fields: [] }
+  const ledger = page.getByRole('region', { name: 'Run cost' })
+  respond = route => route.fulfill({ json: { ...tree, cost: empty, token_totals: totals,
+    nodes: [{ ...step, cost: empty, attempts: [created, running] }] } })
+
+  await ledger.getByRole('button', { name: 'Show cost by attempt' }).press('Enter')
+  await ledger.getByText('triage[1] #1 · running').waitFor()
+
+  assert.match(await ledger.locator('.cost-total').innerText(), /No usage recorded yet/u)
+  assert.equal(await ledger.locator('h3').innerText(), 'Step triage · No usage recorded yet')
+  assert.match(await ledger.locator('.cost-attempt').first().innerText(), /Waiting for attempt to start/u)
+  assert.match(await ledger.locator('.cost-attempt').last().innerText(), /No usage recorded yet/u)
+  assert.doesNotMatch(await ledger.innerText(), /Estimated USD 0|complete usage coverage/u)
+  await ledger.getByRole('button', { name: 'Hide cost' }).press('Enter')
+  respond = route => route.fulfill({ json: priced })
   await opener.press('Enter')
 
   await choose(first)
@@ -311,7 +330,6 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await cost.getByText(/Subscription usage — tokens recorded/u).waitFor()
 
   assert(await cost.getByText(/Oldest observation/u).isVisible())
-  const empty = { ...failure.cost, models: [], usd_estimate: '0', known_usd_estimate: '0', observed_at: null }
   respond = route => route.fulfill({ json: { ...tree,
     nodes: [{ ...step, attempts: [{ ...success, status: 'created', unsettled: true, cost: empty }] }],
   } })
@@ -320,6 +338,15 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await cost.getByText(/Waiting for attempt to start/u).waitFor()
 
   assert.doesNotMatch(await cost.innerText(), /Estimated USD 0|complete usage coverage/u)
+  respond = route => route.fulfill({ json: { ...tree, cost: empty, token_totals: totals,
+    nodes: [{ ...step, cost: empty, attempts: [{ ...success, status: 'cancelled', unsettled: true, cost: empty }] }] } })
+
+  await refresh.press('Enter')
+  await cost.getByText('triage #2 · cancelled').waitFor()
+
+  assert.match(await cost.innerText(), /No usage recorded yet/u)
+  assert.match(await cost.innerText(), /resource release is unconfirmed/u)
+  assert.doesNotMatch(await cost.innerText(), /Waiting for attempt to start|Estimated USD 0|complete usage coverage/u)
   const missing = { ...success.cost, models: [], pricing_status: 'unpriced', completeness: 'unavailable',
     observed_at: null, missing_report_attempts: 1 }
   respond = route => route.fulfill({ json: { ...tree, nodes: [{ ...step, attempts: [{ ...success, cost: missing }] }] } })
