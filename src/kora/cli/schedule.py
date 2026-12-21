@@ -8,7 +8,6 @@ from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import EXIT_USAGE, report
 from kora.cli.output import invalid_argument
 from kora.cli.parameters import NumericParameterError, trigger_parameters
-from kora.client.parameters import NUMBER_RULE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -82,7 +81,7 @@ def schedule_command(
                 }
             )
         except NumericParameterError as error:
-            invalid_argument(f"{error.path}: {NUMBER_RULE}", as_json)
+            invalid_argument(error.message, as_json, details=error.details)
         except ValidationError as error:
             invalid = {
                 issue["loc"][0]

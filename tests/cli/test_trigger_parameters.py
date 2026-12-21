@@ -106,6 +106,11 @@ async def test_lossy_trigger_and_schedule_arguments_fail_before_client_setup() -
         assert (result.code, result.stderr) == (2, b"")
         error = json.loads(result.stdout)["error"]
         assert error["code"] == "API003"
+        assert error["details"] == {
+            "field_path": "params.ledger",
+            "rule": "number_precision",
+            "expected": "number preserving integer precision",
+        }
         assert "params.ledger" in error["message"]
         assert "precision" in error["message"]
         assert "9007199254740993" not in str(error)
@@ -117,10 +122,20 @@ async def test_overflow_names_only_a_safe_parameter() -> None:
 
     named = await kora([*args, "ledger=1e400"], {})
     unsafe = await kora([*args, "private\x1b[31m=1e400"], {})
+    machine = await kora([*args, "private\x1b[31m=1e400", "--json"], {})
 
-    assert named.code == unsafe.code == 2
+    assert named.code == unsafe.code == machine.code == 2
     assert b"params.ledger" in named.stderr
+    assert b"number_range" in named.stderr
     assert b"finite float range" in named.stderr
     assert b"exact integer" in named.stderr
     assert b"1e400" not in named.stderr + unsafe.stderr
     assert b"private" not in unsafe.stderr
+    assert machine.stderr == b""
+    assert json.loads(machine.stdout)["error"]["details"] == {
+        "field_path": "params",
+        "rule": "number_range",
+        "expected": "finite number within double range",
+    }
+    assert b"private" not in machine.stdout
+    assert b"1e400" not in machine.stdout

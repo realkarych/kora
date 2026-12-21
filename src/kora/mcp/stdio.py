@@ -26,12 +26,13 @@ from kora.client.errors import (
     local_validation_error,
     validation_findings,
 )
-from kora.client.parameters import NUMBER_RULE, parameter_path
+from kora.client.parameters import numeric_message, parameter_path
 from kora.client.settings import ClientSettings
 from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.vcs_ref_json import parameter_float
+from kora.ir.parameter_issue import ParameterRule
+from kora.ir.vcs_ref_json import NumericParameterError, parameter_float
 from kora.mcp.operating import SCHEDULE_TOOL, TRIGGER_TOOL, OperatingTools
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.launchable_graphs import SetDefaultCommand
@@ -247,7 +248,8 @@ SERVER_NAMES: dict[str, str] = {
 }
 
 
-_numeric_error = ContextVar[str | None]("numeric_error", default="params")
+INVALID_NUMBER_MESSAGE = numeric_message("params")
+_numeric_error = ContextVar[str | None]("numeric_error", default=INVALID_NUMBER_MESSAGE)
 
 
 def _invalid_path(value: JsonValue, path: str) -> str | None:
@@ -270,22 +272,24 @@ def _invalid_path(value: JsonValue, path: str) -> str | None:
 class _OperatingInput(AsyncFile[str]):
     async def readline(self) -> str:
         line = await super().readline()
-        invalid = False
+        invalid: ParameterRule | None = None
 
-        def check_number(token: str) -> float:
+        def check_number(token: str) -> float | None:
             nonlocal invalid
+            if invalid is not None:
+                return None
             try:
                 return parameter_float(token)
-            except ValueError:
-                invalid = True
+            except NumericParameterError as error:
+                invalid = error.rule
                 return math.nan
 
-        _numeric_error.set("params")
+        _numeric_error.set(INVALID_NUMBER_MESSAGE)
         try:
             request: JsonValue = json.loads(
                 line, parse_float=check_number, parse_constant=check_number
             )
-            if not invalid:
+            if invalid is None:
                 _numeric_error.set(None)
                 return line
             if isinstance(request, dict) and request.get("method") == "tools/call":
@@ -297,7 +301,7 @@ class _OperatingInput(AsyncFile[str]):
                     arguments = params.pop("arguments", None)
                     if isinstance(arguments, dict):
                         path = _invalid_path(arguments.get("params"), "params")
-                        _numeric_error.set(path or "params")
+                        _numeric_error.set(numeric_message(path or "params", invalid))
                     return json.dumps(request)
         except (ValueError, RecursionError):
             return line
@@ -333,9 +337,9 @@ async def serve_stdio(
                 context: ServerRequestContext[object],
                 params: types.CallToolRequestParams,
             ) -> types.CallToolResult:
-                path = _numeric_error.get()
-                if params.name in (TRIGGER_TOOL, SCHEDULE_TOOL) and path is not None:
-                    return usage_error(f"{path}: {NUMBER_RULE}")
+                message = _numeric_error.get()
+                if params.name in (TRIGGER_TOOL, SCHEDULE_TOOL) and message is not None:
+                    return usage_error(message)
                 return await tools.call_tool(context, params)
 
             server = Server(

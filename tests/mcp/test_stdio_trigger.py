@@ -97,6 +97,9 @@ async def test_operating_stdio_refuses_lossy_number_tokens_before_transport() ->
         and "precision" in str(result["content"])
         for result in results
     )
+    rules = ["number_precision"] * 5 + ["number_range"] * 3
+    for result, rule in zip(results, rules * 2, strict=True):
+        assert rule in str(result["content"])
     assert child(following, "result")["tools"]
     assert code == 0
     assert b"mcp.tool.finished" not in stderr

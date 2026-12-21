@@ -18,7 +18,6 @@ from kora.client.documents import (
     read_graph_deployment,
 )
 from kora.client.errors import Outcome
-from kora.client.parameters import NUMBER_RULE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     ClientConfigurationError,
@@ -248,7 +247,7 @@ def trigger_command(
             allow_unenforced_secrets=options.allow_unenforced_secrets,
         )
     except NumericParameterError as error:
-        invalid_argument(f"{error.path}: {NUMBER_RULE}", as_json)
+        invalid_argument(error.message, as_json, details=error.details)
     except (ValidationError, ValueError, RecursionError):
         _stderr("kora: invalid trigger arguments")
         raise typer.Exit(EXIT_USAGE) from None
