@@ -2,6 +2,8 @@ import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionResult } from './api/currentSession'
 import { delivery, localMessages } from './historyFailure'
 import { HistoryTime } from './EventInspector'
+import { boundEnabled } from './api/boundInbox'
+import type { Browse } from './runNavigation'
 import { RunIdForm } from './RunDestination'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -15,7 +17,7 @@ type Props = {
   load: (position: string | null) => void
   theme: Theme
   chooseTheme: (theme: Theme) => void
-  browse: (namespace: string, inbox?: boolean) => void
+  browse: (namespace: string, view: Browse) => void
 }
 
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -46,6 +48,7 @@ function LoadingAccess() {
 }
 
 export default function SessionPanel({ access, dialog, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
+  const commits = !dialog && boundEnabled()
   const panel = useRef<HTMLDialogElement>(null)
   const summary = useRef<HTMLDivElement>(null)
   const grants = useRef<HTMLHeadingElement>(null)
@@ -120,7 +123,7 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
       <h3 ref={grants} tabIndex={-1}>Namespaces</h3>
       {!access ? <LoadingAccess /> : access.kind === 'ready' ? <>
         <p>Observed <HistoryTime timestamp={access.page.observed_at} /></p>
-        {!dialog && access.page.items.length > 0 && <p>Choose a namespace to browse graphs, or open a run with its ID.</p>}
+        {!dialog && access.page.items.length > 0 && <p>Choose a namespace to browse graphs, find runs or open a run by ID.</p>}
         {access.page.items.length === 0
           ? <p role="status">{access.continued ? 'No further namespaces.' : 'No namespaces available.'}</p>
           : <table>
@@ -130,21 +133,25 @@ export default function SessionPanel({ access, dialog, close, openRun, signOut, 
             <tbody>{access.page.items.map((item, index) => <Fragment key={item.name}>
               <tr>
                 <th scope="row" id={`grant-${String(index)}`}>{dialog ? <code data-personal="">{item.name}</code>
-                  : <button type="button" className="browse-graphs" onClick={() => { browse(item.name) }}>
+                  : <button type="button" className="browse-graphs" onClick={() => { browse(item.name, 'Graphs') }}>
                     <code data-personal="">{item.name}</code>
                   </button>}</th>
                 <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span>
                   {!dialog && item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs inbox-link"
-                    onClick={() => { browse(item.name, true) }}>Inbox</button>}
+                    onClick={() => { browse(item.name, 'Inbox') }}>Inbox</button>}
+                  {commits && item.transcripts && <button type="button" className="browse-graphs commit-choice"
+                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Commit reviews') }}>Commit reviews</button>}
                 </td>
-                {!dialog && <td>
+                {!dialog && <td><div className="run-choices">
+                  <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
+                    onClick={() => { browse(item.name, 'Runs') }}>Runs</button>
                   <button type="button" className="run-choice" aria-expanded={choice?.name === item.name}
                     aria-describedby={`grant-${String(index)}`} onClick={event => {
                       setChoice(choice?.name === item.name ? null : {
                         page: access.page, name: item.name, button: event.currentTarget,
                       })
                     }}>Open run by ID</button>
-                </td>}
+                </div></td>}
               </tr>
               {choice?.name === item.name && <tr className="chosen-run"><td colSpan={3}>
                 <RunIdForm namespace={choice.name} submitRun={run => openRun(choice.name, run)}

@@ -1,3 +1,4 @@
+import type { RunQuery } from './api/runList'
 import { validRunEventsScope } from './api/runEvents'
 
 export type Selection = {
@@ -11,7 +12,35 @@ type Reading = { cursor: string | null; selection: Selection | null }
 type Position = Reading & { offset: number }
 type Return = { path: string; entry: string; position: Position }
 
+export type RunListPosition = RunQuery & { namespace: string; selected: string; offset: number }
+export type Browse = 'Graphs' | 'Inbox' | 'Runs' | 'Commit reviews'
+
 export class RunNavigation {
+  private runs: { entry: string; position: RunListPosition } | null = null
+
+  listPosition() {
+    return this.runs && this.runs.entry === this.entry && this.path === '/console/session' ? this.runs.position : null
+  }
+
+  fromList(position: RunListPosition) {
+    return this.fromSession(position.namespace, position.selected, position)
+  }
+
+  hasList(namespace: string) {
+    return this.runs?.position.namespace === namespace
+  }
+
+  backToList() {
+    const runs = this.runs
+    if (!runs || !this.session() || !this.entry) return false
+    this.runs = { ...runs, entry: this.entry }
+    return true
+  }
+
+  forgetList() {
+    this.runs = null
+  }
+
   private entry: string | null = null
   private path = window.location.pathname
   private displayed: Reading | null = null
@@ -29,6 +58,7 @@ export class RunNavigation {
   }
 
   clear() {
+    this.forgetList()
     this.displayed = null
     this.previous = null
     this.incoming = null
@@ -57,16 +87,16 @@ export class RunNavigation {
     return this.push(`/console/runs/${namespace}/${run}`, offset)
   }
 
-  fromSession(namespace: string, run: string) {
+  fromSession(namespace: string, run: string, list?: RunListPosition) {
     if (this.path !== '/console/session' || !validRunEventsScope(namespace, run)) return false
-    return this.push(`/console/runs/${namespace}/${run}`, 0)
+    return this.push(`/console/runs/${namespace}/${run}`, 0, list)
   }
 
   session() {
     return this.push('/console/session', window.scrollY)
   }
 
-  private push(path: string, offset: number) {
+  private push(path: string, offset: number, list?: RunListPosition) {
     if (this.path !== location.pathname || path === this.path) return false
     const next = crypto.randomUUID()
     try {
@@ -76,6 +106,7 @@ export class RunNavigation {
         this.entry = current
       }
       history.pushState(next, '', path)
+      if (list) this.runs = { entry: this.entry, position: list }
     } catch (error) {
       if (error instanceof DOMException) return false
       throw error

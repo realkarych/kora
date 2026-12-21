@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import Inbox, { JsonEvidence } from './Inbox'
 import RunState from './RunState'
+import { boundEnabled } from './api/boundInbox'
 import { csrfToken } from './api/currentSession'
 import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
@@ -257,11 +258,14 @@ function RunReview({ namespace, run, marker, expire, access, id }: Props & { id:
 export default function RunSummary(props: Props) {
   const { access, events } = props
   const requests = events.filter(event => reviewRequested(events, event))
-  const id = requests.length === 1 ? requests[0]?.node_instance_id : null
+  const mixed = boundEnabled()
+  const id = !mixed && requests.length === 1 ? requests[0]?.node_instance_id : null
   const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
   return <>
     <RunStatus {...props} />
-    {access === 'reviewer' && requests.length > 1 && !props.historical && !props.inspecting &&
+    {mixed && (access === 'reviewer' || access === 'requestable') && requests.length > 0 && !props.historical && !props.inspecting &&
+      <p>Open Your session and choose {access === 'reviewer' ? 'Inbox or Commit reviews' : 'Commit reviews'} to find the request by run ID.</p>}
+    {!mixed && access === 'reviewer' && requests.length > 1 && !props.historical && !props.inspecting &&
       <p>Several steps await review. Open Inbox from Your session to choose a question.</p>}
     {keepReview && id && !props.historical && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
   </>
