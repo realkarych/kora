@@ -22,7 +22,7 @@ from tests.db.seed import START, Seeder
 
 PREDECESSOR = "0017"
 REVISION = "0018"
-HEAD_REVISION = "artifact_reads_0039"
+HEAD_REVISION = "run_list_0040"
 ORIGINAL = "R" * 255
 UPPER = "A" * 256
 LOWER = "a" * 256
@@ -184,7 +184,7 @@ async def test_target_width_migration_preserves_order_and_existing_keys(
     assert (report.from_revision, report.to_revision, report.steps) == (
         REVISION,
         HEAD_REVISION,
-        21,
+        22,
     )
     assert (repeated.from_revision, repeated.to_revision, repeated.steps) == (
         HEAD_REVISION,

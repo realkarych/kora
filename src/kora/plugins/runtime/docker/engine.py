@@ -127,6 +127,8 @@ class DockerEngine(Protocol):
         self, container_id: str, volume_name: str
     ) -> None: ...
 
+    def remove_unstarted_container(self, container_id: str) -> None: ...
+
 
 @dataclass(frozen=True)
 class EngineClient:
@@ -170,6 +172,7 @@ class EngineClient:
         query: str = "",
         body: Mapping[str, object] | None = None,
         allowed_statuses: frozenset[int],
+        stop_grace: int = 0,
     ) -> tuple[int, bytes]:
         request_path = f"/{ENGINE_API_VERSION}/{endpoint}"
         if query:
@@ -189,6 +192,8 @@ class EngineClient:
                 local.connect(self.socket_path)
                 connection.sock = local
                 connection.request(method, request_path, encoded_body, headers)
+                if stop_grace:
+                    local.settimeout(self.timeout_seconds + stop_grace)
                 with connection.getresponse() as response:
                     status = response.status
                     if status not in allowed_statuses:
@@ -339,6 +344,16 @@ class EngineClient:
             endpoint,
             query=query,
             allowed_statuses=frozenset({204, 304}),
+            stop_grace=timeout_seconds,
+        )
+
+    def remove_unstarted_container(self, container_id: str) -> None:
+        validated = validate_container_id(container_id)
+        self._raw_request(
+            "DELETE",
+            f"containers/{validated}",
+            query="force=0&v=0",
+            allowed_statuses=frozenset({204}),
         )
 
     def remove_container_and_volume(self, container_id: str, volume_name: str) -> None:

@@ -6,15 +6,15 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from types import FrameType
-from typing import Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
 from kora.client import KoraClient
-from kora.client.errors import ClientError
+from kora.client.errors import ApiError, ClientError
 from kora.client.settings import CA_BUNDLE_VARIABLE, URL_VARIABLE
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
-from kora.client.transport import TOKEN, direct_origin
+from kora.client.transport import TOKEN, direct_origin, verified_context
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.models.team_http_worker import (
     WorkerAgentCompleteRequest,
@@ -35,10 +35,17 @@ from kora.observability import (
     SecretAdmissionError,
 )
 from kora.protocols.deadline_records import parsed_instant
-from kora.protocols.evidence import ClosureEvidence
+from kora.protocols.evidence import (
+    ClosureEvidence,
+    EvidenceScope,
+    NormalCompletionQuiescence,
+)
 from kora.protocols.identity import Identifier, ProcessIdentity
-from kora.protocols.time import Clock
+from kora.protocols.time import Clock, SystemClock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
+
+if TYPE_CHECKING:
+    from kora.standalone.team_docker_worker import DockerHost
 
 WORKER_ID_ENV: Final = "KORA_WORKER_ID"
 WORKER_INCARNATION_ENV: Final = "KORA_WORKER_INCARNATION_ID"
@@ -232,8 +239,10 @@ def read_http_worker_settings(
         if raw_bundle == "":
             raise HttpWorkerConfigError("invalid_ca_bundle")
         checked_bundle = Path(raw_bundle)
-        if not checked_bundle.is_file():
-            raise HttpWorkerConfigError("invalid_ca_bundle")
+        try:
+            verified_context(checked_bundle)
+        except ClientError:
+            raise HttpWorkerConfigError("invalid_ca_bundle") from None
 
     if not math.isfinite(poll_interval) or poll_interval <= 0:
         raise HttpWorkerConfigError("invalid_poll_interval")
@@ -261,6 +270,7 @@ def _compute_budget(
         not isinstance(stall_value, str)
         or not stall_value.isascii()
         or not stall_value.isdecimal()
+        or len(stall_value) > 20
     ):
         raise WorkerExecutionRefused()
     return min(budget, int(stall_value) / 1_000_000)
@@ -344,6 +354,9 @@ class TeamHttpWorkerLoop:
             or grant.execution_domain_id != self.registration.execution_domain_id
             or grant.dispatcher_id != claim.dispatcher_id
             or grant.lease_epoch != claim.lease_epoch
+            or grant.process is None
+            or grant.process.model_dump() != self.registration.process.model_dump()
+            or claim.execution_context.runtime != self.registration.runtime
         ):
             raise WorkerExecutionRefused()
         if self.stop.is_set():
@@ -364,6 +377,11 @@ class TeamHttpWorkerLoop:
             lease.desired_state != "run"
             or lease.mode != "execute"
             or "seal_request" not in lease.permitted_actions
+            or lease.publication is not None
+            or (
+                self.registration.runtime == "docker"
+                and lease.grant_history != claim.grant_history
+            )
         ):
             raise WorkerExecutionRefused()
         if self.stop.is_set():
@@ -412,9 +430,31 @@ class TeamHttpWorkerLoop:
             self.stop.set()
             raise
 
+        if self.stop.is_set():
+            return None
         if outcome.closure is None:
-            if self.stop.is_set():
-                return None
+            raise WorkerExecutionRefused()
+        runtime = outcome.closure.runtime
+        if self.registration.runtime == "docker":
+            dispatchers = outcome.closure.dispatchers
+            if (
+                not isinstance(runtime, NormalCompletionQuiescence)
+                or runtime.scope != EvidenceScope.CONTAINER_CGROUP_V2
+                or runtime.attempt_id != attempt_id
+                or runtime.execution_domain_id != grant.execution_domain_id
+                or runtime.container is None
+                or (runtime.container.oom_killed and outcome.result is not None)
+                or runtime.container.labels.request_digest != "sha256:" + digest_hex
+                or len(dispatchers) != 1
+                or dispatchers[0].dispatcher_key()
+                != (grant.dispatcher_id, grant.lease_epoch)
+                or dispatchers[0].quiescence.worker_incarnation_id
+                != grant.incarnation_id
+                or dispatchers[0].provenance != "registry_acknowledgement"
+                or outcome.closure.publication is not None
+            ):
+                raise WorkerExecutionRefused()
+        elif runtime is not None and runtime.scope == EvidenceScope.CONTAINER_CGROUP_V2:
             raise WorkerExecutionRefused()
 
         if outcome.usage_coverage is not None:
@@ -439,10 +479,14 @@ class TeamHttpWorkerLoop:
         )
         if (
             closed.desired_state != "run"
+            or closed.mode != "execute"
+            or closed.publication is not None
             or closed.grant_history_verified != claim.grant_history
             or "report_result" not in closed.permitted_actions
         ):
             raise WorkerExecutionRefused()
+        if self.stop.is_set():
+            return None
 
         return await self.worker_http.complete(
             attempt_id,
@@ -575,10 +619,12 @@ def run_worker_command(
     incarnation_id: str | None = None,
     execution_domain_id: str | None = None,
     runtime: str | None = None,
+    docker_config: str | None = None,
+    docker_host: "DockerHost | None" = None,
     ca_bundle: str | None = None,
     once: bool = False,
 ) -> int:
-    """Validate worker settings for the kora worker CLI command."""
+    """Run the HTTPS worker only with explicit, qualified Docker configuration."""
     log = diagnostics.logger(_COMPONENT)
     try:
         settings = read_http_worker_settings(
@@ -595,12 +641,34 @@ def run_worker_command(
         except SecretAdmissionError:
             raise HttpWorkerConfigError("invalid_worker_token") from None
         try:
-            log.emit(WORKER_REFUSED, reason="worker_runtime_unavailable")
+            if settings.runtime != "docker" or not docker_config:
+                raise HttpWorkerConfigError("worker_runtime_unavailable")
+            from kora.cli.app import kora_version
+            from kora.standalone.team_docker_worker import open_docker_worker
+
+            clock = SystemClock()
+            executor = open_docker_worker(
+                Path(docker_config), settings, diagnostics, clock, host=docker_host
+            )
         finally:
             registration.release()
+        return asyncio.run(
+            run_http_worker(
+                settings,
+                diagnostics,
+                clock,
+                executor=executor,
+                prepare_request=executor.prepare_request,
+                process=executor.process,
+                version=kora_version(),
+                once=once,
+            )
+        )
     except HttpWorkerConfigError as error:
         log.emit(WORKER_REFUSED, reason=error.reason)
         stderr(f"kora: worker startup refused ({error.reason})\n")
         return EXIT_CONFIGURATION
-    stderr("kora: worker startup refused (worker_runtime_unavailable)\n")
-    return EXIT_CONFIGURATION
+    except (ApiError, ClientError, WorkerExecutionRefused, TimeoutError):
+        log.emit(WORKER_REFUSED, reason="worker_execution_refused")
+        stderr("kora: worker execution refused\n")
+        return EXIT_FAILURE

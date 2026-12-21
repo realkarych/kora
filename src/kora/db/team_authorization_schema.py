@@ -8,6 +8,7 @@ from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
+from kora.db.run_list_v1 import RUN_LIST_REVISION
 from kora.db.tables import metadata
 from kora.db.team_authorization_v1 import (
     TABLES,
@@ -193,6 +194,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         GRAPH_DEFAULT_REVISION,
         WEBHOOK_BINDING_REVISION,
         ARTIFACT_READS_REVISION,
+        RUN_LIST_REVISION,
     )
     if not current:
         await first_claim_basis_available(connection)

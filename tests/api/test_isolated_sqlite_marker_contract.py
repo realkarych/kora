@@ -12,8 +12,6 @@ from tests.api.guarded_sqlite_marker_child import isolated_head
 def test_private_frontier_graph_does_not_change_installed_head() -> None:
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIRECTORY))
-    assert (
-        ScriptDirectory.from_config(config).get_current_head() == "artifact_reads_0039"
-    )
+    assert ScriptDirectory.from_config(config).get_current_head() == "run_list_0040"
     assert isolated_head() == ISOLATED_FRONTIER_REVISION
     assert isolated_head(ISOLATED_PARTICIPANT_REVISION) == ISOLATED_PARTICIPANT_REVISION

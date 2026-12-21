@@ -49,6 +49,14 @@ from kora.plugins.runtime.docker.verifier import (
     verify_hardened_config,
     verify_termination,
 )
+from kora.protocols.metadata import ProtocolName, ProviderMetadata
+
+
+def provider_metadata() -> ProviderMetadata:
+    return ProviderMetadata(
+        ProtocolName.RUNTIME, RUNTIME_NAME, DockerRuntime, CONFIG_SCHEMA, "1"
+    )
+
 
 __all__ = [
     "CONFIG_SCHEMA",
@@ -86,6 +94,7 @@ __all__ = [
     "cgroup_v2_absent",
     "cleanup_verified_container",
     "compute_labels_digest",
+    "provider_metadata",
     "resolve_ambiguous_create",
     "validate_container_id",
     "validate_image_ref",

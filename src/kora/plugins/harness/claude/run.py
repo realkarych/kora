@@ -102,9 +102,11 @@ class ClaudeSession:
         self.escalation: asyncio.Task[None] | None = None
 
     def refusing(self) -> bool:
-        return self.surface_refused or (
+        if self.surface_refused or self.callback_closed:
+            return True
+        return (
             self.role is ClaudeRole.LOCAL_GIT_PUBLISHER
-            and (self.callback_closed or self.startup_stop() is not None)
+            and self.startup_stop() is not None
         )
 
     def checked(self) -> bool:

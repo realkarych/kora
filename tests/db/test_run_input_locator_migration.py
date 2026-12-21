@@ -26,9 +26,10 @@ from tests.db.test_run_input_storage_migration import SENTINEL, UpgradeObservati
 from tests.support.databases import encoded_sqlite_settings, sqlite_settings
 
 PREDECESSOR = "0020"
-HEAD_REVISION = "artifact_reads_0039"
+HEAD_REVISION = "run_list_0040"
 WIDE = 4 * 1024 * 1024
 INDEXES = {SQLITE_RUN_LOCATOR_INDEX, SQLITE_RUN_INPUT_LOCATOR_INDEX}
+RUN_INDEXES = {"ix_run_status_id", "ix_run_namespace_created_at_id"}
 PARENT_LOOKUP = "".join(
     (
         "SELECT id FROM main.run INDEXED BY ix_run_input_locator "
@@ -195,7 +196,7 @@ async def test_run_input_locators_exclude_noncanonical_historical_keys(
 
         assert observed_encoding == encoding
         assert report.to_revision == HEAD_REVISION
-        assert report.steps == 19
+        assert report.steps == 20
         assert before == after
         assert len(after[0]) == len(keys) - 1
         assert len(after[1]) == len(keys) - 2
@@ -235,7 +236,7 @@ async def test_run_input_locator_migration_preserves_existing_schema_and_values(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            19,
+            20,
         )
         assert (repeat.from_revision, repeat.to_revision, repeat.steps) == (
             HEAD_REVISION,
@@ -246,9 +247,9 @@ async def test_run_input_locator_migration_preserves_existing_schema_and_values(
         assert differences == []
         assert before == after
         if database.dialect is Dialect.SQLITE:
-            assert after_indexes == before_indexes | INDEXES | {"ix_run_status_id"}
+            assert after_indexes == before_indexes | INDEXES | RUN_INDEXES
         else:
-            assert after_indexes == before_indexes | {"ix_run_status_id"}
+            assert after_indexes == before_indexes | RUN_INDEXES
             definitions = [
                 statement
                 for statement in observation.statements
@@ -269,11 +270,15 @@ async def test_run_input_locator_migration_preserves_existing_schema_and_values(
                     or " ON run_inputs " in statement
                 )
             ]
-            assert len(definitions) == 2
+            assert len(definitions) == 3
             assert definitions[0] == (
                 "CREATE INDEX CONCURRENTLY ix_run_status_id ON run (status, id)"
             )
             assert definitions[1].startswith("CREATE TABLE run_promotion_admission (")
+            assert definitions[2] == (
+                "CREATE INDEX ix_run_namespace_created_at_id "
+                "ON run (namespace_id, created_at, id)"
+            )
         assert locks == database.units_in_flight() == 0
         observation.assert_released()
     finally:
@@ -317,9 +322,9 @@ async def test_run_input_locator_conflict_rolls_back_first_index_and_revision(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            19,
+            20,
         )
-        assert recovered_indexes == original_indexes | INDEXES | {"ix_run_status_id"}
+        assert recovered_indexes == original_indexes | INDEXES | RUN_INDEXES
         assert before == after
         assert database.units_in_flight() == 0
         observation.assert_released()

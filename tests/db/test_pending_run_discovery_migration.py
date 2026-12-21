@@ -73,8 +73,8 @@ async def test_pending_discovery_migration_recovers_without_backfill(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0021",
-            "artifact_reads_0039",
-            18,
+            "run_list_0040",
+            19,
         )
         assert repeated.steps == 0
         assert after == before

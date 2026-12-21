@@ -17,13 +17,13 @@ All base images and downloaded build archives are pinned by SHA-256 digests alre
 The Compose stack enforces three networks:
 
 - `data` (`internal: true`): `postgres`, `objects`, `bucket-init`, and `serve-team`. No database or S3 host ports are published.
-- `worker` (`internal: true`): `serve-team` (port `8444`) and `worker` only. `worker` has zero access to `postgres` or `objects` and receives zero `KORA_DATABASE_URL`, `KORA_TEAM_S3_*`, or `AWS_*` variables.
+- `worker` (`internal: true`): `serve-team` and `worker` only. Without OIDC, worker routes share the primary listener. Set `KORA_URL=https://serve-team:8443` in that case. The example worker URL uses the dedicated listener on port `8444` with OIDC enabled. `worker` has zero access to `postgres` or `objects` and receives zero `KORA_DATABASE_URL`, `KORA_TEAM_S3_*`, or `AWS_*` variables.
 - `edge`: `serve-team` only, publishing port `8443` on `127.0.0.1` by default.
 
 ## Bootstrap Steps
 
 1. Copy `.env.example` to `.env` (never commit `.env`), set strong random values for `POSTGRES_PASSWORD` (use URL-safe alphanumeric/hex characters such as `openssl rand -hex 24` since it is embedded in `KORA_DATABASE_URL`), `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `KORA_TEAM_S3_STORE_ID` (64 lowercase hex characters), and `KORA_WORKER_TOKEN`.
-2. Provision an unencrypted TLS certificate/key pair (`server.crt`, `server.key`) with SAN entries covering both `KORA_TEAM_HTTPS_ORIGIN` and `serve-team`, plus the verifying CA certificate (`ca.crt`). Make the mounted files readable by UID/GID `10001:10001`.
+2. Provision an unencrypted TLS certificate/key pair (`server.crt`, `server.key`) and the issuing CA bundle (`ca.crt`). Include the hostname from `KORA_TEAM_HTTPS_ORIGIN` and `serve-team` in the server certificate’s subject alternative names (SANs). For the example origin, use `DNS:team.example.invalid` and `DNS:serve-team`. Use an IP SAN for a literal IP origin. Make the mounted files readable by UID/GID `10001:10001`.
 3. Build the images from this directory:
 
    ```sh
@@ -49,11 +49,18 @@ The Compose stack enforces three networks:
 
 Protect the single-display token printed by `kora db issue-worker-token` and pass it to the worker via `KORA_WORKER_TOKEN` (use `--rotate` to rotate an existing token).
 
+## HTTPS health check
+
+The image and Compose run the same `GET /healthz` probe. Compose mounts the CA bundle from `KORA_CA_BUNDLE_HOST_PATH` read-only in both containers. When running the server image directly, mount it at `/etc/kora/tls/ca.crt` too.
+
+The probe connects to `127.0.0.1:8443` inside the container. It verifies the certificate against the origin hostname and sends the exact origin authority as `Host`, including any explicit port. For example, `https://team.example.invalid:18443` uses `team.example.invalid` for TLS and `team.example.invalid:18443` for `Host`. This works without public DNS or a loopback SAN.
+
+When both OIDC and `KORA_TEAM_WORKER_PORT` are configured, the probe also checks the dedicated worker listener using the `serve-team` SAN and, in Compose, `Host: serve-team:8444`. Each listener must return HTTP 200 with `{"status":"ok"}`. This checks the HTTPS application only. It does not exercise sign-in, worker execution or ongoing storage availability.
+
 ## TLS and Object Storage Notes
 
 - `serve-team` requires TLS 1.2+ and refuses encrypted private keys, missing files, or plain HTTP origins.
 - By default, `docker-compose.yml` provisions the bundled internal RustFS `objects` service and pins `bucket-init` to `http://objects:9000` on the internal `data` network. To use an external TLS-terminated S3 service instead, add a Compose override file that removes `objects` and `bucket-init` from `serve-team.depends_on`, disables `objects` and `bucket-init` (for example with `profiles: ["local-s3"]`), sets `KORA_TEAM_S3_ENDPOINT` to your `https://` URL, sets `KORA_TEAM_S3_ALLOW_HTTP=0`, and ensures `serve-team` can reach the S3 endpoint over `edge`.
-- Both the `Dockerfile` default `HEALTHCHECK` (port `8443`) and the Compose healthcheck (ports `8443` and `8444`) are TCP-only listener probes. They verify that the sockets are bound and accepting connections, not that TLS handshakes or HTTP `GET /healthz` succeed, and each probe causes a periodic TLS disconnect/handshake-abort event in server logs. If you replace the probe with an HTTPS `GET /healthz` check against `127.0.0.1`, include `IP:127.0.0.1` in `server.crt`'s SANs, verify against `/etc/kora/tls/ca.crt`, and send a `Host` header matching `KORA_TEAM_HTTPS_ORIGIN` without `https://` when OIDC is enabled (`console.correct_host` enforces that header on browser-authenticated apps).
 - `/staging` is mounted as a persistent Docker volume (`staging_data`) rather than `tmpfs`, matching the ext4 staging requirement documented in [`design/verification.md`](../../design/verification.md#isolated-team-storage-on-linux).
 - Mount optional OIDC variables (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) as a complete group; omit them all when running without browser sign-in. Partial groups fail closed at startup.
 
@@ -63,8 +70,8 @@ Protect the single-display token printed by `kora db issue-worker-token` and pas
 - Back up versioned S3 objects (including object version IDs and `KORA_TEAM_S3_STORE_ID`) together with the database backup so `ContentRef` version pins remain valid after restore.
 - Keep TLS private keys, `.env`, and S3/database credentials in your secret manager, never in image layers or version control.
 
-## Current Honest Limitations
+## Verification and limitations
 
 - **`kora worker` exit 78 (`worker_runtime_unavailable`)**: The installed `kora worker` CLI validates environment variables, TLS CA bundle, and absence of DB/S3 credentials, then intentionally fails closed with exit code `78` (`worker_runtime_unavailable`) until an approved runtime executor is wired into the CLI distribution. The Compose service uses `restart: "no"` to avoid crash loops.
 - **`KORA_TEAM_WORKER_*` binding**: Configuring `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID`, or `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` on `serve-team` requires supplying a qualified `prepare_request` callable through the composition root. Those variables are intentionally omitted from the default Compose environment.
-- **Live Linux x86_64 Docker verification pending**: The container build, `serve-team` startup against live PostgreSQL + RustFS, `seccomp`/`prctl` serving-barrier behavior, `postgres` `cap_drop`/`cap_add` entrypoint compatibility, and `objects` non-root/capability compatibility have not yet been executed on a Linux x86_64 Docker Engine in this branch.
+- Docker Desktop on Apple silicon ran PostgreSQL and RustFS on Linux arm64 and built the `linux/amd64` server and worker images under emulation. Migration, bootstrap, token issuance and HTTPS health checks passed with the bundled capability settings, including both listeners with a local OIDC configuration. Native Linux x86_64, external OIDC sign-in and the separate `seccomp`/`prctl` serving barrier remain unverified by this check.

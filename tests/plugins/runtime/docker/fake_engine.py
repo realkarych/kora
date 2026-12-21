@@ -3,8 +3,7 @@ import secrets
 import socketserver
 import tempfile
 import threading
-import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
@@ -37,6 +36,8 @@ def _empty_requests() -> list[RecordedRequest]:
 
 @dataclass
 class FakeEngineState:
+    cgroup_version: str = "2"
+    on_inspect: Callable[[str, JsonObject], None] | None = None
     images: dict[str, JsonObject] = field(default_factory=_empty_objects)
     volumes: dict[str, JsonObject] = field(default_factory=_empty_objects)
     containers: dict[str, JsonObject] = field(default_factory=_empty_objects)
@@ -60,8 +61,8 @@ class FakeEngineState:
         image_id: str | None = None,
         status: str = "created",
         pid: int = 0,
-        started_at: str = "",
-        finished_at: str = "",
+        started_at: str = "0001-01-01T00:00:00Z",
+        finished_at: str = "0001-01-01T00:00:00Z",
         exit_code: int = 0,
         oom_killed: bool = False,
         restart_count: int = 0,
@@ -113,7 +114,10 @@ class FakeEngineState:
         return record
 
 
-def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
+def _build_handler(
+    state: FakeEngineState,
+    closing: threading.Event,
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -162,8 +166,8 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
                 override_raw = state.override_raw_body
                 override_status = state.override_status
                 response_marker = state.response_marker
-            if delay > 0:
-                time.sleep(delay)
+            if delay > 0 and closing.wait(delay):
+                return
             if override_status is not None and override_raw is None:
                 encoded = json.dumps({"message": response_marker}).encode("utf-8")
                 self.send_response(override_status)
@@ -196,7 +200,12 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
             if method == "GET" and route == "info":
                 self._send_json(
                     200,
-                    {"OSType": "linux", "Containers": len(state.containers)},
+                    {
+                        "OSType": "linux",
+                        "Containers": len(state.containers),
+                        "CgroupVersion": state.cgroup_version,
+                        "CgroupDriver": "systemd",
+                    },
                 )
                 return
             if (
@@ -315,6 +324,8 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
                     with state.lock:
                         cid = state.container_names.get(target, target)
                         record = state.containers.get(cid)
+                        if record is not None and state.on_inspect is not None:
+                            state.on_inspect(cid, record)
                     if record is None:
                         self._send_json(404, {"message": "container not found"})
                         return
@@ -357,6 +368,12 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
                             self._send_json(404, {"message": "container not found"})
                             return
                         remove_volumes = query.get("v", ["0"])[0] == "1"
+                        if (
+                            query.get("force", ["0"])[0] != "1"
+                            and cast(JsonObject, record["State"])["Status"] == "running"
+                        ):
+                            self._send_json(409, {"message": "running"})
+                            return
                         if not state.keep_container_on_delete:
                             name = str(record["Name"]).lstrip("/")
                             state.containers.pop(target, None)
@@ -384,7 +401,8 @@ def _build_handler(state: FakeEngineState) -> type[BaseHTTPRequestHandler]:
 
 
 class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+    daemon_threads = False
+    block_on_close = True
 
 
 @dataclass
@@ -398,9 +416,13 @@ def run_fake_engine(
     state: FakeEngineState | None = None,
 ) -> Generator[FakeEngineServer, None, None]:
     active_state = FakeEngineState() if state is None else state
+    closing = threading.Event()
     with tempfile.TemporaryDirectory(prefix="kd-") as directory:
         socket_path = Path(directory) / "e.sock"
-        server = _ThreadingUnixServer(str(socket_path), _build_handler(active_state))
+        server = _ThreadingUnixServer(
+            str(socket_path),
+            _build_handler(active_state, closing),
+        )
         thread = threading.Thread(
             target=server.serve_forever,
             kwargs={"poll_interval": 0.02},
@@ -410,6 +432,7 @@ def run_fake_engine(
         try:
             yield FakeEngineServer(socket_path=socket_path, state=active_state)
         finally:
+            closing.set()
             server.shutdown()
             thread.join(timeout=5)
             server.server_close()
