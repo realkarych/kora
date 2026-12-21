@@ -86,7 +86,9 @@ async def compile_json(path: Path) -> ProcessResult:
 
 
 def findings_from(result: ProcessResult) -> ValidationDetails:
-    (details,) = (row for row in result.records() if "errors" in row)
+    (details,) = (
+        row for row in result.records() if isinstance(row.get("errors"), list)
+    )
     return ValidationDetails.model_validate(details)
 
 
@@ -97,7 +99,7 @@ def write_source(path: Path, source: bytes) -> Path:
 
 def write_over_token_limit(path: Path) -> Path:
     source = EXAMPLE.read_bytes().replace(
-        b'["printf", "checked"]', b"[" + b'"private-arg",' * 128 + b"]"
+        b'["printf", "checked"]', b"[" + b'"private-arg",' * 512 + b"]"
     )
     return write_source(path, source)
 
@@ -223,7 +225,7 @@ async def test_cli_compile_deploys_and_starts_the_checked_example(
         ("graph", "nodes", "agent", "config", "harness"),
     )
     assert finding.location is not None
-    assert (finding.location.file, finding.location.line) == ("graph.py", 8)
+    assert (finding.location.file, finding.location.line) == ("<source>", 8)
 
 
 def assert_skeleton(document: JsonObject, source: bytes) -> None:
@@ -412,7 +414,7 @@ async def test_compile_live_claude_example_matches_reference_ir() -> None:
     assert meta["source_digest"] == f"sha256:{sha256(source).hexdigest()}"
     body = child(fields, "graph")
     assert body["source"] == {
-        "file": "graph.py",
+        "file": "<source>",
         "line": source_line(source, b"def live_claude_local_git"),
     }
     node_fragments = {
@@ -422,7 +424,7 @@ async def test_compile_live_claude_example_matches_reference_ir() -> None:
     }
     for node_id, fragment in node_fragments.items():
         assert child(body, "nodes", node_id)["source"] == {
-            "file": "graph.py",
+            "file": "<source>",
             "line": source_line(source, fragment),
         }
 
@@ -438,7 +440,7 @@ def assert_live_claude_refusal(
     assert finding.location is not None
     assert (finding.code, finding.location.file, finding.location.line) == (
         code,
-        "graph.py",
+        path.name,
         line,
     )
     assert (details.warnings, details.errors_omitted, details.warnings_omitted) == (
@@ -510,7 +512,7 @@ async def test_compile_refuses_unbound_demo_commit_reference(
     source = LIVE_CLAUDE_EXAMPLE.read_bytes()
     line = source_line(source, owner)
     path = write_source(
-        tmp_path / "private-reference.py", source.replace(fragment, replacement)
+        tmp_path / "reference.py", source.replace(fragment, replacement)
     )
 
     result = await compile_json(path)
@@ -588,7 +590,7 @@ async def test_compile_live_claude_refuses_unsupported_placeholders(
     source = LIVE_CLAUDE_EXAMPLE.read_bytes()
     line = source_line(source, owner)
     path = write_source(
-        tmp_path / "private-placeholder.py", source.replace(fragment, replacement)
+        tmp_path / "placeholder.py", source.replace(fragment, replacement)
     )
 
     result = await compile_json(path)
@@ -618,8 +620,9 @@ def test_cli_compile_refuses_outside_the_early_grammar(
 ) -> None:
     original = EXAMPLE.read_bytes()
     line = original[: original.index(fragment)].count(b"\n") + 1
+    write_source(tmp_path / "graph.py", original)
     graph_path = write_source(
-        tmp_path / "private-source-marker.py",
+        tmp_path / "bad.py",
         original.replace(fragment, replacement),
     )
 
@@ -633,14 +636,33 @@ def test_cli_compile_refuses_outside_the_early_grammar(
     (finding,) = details.errors
     assert finding.code == code
     assert finding.location is not None
-    assert (finding.location.file, finding.location.line) == ("graph.py", line)
-    assert b"private-source-marker" not in result.stderr
+    assert (finding.location.file, finding.location.line) == ("bad.py", line)
+    assert b"graph.py" not in result.stderr
     assert str(tmp_path).encode() not in result.stderr
     assert (details.warnings, details.errors_omitted, details.warnings_omitted) == (
         (),
         0,
         0,
     )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["unsafe\nname.py", "file:private.py", "dir\\private.py", "a" * 126 + ".py"],
+)
+@pytest.mark.asyncio
+async def test_cli_compile_uses_synthetic_label_for_unsafe_names(
+    tmp_path: Path, name: str
+) -> None:
+    path = write_source(tmp_path / name, b"raise RuntimeError\n")
+
+    result = await compile_json(path)
+
+    assert result.code == 1
+    (finding,) = findings_from(result).errors
+    assert finding.location is not None
+    assert (finding.location.file, finding.location.line) == ("<source>", 1)
+    assert str(tmp_path).encode() not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -689,9 +711,10 @@ async def test_cli_compile_enforces_source_byte_and_token_limits(
     (token_error,) = findings_from(token_refusal).errors
     assert "64 KiB limit" in byte_error.message
     assert byte_error.hint is None
-    assert "256-token limit" in token_error.message
+    assert "1024-token limit" in token_error.message
     assert token_error.hint == (
-        "Replace verbose JSON Schema dicts in params and output_schema with Pydantic "
+        "Keep the whole file within 1,024 tokens. Replace verbose JSON Schema "
+        "dicts in params and output_schema with Pydantic "
         "BaseModel subclasses. Punctuation and literals count as tokens. Comments "
         "and blank lines do not."
     )
@@ -724,7 +747,7 @@ def test_cli_compile_does_not_execute_or_log_source(tmp_path: Path) -> None:
     )
     path = write_source(tmp_path / "private-source.py", source)
     invalid = write_source(
-        tmp_path / "private-invalid.py",
+        tmp_path / "invalid.py",
         f'open("{marker}", "w").close()\n'.encode() + source,
     )
     environment = {
@@ -744,6 +767,13 @@ def test_cli_compile_does_not_execute_or_log_source(tmp_path: Path) -> None:
     assert refused.code != 0
     assert not marker.exists()
     assert set(tmp_path.iterdir()) == {path, invalid}
+    (finding,) = findings_from(refused).errors
+    assert finding.location is not None
+    assert finding.location.file == "invalid.py"
+    assert b"invalid.py" not in b"".join(
+        json.dumps(row).encode() for row in refused.records() if "event" in row
+    )
+    assert b"private-source.py" not in valid.stdout
     assert b"private-argv-marker" in valid.stdout
     assert b"private-prompt-marker" in valid.stdout
     assert b"private-" not in valid.stderr + refused.stderr

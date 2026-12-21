@@ -53,9 +53,10 @@ def compile_command(
         raise typer.Exit(EXIT_USAGE)
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
-        result = compile_graph(Path(path))
+        source = Path(path)
+        result = compile_graph(source)
         if isinstance(result, CompileFindings):
-            refusal = validation_findings(result.diagnostics)
+            refusal = validation_findings(result.local_diagnostics(source))
             logger.emit(COMPILE_FINISHED, outcome="invalid", code="findings")
             _echo_error(refusal)
             raise typer.Exit(EXIT_FAILURE)

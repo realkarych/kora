@@ -20,7 +20,12 @@ from kora.ir.edge_types import validate_edge_types
 from kora.ir.export_types import validate_export_types
 from kora.ir.expression_syntax import validate_expression_syntax
 from kora.ir.fan_out_types import validate_fan_out_types
-from kora.ir.feedback import report_branch, report_join, valid_feedback_node
+from kora.ir.feedback import (
+    report_branch,
+    report_join,
+    valid_feedback_node,
+    valid_feedback_topics,
+)
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import COMPONENT, safe_source, validate_graph_links
 from kora.ir.inbox import inbox_graph
@@ -222,7 +227,8 @@ def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool
         or not (
             (inbox_graph(graph.nodes) and graph.target is MISSING)
             if team
-            else any(valid_feedback_node(other, name) for other in graph.nodes.values())
+            else valid_feedback_topics(node)
+            and any(valid_feedback_node(other, name) for other in graph.nodes.values())
         )
     ):
         return False

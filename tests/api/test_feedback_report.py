@@ -81,6 +81,7 @@ def test_rejects_invalid_classification(groups: object) -> None:
         [message("M1", " ")],
         [message("M1", "C1"), {"id": "M2", "customer_id": "C2"}],
         [{**message("M1", "C1"), "text": ""}],
+        [{**message("M1", "C1"), "text": "private-\ud800"}],
         [{**message("M1", "C1"), "text": "Ж" * 8193}],
         [{**message("M1", "C1"), "extra": True}],
         [message(str(i), "C1") for i in range(1001)],
@@ -117,3 +118,26 @@ def test_comparison_rejects_invalid_answers(role: str, answer: object) -> None:
 
     with pytest.raises(FeedbackInvalid):
         checked_report(request)
+
+
+@pytest.mark.parametrize(
+    ("groups", "reason", "code"),
+    [
+        ([], "invalid_report_input", 65),
+        ([group("latency", "M1")], "invalid_topic", 66),
+        ([group("billing", "private-id")], "unknown_message_id", 67),
+        ([group("delivery", "M1", "M1")], "duplicate_message_id", 68),
+        ([group("billing", "M1")], "missing_message_id", 69),
+        ([group("billing", "M1"), group("billing", "M2")], "duplicate_topic", 70),
+    ],
+)
+def test_report_validation_returns_only_safe_reasons(
+    groups: object, reason: str, code: int
+) -> None:
+    data = {"messages": [message("M1", "C1"), message("M2", "C2")]}
+
+    with pytest.raises(FeedbackInvalid) as caught:
+        build_report(data, {"groups": groups})
+
+    assert str(caught.value) == caught.value.reason == reason
+    assert caught.value.failure.value == code

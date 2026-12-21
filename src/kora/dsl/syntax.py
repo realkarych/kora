@@ -28,10 +28,10 @@ from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_objec
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.text import PLACEHOLDERS, utf8_length
 
-MAX_TOKENS = 256
-MAX_CANDIDATE_TOKENS = 1024
+MAX_TOKENS = 1024
 PREFLIGHT_LIMIT_HINT = (
-    "Replace verbose JSON Schema dicts in params and output_schema with Pydantic "
+    f"Keep the whole file within {MAX_TOKENS:,} tokens. Replace verbose JSON Schema "
+    "dicts in params and output_schema with Pydantic "
     "BaseModel subclasses. Punctuation and literals count as tokens. Comments "
     "and blank lines do not."
 )
@@ -163,10 +163,9 @@ class CandidateGraph:
     line: int
 
 
-def preflight(source: str) -> int | None:
+def preflight(source: str) -> None:
     closing: list[str] = []
     count = 0
-    overflow_line: int | None = None
     try:
         for token in tokenize.generate_tokens(StringIO(source).readline):
             kind, spelling = token.type, token.string
@@ -174,11 +173,9 @@ def preflight(source: str) -> int | None:
             if kind in (tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER):
                 continue
             count += 1
-            if count == MAX_TOKENS + 1:
-                overflow_line = line
-            if count > MAX_CANDIDATE_TOKENS:
+            if count > MAX_TOKENS:
                 raise SourceRefusal(
-                    "Python source exceeds the 1024-token limit.",
+                    f"Python source exceeds the {MAX_TOKENS}-token limit.",
                     line,
                     hint=PREFLIGHT_LIMIT_HINT,
                 )
@@ -220,7 +217,6 @@ def preflight(source: str) -> int | None:
         ) from None
     if closing:
         raise SourceRefusal("Python source must have balanced delimiters.")
-    return overflow_line
 
 
 def is_name(value: ast.expr | None, spelling: str) -> bool:
@@ -1292,7 +1288,6 @@ def _artifact_names(*, commit_reference: bool, candidate_mode: bool) -> frozense
 
 def graph_function(
     module: ast.Module,
-    overflow_line: int | None = None,
 ) -> tuple[ast.FunctionDef, bool, bool, bool, dict[str, ModelSpec], frozenset[str]]:
     import_statements: list[ast.ImportFrom] = []
     index = 0
@@ -1387,12 +1382,6 @@ def graph_function(
         raise SourceRefusal(
             "Use only the supported unaliased Python DSL imports.", statement.lineno
         )
-    if not candidate_mode and overflow_line is not None:
-        raise SourceRefusal(
-            "Python source exceeds the 256-token limit.",
-            overflow_line,
-            hint=PREFLIGHT_LIMIT_HINT,
-        )
     if required:
         raise SourceRefusal("Declare one graph function after the imports.")
     if not isinstance(trailing, ast.FunctionDef):
@@ -1433,7 +1422,7 @@ def graph_function(
 
 
 def graph_syntax(source: str) -> GraphSyntax | ParameterGraph | CandidateGraph:
-    overflow_line = preflight(source)
+    preflight(source)
     try:
         module = ast.parse(source, filename="<graph-source>")
     except SyntaxError as error:
@@ -1449,7 +1438,7 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph | CandidateGraph:
         candidate_mode,
         models,
         extra_reserved,
-    ) = graph_function(module, overflow_line)
+    ) = graph_function(module)
     artifact_names = _artifact_names(
         commit_reference=commit_reference, candidate_mode=candidate_mode
     )

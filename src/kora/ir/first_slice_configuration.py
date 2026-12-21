@@ -8,7 +8,12 @@ from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
-from kora.ir.feedback import report_branch, report_join, valid_feedback_node
+from kora.ir.feedback import (
+    report_branch,
+    report_join,
+    valid_feedback_node,
+    valid_feedback_topics,
+)
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.inbox import inbox_graph
 from kora.ir.link_cycles import cyclic_vertices
@@ -68,6 +73,8 @@ class ConfigurationChecks:
         path: Path,
         source: IrSourceLocation | MISSING = MISSING,
         name: str | None = None,
+        *,
+        hint: str = HINT,
     ) -> None:
         self.collector.add(
             Diagnostic(
@@ -76,7 +83,7 @@ class ConfigurationChecks:
                 path=path,
                 location=safe_source(source),
                 node=name,
-                hint=HINT,
+                hint=hint,
             )
         )
 
@@ -195,6 +202,20 @@ class ConfigurationChecks:
                 graph.source,
             )
             return
+        if len(sequence) == 2 and not review:
+            agent_name = names["agent"]
+            agent = graph.nodes[agent_name]
+            if not valid_feedback_topics(agent):
+                self.refuse(
+                    "Built-in feedback_report supports only billing and delivery.",
+                    ("graph", "nodes", agent_name, "config", "output_schema"),
+                    agent.source,
+                    agent_name,
+                    hint=(
+                        "Require a groups array and a topic in each group. "
+                        'Set the topic enum to ["billing", "delivery"] or a subset.'
+                    ),
+                )
         edges: dict[str, set[str]] = {name: set() for name in graph.nodes}
         unresolved: set[str] = set()
         for name, node in graph.nodes.items():

@@ -239,7 +239,9 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     tmp_path: Path,
 ) -> None:
     original = EXAMPLE.read_bytes()
-    deep = tmp_path / "private-source.py"
+    neighbor = tmp_path / "graph.py"
+    neighbor.write_bytes(original)
+    deep = tmp_path / "invalid.py"
     deep.write_bytes(
         original.replace(b'"checked"', b"(" * 50 + b'"checked"' + b")" * 50)
     )
@@ -258,7 +260,7 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     refused = await session.compile(deep)
     token_refusal = await session.compile(wide)
     format_error = await session.compile(relative, PRIVATE_FORMAT)
-    recovered = await session.compile(EXAMPLE)
+    recovered = await session.compile(neighbor)
     code, stderr = await session.close()
     cli_success = await compile_json(EXAMPLE)
     cli_refusal = await compile_json(deep)
@@ -275,6 +277,9 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     assert mcp_findings == findings_from(cli_refusal)
     (finding,) = mcp_findings.errors
     assert finding.code == "DSL016"
+    assert finding.location is not None
+    assert finding.location.file == "invalid.py"
+    assert str(tmp_path) not in json.dumps(refused)
     assert "nesting limit" in finding.message
     assert finding.hint is None
     assert token_refusal["isError"] is True
@@ -283,6 +288,9 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     )
     assert token_findings == findings_from(cli_token_refusal)
     (token_error,) = token_findings.errors
+    assert "1024-token limit" in token_error.message
+    assert token_error.location is not None
+    assert token_error.location.file == "private-wide.py"
     assert token_error.hint is not None
     assert "BaseModel" in token_error.hint
     assert format_error["isError"] is True
@@ -304,6 +312,7 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     for private in (
         str(tmp_path).encode(),
         b"private-",
+        b"invalid.py",
         b"Summarize the repository.",
         b"printf",
     ):

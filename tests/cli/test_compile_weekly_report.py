@@ -14,6 +14,7 @@ from kora.ir.json import JsonObject
 from kora.ir.standard_schema_policy import SchemaDomain
 from kora.ir.standard_schema_validation import validate_standard_schema
 from tests.api.deployment_cases import DEFAULT_POLICY
+from tests.cli.test_compile_command import compile_json, findings_from
 from tests.engine.graph_output_cases import child
 from tests.ir.standard_schema_cases import binding, source
 
@@ -159,3 +160,92 @@ def test_direct_ir_cannot_change_the_report_command(
     findings = installation_findings(document, PERSONAL)
 
     assert "IR028" in {error.code for error in findings.errors}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("constraint", ['"enum": ["billing", "latency"],', ""])
+async def test_compile_rejects_incompatible_feedback_topics(
+    tmp_path: Path, constraint: str
+) -> None:
+    source = EXAMPLE.read_text()
+    (tmp_path / "graph.py").write_text(source)
+    path = tmp_path / "invalid.py"
+    path.write_text(source.replace('"enum": ["delivery", "billing"],', constraint))
+
+    result = await compile_json(path)
+
+    assert result.code == 1
+    assert result.stdout == b""
+    (error,) = findings_from(result).errors
+    assert error.code == "IR028"
+    assert "feedback_report supports only billing and delivery" in error.message
+    assert error.hint is not None
+    assert '["billing", "delivery"]' in error.hint
+    assert error.path == ("graph", "nodes", "triage", "config", "output_schema")
+    assert error.location is not None
+    assert error.location.file == "invalid.py"
+    assert str(tmp_path).encode() not in result.stderr
+    assert b"latency" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "topic",
+    [
+        {"type": "string"},
+        {"enum": []},
+        {"enum": ["billing", "latency"]},
+        {"enum": ["delivery", None]},
+        {"enum": ["delivery", {"other": True}]},
+    ],
+)
+def test_direct_ir_rejects_incompatible_feedback_topics(
+    report_ir: JsonObject, topic: JsonObject
+) -> None:
+    schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
+    child(schema, "properties", "groups", "items", "properties")["topic"] = topic
+    document = GraphDocument.model_validate(report_ir)
+
+    installed = installation_findings(document, PERSONAL)
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert not installed.valid
+    assert not checked.deployable
+    assert any(
+        error.code == "IR028"
+        and "feedback_report supports only billing and delivery" in error.message
+        for error in checked.diagnostics.errors
+    )
+
+
+@pytest.mark.parametrize("topic", ["billing", "delivery"])
+def test_report_allows_a_subset_of_supported_topics(
+    report_ir: JsonObject, topic: str
+) -> None:
+    schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
+    field = child(schema, "properties", "groups", "items", "properties", "topic")
+    field["enum"] = [topic]
+    document = GraphDocument.model_validate(report_ir)
+
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert checked.deployable
+
+
+@pytest.mark.parametrize("topic", ["billing", "latency"])
+def test_topic_constraint_applies_to_prefix_items(
+    report_ir: JsonObject, topic: str
+) -> None:
+    schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
+    groups = child(schema, "properties", "groups")
+    groups["prefixItems"] = [
+        {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {"topic": {"enum": [topic]}},
+        }
+    ]
+    document = GraphDocument.model_validate(report_ir)
+
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert checked.deployable == (topic == "billing")

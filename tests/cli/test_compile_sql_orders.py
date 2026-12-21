@@ -1,5 +1,7 @@
 import json
+import tokenize
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 
 import jsonschema
@@ -206,33 +208,32 @@ def test_compile_sql_orders_refuses_invalid_variants(
     assert [error.code for error in compiled.diagnostics.errors] == [code]
 
 
-def test_token_limits_keep_256_for_existing_forms_and_cap_candidates_at_1024(
-    tmp_path: Path,
+@pytest.mark.parametrize("example", [WALKING_SKELETON, EXAMPLE])
+def test_python_graphs_share_the_1024_token_limit(
+    tmp_path: Path, example: Path
 ) -> None:
-    skeleton = tmp_path / "skeleton.py"
-    skeleton.write_text(
-        WALKING_SKELETON.read_text().replace(
-            '["printf", "checked"]', "[" + '"arg",' * 128 + "]"
+    source = example.read_text()
+    ignored = {tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER}
+    tokens = tokenize.generate_tokens(StringIO(source).readline)
+    count = sum(token.type not in ignored for token in tokens)
+    within = tmp_path / "within.py"
+    over = tmp_path / "over.py"
+    for path, limit in ((within, 1024), (over, 1025)):
+        padding = '"" ' * (limit - count)
+        path.write_text(
+            source.replace('harness="claude"', f'harness={padding}"claude"', 1)
         )
-    )
-    wide_candidate = tmp_path / "wide_candidate.py"
-    wide_candidate.write_text(
-        EXAMPLE.read_text().replace('"--select"]', '"--select",' + '"x",' * 300 + "]")
-    )
 
-    skeleton_result = compile_graph(skeleton)
-    candidate_result = compile_graph(wide_candidate)
+    allowed = compile_graph(within)
+    refused = compile_graph(over)
 
-    assert isinstance(skeleton_result, CompileFindings)
-    assert isinstance(candidate_result, CompileFindings)
-    (skeleton_error,) = skeleton_result.diagnostics.errors
-    (candidate_error,) = candidate_result.diagnostics.errors
-    assert skeleton_error.code == candidate_error.code == "DSL016"
-    assert "256-token limit" in skeleton_error.message
-    assert "1024-token limit" in candidate_error.message
-    assert candidate_error.hint is not None
-    assert "BaseModel" in candidate_error.hint
-    assert candidate_error.hint == skeleton_error.hint
+    assert isinstance(allowed, CompiledGraph)
+    assert isinstance(refused, CompileFindings)
+    (error,) = refused.diagnostics.errors
+    assert error.code == "DSL016"
+    assert "1024-token limit" in error.message
+    assert error.hint is not None
+    assert "BaseModel" in error.hint
 
 
 @pytest.mark.parametrize(
