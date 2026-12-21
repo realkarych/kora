@@ -25,6 +25,7 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.team_routes import TeamRoutes
@@ -149,6 +150,7 @@ class TeamService:
                 self.database, self.identifiers, self.profile.limits
             ),
             run_cost=RunCostRoute(self.database, self.clock),
+            run_inputs=RunInputsRoute(self.database),
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),

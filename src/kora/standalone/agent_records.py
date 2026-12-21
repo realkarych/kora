@@ -261,7 +261,7 @@ class AgentRecords:
                 graph_version_id="gv_"
                 + required_text(saved.target["graph_version_id"]),
                 node_path=node_path,
-                attempt_id=attempt_id,
+                attempt_id="att_" + attempt_id,
                 status="succeeded",
                 output=OpaqueObject(output),
                 usage=usage,

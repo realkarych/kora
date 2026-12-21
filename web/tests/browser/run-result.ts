@@ -20,7 +20,7 @@ const observation = {
 }
 export const saved = {
   run_id: first, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN',
-  node_path: 'report', attempt_id: final, status: 'succeeded',
+  node_path: 'report', attempt_id: 'att_' + final, status: 'succeeded',
   output: { topics: [
     { topic: 'delivery', customers: 2, message_ids: ['M1', 'M3', 'M4'] },
     { topic: 'billing', customers: 1, message_ids: ['M2'] },
@@ -34,9 +34,11 @@ export const saved = {
   usage_coverage: { ...observation, version: 1, attribution_gap: false, observation_gap: false },
 }
 const single = {
-  ...saved, run_id: second, node_path: 'triage', attempt_id: earlier,
+  ...saved, run_id: second, node_path: 'triage', attempt_id: 'att_' + earlier,
   output: { M1: 'delivery', M2: 'billing', M3: 'delivery', M4: 'delivery' },
 }
+
+export const eventGraph = { graph: 'report', graph_version_id: saved.graph_version_id, graph_version_number: 1 }
 
 export function events(run: string, finished: boolean) {
   const rows = run === first
@@ -48,7 +50,7 @@ export function events(run: string, finished: boolean) {
     actor: { kind: 'system', component: 'scheduler' }, attempt_id: attempt ? 'att_' + attempt : null,
     node_instance_id: attempt ? 'node_' + (attempt === final ? final : earlier) : null,
   }))
-  return { observed_at: observed, next_cursor: null, items }
+  return { ...eventGraph, observed_at: observed, next_cursor: null, items }
 }
 
 async function appearance(page: Page, directory: string) {
@@ -123,10 +125,10 @@ async function overflow(page: Page, summary: Locator) {
   await page.setViewportSize({ width: 320, height: 900 })
 }
 
-function refusal(status: number, code: string) {
+function refusal(status: number, code: string, details: Record<string, string> = {}) {
   return { status, json: { error: {
     code, message: status === 401 ? 'Authentication is required.' : 'private error details',
-    location: null, details: {}, request_id: 'req_synthetic', retryable: false,
+    location: null, details, request_id: 'req_synthetic', retryable: false,
   } } }
 }
 
@@ -306,6 +308,25 @@ export async function runResultChecks(directory: string) {
       } else assert.equal(request.failure(), null)
     }
 
+    const conflicts = [
+      ['run_in_progress', 'The run is still in progress. No result has been saved yet. Check Runs or events for updates.'],
+      ['run_failed', 'The run failed without saving a result. Check Runs or events for details.'],
+      ['run_cancelled', 'The run was cancelled without saving a result. Check Runs or events for details.'],
+      ['read_projection_too_large', 'The saved result exceeded the read limit.'],
+    ] as const
+    for (const [reason, message] of conflicts) {
+      const details: Record<string, string> = reason === 'read_projection_too_large'
+        ? { reason, run_id: first } : { reason, next_action: 'check_runs_or_events' }
+      respond = route => route.fulfill(refusal(409, 'API002', details))
+
+      await summary.getByRole('button', { name: 'Retry result' }).click()
+      const failure = summary.locator('p').filter({ hasText: 'API002' })
+      await failure.waitFor()
+
+      assert.equal(await failure.innerText(), `API002 ${message} Request req_synthetic`)
+      assert.equal(await output.count(), 0)
+    }
+
     for (const [status, code] of [[404, 'API001'], [403, 'API005'], [401, 'API009']] as const) {
       respond = route => route.fulfill(refusal(status, code))
 
@@ -320,7 +341,8 @@ export async function runResultChecks(directory: string) {
     assert.equal(failed.length, expectedAborts.length)
     expectedAborts.forEach((request, index) => { assert.equal(failed[index], request) })
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
-      'http', 'console', ...expectedAborts.map(() => 'requestfailed'), 'http', 'console', 'http', 'console', 'http', 'console',
+      'http', 'console', ...expectedAborts.map(() => 'requestfailed'),
+      ...conflicts.flatMap(() => ['http', 'console']), 'http', 'console', 'http', 'console', 'http', 'console',
     ])
     await context.close()
   } finally {

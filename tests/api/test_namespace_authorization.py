@@ -16,7 +16,7 @@ from kora.models.console import LOGIN_LINK_PATH
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
 from kora.standalone.console import InstalledConsole
-from tests.api.deployment_cases import HARNESS, NAMESPACE, preparer
+from tests.api.deployment_cases import HARNESS, NAMESPACE, preparer, skeleton_ir
 from tests.api.run_read_support import authorization, token
 from tests.api.support import (
     RequestIds,
@@ -32,6 +32,7 @@ from tests.api.test_run_result import CANARY, saved_result
 from tests.api.test_trigger_route import RUNS, VERSIONS, keyed
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
+from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import start_rows
 from tests.plugins.authentication.support import AuthorityClock, seed_case
 from tests.plugins.authentication.team import LocalTeamAuthenticator, membership
@@ -93,7 +94,8 @@ async def test_start_does_not_grant_content_or_preserve_access_to_receipts(
         "owner": "saved-actor",
         "token_id": initiator,
     }
-    assert content.status_code == 403
+    assert content.status_code == 409
+    assert content.json()["error"]["details"]["reason"] == "run_in_progress"
     assert replay.status_code == 200
     assert replay.json() == started.json()
     assert denied.status_code == reuse.status_code == 403
@@ -133,13 +135,21 @@ async def test_team_publication_start_and_history_use_independent_roles(
     publishing = {"Authorization": str(editor.request.authorization)}
     starting = {"Authorization": str(operator.request.authorization)}
     request = keyed(starting, "team")
+    graph = skeleton_ir()
+    child(graph, "graph")["params"] = {
+        "type": "object",
+        "properties": {"private_field": {"type": "string"}},
+    }
     async with client_for(app) as client:
-        published = await client.post(VERSIONS, json=body(), headers=publishing)
+        published = await client.post(VERSIONS, json=body(graph), headers=publishing)
         started = await client.post(RUNS, json={"params": {}}, headers=request)
         run = AcceptedRun.model_validate(started.json())
         path = f"/api/v1/namespaces/{NAMESPACE}/runs/{run.run_id}/events"
         before = await start_rows(database)
 
+        invalid = await client.post(
+            RUNS, json={"params": {"private_field": 4}}, headers=starting
+        )
         history = await client.get(path, headers=publishing)
         no_history = await client.get(path, headers=starting)
         no_publish = await client.post(VERSIONS, json=body(), headers=starting)
@@ -159,6 +169,10 @@ async def test_team_publication_start_and_history_use_independent_roles(
         201,
         200,
     )
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "API003"
+    assert invalid.json()["error"]["details"] == {}
+    assert "private_field" not in invalid.text
     assert history.json()["items"][0]["actor"] == {
         "kind": "user",
         "owner": operator.principal.owner,
@@ -231,7 +245,7 @@ async def test_team_result_requires_viewer_and_transcripts_in_the_same_namespace
             )
             responses.append(await client.get(path, headers=headers))
 
-    assert [response.status_code for response in responses] == [403, 200, 403]
+    assert [response.status_code for response in responses] == [403, 200, 404]
     assert RunResult.model_validate_json(responses[1].content) == saved
     assert CANARY not in responses[0].text + responses[2].text
     assert calls == [(scope.namespace_id, scope.run_id)]

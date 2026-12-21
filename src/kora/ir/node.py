@@ -8,6 +8,15 @@ from pydantic_core import CoreSchema, PydanticCustomError
 from kora.ir.record import IrRecord
 
 
+class ExecutionFailureReason(StrEnum):
+    WORKER_SHUTDOWN = "worker_shutdown"
+    NONZERO_EXIT = "nonzero_exit"
+    INVALID_TOPIC = "invalid_topic"
+    UNKNOWN_MESSAGE_ID = "unknown_message_id"
+    DUPLICATE_MESSAGE_ID = "duplicate_message_id"
+    MISSING_MESSAGE_ID = "missing_message_id"
+
+
 class ErrorClass(StrEnum):
     HARNESS_ERROR = "harness_error"
     COMMAND_FAILED = "command_failed"

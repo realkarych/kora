@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetLaunchableGraphData, GetLaunchableGraphErrors, GetLaunchableGraphResponses, ListLaunchableGraphsData, ListLaunchableGraphsErrors, ListLaunchableGraphsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
+import type { GetLaunchableGraphData, GetLaunchableGraphErrors, GetLaunchableGraphResponses, GetRunInputsData, GetRunInputsErrors, GetRunInputsResponses, ListLaunchableGraphsData, ListLaunchableGraphsErrors, ListLaunchableGraphsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -39,3 +39,10 @@ export const getLaunchableGraph = <ThrowOnError extends boolean = false>(options
  * RunEventRoute(database: kora.db.connection.Database, clock: kora.protocols.time.Clock)
  */
 export const listRunEvents = <ThrowOnError extends boolean = false>(options: Options<ListRunEventsData, ThrowOnError>): RequestResult<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError> => (options.client ?? client).get<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/runs/{run}/events', ...options });
+
+/**
+ * Runinputsroute
+ *
+ * RunInputsRoute(database: kora.db.connection.Database)
+ */
+export const getRunInputs = <ThrowOnError extends boolean = false>(options: Options<GetRunInputsData, ThrowOnError>): RequestResult<GetRunInputsResponses, GetRunInputsErrors, ThrowOnError> => (options.client ?? client).get<GetRunInputsResponses, GetRunInputsErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/runs/{run}/inputs', ...options });

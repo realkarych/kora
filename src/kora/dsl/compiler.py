@@ -1,11 +1,18 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from kora.dsl.source import SOURCE_LABEL, SourceRefusal, decode_source, read_source
+from kora.dsl.source import (
+    SOURCE_LABEL,
+    SourceRefusal,
+    decode_source,
+    local_source_label,
+    read_source,
+)
 from kora.dsl.syntax import CandidateGraph, GraphSyntax, ParameterGraph, graph_syntax
-from kora.ir.deployment_checks import check_authored_document
+from kora.ir.deployment_checks import check_authored_document, merge_diagnostics
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
+from kora.ir.diagnostics import Diagnostic, SourceLocation
 from kora.ir.document import GraphDocument
 from kora.ir.export import export_ir, render_ir_json
 from kora.ir.feedback import feedback_node
@@ -30,6 +37,30 @@ class CompiledGraph:
 @dataclass(frozen=True, slots=True)
 class CompileFindings:
     diagnostics: DiagnosticCollection
+
+    def local_diagnostics(self, path: Path) -> DiagnosticCollection:
+        label = local_source_label(path)
+
+        def localize(finding: Diagnostic) -> Diagnostic:
+            location = finding.location
+            if location is None or location.file != SOURCE_LABEL:
+                return finding
+            return Diagnostic(
+                code=finding.code,
+                message=finding.message,
+                path=finding.path,
+                location=SourceLocation(file=label, line=location.line),
+                offset=finding.offset,
+                node=finding.node,
+                hint=finding.hint,
+            )
+
+        displayed = replace(
+            self.diagnostics,
+            errors=tuple(map(localize, self.diagnostics.errors)),
+            warnings=tuple(map(localize, self.diagnostics.warnings)),
+        )
+        return merge_diagnostics((displayed,))
 
 
 class CompileIncomplete(RuntimeError):

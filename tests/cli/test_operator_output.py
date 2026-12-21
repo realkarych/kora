@@ -49,8 +49,11 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
         "node_instance_id": None,
         "attempt_id": None,
     }
-    first, second, third = ("event_" + digit * 26 for digit in "456")
+    first, second, third, fourth, fifth = ("event_" + digit * 26 for digit in "76543")
     page = {
+        "graph": "report",
+        "graph_version_id": "gv_" + "4" * 26,
+        "graph_version_number": 2,
         "items": [
             {**event, "id": first, "kind": "run.started"},
             {**event, "id": second, "kind": "node.ready", "node_instance_id": node},
@@ -60,6 +63,23 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
                 "kind": "attempt.started",
                 "node_instance_id": node,
                 "attempt_id": attempt,
+            },
+            {
+                **event,
+                "id": fourth,
+                "kind": "branch.selected",
+                "node_instance_id": node,
+                "node_path": "choose",
+                "selected_targets": ["rank", "notify"],
+            },
+            {
+                **event,
+                "id": fifth,
+                "kind": "attempt.failed",
+                "node_instance_id": node,
+                "attempt_id": attempt,
+                "node_path": "rank",
+                "reason": "unknown_message_id",
             },
         ],
         "next_cursor": "more",
@@ -73,6 +93,10 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
         f"{at} {first} run.started scheduler",
         f"{at} {second} node.ready scheduler {node}",
         f"{at} {third} attempt.started scheduler {node} {attempt}",
+        f"{at} {fourth} branch.selected scheduler {node} "
+        "node=choose targets=rank, notify",
+        f"{at} {fifth} attempt.failed scheduler {node} {attempt} "
+        "node=rank reason=unknown_message_id",
         "Next cursor more",
     ]
     assert json.loads(machine.stdout) == page

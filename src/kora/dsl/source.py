@@ -7,7 +7,8 @@ from pathlib import Path
 from kora.ir.diagnostics import Diagnostic, SourceLocation
 
 MAX_SOURCE_BYTES = 64 * 1024
-SOURCE_LABEL = "graph.py"
+SOURCE_LABEL = "<source>"
+SAFE_BASENAME = re.compile(r"[A-Za-z0-9_.-]{1,125}\.py")
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
 ENCODING_COOKIE = re.compile(r"^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+", re.ASCII)
 BLANK_OR_COMMENT = re.compile(r"^[ \t\f]*(?:#|$)")
@@ -30,6 +31,11 @@ class SourceRefusal(ValueError):
             else None,
             hint=hint,
         )
+
+
+def local_source_label(path: Path) -> str:
+    name = path.name
+    return name if ".." not in name and SAFE_BASENAME.fullmatch(name) else SOURCE_LABEL
 
 
 def read_source(path: Path) -> bytes:

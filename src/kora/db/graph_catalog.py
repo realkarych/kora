@@ -24,6 +24,7 @@ class GraphEntry:
     name: str
     graph_id: str
     version: StoredGraphVersion | None
+    retired: bool = False
 
 
 def _bounded_text(value: ColumnElement[str], maximum: int) -> ColumnElement[bool]:
@@ -38,6 +39,7 @@ async def read_graph_entries(
     name: str | None = None,
     version_id: str | None = None,
     limit: int,
+    include_retired: bool = False,
 ) -> tuple[GraphEntry, ...]:
     if not 1 <= limit <= 101:
         raise ValueError("invalid graph batch size")
@@ -52,14 +54,16 @@ async def read_graph_entries(
         )
         graph_id = case((_bounded_text(graph.c.id, IDENTIFIER_LENGTH), graph.c.id))
         graph_name = case((_bounded_text(graph.c.name, 64), graph.c.name))
-    active = (
+    selection = (
         select(version.id)
         .where(
             version.graph_id == graph.c.id,
             version.number == default_number(graph.c.id)
             if version_id is None
             else version.id == version_id,
-            version.status == literal_column("'active'", String()),
+            version.status.in_(("active", "retired"))
+            if include_retired and version_id is not None
+            else version.status == literal_column("'active'", String()),
         )
         .limit(1)
         .correlate(graph)
@@ -73,10 +77,11 @@ async def read_graph_entries(
             case((version.id.is_(None), None), (valid_version, version.id), else_=""),
             case((valid_version, version.number)),
             (admission.format_version == 1) & (version.value_encoding_version == 1),
+            version.status == "retired",
         )
         .select_from(graph)
         .outerjoin(
-            graph_version, (version.graph_id == graph.c.id) & (version.id == active)
+            graph_version, (version.graph_id == graph.c.id) & (version.id == selection)
         )
         .outerjoin(
             graph_version_read_admission, admission.graph_version_id == version.id
@@ -92,7 +97,7 @@ async def read_graph_entries(
     entries: list[GraphEntry] = []
     try:
         with await connection.execute(statement) as result:
-            for raw_name, identity, selected, number, admitted in result:
+            for raw_name, identity, selected, number, admitted, retired in result:
                 if not isinstance(identity, str) or not is_identifier(identity):
                     raise InvalidGraphEntry()
                 release = None
@@ -107,7 +112,12 @@ async def read_graph_entries(
                     if admitted:
                         release = StoredGraphVersion(selected, number)
                 entries.append(
-                    GraphEntry(GRAPH_NAME.validate_python(raw_name), identity, release)
+                    GraphEntry(
+                        GRAPH_NAME.validate_python(raw_name),
+                        identity,
+                        release,
+                        bool(retired),
+                    )
                 )
     except (UnicodeError, ValidationError):
         raise InvalidGraphEntry() from None

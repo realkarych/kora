@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -151,14 +152,18 @@ async def test_two_slots_isolate_failed_output_and_refuse_foreign_seal(
     finally:
         await database.close_sqlite_serving()
 
-    assert missing.value.status == 404
+    assert missing.value.status == 409
+    assert json.loads(missing.value.content)["error"]["details"] == {
+        "reason": "run_in_progress" if refusal else "run_failed",
+        "next_action": "check_runs_or_events",
+    }
     assert failures == ([409] if refusal else [])
     assert len(received) == len(grants) == (2 if refusal else 3)
     assert len({claim.run_id for claim in received}) == len(grants)
     assert set(served) == completed - {received[0].run_id}
     assert len(list(replies.barrier.iterdir())) == replies.slots
     for claim in received[1:]:
-        assert served[claim.run_id]["attempt_id"] == claim.attempt_id
+        assert served[claim.run_id]["attempt_id"] == "att_" + claim.attempt_id
         assert served[claim.run_id]["output"] == {"checked": targets[claim.run_id]}
     first_status = "claimed" if refusal else "failed"
     for key, status, closed in grants:
@@ -234,10 +239,30 @@ async def test_stop_interrupts_both_live_turns_and_closes_their_grants(
                         )
                     )
                 ).all()
-            for run_id in targets:
+            for run_id, target in targets.items():
                 with pytest.raises(ApiError) as missing:
                     await operator.get_run_result("default", "run_" + run_id)
-                assert missing.value.status == 404
+                page = (
+                    await operator.list_run_events("default", "run_" + run_id)
+                ).response
+                failed = [item for item in page.items if item.kind.endswith(".failed")]
+
+                assert missing.value.status == 409
+                assert json.loads(missing.value.content)["error"]["details"] == {
+                    "reason": "run_failed"
+                    if target in replies.started
+                    else "run_in_progress",
+                    "next_action": "check_runs_or_events",
+                }
+                if target in replies.started:
+                    assert [item.kind for item in failed] == [
+                        "run.failed",
+                        "node.failed",
+                        "attempt.failed",
+                    ]
+                    assert all(item.reason == "worker_shutdown" for item in failed)
+                else:
+                    assert failed == []
     finally:
         await database.close_sqlite_serving()
 

@@ -1,4 +1,4 @@
-import { csrfToken } from './currentSession'
+import { csrfToken, sessionRequest } from './currentSession'
 import { apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
   readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
@@ -60,7 +60,7 @@ function decode(ns: string, action: Action, text: string): View {
     }
     if (action.kind === 'read' && item(ns, data.item) && data.item.id === action.id && digest(data.revision)
       && validResult(data.result, data.item.run_id) && data.result.graph_version_id === data.item.graph_version_id
-      && data.result.attempt_id === data.item.attempt_id && data.result.node_path === data.item.agent && cost(data.cost)) {
+      && data.result.attempt_id === 'att_' + data.item.attempt_id && data.result.node_path === data.item.agent && cost(data.cost)) {
       return { kind: 'review', item: data.item, revision: data.revision, result: data.result, cost: data.cost,
         json: raw ? text : JSON.stringify(data.result.output, null, 2) }
     }
@@ -120,8 +120,7 @@ export async function request(ns: string, action: Action, marker: string, signal
       headers.set('X-CSRF-Token', marker)
     }
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${ns}/inbox${path}`, {
-      headers, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      signal: budget.signal, method: submit ? 'POST' : 'GET',
+      ...sessionRequest(submit ? 'POST' : 'GET'), headers, signal: budget.signal,
       body: submit ? JSON.stringify({ revision: action.revision, decision: action.decision, comments: action.comments }) : undefined,
     }).then(wire => {
       status = wire.status

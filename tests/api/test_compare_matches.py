@@ -9,7 +9,13 @@ from kora.client import KoraClient
 from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import artifact_version, attempt, attempt_dispatcher, node_instance
+from kora.db.tables import (
+    artifact_version,
+    attempt,
+    attempt_dispatcher,
+    event,
+    node_instance,
+)
 from kora.engine.attempt_inputs import prepare_attempt_inputs, read_attempt_inputs
 from kora.engine.heartbeat_evidence import HeartbeatRecovery
 from kora.ir.graph_json import ObjectReader
@@ -58,7 +64,7 @@ async def deploy_request(
     )
 
 
-async def no_result(client: KoraClient, run_id: str, status: int = 404) -> None:
+async def no_result(client: KoraClient, run_id: str, status: int = 409) -> None:
     with pytest.raises(ApiError) as missing:
         await client.get_run_result("default", run_id)
     assert missing.value.status == status
@@ -155,7 +161,7 @@ async def test_two_live_agents_feed_one_verified_report(
         for claim in claims.values()
     )
     assert result.node_path == command.node_path
-    assert result.attempt_id == command.attempt_id
+    assert result.attempt_id == "att_" + command.attempt_id
     assert result.graph_version_id == version
     assert result.output == {
         "both": ["B", "A"],
@@ -546,7 +552,7 @@ async def test_restart_after_first_publication_requires_both_saved_inputs(
                 result = (
                     await client.get_run_result("default", accepted.run_id)
                 ).response
-                assert result.attempt_id == row.id
+                assert result.attempt_id == "att_" + row.id
                 assert result.output["both"] == ["B", "A"]
                 assert row.status == "succeeded"
     finally:
@@ -610,7 +616,18 @@ async def test_stopping_live_siblings_retires_both_without_a_command(
                 finally:
                     service.stop()
             await no_result(client, accepted.run_id)
+            page = (await client.list_run_events("default", accepted.run_id)).response
             async with database.read_transaction() as reader:
+                failures = (
+                    await reader.execute(
+                        select(event.c.kind, event.c.payload).where(
+                            event.c.run_id == accepted.run_id[4:],
+                            event.c.kind.in_(
+                                ("attempt.failed", "node.failed", "run.failed")
+                            ),
+                        )
+                    )
+                ).all()
                 grants = (
                     await reader.execute(
                         select(
@@ -642,6 +659,18 @@ async def test_stopping_live_siblings_retires_both_without_a_command(
     finally:
         await database.close_sqlite_serving()
 
+    assert sorted(row.kind for row in failures) == [
+        "attempt.failed",
+        "attempt.failed",
+        "node.failed",
+        "node.failed",
+        "run.failed",
+    ]
+    assert all(row.payload["reason"] == "worker_shutdown" for row in failures)
+    history = [item for item in page.items if item.kind.endswith(".failed")]
+    assert len(history) == 5
+    assert all(item.reason == "worker_shutdown" for item in history)
+    assert {item.node_path for item in history} == {None, "cause", "symptom"}
     assert command == ("upstream_failed", 0, None)
     assert len(turns) == len(grants) == delivered.qsize() == 2
     claims = [delivered.get_nowait() for _ in grants]

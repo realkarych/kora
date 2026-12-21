@@ -16,7 +16,7 @@ const observed = '2026-12-16T09:00:00.123456Z'
 const run = {
   run_id: saved.run_id, graph: 'orders', graph_version_id: saved.graph_version_id,
   target_key: 'warehouse:orders/eu', status: 'running', initiator: { kind: 'user', owner: 'elena' },
-  graph_account_id: saved.attempt_id, graph_account_revision: 3, created_at: observed, started_at: observed, finished_at: null,
+  graph_account_id: saved.attempt_id.slice(4), graph_account_revision: 3, created_at: observed, started_at: observed, finished_at: null,
 }
 const previous = { ...run, graph_version_id: 'gv_' + '0'.repeat(26), initiator: null, graph_account_id: null,
   graph_account_revision: null, run_id: 'run_' + '0'.repeat(26), status: 'failed' }

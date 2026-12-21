@@ -9,6 +9,7 @@ from kora.client import ApiError, KoraClient
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.team_execution import TeamExecution
 from kora.ir import ErrorClass
+from kora.ir.node import ExecutionFailureReason
 from kora.models.first_agent import FirstAgentInstallation, prepare_team_request
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 from kora.models.worker_usage import UsageReport
@@ -309,7 +310,8 @@ class TeamWorker:
                 )
             except PersonalResultError:
                 outcome = ErrorClass.ARTIFACT_INVALID
-        self.channel.delivery = TurnDelivery(attempt, digest, outcome)
+        reason = ExecutionFailureReason.WORKER_SHUTDOWN if self.stop.is_set() else None
+        self.channel.delivery = TurnDelivery(attempt, digest, outcome, reason)
         try:
             await self.client.transition(attempt, "complete", payload)
         except ApiError as error:

@@ -13,6 +13,7 @@ from kora.client.transport import (
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
     CancelledRun,
+    CurrentSession,
     GraphDetails,
     GraphListing,
     InboxResult,
@@ -24,6 +25,7 @@ from kora.client.transport import (
     RunCancellationPreview,
     SavedArtifactDetail,
     SavedRunCost,
+    SavedRunInputs,
     SavedRunResult,
     ScheduleResult,
     TriggeredRun,
@@ -34,6 +36,7 @@ from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_er
 from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
+from kora.models.launchable_graphs import VersionId
 from kora.models.run_cancellation import (
     CancellationCursor,
     CancellationReason,
@@ -65,9 +68,11 @@ ADMIN_IDENTITIES_TOOL = "kora_admin_identities"
 ADMIN_TOKENS_TOOL = "kora_admin_tokens"
 TRIGGER_TOOL = "kora_trigger"
 WEBHOOK_TOOL = "kora_webhook"
+SESSION_TOOL = "kora_session"
 RUNS_TOOL = "kora_runs"
 CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
+INPUTS_TOOL = "kora_inputs"
 RESULT_TOOL = "kora_result"
 ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
@@ -132,7 +137,12 @@ class BoundAnswerArguments(BoundInboxAnswer):
 class GraphArguments(WireRecord):
     namespace: StrictStr
     graph: StrictStr | None = None
+    graph_version: VersionId | None = None
     limit: StrictInt | None = None
+    cursor: StrictStr | None = None
+
+
+class SessionArguments(WireRecord):
     cursor: StrictStr | None = None
 
 
@@ -216,6 +226,14 @@ class OperatingTools:
                     input_schema=TRIGGER_SCHEMA,
                 ),
                 types.Tool(
+                    name=SESSION_TOOL,
+                    description=(
+                        "Discover the current user and accessible namespaces. "
+                        "Continue with next_cursor as cursor."
+                    ),
+                    input_schema=SessionArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=RUNS_TOOL,
                     description=(
                         "Use mode list to find namespace runs newest first. "
@@ -237,6 +255,14 @@ class OperatingTools:
                 types.Tool(
                     name=COST_TOOL,
                     description="Read run cost by attempt and model.",
+                    input_schema=ResultArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=INPUTS_TOOL,
+                    description=(
+                        "Read a bounded preview of saved run parameters "
+                        "with transcript access."
+                    ),
                     input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -277,8 +303,8 @@ class OperatingTools:
                 types.Tool(
                     name=LAUNCHABLE_TOOL,
                     description=(
-                        "List active versions by name. Pass graph alone with namespace "
-                        "to inspect inputs before starting that graph_version. "
+                        "List active defaults by name. Pass graph to inspect its input "
+                        "schema and optionally graph_version for a specific release. "
                         "Repeat limit with next_cursor to continue even on empty pages."
                     ),
                     input_schema=GraphArguments.model_json_schema(),
@@ -350,6 +376,14 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name == SESSION_TOOL:
+            try:
+                session = SessionArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Call kora_session with an optional cursor.")
+            return await self.invoke(
+                SESSION_TOOL, self.client.get_current_session(cursor=session.cursor)
+            )
         if params.name == SCHEDULE_TOOL:
             try:
                 command = ScheduleCommand.model_validate(arguments)
@@ -470,13 +504,19 @@ class OperatingTools:
                 return usage_error(
                     "Pass a namespace and either a graph or page selectors."
                 )
+            if "graph_version" in arguments and (
+                selected.graph is None or selected.graph_version is None
+            ):
+                return usage_error("Pass a graph and a valid graph_version.")
             if selected.graph is not None:
                 if selected.cursor is not None or selected.limit is not None:
                     return usage_error("Page selectors apply only to the list.")
                 return await self.invoke(
                     LAUNCHABLE_TOOL,
                     self.client.get_launchable_graph(
-                        selected.namespace, selected.graph
+                        selected.namespace,
+                        selected.graph,
+                        graph_version=selected.graph_version,
                     ),
                 )
             return await self.invoke(
@@ -517,11 +557,16 @@ class OperatingTools:
                     CancelRunRequest(revision=cancel.revision, reason=cancel.reason),
                 ),
             )
-        if params.name in (COST_TOOL, RESULT_TOOL):
+        if params.name in (COST_TOOL, INPUTS_TOOL, RESULT_TOOL):
             try:
                 target = ResultArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(f"Call {params.name} with a namespace and run ID.")
+            if params.name == INPUTS_TOOL:
+                return await self.invoke(
+                    INPUTS_TOOL,
+                    self.client.get_run_inputs(target.namespace, target.run_id),
+                )
             if params.name == COST_TOOL:
                 return await self.invoke(
                     COST_TOOL,
@@ -665,7 +710,8 @@ class OperatingTools:
         self,
         tool: str,
         request: Awaitable[
-            ListedRunEvents
+            CurrentSession
+            | ListedRunEvents
             | ListedRuns
             | ListedActions
             | ListedArtifacts
@@ -675,6 +721,7 @@ class OperatingTools:
             | CancelledRun
             | RunCancellationPreview
             | SavedRunCost
+            | SavedRunInputs
             | SavedRunResult
             | InboxResult
             | BoundInboxPageResult

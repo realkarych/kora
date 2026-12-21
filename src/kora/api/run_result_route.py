@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 
-from kora.api.exchange import COMPONENT
+from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.run_event_route import (
     READ_BUDGET,
     authorized_run,
@@ -19,8 +19,13 @@ from kora.db.connection import (
     DatabaseSnapshotFailure,
     DatabaseSnapshotRejected,
 )
-from kora.engine.authorization import NamespaceOperation
-from kora.models.errors import ApiErrorCode, ReadProjectionDetails
+from kora.db.run_event_reads import read_result_status
+from kora.engine.authorization import NamespaceOperation, permits
+from kora.models.errors import (
+    ApiErrorCode,
+    ReadProjectionDetails,
+    ResultConflictDetails,
+)
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 
@@ -66,13 +71,35 @@ class RunResultRoute:
         try:
             async with self.database.read_snapshot(deadline=deadline) as connection:
                 target = await authorized_run(
-                    connection, ns, run, NamespaceOperation.RESULT
+                    connection,
+                    ns,
+                    run,
+                    NamespaceOperation.READ,
+                    denied=ApiErrorCode.NOT_FOUND,
                 )
-            if isinstance(target, Response):
-                return target, 0
+                if isinstance(target, Response):
+                    return target, 0
+                status = await read_result_status(connection, *target)
             scoped.set()
             if request.scope.get("query_string") or (body.done() and not body.result()):
                 return refusal(ApiErrorCode.VALIDATION), 0
+            if status != "succeeded":
+                if status not in ("pending", "running", "failed", "cancelled"):
+                    return refusal(ApiErrorCode.INTERNAL), 0
+                conflict = ResultConflictDetails(
+                    reason="run_failed"
+                    if status == "failed"
+                    else "run_cancelled"
+                    if status == "cancelled"
+                    else "run_in_progress",
+                    next_action="check_runs_or_events",
+                )
+                return refusal(ApiErrorCode.CONFLICT, conflict), 0
+            principal = current_exchange().principal
+            if principal is None or not permits(
+                principal, target[0], NamespaceOperation.RESULT
+            ):
+                return refusal(ApiErrorCode.FORBIDDEN), 0
             async with asyncio.timeout_at(deadline):
                 result = await self.reader(*target)
             if result is None:

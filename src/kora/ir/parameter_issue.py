@@ -1,0 +1,47 @@
+from dataclasses import dataclass
+from enum import StrEnum
+
+MAX_EXPECTED_LENGTH = 128
+
+
+class ParameterRule(StrEnum):
+    SCHEMA = "schema"
+    TYPE = "type"
+    REQUIRED = "required"
+    ADDITIONAL_PROPERTIES = "additionalProperties"
+    MIN_PROPERTIES = "minProperties"
+    MAX_PROPERTIES = "maxProperties"
+    MIN_ITEMS = "minItems"
+    MAX_ITEMS = "maxItems"
+    UNIQUE_ITEMS = "uniqueItems"
+    MIN_LENGTH = "minLength"
+    MAX_LENGTH = "maxLength"
+    MINIMUM = "minimum"
+    MAXIMUM = "maximum"
+    EXCLUSIVE_MINIMUM = "exclusiveMinimum"
+    EXCLUSIVE_MAXIMUM = "exclusiveMaximum"
+    MULTIPLE_OF = "multipleOf"
+    ENUM = "enum"
+    CONST = "const"
+    ANY_OF = "anyOf"
+    ONE_OF = "oneOf"
+    INVALID_ID = "invalid_id"
+    DUPLICATE_MESSAGE_ID = "duplicate_message_id"
+    DUPLICATE_ITEM_ID = "duplicate_item_id"
+    INVALID_TEXT = "invalid_text"
+    BYTE_LIMIT = "byte_limit"
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterIssue:
+    field_path: str
+    rule: ParameterRule
+    expected: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.expected is not None and (
+            not 1 <= len(self.expected) <= MAX_EXPECTED_LENGTH
+            or not self.expected.isascii()
+            or not self.expected.isprintable()
+        ):
+            raise ValueError("Invalid parameter expectation")

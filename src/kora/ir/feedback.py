@@ -3,11 +3,12 @@ from enum import StrEnum
 
 from pydantic import MISSING
 
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.topology import AgentNode, BranchNode, CommandNode, Graph, Node
 
 FEEDBACK_COMMAND = ("python", "-m", "kora.standalone.feedback_report")
 REPORT_FILE = "report.json"
+FEEDBACK_TOPICS = ("billing", "delivery")
 
 
 class ReportMode(StrEnum):
@@ -54,6 +55,55 @@ def valid_feedback_node(node: Node, agent: str) -> bool:
     return isinstance(node, CommandNode) and node.model_dump(
         mode="json", by_alias=True, exclude={"description", "source"}
     ) == feedback_node(agent)
+
+
+def _required_property(schema: JsonObject, name: str) -> JsonObject | None:
+    required = schema.get("required")
+    properties = schema.get("properties")
+    if (
+        schema.get("type") != "object"
+        or not isinstance(required, list)
+        or name not in required
+        or not isinstance(properties, dict)
+    ):
+        return None
+    field = properties.get(name)
+    return field if isinstance(field, dict) else None
+
+
+def valid_feedback_topics(agent: Node) -> bool:
+    if not isinstance(agent, AgentNode) or agent.config.output_schema is MISSING:
+        return False
+    groups = _required_property(agent.config.output_schema, "groups")
+    if groups is None or groups.get("type") != "array":
+        return False
+    prefix = groups.get("prefixItems", [])
+    return (
+        isinstance(prefix, list)
+        and all(_valid_group_topics(item) for item in prefix)
+        and _valid_group_topics(groups.get("items"))
+    )
+
+
+def _valid_group_topics(item: JsonValue) -> bool:
+    if not isinstance(item, dict):
+        return False
+    topic = _required_property(item, "topic")
+    if topic is None or topic.get("type", "string") != "string":
+        return False
+    const = topic.get("const")
+    if "const" in topic and (type(const) is not str or const not in FEEDBACK_TOPICS):
+        return False
+    if "enum" not in topic:
+        return "const" in topic
+    choices = topic["enum"]
+    return (
+        isinstance(choices, list)
+        and bool(choices)
+        and all(type(choice) is str and choice in FEEDBACK_TOPICS for choice in choices)
+        and len(set(choices)) == len(choices)
+        and ("const" not in topic or const in choices)
+    )
 
 
 @dataclass(frozen=True, slots=True)

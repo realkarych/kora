@@ -28,11 +28,15 @@ def launchable_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
     graph: str | None,
+    graph_version: str | None,
     namespace: str | None,
     limit: str | None,
     cursor: str | None,
     as_json: bool,
 ) -> None:
+    if graph is None and graph_version is not None:
+        typer.echo("kora: --graph-version requires a graph", err=True)
+        raise typer.Exit(EXIT_USAGE)
     if graph is not None and (limit is not None or cursor is not None):
         typer.echo("kora: page selectors apply only to the graph list", err=True)
         raise typer.Exit(EXIT_USAGE)
@@ -42,13 +46,20 @@ def launchable_command(
         ns = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
             if graph is not None:
-                return await client.get_launchable_graph(ns, graph)
+                return await client.get_launchable_graph(
+                    ns, graph, graph_version=graph_version
+                )
             return await client.list_launchable_graphs(ns, limit=limit, cursor=cursor)
 
     def summary(result: GraphListing | GraphDetails) -> str:
         ns = read_namespace(environment, namespace)
         if isinstance(result, GraphDetails):
             details = result.response
+            if graph_version is not None:
+                return (
+                    f"{details.graph} v{details.number} {details.graph_version_id}\n"
+                    f"Input schema\n{json.dumps(details.params_schema, indent=2)}"
+                )
             return (
                 f"{details.graph} v{details.number}\n"
                 f"Input schema\n{json.dumps(details.params_schema, indent=2)}\n"

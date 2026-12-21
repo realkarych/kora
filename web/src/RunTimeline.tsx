@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
-import EventInspector, { Actor, AttemptHistory, EventKind, HistoryTime } from './EventInspector'
+import EventInspector, { Actor, AttemptHistory, EventDetails, EventKind, HistoryTime } from './EventInspector'
 import RunCost from './RunCost'
 import RunArtifacts from './RunArtifacts'
+import { RunInputs, RunVersion } from './RunInputs'
 import RunCancellation from './RunCancellation'
 import ActionStatus from './ActionStatus'
 import './artifacts.css'
@@ -22,7 +23,7 @@ type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Inspection = Selection & { stepId?: string }
 type Origin = Readonly<{ cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
-  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; label?: string; reload?: boolean; retry?: boolean }
+  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; syncingCost?: boolean; label?: string; reload?: boolean; retry?: boolean }
   | { kind: 'ready'; displayed: DisplayedPage; missing?: string; stale?: boolean; checkingAccess?: boolean }
   | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
@@ -61,6 +62,7 @@ function EventRow({ event, selected, busy, inspect }: RowProps) {
     <HistoryTime timestamp={event.at} />
     <div className="event-record">
       <strong><EventKind event={event} /></strong>
+      <EventDetails event={event} />
       <code>{event.id}</code>
       {hasNode && <code>{event.node_instance_id}</code>}
       {event.attempt_id !== null && <code>{event.attempt_id}</code>}
@@ -85,6 +87,7 @@ type TimelineProps = Scope & {
   access: ResultAccess
   unlisted: boolean
   navigation: RunNavigation
+  graphRuns: (graph: string) => void
   visit: (run: string, offset: number) => boolean
   marker: string
   suspended: boolean
@@ -95,7 +98,7 @@ type TimelineProps = Scope & {
 }
 
 export default function RunTimeline({
-  namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit,
+  namespace, run, access, unlisted, marker, suspended, signOut, expire, refreshed, revokeReview, navigation, visit, graphRuns,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
@@ -149,7 +152,7 @@ export default function RunTimeline({
     target?.focus()
   }, [view, suspended])
 
-  const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' = 'read') => {
+  const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' = 'read') => {
     if (owned.current !== null) return
     const admitted = csrfToken()
     if (admitted !== marker) { expire(); return }
@@ -164,7 +167,8 @@ export default function RunTimeline({
     if (!revalidate) select(null)
     const request = new AbortController()
     owned.current = request
-    setView(previous => ({ kind: 'loading', revalidating: revalidate, displayed: 'displayed' in previous ? previous.displayed : undefined,
+    setView(previous => ({ kind: 'loading', revalidating: revalidate, syncingCost: action === 'cost',
+      displayed: 'displayed' in previous ? previous.displayed : undefined,
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
     const timer = window.setTimeout(() => {
@@ -211,7 +215,7 @@ export default function RunTimeline({
         returning.current = null
         follow(null)
       }
-      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination'))) {
+      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
         restore.current = true
       }
       setView(failure)
@@ -290,7 +294,10 @@ export default function RunTimeline({
   const inspectable = view.kind === 'ready' && !stale && !suspended && !origin
     && access !== 'checking' && access !== 'unavailable'
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
-  const cost = view.kind === 'ready' && !stale && !suspended && !origin && <RunCost
+  const showCost = (view.kind === 'ready' && !stale) || (busy && view.syncingCost)
+  const cost = showCost && !suspended && !origin && <RunCost
+    syncing={busy}
+    syncHistory={!source && !historical ? () => { void load(null, 'cost') } : undefined}
     key={selection?.attempt}
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
     namespace={namespace} run={run} marker={marker} expire={expire}
@@ -310,6 +317,14 @@ export default function RunTimeline({
         onClick={reloadLatest}>Reload latest</button>}
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
+    {page && <div className="run-graph">
+      <strong>{page.graph} v{page.graph_version_number}</strong>
+      <code>{page.graph_version_id}</code>
+      {!source && !origin && !suspended && <>
+        <button type="button" disabled={stale} onClick={() => { graphRuns(page.graph) }}>Graph runs</button>
+        {inspectable && <RunVersion scope={scope} page={page} />}
+      </>}
+    </div>}
     {!source && !origin && destination}
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
     {page && keepSummary && <RunSummary historical={historical} namespace={namespace} run={run}
@@ -321,7 +336,8 @@ export default function RunTimeline({
       access={busy || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
       inspecting={!inspectingStep && (!!source || !!origin)} />}
     {!source && cost}
-    {!source && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
+    {!source && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
+      <RunInputs scope={scope} page={page} />
       {artifacts && <RunArtifacts {...scope} />}
       <ActionStatus {...scope} />
       <RunCancellation {...scope} uncertain={setUncertainCancellation} />

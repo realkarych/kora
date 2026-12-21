@@ -195,7 +195,8 @@ class AuthoringTools:
 
     def _compile_result(self, path: str) -> tuple[str, str, types.CallToolResult]:
         try:
-            result = self._compile_source(Path(path))
+            source = Path(path)
+            result = self._compile_source(source)
         except DiagnosticCollectionError:
             return (
                 "client_error",
@@ -214,7 +215,10 @@ class AuthoringTools:
             return (
                 "invalid",
                 "findings",
-                tool_result(validation_findings(result.diagnostics), is_error=True),
+                tool_result(
+                    validation_findings(result.local_diagnostics(source)),
+                    is_error=True,
+                ),
             )
         return "ok", "none", tool_result(result.document)
 

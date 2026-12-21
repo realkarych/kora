@@ -12,6 +12,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.conformance.capture import Capture
@@ -101,6 +102,7 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
         RequestIds(),
         deployment_services(database, preparer, HARNESS),
         run_list=RunListRoute(database, clock),
+        run_inputs=RunInputsRoute(database),
         run_actions=RunActionsRoute(database, clock),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database),
@@ -121,6 +123,7 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
     assert isinstance(paths, dict)
     operations = schema_operations(paths)
     assert ("GET", "/api/v1/namespaces/{}/runs") in operations
+    assert ("GET", "/api/v1/namespaces/{}/runs/{}/inputs") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/actions") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/artifacts") in operations
     assert ("GET", "/api/v1/namespaces/{}/artifacts/{}") in operations
@@ -171,8 +174,10 @@ def test_frontend_auth_exclusion_keeps_deferred_post_visible(tmp_path: Path) -> 
     uncovered = uncovered_operations(paths, root)
 
     assert uncovered == [
+        "cli: GET /api/v1/auth/current-session",
         "cli: POST /api/v1/auth/current-session",
         "cli: POST /api/v1/auth/session",
+        "mcp: GET /api/v1/auth/current-session",
         "mcp: POST /api/v1/auth/current-session",
         "mcp: POST /api/v1/auth/session",
     ]

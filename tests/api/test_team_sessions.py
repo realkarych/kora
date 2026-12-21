@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import httpx
@@ -9,10 +10,17 @@ from kora.api.console_routes import REDEMPTION
 from kora.api.console_sessions import CAPACITY, BrowserIdentity, ConsoleSessions
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.db.team_authentication import TeamDirectory
 from kora.models.console import LOGIN_LINK_PATH
+from kora.plugins.authentication.team_credentials import TeamCredentials
 from kora.standalone.console import InstalledConsole
 from tests.api.support import RequestIds, api_capture, lifespan
-from tests.api.test_console_sessions import CURRENT_SESSION, ORIGIN, SAME_ORIGIN
+from tests.api.test_console_sessions import (
+    CURRENT_SESSION,
+    HTTP_ORIGIN,
+    ORIGIN,
+    SAME_ORIGIN,
+)
 from tests.db.seed import START, Seeder
 from tests.plugins.authentication.support import AuthorityClock, seed_case
 from tests.plugins.authentication.team import LocalTeamAuthenticator, membership
@@ -65,6 +73,22 @@ def test_team_sessions_respect_capacity_and_shutdown() -> None:
     assert sessions.current(fresh[0]) is None
     assert closed is None
     assert sessions.sessions == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", [HTTP_ORIGIN, None])
+async def test_team_console_refuses_loopback_http(
+    database: Database, origin: str | None
+) -> None:
+    auth = LocalTeamAuthenticator(database)
+    browser = TeamCredentials(database, TeamDirectory()).authenticate_browser
+    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
+    routes = console.routes(database, AuthorityClock(), auth)
+
+    with pytest.raises(ValueError, match="HTTPS"):
+        replace(routes, origin=origin, authenticate_browser=browser)
+
+    assert not routes.sessions.sessions
 
 
 @pytest.mark.asyncio

@@ -44,6 +44,7 @@ from kora.ir.deployment_checks import (
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import report_branch, report_join
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.runtime import Retention
 from kora.ir.topology import Node
 from kora.observability.errors import raise_safe
@@ -148,7 +149,9 @@ class ManualStartFacts:
         raise TypeError("manual start facts require explicit access")
 
 
-StartFactsResult = ManualStartFacts | StartRefusal | InstallationRefusal
+StartFactsResult = (
+    ManualStartFacts | StartRefusal | InstallationRefusal | ParameterIssue
+)
 
 
 def _nodes(document: GraphDocument) -> Iterator[Node]:
@@ -233,17 +236,18 @@ def _facts(
         return InstallationRefusal(findings)
     if selection.personal_codex or selection.team_codex:
         parameters = request.parameter_bytes()
-        accepts = (
-            selection.accepts_selection_params
-            if report_branch(document.graph) or report_join(document.graph)
-            else selection.accepts_report_params
-        )
-        if len(parameters) > 65536 or (
-            selection.personal_codex
-            and len(document.graph.nodes) > 1
-            and (accepts is None or not accepts(parameters))
-        ):
-            return StartRefusal.PARAMETERS
+        if len(parameters) > 65536:
+            return ParameterIssue("params", ParameterRule.BYTE_LIMIT)
+        if selection.personal_codex and len(document.graph.nodes) > 1:
+            check = (
+                selection.selection_parameter_issue
+                if report_branch(document.graph) or report_join(document.graph)
+                else selection.report_parameter_issue
+            )
+            if check is None:
+                return StartRefusal.PARAMETERS
+            if (issue := check(parameters)) is not None:
+                return issue
     runtime_limits = document.runtime.limits
     settings = (
         document.graph.overlap,
@@ -258,11 +262,7 @@ def _facts(
         request, prepared, max_retained_bytes=retained, max_work=work
     )
     if decision.outcome != "valid":
-        return (
-            StartRefusal.PARAMETERS
-            if decision.outcome == "invalid"
-            else StartRefusal.PARAMETERS_UNAVAILABLE
-        )
+        return decision.issue or StartRefusal.PARAMETERS_UNAVAILABLE
     cut = prepare_manual_start_parameter_cut(
         request,
         key,

@@ -230,7 +230,8 @@ async def test_first_heartbeat_timeout_releases_only_with_delivered_closure(
     finally:
         await reopened.close_sqlite_serving()
 
-    assert missing.value.status == 404
+    assert missing.value.status == 409
+    assert missing.value.code == "API002"
     assert len(claims) == len(grants) == len(targets) == 3
     assert len({row.id for row in grants}) == 3
     assert completed == targets.keys() - {first.run_id}

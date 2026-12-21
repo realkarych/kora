@@ -1,4 +1,4 @@
-import { csrfToken } from './currentSession'
+import { csrfToken, sessionRequest } from './currentSession'
 import {
   allowedBrowserOrigin, apiFailure, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure,
   readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
@@ -58,9 +58,8 @@ export function requestInspection<T>(
         headers.set('X-CSRF-Token', marker)
       }
       const response = await readResponse(() => window.fetch('/console/api/v1/namespaces/' + namespace + '/' + path, {
-        headers, method: revision === undefined ? 'GET' : 'POST',
+        ...sessionRequest(revision === undefined ? 'GET' : 'POST'), headers, signal: budget.signal,
         body: revision === undefined ? undefined : JSON.stringify({ revision }),
-        mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: budget.signal,
       }).then(wire => {
         status = wire.status
         const id = wire.headers.get('x-request-id')
@@ -178,6 +177,11 @@ function jsonText(value: unknown, depth = 1): string {
   if (depth >= 32) throw new RunEventsFailure('schema')
   if (Array.isArray(value)) return '[' + value.map((item: unknown) => jsonText(item, depth + 1)).join(',') + ']'
   return '{' + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ':' + jsonText(item, depth + 1)).join(',') + '}'
+}
+
+export function objectText(value: unknown) {
+  if (!isRecord(value) || value instanceof JsonNumber) return null
+  return jsonText(value, 0)
 }
 
 function boundedJson(value: unknown) {

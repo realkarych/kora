@@ -15,24 +15,36 @@ function injectMeta(html: string, mode: string | null): string {
   return html.replace('</head>', `<meta name="kora-auth-mode" content="${mode}" />\n  </head>`)
 }
 
-async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: string) {
+async function clientBundle(module: 'runEvents' | 'graphs'): Promise<string> {
   const bundle = await build({
     configFile: false, logLevel: 'error',
-    build: { write: false, lib: { entry: join(webRoot, 'src/api/runEvents.ts'), formats: ['es'] } },
+    build: { write: false, lib: { entry: join(webRoot, 'src/api/' + module + '.ts'), formats: ['es'] } },
   })
   const output = Array.isArray(bundle) ? bundle[0] : bundle
   assert(output && 'output' in output)
   const entry = output.output.find(chunk => chunk.type === 'chunk' && chunk.isEntry)
   assert(entry?.type === 'chunk')
+  return entry.code
+}
+
+async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: string) {
+  const eventsClient = await clientBundle('runEvents')
+  const graphsClient = await clientBundle('graphs')
   const team = 'https://team.example.invalid'
+  const local = 'http://127.0.0.1:44443'
   const run = 'run_00000000000000000000000001'
   const events = '/console/api/v1/namespaces/default/runs/' + run + '/events'
-  const candidates = [team, team + ':8443', origin, 'https://192.0.2.1:65535', 'https://other.example.invalid',
+  const start = '/console/api/v1/namespaces/default/graphs/report/runs'
+  const candidates = [team, team + ':8443', origin, local, 'https://192.0.2.1:65535', 'https://other.example.invalid',
+    'http://127.0.0.1', 'http://127.0.0.1:44444', 'http://127.0.0.2:44443', 'http://localhost:44443',
     'http://team.example.invalid', 'https://user:pass@team.example.invalid', 'https://TEAM.example.invalid',
     'https://bad_host.invalid', 'https://-bad.invalid', 'https://team..invalid',
     ...[':0', ':0443', ':443', ':65536', ':99999', '/', '/path', '?query', '#fragment', '\n'].map(s => team + s)]
   for (const [site, mode, allowed] of [
     [team, 'local', false], [team, null, false], [team, 'unknown', false],
+    [local, 'local', true], [local, null, true], [local, 'unknown', true], [local, 'oidc', false],
+    [origin, 'local', true], ['http://127.0.0.1', 'local', false], ['http://localhost:44443', 'local', false],
+    ['http://127.0.0.2:44443', 'local', false], ['http://team.example.invalid', 'local', false],
     [team, 'oidc', true], [team + ':8443', 'oidc', true], ['https://192.0.2.1:65535', 'oidc', true],
     [origin, 'oidc', true], ['https://bad_host.invalid', 'oidc', false], ['http://team.example.invalid', 'oidc', false],
   ] as const) {
@@ -40,18 +52,24 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
     const page = await context.newPage()
     const requests: string[] = []
     const eventRequests: string[] = []
+    const secure = site.startsWith('https:')
+    const plainCookie = 'kora_csrf=' + 'a'.repeat(64) + '; Path=/; SameSite=Lax'
+    let cookie = secure ? '__Host-kora_csrf=' + 'a'.repeat(64) + '; Secure; Path=/; SameSite=Strict' : plainCookie
     await page.route(site + '/**', async (route, request) => {
       const { pathname } = new URL(request.url())
       if (pathname === '/console/session') {
         await route.fulfill({
           contentType: 'text/html; charset=utf-8', body: injectMeta(html, mode),
           headers: {
-            'Set-Cookie': '__Host-kora_csrf=' + 'a'.repeat(64) + '; Secure; Path=/; SameSite=Strict',
+            'Set-Cookie': cookie,
+            'Referrer-Policy': 'no-referrer',
             'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src data:",
           },
         })
       } else if (pathname === '/run-events.js') {
-        await route.fulfill({ contentType: 'text/javascript', body: entry.code })
+        await route.fulfill({ contentType: 'text/javascript', body: eventsClient })
+      } else if (pathname === '/graphs.js') {
+        await route.fulfill({ contentType: 'text/javascript', body: graphsClient })
       } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(pathname)) {
         await route.fulfill({ path: join(assets, pathname) })
       } else if (pathname === '/api/v1/auth/current-session') {
@@ -64,54 +82,90 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
       } else if (pathname === events) {
         eventRequests.push(request.url())
         assert.equal(await request.headerValue('authorization'), null)
-        await route.fulfill({ json: { items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' } })
-      } else if (pathname === '/api/v1/auth/session') {
+        assert.equal(await request.headerValue('referer'), null)
+        await route.fulfill({ json: {
+          graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1,
+          items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z',
+        } })
+      } else if (pathname === '/api/v1/auth/session' || pathname === start) {
         requests.push(request.method() + ' ' + request.url())
         assert.equal(await request.headerValue('x-csrf-token'), 'a'.repeat(64))
-        await route.fulfill({ status: 204 })
+        assert.equal(await request.headerValue('origin'), site)
+        assert.equal(await request.headerValue('referer'), secure ? null : site + '/')
+        assert.equal(await request.headerValue('authorization'), null)
+        if (pathname === start) await route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+        else await route.fulfill({ status: 204 })
       } else {
         await route.abort('blockedbyclient')
       }
     })
 
     await page.goto(site + '/console/session')
+    if (allowed) await page.getByText('operator', { exact: true }).waitFor()
     const result = await page.evaluate(async ({ candidates, run }) => {
       const path = '/run-events.js'
       const api = await import(path) as typeof import('../../src/api/runEvents.ts')
+      const graphsPath = '/graphs.js'
+      const graphs = await import(graphsPath) as typeof import('../../src/api/graphs.ts')
       const selection = { namespace: 'default', run }
       const browserRead = await api.readBrowserRunEvents(selection)
+      const selected = { graph: 'report', graph_version_id: 'gv_' + '1'.repeat(26), number: 1 }
+      const submission = await graphs.graphRequest('default', {
+        kind: 'start', selected, key: 'synthetic', body: JSON.stringify({ graph_version: selected.graph_version_id }),
+      }, 'a'.repeat(64), new AbortController().signal)
       let dispatched = false
       const bearer = await api.readRunEvents({
         ...selection, origin: window.location.origin, authorization: 'Bearer synthetic',
         fetch: () => {
           dispatched = true
-          return Promise.reject(new Error('Unexpected bearer request'))
+          return Promise.resolve(Response.json({
+            graph: selected.graph, graph_version_id: selected.graph_version_id, graph_version_number: selected.number,
+            items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z',
+          }))
         },
       })
       return {
         accepted: candidates.filter(api.allowedBrowserOrigin),
         browser: browserRead.kind === 'client-error' ? browserRead.reason : browserRead.kind,
+        start: submission.kind === 'client-error' ? submission.reason : submission.kind,
         bearer: bearer.kind === 'client-error' ? bearer.reason : bearer.kind, dispatched,
       }
     }, { candidates, run })
 
-    const expected = mode === 'oidc' ? (allowed ? [site] : []) : [origin]
+    const expected = mode === 'oidc' ? (allowed ? [site] : []) : site === local ? [origin, local] : [origin]
     assert.deepEqual(result, {
       accepted: expected, browser: allowed ? 'page' : 'destination_policy',
-      bearer: 'destination_policy', dispatched: false,
+      start: allowed ? 'skipped' : 'destination_policy',
+      bearer: site === local ? 'page' : 'destination_policy', dispatched: site === local,
     }, site + ' ' + String(mode))
     assert.deepEqual(eventRequests, allowed ? [site + events] : [])
-    if (site.startsWith('https:')) {
-      await page.getByText(allowed ? 'operator' : 'Request not sent.', { exact: true }).waitFor()
+    const signedOut = mode === 'oidc' ? page.getByRole('link', { name: 'Sign in with OIDC' })
+      : page.locator('code', { hasText: 'kora open' })
+    if (secure || allowed) {
+      if (!allowed) await page.getByText('Request not sent.', { exact: true }).waitFor()
 
       await page.getByRole('button', { name: 'Sign out', exact: true }).click()
-      if (allowed) await page.getByRole('link', { name: 'Sign in with OIDC' }).waitFor()
+      if (allowed) await signedOut.waitFor()
       else await page.getByText('Could not confirm sign-out.', { exact: true }).waitFor()
-
-      assert.deepEqual(requests, allowed ? [
-        'GET ' + site + '/api/v1/auth/current-session?limit=100', 'DELETE ' + site + '/api/v1/auth/session',
-      ] : [])
+    } else {
+      await signedOut.waitFor()
     }
+    if (mode === 'local' && allowed) {
+      if (secure) {
+        await context.clearCookies()
+        cookie = plainCookie
+      } else {
+        await page.evaluate(() => { document.cookie = 'kora_csrf=' + 'b'.repeat(64) + '; Path=/console' })
+        assert.equal(await page.evaluate(() => document.cookie.split('kora_csrf=').length), 3)
+      }
+
+      await page.reload()
+
+      await signedOut.waitFor()
+    }
+    assert.deepEqual(requests, allowed ? [
+      'GET ' + site + '/api/v1/auth/current-session?limit=100', 'POST ' + site + start, 'DELETE ' + site + '/api/v1/auth/session',
+    ] : [])
     await context.close()
   }
 }

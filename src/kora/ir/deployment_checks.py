@@ -20,7 +20,12 @@ from kora.ir.edge_types import validate_edge_types
 from kora.ir.export_types import validate_export_types
 from kora.ir.expression_syntax import validate_expression_syntax
 from kora.ir.fan_out_types import validate_fan_out_types
-from kora.ir.feedback import report_branch, report_join, valid_feedback_node
+from kora.ir.feedback import (
+    report_branch,
+    report_join,
+    valid_feedback_node,
+    valid_feedback_topics,
+)
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import COMPONENT, safe_source, validate_graph_links
 from kora.ir.inbox import inbox_graph
@@ -28,6 +33,7 @@ from kora.ir.inline_schemas import validate_inline_schemas
 from kora.ir.input_paths import validate_input_paths
 from kora.ir.network_policies import network_policy_findings
 from kora.ir.output_schemas import validate_output_schemas
+from kora.ir.parameter_issue import ParameterIssue
 from kora.ir.retry_expressions import validate_retry_expressions
 from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
@@ -68,9 +74,9 @@ class DeploymentSelection:
     harness: str
     runtime: RuntimeEnforcement
     personal_codex: bool = False
-    accepts_report_params: Callable[[bytes], bool] | None = None
+    report_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     team_codex: bool = False
-    accepts_selection_params: Callable[[bytes], bool] | None = None
+    selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
 
 
@@ -222,7 +228,8 @@ def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool
         or not (
             (inbox_graph(graph.nodes) and graph.target is MISSING)
             if team
-            else any(valid_feedback_node(other, name) for other in graph.nodes.values())
+            else valid_feedback_topics(node)
+            and any(valid_feedback_node(other, name) for other in graph.nodes.values())
         )
     ):
         return False

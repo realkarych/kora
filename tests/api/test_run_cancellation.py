@@ -131,6 +131,9 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
             repeated = await remote.post(
                 path, json={"revision": preview.revision}, headers=authorization()
             )
+            history = await remote.get(
+                path.removesuffix("/cancel") + "/events", headers=authorization()
+            )
         finally:
             code, stderr = await session.close()
     after, events, _ = await case.snapshot()
@@ -168,7 +171,12 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
         "revision": preview.revision,
         "reason": "private note",
     }
-    assert b"private note" not in stderr + retry.stdout + repeated.content
+    assert history.status_code == 200
+    assert [item["reason"] for item in history.json()["items"]] == ["cancelled", None]
+    assert (
+        b"private note"
+        not in stderr + retry.stdout + repeated.content + history.content
+    )
     assert "private note" not in str(api_capture.finish())
 
 

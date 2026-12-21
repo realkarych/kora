@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Literal
 
 import typer
@@ -76,6 +76,8 @@ def open_console_command(
     diagnostics: ProcessDiagnostics,
     run: str | None,
     namespace: str | None,
+    *,
+    launch: Callable[[str, str, Mapping[str, str]], bool | None] = launch_browser,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
 
@@ -113,7 +115,7 @@ def open_console_command(
         raise fail(
             "link_refused", "could not obtain a browser sign-in link.", EXIT_FAILURE
         ) from None
-    opened = launch_browser(link, OPENERS[sys.platform], environment)
+    opened = launch(link, OPENERS[sys.platform], environment)
     if opened is None:
         raise fail(
             "opener_unconfirmed",

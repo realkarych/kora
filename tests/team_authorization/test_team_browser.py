@@ -25,7 +25,13 @@ from kora.models.run_result import RunResult
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
 from tests.api.support import RequestIds, api_capture, lifespan
-from tests.api.test_console_sessions import CURRENT_SESSION, LOGOUT, ORIGIN, SAME_ORIGIN
+from tests.api.test_console_sessions import (
+    CURRENT_SESSION,
+    LOGOUT,
+    ORIGIN,
+    SAFARI_NAVIGATION,
+    SAME_ORIGIN,
+)
 from tests.api.test_run_result import CANARY, saved_result
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
@@ -208,8 +214,13 @@ async def test_verified_sign_in_browser_uses_live_memberships_without_a_bearer_t
     assert page.json()["owner"] == owner
     assert page.json()["approve"] is False
     assert page.json()["items"] == [{"name": "default", "transcripts": False}]
-    assert initially.status_code == reduced.status_code == 403
+    assert initially.status_code == 403
+    assert initially.json()["error"]["code"] == "API005"
+    assert initially.json()["error"]["details"] == {}
     assert RunResult.model_validate_json(granted.content) == saved
+    assert reduced.status_code == 404
+    assert reduced.json()["error"]["code"] == "API001"
+    assert reduced.json()["error"]["details"] == {}
     assert ended.status_code == 401
     assert calls == [(scope.namespace_id, scope.run_id)]
     assert CANARY not in initially.text + reduced.text + ended.text
@@ -310,6 +321,15 @@ async def test_only_a_direct_session_can_create_or_revoke_its_own_tokens(
         link = await browser.post(
             LOGIN_LINK_PATH, headers=headers, json={"destination": "session"}
         )
+        rejected_logins = [
+            await second.get(link.json()["url"], headers=navigation)
+            for navigation in (
+                SAFARI_NAVIGATION,
+                REDEMPTION | {"sec-fetch-user": "?0"},
+                REDEMPTION | {"purpose": "prefetch"},
+                REDEMPTION | {"sec-purpose": "prerender"},
+            )
+        ]
         redeemed = await second.get(link.json()["url"], headers=REDEMPTION)
         refused.append(await second.delete(path, headers=mutation(second)))
         refused.append(
@@ -351,6 +371,7 @@ async def test_only_a_direct_session_can_create_or_revoke_its_own_tokens(
     assert schema.status_code == active.status_code == 200
     assert schema_operations(schema.json()["paths"]) == FRONTEND_AUTH_OPERATIONS | {
         ("GET", "/healthz"),
+        ("GET", CURRENT_SESSION),
         ("GET", LOGIN),
         ("GET", CALLBACK),
         ("POST", TOKENS),
@@ -358,6 +379,8 @@ async def test_only_a_direct_session_can_create_or_revoke_its_own_tokens(
     }
     assert all(response.status_code == 422 for response in invalid)
     assert all(response.status_code == 403 for response in refused)
+    assert all(response.status_code == 403 for response in rejected_logins)
+    assert all("set-cookie" not in response.headers for response in rejected_logins)
     assert redeemed.status_code == 303
     assert before.json()["owner"] == owner
     assert (

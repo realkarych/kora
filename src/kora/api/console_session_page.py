@@ -2,17 +2,19 @@ import asyncio
 import base64
 import re
 from collections.abc import Awaitable, Callable
+from hashlib import sha256
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 
 from anyio import CancelScope
+from fastapi import FastAPI
 from pydantic import Field, StrictStr, ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Scope
 
-from kora.api.console_sessions import ConsoleSession
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.routes import RouteName
 from kora.api.run_event_route import READ_BUDGET, refusal
 from kora.db.connection import (
     Database,
@@ -23,7 +25,7 @@ from kora.db.connection import (
 from kora.db.namespace_reads import InvalidNamespaceName, granted_namespace_names
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.models.console import CurrentSessionPage, SessionNamespace
-from kora.models.errors import ApiErrorCode, WireRecord
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
 from kora.models.run_events import (
     CURSOR_BYTES,
     CURSOR_PATTERN,
@@ -51,7 +53,7 @@ FINISHED = CATALOG.register(
         },
     )
 )
-SessionAccess = tuple[ConsoleSession, Principal]
+SessionAccess = tuple[str, Principal]
 AuthorizeSession = Callable[[Request], Awaitable[SessionAccess | Response]]
 
 
@@ -149,7 +151,7 @@ async def project_session(
     deadline: float,
     inbox: str | None,
 ) -> tuple[CurrentSessionPage, str | None]:
-    session, principal = access
+    tag, principal = access
     visible_inbox = None
     grants = principal.namespaces
     if principal.team_grants:
@@ -166,7 +168,7 @@ async def project_session(
             if grant.namespace_id in visible
         )
     try:
-        limit, position = session_query(raw, session.page_tag)
+        limit, position = session_query(raw, tag)
         start, stop, remaining = grant_window(grants, position)
     except ValueError:
         raise InvalidSessionSelector() from None
@@ -192,7 +194,7 @@ async def project_session(
                 item = SessionNamespace(name=name, transcripts=grant.transcripts)
                 if len(items) == limit:
                     cursor = SessionPosition(
-                        tag=session.page_tag,
+                        tag=tag,
                         limit=limit,
                         after=last,
                         ceiling=grants[stop - 1].namespace_id,
@@ -313,3 +315,58 @@ async def read_session_page(
             bytes=size,
             duration_ms=int((loop.time() - started) * 1000),
         )
+
+
+def register_session_page(
+    framework: FastAPI,
+    database: Database,
+    clock: Clock,
+    browser: AuthorizeSession | None,
+    inbox: str | None,
+) -> None:
+    async def authorize(request: Request) -> SessionAccess | Response:
+        principal = current_exchange().principal
+        if principal is None:
+            if browser is None:
+                return refusal(ApiErrorCode.UNAUTHENTICATED)
+            return await browser(request)
+        identity = f"{principal.owner}\0{principal.token_id}".encode()
+        return sha256(identity).hexdigest()[:32], principal
+
+    async def current_session(request: Request) -> Response:
+        return await read_session_page(request, authorize, database, clock, inbox)
+
+    framework.add_api_route(
+        RouteName.CURRENT_SESSION.value,
+        current_session,
+        methods=["GET"],
+        operation_id="read_current_session",
+        response_model=CurrentSessionPage,
+        responses={
+            status: {"model": ApiErrorEnvelope}
+            for status in (401, 403, 409, 422, 500, 503)
+        },
+        openapi_extra={
+            "parameters": [
+                {
+                    "name": "limit",
+                    "in": "query",
+                    "schema": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": DEFAULT_LIMIT,
+                        "default": DEFAULT_LIMIT,
+                    },
+                },
+                {
+                    "name": "cursor",
+                    "in": "query",
+                    "schema": {
+                        "type": "string",
+                        "maxLength": CURSOR_BYTES,
+                        "pattern": CURSOR_PATTERN,
+                    },
+                },
+            ]
+        },
+    )

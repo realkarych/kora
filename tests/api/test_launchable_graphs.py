@@ -533,3 +533,133 @@ async def test_catalog_walk_bounds_checks_and_excludes_non_object_inputs(
     assert available.json()["params_schema"] == {"type": ["object", "array"]}
     assert not preparer.busy
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_inspect_an_older_graph_without_changing_the_default(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        ns = await seed.namespace()
+        other = await seed.namespace("other")
+    await token(database, ns)
+    await token(database, other, "other")
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    async with (
+        running_app(app) as origin,
+        KoraClient(origin, VIEWER_CREDENTIAL) as client,
+        httpx.AsyncClient(
+            base_url=origin, trust_env=False, headers=authorization()
+        ) as http,
+    ):
+        older = await publish(client)
+        current = await publish(client, revision=2)
+        foreign = await publish(client, "alternate")
+        path = PATH + "/report"
+        other_path = path.replace("default", "other")
+        env = {
+            "KORA_URL": origin,
+            "KORA_TOKEN": VIEWER_CREDENTIAL,
+            "KORA_NAMESPACE": "default",
+        }
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+
+        try:
+            details = await client.get_launchable_graph(
+                "default", "report", graph_version=older
+            )
+            cli = [
+                await kora(
+                    [
+                        "launchable-graphs",
+                        "report",
+                        "--graph-version",
+                        version,
+                        "--json",
+                    ],
+                    env,
+                )
+                for version in (older, foreign)
+            ]
+            mcp = [
+                child(
+                    await session.request(
+                        "tools/call",
+                        {
+                            "name": "kora_launchable_graphs",
+                            "arguments": {
+                                "namespace": "default",
+                                "graph": "report",
+                                "graph_version": version,
+                            },
+                        },
+                    ),
+                    "result",
+                )
+                for version in (older, foreign)
+            ]
+            hidden = [
+                await http.get(path, params={"graph_version": version})
+                for version in (foreign, "gv_" + "0" * 26)
+            ]
+            denied = await http.get(other_path, params={"graph_version": older})
+            hidden.append(
+                await http.get(
+                    other_path,
+                    params={"graph_version": older},
+                    headers=authorization("other"),
+                )
+            )
+            invalid = [
+                await http.get(path + suffix)
+                for suffix in (
+                    "?graph_version=",
+                    "?graph_version=invalid",
+                    f"?graph_version={older}&graph_version={current}",
+                    f"?graph_version={older}&limit=1",
+                )
+            ]
+            listed = await client.list_launchable_graphs("default")
+            default = await client.get_launchable_graph("default", "report")
+        finally:
+            code, stderr = await session.close()
+
+    assert code == cli[0].code == 0
+    assert (
+        details.document
+        == json.loads(cli[0].stdout)
+        == mcp[0]["structuredContent"]
+        == {
+            "graph": "report",
+            "graph_version_id": older,
+            "number": 1,
+            "params_schema": SCHEMA,
+        }
+    )
+    assert cli[1].code == 1
+    assert mcp[1]["isError"] is True
+    assert (
+        json.loads(cli[1].stdout)["error"]["code"]
+        == child(mcp[1], "structuredContent", "error")["code"]
+        == "API001"
+    )
+    assert PRIVATE.encode() not in stderr + cli[0].stdout + cli[1].stdout
+    assert denied.status_code == 404
+    assert denied.json()["error"]["code"] == "API001"
+    assert all(
+        response.status_code == 404 and response.json()["error"]["code"] == "API001"
+        for response in hidden
+    )
+    assert all(response.status_code == 422 for response in invalid)
+    assert (
+        listed.response.items[-1].graph_version_id
+        == default.response.graph_version_id
+        == current
+    )
+    assert not preparer.busy
+    assert database.units_in_flight() == 0

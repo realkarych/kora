@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -25,12 +25,13 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Register a graph version | `/api/v1/namespaces/{ns}/graphs/{graph}/versions` | Validate, freeze and identify the accepted version |
 | Select a default | `PUT /api/v1/namespaces/{ns}/graphs/{graph}/default-version` | Check the expected current ID and switch future unpinned starts to an active release |
 | Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
-| Inspect inputs | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the current version, its number and its parameter schema |
+| Inspect a release | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the default or requested version, its number and its parameter schema |
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
 | Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
 | Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
+| Inspect run inputs | `GET /api/v1/namespaces/{ns}/runs/{run}/inputs` | Require current read and transcript access before previewing saved parameters |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
@@ -41,6 +42,12 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Respond | `POST /api/v1/namespaces/{ns}/inbox/{item}/respond` | Accept one answer for that revision before expiry |
 | Inspect the signed-in session | `/api/v1/auth/current-session` | Return access state for the current principal |
 | Operate a worker | Worker registration, claims, grants, heartbeats and usage | Recheck the worker and the exact scope of each operation |
+
+### Discover accessible namespaces
+
+Before selecting a namespace, run `kora session --json`, call operating MCP `kora_session` or use `await client.get_current_session()`. None needs an initial namespace. These clients use a user bearer token with `GET /api/v1/auth/current-session`. The console uses its same-origin session. Worker credentials cannot discover user access.
+
+The [session page](../tests/api/test_session_parity.py) lists up to 100 readable namespaces with a `transcripts` flag for each. The team list requires Viewer access. An empty list means the signed-in user has no readable namespace. Continue with `next_cursor` as CLI `--cursor`, MCP or Python `cursor`, or the HTTP query parameter `cursor`. Each page checks current grants and binds the cursor to that credential or browser session. Use `kora session` for a readable list.
 
 ### Publish a graph from Git
 
@@ -103,7 +110,7 @@ A new release C becomes the default. Reusing A or B leaves the default unchanged
 
 ### Start a published graph
 
-With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [HTTPS console](#open-a-saved-run-on-a-personal-mac).
+With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [console](#open-a-saved-run-on-a-personal-mac).
 
 ```sh
 kora launchable-graphs
@@ -119,7 +126,11 @@ Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each inten
 
 Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
 
-Both catalog reads require current namespace read access (Viewer in team mode). They check the active default version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
+To inspect the version pinned by a run, use `kora launchable-graphs weekly_report --graph-version gv_ID --json`, `await client.get_launchable_graph("default", "weekly_report", graph_version="gv_ID")` or operating MCP `kora_launchable_graphs(namespace="default", graph="weekly_report", graph_version="gv_ID")`. These send `GET /api/v1/namespaces/default/launchable-graphs/weekly_report?graph_version=gv_ID`. The optional selector applies only to details. Omitting it still reads the active default.
+
+An explicit lookup can return an active or retired release without changing the default. A missing version or a version outside the readable namespace and named graph returns 404 (`API001`). Duplicate or malformed selectors return 422. Clients check that the returned version matches the request. A retired version remains ineligible for starts and default selection.
+
+Both catalog reads require current namespace read access (Viewer in team mode). They check the selected version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
@@ -189,9 +200,9 @@ Invalid authentication returns 401 (`API007`). Paused bindings and lost permissi
 
 ### Graph access from the console
 
-When both the console and graph services are enabled, the [HTTPS console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
+When both the console and graph services are enabled, the [console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
 
-The details response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. An unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
+The details route accepts the same optional `graph_version` selector. The response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. A retired release or an unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
 
 The console POST requires the configured origin, matching CSRF cookie and header, an idempotency key and a JSON body pinning `graph_version`. It rejects secret enforcement overrides and query parameters. The server rechecks the session after reading the body. Both entry points share the [trigger handler](../src/kora/api/run_trigger_route.py), including permission, replay, graph account, input and capacity checks. Viewing a release or receiving a run ID grants no result access.
 
@@ -213,19 +224,31 @@ Apply overlap and backlog limits to interactive submissions, schedules and webho
 
 Use the [structured error models](../src/kora/models/errors.py). Retain the machine-readable code, safe details and applicable request identity. Separate invalid input, denied access, conflicts, overload and an unknown outcome. A client must not present unavailable evidence as an empty successful result.
 
+When a graph rejects parameters, a caller with namespace read access receives HTTP 422 (`API003`) with a bounded `details.field_path`, `details.rule` and optional `details.expected`. The expectation uses up to 128 printable ASCII characters from a published schema constraint or a fixed report check. For example, a duplicate message can report `params.messages[5].id`, `duplicate_message_id` and `unique identifier`. Numeric bounds can report `>= 0`. Enum and constant checks name the rule without listing values. The expectation is null when no safe, bounded description is available. A path uses declared fields and array positions only. An unknown property stops the path at its containing object. No rejected values, unknown keys or exception messages appear. A caller without read access gets no schema details.
+
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
-Public [run events](../src/kora/models/run_events.py) expose only envelope metadata (event ID, kind, time, actor, run ID and any node instance and attempt IDs). They omit payload fields such as branch targets and cancellation reasons. The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
+Use `kora events run_ID` or operating MCP `kora_runs` with `mode="events"` for the history. Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. Public [run events](../src/kora/models/run_events.py) include the event ID, kind, time, actor, run ID and any node instance and attempt IDs. An event may also include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. An interrupted worker records the shutdown reason on the failed attempt, node and run. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
 
-Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. The result's `attempt_id` is the raw internal ID. Prefix it with `att_` to match the attempt in events, cost and artifacts. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB.
+The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
 
-Reading a saved result requires the namespace's `transcripts` grant. A missing result or a run outside the requested namespace returns HTTP 404 (`API001`). Expect this response while a run is pending or running and after it fails or is cancelled. Check `kora runs` or `kora events run_ID` for the outcome.
+Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, public `attempt_id` (the same `att_` identifier used in history, costs and artifacts), status, output, usage and coverage. An Inbox item's stored attempt ID remains unprefixed. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB.
+
+For `GET /api/v1/namespaces/{ns}/runs/{run}/result`, an absent run, an inaccessible namespace or a run outside it returns 404 (`API001`). A Viewer gets 409 (`API002`) for a run without a successful outcome. The error has `details.next_action` set to `check_runs_or_events` and `details.reason` set to `run_in_progress` for pending or running, `run_failed` for failed or `run_cancelled` for cancelled. This check precedes any output read. Reading successful output requires `transcripts` and returns 403 without that grant. A missing saved result still returns 404. Check `kora runs` or `kora events run_ID` for the outcome.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
-When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+When the console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and enforces the same status and output permissions. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
+
+### Inspect run inputs
+
+Use `kora inputs run_ID [--namespace NS] [--json]`, operating MCP `kora_inputs(namespace="default", run_id="run_ID")` or `await client.get_run_inputs("default", "run_ID")`. The public bearer route is `GET /api/v1/namespaces/{ns}/runs/{run}/inputs`. The hidden `/console/api/v1` mirror requires a live same-origin session and rejects Authorization headers. Neither accepts a query or request body. Worker listeners expose neither route.
+
+For any run status, the [reader](../src/kora/api/run_inputs_route.py) checks namespace read access and the run's membership first. Missing or inaccessible namespaces and missing or foreign runs return 404 (`API001`). A Viewer without `transcripts` in that namespace receives 403 (`API005`). Both paths forbid caching and enforce a five-second deadline and a 1 MiB response limit.
+
+On success the response includes `run_id`, `graph`, `graph_version_id`, `graph_version_number`, `truncated` and `params`. The preview contains the complete saved parameter object up to 16 KiB and 32 levels, counting the outer object as level one. An empty object is a complete preview. Above either bound, `truncated` is true and `params` is null. The CLI without `--json` prints the parameters or a truncation notice.
 
 ### Find runs
 
@@ -258,7 +281,7 @@ Both endpoints prohibit caching. The personal console and team OIDC primary expo
 
 ### Inspect recorded run cost
 
-Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace default --json` or the operating MCP tool `kora_cost` with `namespace` and `run_id`. Omit `--json` for a readable summary. Like history, this read requires a current personal namespace grant or team Viewer. It accepts no query parameters. The HTTPS console uses the same handler under `/console/api/v1` with a same-origin session and no Authorization header. The browser route stays outside OpenAPI. Responses forbid caching.
+Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace default --json` or the operating MCP tool `kora_cost` with `namespace` and `run_id`. Omit `--json` for a readable summary. Like history, this read requires a current personal namespace grant or team Viewer. It accepts no query parameters. The console uses the same handler under `/console/api/v1` with a same-origin session and no Authorization header. The browser route stays outside OpenAPI. Responses forbid caching.
 
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
@@ -305,7 +328,7 @@ Artifact detail always includes all four preview fields. Interpret the flags and
 | Over the preview limit | `false` | `true` | `inline` or `derived_payload` | `null` |
 | Complete | `false` | `false` | `inline` or `derived_payload` | JSON value |
 
-The HTTPS console mirrors each configured reader under `/console/api/v1/namespaces/{ns}` using the same database, handlers, limits and cursor scope. These GET routes stay outside OpenAPI, require a same-origin request with a live session and reject any `Authorization` header. The public routes require a bearer token. When all three readers are mounted, both console documents include `<meta name="kora-artifacts" content="enabled" />`. This internal hint describes route availability only. Each request checks current access.
+The console mirrors each configured reader under `/console/api/v1/namespaces/{ns}` using the same database, handlers, limits and cursor scope. These GET routes stay outside OpenAPI, require a same-origin request with a live session and reject any `Authorization` header. The public routes require a bearer token. When all three readers are mounted, both console documents include `<meta name="kora-artifacts" content="enabled" />`. This internal hint describes route availability only. Each request checks current access.
 
 With OIDC enabled, `kora serve-team` mounts both sets of artifact routes on the user-facing primary listener. Dedicated worker listeners and the worker-only primary expose neither set. Large payload downloads remain deferred.
 
@@ -341,7 +364,20 @@ When a `ReadsHeads` VCS reader is configured, `POST .../respond` reads `head_sha
 
 ### Open a saved run on a personal Mac
 
-The [personal installation](verification.md#run-the-feedback-graph-on-a-mac) defaults to loopback HTTP with the console disabled. To enable the console, restart in the same state directory with a certificate for `127.0.0.1` that your browser trusts and its matching private key. Use a fixed port matching the HTTPS origin.
+The [personal Mac service](verification.md#create-a-personal-graph-through-mcp) enables the console by default when you start `kora api` with `KORA_PERSONAL_CODEX` and no TLS or webhook settings. Loopback HTTP needs no certificate. Set `KORA_API_CONSOLE=0` at startup to serve only the API.
+
+In the operator terminal, keep the private `KORA_TOKEN` from the first start. If you ran the [feedback graph](verification.md#run-the-feedback-graph-on-a-mac), restart the service in its state directory and load the token from its credentials file. Use the port reported by `api.serving_bound`, including when you started with `--port 0`. For the default port, run the following commands.
+
+```sh
+export KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
+"$base/app/bin/kora" open
+```
+
+Use `"$base/app/bin/kora" open run_ID` to go directly to a saved run. The CLI sends the bearer token to `POST /api/v1/auth/login-links` and passes a [single-use link](trust.md#namespace-roles) on that exact origin to the browser. HTTP requires the literal address `127.0.0.1` and an explicit port. Leave `KORA_CA_BUNDLE` unset. Avoid port 80 because browsers omit the default port from the origin.
+
+Safari can omit `Sec-Fetch-User` when macOS opens the link. Kora accepts that omission only on personal loopback HTTP with the exact [navigation headers](trust.md#namespace-roles) for a direct document load. A present value must be `?1`. Personal and team HTTPS links always require `Sec-Fetch-User: ?1`. Kora refuses requests with `Purpose` or `Sec-Purpose`.
+
+For HTTPS, restart in the same state directory with a browser-trusted certificate for `127.0.0.1`, its matching private key and a fixed port. Setting any TLS variable or `KORA_API_WEBHOOK_SECRETS` requires the complete HTTPS configuration below. Kora refuses incomplete settings without falling back to HTTP.
 
 ```sh
 KORA_PERSONAL_CODEX="$codex" KORA_API_CONSOLE=1 \

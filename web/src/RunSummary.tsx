@@ -9,7 +9,7 @@ import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
 import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
-import { EventKind } from './EventInspector'
+import { EventDetails, EventKind } from './EventInspector'
 import './runSteps.css'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
@@ -115,12 +115,13 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
       <p>Latest node event per instance, newest first</p>
       <ul ref={list}>{Array.from(nodes, ([node, event]) => {
         const state = event.kind.slice('node.'.length)
-        const final = result && event.attempt_id === 'att_' + result.attempt_id
+        const final = result && event.attempt_id === result.attempt_id
         const stepId = 'step-' + event.id
         return <li key={node}>
           <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
           {claimed(events, event) && <span className="step-claim">Attempt claimed</span>}
-          {final && <code>{result.node_path}</code>}
+          <EventDetails event={event} />
+          {final && !event.node_path && <code>{result.node_path}</code>}
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
             aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
             Inspect step <span aria-hidden="true">→</span>
@@ -158,13 +159,23 @@ function Output({ saved }: { saved: Saved }) {
 
 const denied = 'You need transcript access in this namespace to read saved results.'
 
+function resultConflict(reason: unknown) {
+  switch (reason) {
+    case 'run_in_progress': return 'The run is still in progress. No result has been saved yet. Check Runs or events for updates.'
+    case 'run_failed': return 'The run failed without saving a result. Check Runs or events for details.'
+    case 'run_cancelled': return 'The run was cancelled without saving a result. Check Runs or events for details.'
+    case 'read_projection_too_large': return 'The saved result exceeded the read limit.'
+    default: return 'Could not read the saved result.'
+  }
+}
+
 function Failure({ read }: { read: Exclude<ResultRead, Saved | { kind: 'cancelled' }> }) {
   const code = read.kind === 'client-error' ? read.code : read.error.error.code
   const request = read.requestId ?? (read.kind === 'api-error' ? read.errorRequestId : null)
   const message = read.kind === 'client-error' ? localMessages[read.code]
     : code === 'API001' ? 'No saved result is available for this run.'
       : code === 'API005' ? denied
-        : code === 'API002' ? 'The saved result exceeded the read limit.'
+        : code === 'API002' ? resultConflict(read.error.error.details.reason)
           : 'Could not read the saved result.'
   return <p><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
 }
@@ -185,6 +196,7 @@ function Summary({ events, inspectStep, inspecting, saved, children }: StepProps
         {state !== undefined
           ? <RunState run state={state}>{event && <EventKind event={event} />}</RunState>
           : <strong>No run state on this page</strong>}
+        {event && <EventDetails event={event} />}
         {state === 'cancelled' && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>

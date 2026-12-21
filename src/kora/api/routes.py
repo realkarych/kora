@@ -41,6 +41,7 @@ class RouteName(StrEnum):
     CONSOLE_CANCEL_PREVIEW = "/console" + CANCEL_PREVIEW
     CONSOLE_CANCEL_RUN = "/console" + CANCEL_RUN
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    RUN_INPUTS = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
     RUN_ACTIONS = "/api/v1/namespaces/{ns}/runs/{run}/actions"
     BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
     BOUND_REVIEW = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
@@ -73,6 +74,7 @@ class RouteName(StrEnum):
     CONSOLE_EVENTS = "/console/api/v1/namespaces/{ns}/runs/{run}/events"
     CONSOLE_RUN_LIST = "/console/api/v1/namespaces/{ns}/runs"
     CONSOLE_COST = "/console/api/v1/namespaces/{ns}/runs/{run}/cost"
+    CONSOLE_INPUTS = "/console/api/v1/namespaces/{ns}/runs/{run}/inputs"
     CONSOLE_ACTIONS = "/console/api/v1/namespaces/{ns}/runs/{run}/actions"
     CONSOLE_RESULT = "/console/api/v1/namespaces/{ns}/runs/{run}/result"
     CONSOLE_RUN_ARTIFACTS = "/console/api/v1/namespaces/{ns}/runs/{run}/artifacts"
@@ -118,6 +120,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_CANCEL_PREVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_CANCEL_RUN: frozenset({"POST"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
+    RouteName.CONSOLE_INPUTS: frozenset({"GET"}),
     RouteName.CONSOLE_ACTIONS: frozenset({"GET"}),
     RouteName.CONSOLE_BOUND_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_BOUND_REVIEW: frozenset({"GET"}),
@@ -156,6 +159,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.CANCEL_PREVIEW: frozenset({"GET"}),
     RouteName.CANCEL_RUN: frozenset({"POST"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.RUN_INPUTS: frozenset({"GET"}),
     RouteName.RUN_ACTIONS: frozenset({"GET"}),
     RouteName.BOUND_INBOX: frozenset({"GET"}),
     RouteName.BOUND_REVIEW: frozenset({"GET"}),
@@ -204,6 +208,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.CANCEL_PREVIEW,
         RouteName.CANCEL_RUN,
         RouteName.RUN_COST,
+        RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,
         RouteName.BOUND_REVIEW,

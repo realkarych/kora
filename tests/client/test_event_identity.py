@@ -87,6 +87,9 @@ async def test_cli_and_mcp_refuse_a_foreign_run_in_an_event_page() -> None:
         "attempt_id": None,
     }
     page: JsonObject = {
+        "graph": "pipeline",
+        "graph_version_id": "gv_" + "2" * 26,
+        "graph_version_number": 1,
         "items": [
             {**event, "id": "event_" + "3" * 26, "kind": "run.started"},
             {
@@ -108,4 +111,47 @@ async def test_cli_and_mcp_refuse_a_foreign_run_in_an_event_page() -> None:
         "kora_runs",
         {"mode": "events", "namespace": "default", "run_id": run},
         private=other,
+    )
+
+
+@pytest.mark.asyncio
+async def test_clients_refuse_another_versions_schema() -> None:
+    version = "gv_" + "1" * 26
+    other = "gv_" + "2" * 26
+    details: JsonObject = {
+        "graph": "pipeline",
+        "graph_version_id": other,
+        "number": 2,
+        "params_schema": {},
+    }
+
+    await assert_invalid_read(
+        details,
+        ["launchable-graphs", "pipeline", "--graph-version", version, "--json"],
+        "kora_launchable_graphs",
+        {"namespace": "default", "graph": "pipeline", "graph_version": version},
+        private=other,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["foreign", "truncated", "oversized"])
+async def test_clients_refuse_inconsistent_or_unbounded_inputs(fault: str) -> None:
+    run = "run_" + "1" * 26
+    marker = "private-input-canary"
+    document: JsonObject = {
+        "graph": "pipeline",
+        "graph_version_id": "gv_" + "1" * 26,
+        "graph_version_number": 1,
+        "run_id": "run_" + "2" * 26 if fault == "foreign" else run,
+        "params": {"name": marker + ("x" * 16384 if fault == "oversized" else "")},
+        "truncated": fault == "truncated",
+    }
+
+    await assert_invalid_read(
+        document,
+        ["inputs", run, "--json"],
+        "kora_inputs",
+        {"namespace": "default", "run_id": run},
+        private=marker,
     )

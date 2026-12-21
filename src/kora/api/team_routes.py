@@ -71,6 +71,8 @@ class TeamRoutes:
     close: Callable[[], None]
 
     def __post_init__(self) -> None:
+        if self.console.origin is None:
+            raise ValueError("Team sign-in requires an HTTPS console.")
         origin = urlsplit(self.console.origin)
         if (
             origin.scheme != "https"

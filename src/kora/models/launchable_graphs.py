@@ -12,8 +12,11 @@ GraphName = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 VersionId = Annotated[StrictStr, Field(pattern=f"^gv_{ULID_PATTERN}$")]
 
 
-class SetDefaultRequest(WireRecord):
+class GraphVersionQuery(WireRecord):
     graph_version: VersionId
+
+
+class SetDefaultRequest(GraphVersionQuery):
     expected_graph_version: VersionId
 
 

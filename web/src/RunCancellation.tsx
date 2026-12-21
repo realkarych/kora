@@ -15,6 +15,9 @@ export default function RunCancellation({ uncertain, ...scope }: Props) {
   const submitting = useRef(false)
   const [applying, apply] = useState(false)
   return <RunPanel<Preview | Receipt> scope={scope} title="Run cancellation" label="Preview cancellation"
+    explain={failure => failure.code === 'API006'
+      ? 'The run changed since this preview. The run or an attempt entered a different state. Choose Preview again and review the refreshed counts and IDs before confirming.'
+      : undefined}
     initial={async signal => {
       const preview = await previewCancellation(scope)(signal)
       if (!signal.aborted && preview.kind === 'ready') uncertain(false)

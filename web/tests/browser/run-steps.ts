@@ -6,7 +6,7 @@ import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { contextFor, Diagnostics } from './page.ts'
 import { costFailureChecks, costReport } from './run-cost.ts'
-import { saved } from './run-result.ts'
+import { eventGraph, saved } from './run-result.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const run = 'run_01JCE8H63M86YBS2P0NN4R3JDH'
@@ -39,7 +39,7 @@ const review = {
   item: {
     version: 1, question: 'Accept report?', id: node.slice(5), graph: 'report', step: 'review', agent: saved.node_path,
     deadline: '2099-12-16T09:00:00.123456Z', run_id: run, graph_version_id: saved.graph_version_id,
-    attempt_id: saved.attempt_id, result_id: '01JCE8H63M86YBS2P0NN4R3JDR', session_id: '01JCE8H63M86YBS2P0NN4R3JDS',
+    attempt_id: saved.attempt_id.slice(4), result_id: '01JCE8H63M86YBS2P0NN4R3JDR', session_id: '01JCE8H63M86YBS2P0NN4R3JDS',
     result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), schema_digest: 'c'.repeat(64),
     graph_digest: 'd'.repeat(64), source_digest: 'e'.repeat(64), cost_digest: 'f'.repeat(64),
   },
@@ -431,10 +431,10 @@ export async function runStepChecks(directory: string) {
         }
         const older = search === '?limit=20&cursor=older'
         await route.fulfill({ json: {
-          observed_at: observed, next_cursor: older ? null : 'older', items: older ? previous : items,
+          ...eventGraph, observed_at: observed, next_cursor: older ? null : 'older', items: older ? previous : items,
         } })
       } else if (pathname === events + other + '/events' && search === '?limit=20') {
-        await route.fulfill({ json: { observed_at: observed, next_cursor: null, items: [] } })
+        await route.fulfill({ json: { ...eventGraph, observed_at: observed, next_cursor: null, items: [] } })
       } else {
         diagnostics.add('unexpected', 'request')
         await route.abort()
@@ -557,7 +557,7 @@ export async function runStepChecks(directory: string) {
     const check = origin + events + run + '/events?limit=20'
     await page.route(check, async route => {
       if (!gate.signal.aborted) await once(gate.signal, 'abort')
-      await route.fulfill({ json: { observed_at: observed, next_cursor: 'older', items } })
+      await route.fulfill({ json: { ...eventGraph, observed_at: observed, next_cursor: 'older', items } })
     })
     const stale = await page.evaluate(() => {
       window.dispatchEvent(new Event('focus'))

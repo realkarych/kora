@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from kora.db.completion import complete
+from kora.ir.node import ExecutionFailureReason
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
 from kora.protocols.lifetime import ProcessDomain, ProcessLaunch, new_operation_id
@@ -24,20 +25,38 @@ from kora.runner.filesystem import (
     read_private_file,
 )
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
-from kora.standalone.feedback_report import MAX_INPUT_BYTES
+from kora.standalone.feedback_report import MAX_INPUT_BYTES, ReportFailure
 
-_REVISION = "05a18bc939a205004cb9e4587d58fd2fdd7f648aaa747188eee762bbdb2f25df"
+_REVISION = "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
 _MODULE = Path(__file__).with_name("feedback_report.py")
 _MAX_SCRIPT_BYTES = 65536
 _MAX_REPORT_BYTES = 256 * 1024
 
 
 class ReportProcessError(Exception):
-    pass
+    def __init__(self, reason: ExecutionFailureReason | None = None) -> None:
+        super().__init__()
+        self.execution_reason = reason
+
+
+_EVENT_REASONS = {
+    ReportFailure.INVALID_TOPIC: ExecutionFailureReason.INVALID_TOPIC,
+    ReportFailure.DUPLICATE_TOPIC: ExecutionFailureReason.INVALID_TOPIC,
+    ReportFailure.UNKNOWN_MESSAGE_ID: ExecutionFailureReason.UNKNOWN_MESSAGE_ID,
+    ReportFailure.DUPLICATE_MESSAGE_ID: ExecutionFailureReason.DUPLICATE_MESSAGE_ID,
+    ReportFailure.MISSING_MESSAGE_ID: ExecutionFailureReason.MISSING_MESSAGE_ID,
+}
 
 
 class ReportInvalid(ReportProcessError):
-    pass
+    def __init__(
+        self, failure: ReportFailure = ReportFailure.INVALID_REPORT_INPUT
+    ) -> None:
+        super().__init__(_EVENT_REASONS.get(failure))
+        self.reason = failure.reason
+
+    def __str__(self) -> str:
+        return self.reason
 
 
 def report_revision() -> str:
@@ -103,10 +122,12 @@ async def _settle(
         return
     if retirement is not None:
         raise ReportProcessError()
-    if code == 65:
-        raise ReportInvalid()
     if code:
-        raise ReportProcessError()
+        try:
+            failure = ReportFailure(code)
+        except ValueError:
+            raise ReportProcessError(ExecutionFailureReason.NONZERO_EXIT) from None
+        raise ReportInvalid(failure)
 
 
 async def _drive(

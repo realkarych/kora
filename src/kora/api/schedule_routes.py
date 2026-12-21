@@ -153,7 +153,14 @@ class ScheduleRoutes:
                 asyncio.get_running_loop().time() + START_READ_SECONDS,
             )
             if not isinstance(result, ManualStartFacts):
-                error = start_response(result, ns, request_id)
+                error = start_response(
+                    result,
+                    ns,
+                    request_id,
+                    show_parameters=permits(
+                        principal, namespace_id, NamespaceOperation.READ
+                    ),
+                )
                 return (
                     error
                     if isinstance(error, ApiErrorEnvelope)

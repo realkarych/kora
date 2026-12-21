@@ -72,7 +72,9 @@ from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
     REDEEM_PATH,
+    CurrentSessionPage,
     LoginTarget,
+    is_loopback_http_origin,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
@@ -100,6 +102,7 @@ from kora.models.run_cancellation import (
 )
 from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, RunEventPage
+from kora.models.run_inputs import INPUTS_BYTES, RunInputs
 from kora.models.run_list import (
     RUN_LIST_BYTES,
     RunListPage,
@@ -167,6 +170,7 @@ CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
 CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
 CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
@@ -312,6 +316,12 @@ class ListedRuns:
 
 
 @dataclass(frozen=True, slots=True)
+class CurrentSession:
+    response: CurrentSessionPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
 class ListedRunEvents:
     response: RunEventPage
     document: JsonObject
@@ -332,6 +342,12 @@ class CancelledRun:
 @dataclass(frozen=True, slots=True)
 class SavedRunCost:
     response: RunCostTree
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SavedRunInputs:
+    response: RunInputs
     document: JsonObject
 
 
@@ -549,6 +565,7 @@ class KoraClient:
         if proxy is not None:
             raise ClientError(Failure.PROXY_POLICY, Outcome.NOT_SENT)
         self._origin = direct_origin(origin)
+        self._http_console_origin = origin if is_loopback_http_origin(origin) else None
         if not TOKEN.fullmatch(token):
             raise ValueError("A valid bearer token is required.")
         if not math.isfinite(request_timeout) or request_timeout <= 0:
@@ -695,7 +712,7 @@ class KoraClient:
                     or review.item.revision() != review.revision
                     or review.result.run_id != review.item.run_id
                     or review.result.graph_version_id != review.item.graph_version_id
-                    or review.result.attempt_id != review.item.attempt_id
+                    or review.result.attempt_id != "att_" + review.item.attempt_id
                     or review.result.node_path != review.item.agent
                     or digest != review.item.result_digest
                     or sha256(review.cost.model_dump_json().encode()).hexdigest()
@@ -842,7 +859,9 @@ class KoraClient:
             query=tuple((key, value) for key, value in values if value is not None),
         )
 
-    async def get_launchable_graph(self, namespace: str, graph: str) -> GraphDetails:
+    async def get_launchable_graph(
+        self, namespace: str, graph: str, *, graph_version: str | None = None
+    ) -> GraphDetails:
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -850,12 +869,15 @@ class KoraClient:
             details = LaunchableGraphDetails.model_validate(value)
             if details.graph != graph:
                 raise ValueError("the response identifies a different graph")
+            if graph_version is not None and details.graph_version_id != graph_version:
+                raise ValueError("the response identifies a different version")
             return GraphDetails(details, value)
 
         return await self._request_json(
             "GET",
             LAUNCHABLE_GRAPH_PATH.format(ns=namespace, graph=graph),
             decode,
+            query=() if graph_version is None else (("graph_version", graph_version),),
             response_limit=GRAPH_RESPONSE_BYTES,
         )
 
@@ -986,9 +1008,13 @@ class KoraClient:
         )
 
     async def issue_console_login_link(self, selection: LoginTarget) -> str:
-        if self._origin.scheme != "https" or self._origin.host != "127.0.0.1":
+        path = REDEEM_PATH.format(code="")
+        if self._http_console_origin is not None:
+            prefix = self._http_console_origin + path
+        elif self._origin.scheme == "https" and self._origin.host == "127.0.0.1":
+            prefix = str(self._origin.copy_with(path=path))
+        else:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
-        prefix = str(self._origin.copy_with(path=REDEEM_PATH.format(code="")))
 
         def read(value: JsonObject) -> str:
             url = value.get("url")
@@ -1138,6 +1164,24 @@ class KoraClient:
             response_limit=COST_BYTES,
         )
 
+    async def get_run_inputs(self, namespace: str, run_id: str) -> SavedRunInputs:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> SavedRunInputs:
+            response = RunInputs.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return SavedRunInputs(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_INPUTS_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=INPUTS_BYTES,
+        )
+
     async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:
         validate_run_target(namespace, run_id)
 
@@ -1269,6 +1313,24 @@ class KoraClient:
             decode,
             response_limit=ARTIFACT_PAGE_BYTES,
             query=tuple((name, value) for name, value in values if value is not None),
+        )
+
+    async def get_current_session(self, *, cursor: str | None = None) -> CurrentSession:
+        def decode(value: JsonObject) -> CurrentSession:
+            page = CurrentSessionPage.model_validate(value)
+            if len({item.name for item in page.items}) != len(page.items) or (
+                page.next_cursor is not None
+                and (page.next_cursor == cursor or len(page.items) != DEFAULT_LIMIT)
+            ):
+                raise ValueError("invalid current session page")
+            return CurrentSession(page, value)
+
+        return await self._request_json(
+            "GET",
+            "/api/v1/auth/current-session",
+            decode,
+            response_limit=PAGE_BYTES,
+            query=() if cursor is None else (("cursor", cursor),),
         )
 
     async def list_run_events(

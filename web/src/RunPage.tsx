@@ -198,6 +198,10 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         else navigate(() => navigation.backToList())
       }}>Back to runs</button>}
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} unlisted={unlisted} marker={marker} suspended={open} expire={expire}
+        graphRuns={graph => {
+          if (marker !== csrfToken()) expire()
+          else navigate(() => navigation.graphRuns(scope.namespace, graph, scope.run))
+        }}
         navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
         refreshed={refresh} revokeReview={revokeReview} signOut={() => { void signOut() }} />}
       {browser?.view === 'Inbox' && <Inbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}

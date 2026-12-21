@@ -681,6 +681,12 @@ async function assertTime(time: Locator, datetime: string, label: string): Promi
   assert.equal(string(await time.textContent()).replace(/ GMT\+0$/u, ' GMT'), label)
 }
 
+function eventCodes(event: Document): string[] {
+  const id = string(event.id)
+  const path = event.node_path
+  return path === null || path === undefined ? [id] : [string(path), id]
+}
+
 async function assertPageRows(page: Page, expected: Document[], timeZone: HistoryTimeZone): Promise<void> {
   const first = expected[0]
   if (first !== undefined) {
@@ -696,9 +702,9 @@ async function assertPageRows(page: Page, expected: Document[], timeZone: Histor
       scheduled ? observationLabel(Date.parse(timestamp), timeZone) : eventLabels[timeZone])
     const details = row.locator(':scope > div').first()
     assert.equal(await details.locator(':scope > strong').textContent(), event.kind)
-    const identities = [event.id, event.node_instance_id, event.attempt_id]
+    const identities = [event.node_instance_id, event.attempt_id]
       .filter(value => value !== null).map(string)
-    assert.deepEqual(await details.locator(':scope > code').allTextContents(), identities)
+    assert.deepEqual(await details.locator(':scope > code').allTextContents(), [...eventCodes(event), ...identities])
     const attribution = row.locator(':scope > div').last()
     if (actor.kind === 'system') {
       assert.equal(await attribution.textContent(), `${string(actor.component)} (system)`)
@@ -1797,10 +1803,10 @@ async function scheduledJourney(): Promise<void> {
             return box.width === Math.min(innerWidth, 400) && box.right <= innerWidth && box.left >= 0
           }))
           assert.deepEqual(await related.locator('code').allTextContents(),
-            canonicalRows.filter(item => item.node_instance_id === node).map(item => item.id))
+            canonicalRows.filter(item => item.node_instance_id === node).flatMap(eventCodes))
           assert.equal(await related.getByRole('listitem').count(), 2)
           const selected = related.getByRole('listitem').filter({ hasText: 'Selected' })
-          assert.equal(await selected.locator('code').textContent(), queued.id)
+          assert.deepEqual(await selected.locator('code').allTextContents(), eventCodes(queued))
           assert.equal(await selected.locator('.event-actor').textContent(), 'scheduler (system)')
           assert.equal(await rows(page).count(), 4)
           assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
@@ -1817,7 +1823,7 @@ async function scheduledJourney(): Promise<void> {
           await page.keyboard.press('Enter')
           await panel.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
           assert.equal(await panel.locator('.inspected-id').textContent(), attempt)
-          assert.deepEqual(await related.locator('code').allTextContents(), [queued.id])
+          assert.deepEqual(await related.locator('code').allTextContents(), eventCodes(queued))
           assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth))
           if (theme === 'light' && width !== 1280) await captureHistory(page, theme, width)
           await panel.getByRole('button', { name: /Node instance/u }).click()
@@ -2115,7 +2121,7 @@ async function checkAttempt(
     const entry = entries.nth(index)
     const actor = object(event.actor)
     const timestamp = string(event.at)
-    assert.equal(await entry.locator(':scope > code').textContent(), event.id)
+    assert.deepEqual(await entry.locator(':scope > code').allTextContents(), eventCodes(event))
     assert.equal(await entry.locator('strong').textContent(), event.kind)
     await assertTime(entry.locator('time'), timestamp, observationLabel(Date.parse(timestamp), 'UTC'))
     assert.equal(await entry.locator('.event-actor').textContent(), actor.kind === 'system'
@@ -2260,7 +2266,7 @@ async function traceAttempts(page: Page): Promise<void> {
     await attemptPage(page, read, returnEvent(page), latest, null)
     assert.equal(await page.locator('.inspected-id').textContent(), first)
     assert.equal(await page.locator('.selected button').getAttribute('id'), source.id)
-    assert.equal(await page.locator('#event-inspector > div > code').last().textContent(), source.id)
+    assert.deepEqual(await page.locator('#event-inspector > div > code').allTextContents(), [first, ...eventCodes(source)])
     assert(await page.locator('#inspector-heading').evaluate(el => el === document.activeElement))
     assert.equal(await page.evaluate(() => scrollY), 112)
     await page.keyboard.press('Escape')
@@ -2289,7 +2295,8 @@ async function traceAttempts(page: Page): Promise<void> {
     assert.equal(await page.locator('.inspected-id').textContent(), second)
     evidence.checks.push('attempt-return-account-focus')
     assert.equal(await page.locator('.selected button').getAttribute('id'), previous.id)
-    assert.equal(await page.locator('#event-inspector li:has(.source-marker) > code').textContent(), previous.id)
+    assert.deepEqual(await page.locator('#event-inspector li:has(.source-marker) > code').allTextContents(),
+      eventCodes(previous))
     assert.equal(await page.evaluate(() => scrollY), 147)
     assert(await page.locator('#inspector-heading').evaluate(el => el === document.activeElement))
     evidence.checks.push('earlier-attempt-origin-empty-end')
@@ -2410,7 +2417,8 @@ async function navigationJourney(): Promise<void> {
       await withPageReads(page, eventPath, async read => {
         await attemptPage(page, read, returnEvent(page), object(bootstrap.page), null)
       })
-      assert.equal(await page.locator('#event-inspector li:has(.source-marker) code').textContent(), queued.id)
+      assert.deepEqual(await page.locator('#event-inspector li:has(.source-marker) code').allTextContents(),
+        eventCodes(queued))
       assert(await page.locator('#inspector-heading').evaluate(el => el === document.activeElement))
       evidence.checks.push('scheduled-attempt-return')
       await page.keyboard.press('Escape')
@@ -2440,7 +2448,7 @@ async function navigationJourney(): Promise<void> {
         stage('forward-to-wait')
         await navigationRead(page, () => page.evaluate(() => { history.forward() }), other, otherRows)
         assert.equal(await panel.locator('.inspected-id').textContent(), waiting.node_instance_id)
-        assert.equal(await panel.locator('li:has(.source-marker) code').textContent(), waiting.id)
+        assert.deepEqual(await panel.locator('li:has(.source-marker) code').allTextContents(), eventCodes(waiting))
         assert.equal(await page.evaluate(() => scrollY), offset)
       })
       let back = true

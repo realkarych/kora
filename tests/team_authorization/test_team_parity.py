@@ -96,6 +96,7 @@ TEAM_ADMIN_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
 )
 STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("GET", "/api/v1/auth/current-session"),
         ("POST", "/api/v1/namespaces/{}/graphs/{}/versions"),
         ("PUT", "/api/v1/namespaces/{}/graphs/{}/default-version"),
         ("POST", "/api/v1/namespaces/{}/graphs/{}/runs"),
@@ -110,6 +111,7 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/namespaces/{}/runs/{}/cancel-preview"),
         ("POST", "/api/v1/namespaces/{}/runs/{}/cancel"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cost"),
+        ("GET", "/api/v1/namespaces/{}/runs/{}/inputs"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/actions"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/result"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/artifacts"),
@@ -132,6 +134,7 @@ HIDDEN_TEAM_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/cancel-preview"),
         ("POST", "/console/api/v1/namespaces/{}/runs/{}/cancel"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/cost"),
+        ("GET", "/console/api/v1/namespaces/{}/runs/{}/inputs"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/actions"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/result"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/artifacts"),

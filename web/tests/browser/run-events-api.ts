@@ -35,7 +35,8 @@ const systemEvent = {
   node_instance_id: null,
   attempt_id: null,
 }
-const page = JSON.stringify({ items: [], observed_at: observedAt, next_cursor: null })
+const graph = { graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1 }
+const page = JSON.stringify({ ...graph, items: [], observed_at: observedAt, next_cursor: null })
 const errorBody = {
   error: { request_id: errorId, code: 'API901', message: wireContent, location: null, retryable: false, details: {} },
 }
@@ -278,14 +279,18 @@ async function validPageAndErrors(): Promise<void> {
 
 async function exactPageShape(): Promise<void> {
   const token = {
-    ...systemEvent,
+    ...systemEvent, kind: 'branch.selected', node_path: 'pick', selected_targets: ['report'], reason: null,
     id: 'event_01JCE8H63M86YBS2P0NN4R3JDK',
     actor: { kind: 'user', owner: 'person', token_id: 'token' },
   }
-  const valid = { items: [token, systemEvent], observed_at: observedAt, next_cursor: null }
+  const valid = { ...graph, items: [token, systemEvent], observed_at: observedAt, next_cursor: null }
   const extra = { unexpected: wireContent }
   const pages = [
     { ...valid, ...extra },
+    { ...valid, graph_version_number: 0 },
+    { ...valid, items: [{ ...token, selected_targets: [wireContent] }] },
+    { ...valid, items: [{ ...systemEvent, reason: wireContent }] },
+    { ...valid, items: [{ ...systemEvent, selected_targets: ['report'] }] },
     { ...valid, items: [token, { ...systemEvent, ...extra }] },
     { ...valid, items: [token, { ...systemEvent, actor: { ...systemEvent.actor, ...extra } }] },
     { ...valid, items: [{ ...token, actor: { ...token.actor, ...extra } }, systemEvent] },
@@ -377,7 +382,7 @@ async function exactJsonUnicode(): Promise<void> {
 
 async function invalidFrames(): Promise<void> {
   const duplicate = page.slice(0, -1) + ',"n\\u0065xt_cursor":null}'
-  const validEventPage = JSON.stringify({ items: [systemEvent], observed_at: observedAt, next_cursor: null })
+  const validEventPage = JSON.stringify({ ...graph, items: [systemEvent], observed_at: observedAt, next_cursor: null })
   const [prefix, suffix] = validEventPage.split(systemEvent.kind)
   assert(prefix !== undefined && suffix !== undefined)
   const malformed = Buffer.concat([Buffer.from(prefix), Buffer.from([0xc3, 0x28]), Buffer.from(suffix)])

@@ -64,6 +64,8 @@ from kora.engine.run_settlement import (
 )
 from kora.ir import ErrorClass
 from kora.ir.inbox import inbox_step
+from kora.ir.json import JsonObject
+from kora.ir.node import ExecutionFailureReason
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.evidence import (
@@ -574,6 +576,7 @@ async def record_attempt_completion(
     personal_codex: bool,
     *,
     subgraph_claim: PreparedClaimSnapshot | None = None,
+    reason: ExecutionFailureReason | None = None,
 ) -> None:
     connection = authority.connection
     saved, node, grant = current.attempt, current.node, current.grant
@@ -724,9 +727,18 @@ async def record_attempt_completion(
     )
     if applied is None:
         raise AgentCompletionRefused()
+    payload: JsonObject = {
+        "number": saved.number,
+        "worker_id": grant.worker_id,
+        "error_class": code,
+    }
+    if reason is not None:
+        if type(reason) is not ExecutionFailureReason or decision.status != "failed":
+            raise AgentCompletionRefused()
+        payload["reason"] = reason.value
     await authority.event(
         f"attempt.{decision.status}",
-        {"number": saved.number, "worker_id": grant.worker_id, "error_class": code},
+        payload,
         now,
         node.id,
         saved.id,
@@ -736,7 +748,7 @@ async def record_attempt_completion(
         return
     await authority.event(
         f"node.{decision.status}",
-        {"node_path": node.node_path, "reason": code},
+        {"node_path": node.node_path, "reason": reason.value if reason else code},
         now,
         node.id,
         saved.id,
@@ -815,6 +827,7 @@ async def finish_agent(
     request_digest: str,
     source_binding_digest: str | None,
     error: ErrorClass | None,
+    reason: ExecutionFailureReason | None = None,
     kind: str = "agent",
     graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None = None,
     inputs: BranchInputs | None = None,
@@ -829,6 +842,7 @@ async def finish_agent(
             error,
             kind,
             personal_codex,
+            reason=reason,
         )
         if (
             kind == "agent"
@@ -844,7 +858,7 @@ async def finish_agent(
             )
         ):
             return
-        if await settle_run(authority) is not RunSettlementState.SETTLED:
+        if await settle_run(authority, reason=reason) is not RunSettlementState.SETTLED:
             raise AgentCompletionRefused()
     except (
         ValueError,
