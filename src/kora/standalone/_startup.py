@@ -1,7 +1,10 @@
 import asyncio
+import fcntl
+import io
 import os
 import stat
-from contextlib import ExitStack, closing
+from collections.abc import Generator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import TextIO
 
@@ -9,7 +12,14 @@ from sqlalchemy import URL
 from sqlalchemy.exc import DBAPIError
 
 from kora.api.serving import sqlite_schema_ready_for_serving
-from kora.db.bootstrap import BootstrapOutcome, BootstrapResult, initialize, publish
+from kora.db.bootstrap import (
+    BootstrapOutcome,
+    BootstrapResult,
+    CredentialSource,
+    default_credential,
+    initialize,
+    publish,
+)
 from kora.db.completion import complete
 from kora.db.connection import (
     SQLITE_DRIVER,
@@ -32,6 +42,32 @@ from kora.sqlite.driver import NativeRetirement
 
 class StartupRefused(Exception):
     pass
+
+
+class CredentialOutputRequired(StartupRefused):
+    pass
+
+
+class StateLocked(StartupRefused):
+    pass
+
+
+class GroupLeaderRequired(StartupRefused):
+    pass
+
+
+def _refuse_credential() -> str:
+    raise CredentialOutputRequired
+
+
+def _can_write(output: TextIO | None) -> bool:
+    if output is None or output.closed or not output.writable():
+        return False
+    try:
+        descriptor = output.fileno()
+    except io.UnsupportedOperation:
+        return True
+    return fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
 
 
 def existing_database(path: Path) -> bool:
@@ -77,7 +113,11 @@ async def require_current_installation(path: Path) -> None:
 
 
 async def prepare_database(
-    settings: DatabaseSettings, exists: bool, clock: Clock
+    settings: DatabaseSettings,
+    exists: bool,
+    clock: Clock,
+    *,
+    credentials: CredentialSource = default_credential,
 ) -> BootstrapResult:
     if exists:
         await require_current_installation(settings.sqlite_path)
@@ -91,7 +131,7 @@ async def prepare_database(
     try:
         if not await sqlite_schema_ready_for_serving(database):
             raise StartupRefused
-        result = await initialize(database, clock.now)
+        result = await initialize(database, clock.now, credentials=credentials)
         if result.outcome is BootstrapOutcome.REFUSED:
             raise StartupRefused
         return result
@@ -115,7 +155,17 @@ def prepare_local_state(
 ) -> DatabaseSettings:
     try:
         settings, exists = prepare_directory(parent)
-        result = asyncio.run(prepare_database(settings, exists, clock))
+        writable = _can_write(output)
+        if not writable and not exists:
+            raise CredentialOutputRequired
+        result = asyncio.run(
+            prepare_database(
+                settings,
+                exists,
+                clock,
+                credentials=default_credential if writable else _refuse_credential,
+            )
+        )
     except (
         OSError,
         FilesystemError,
@@ -133,3 +183,17 @@ def prepare_local_state(
             publish(result, CredentialOutput(output))
             output.flush()
     return settings
+
+
+@contextmanager
+def own_personal_state(
+    parent: Path, clock: Clock, diagnostics: ProcessDiagnostics, output: TextIO | None
+) -> Generator[DatabaseSettings, None, None]:
+    if os.getpgrp() != os.getpid():
+        raise GroupLeaderRequired
+    with closing(open_created_directory(parent / ".kora-data")) as owner:
+        try:
+            fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise StateLocked from error
+        yield prepare_local_state(parent, clock, diagnostics, output)

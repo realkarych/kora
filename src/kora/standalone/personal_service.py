@@ -1,11 +1,10 @@
 import asyncio
 import errno
-import fcntl
 import os
 import stat
 import sys
 from collections.abc import Mapping
-from contextlib import AsyncExitStack, closing
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from hashlib import sha256
@@ -69,7 +68,7 @@ from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import PersonalTurnError, verified_copy
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.time import Clock
-from kora.runner.filesystem import FilesystemError, open_local_directory
+from kora.runner.filesystem import FilesystemError
 from kora.runner.identity import (
     IdentityObservation,
     IdentityState,
@@ -78,7 +77,13 @@ from kora.runner.identity import (
 )
 from kora.scheduler.loop import bounded_claim_scheduler
 from kora.standalone._embedded_worker import EmbeddedWorkerBinding
-from kora.standalone._startup import StartupRefused, prepare_local_state
+from kora.standalone._startup import (
+    CredentialOutputRequired,
+    GroupLeaderRequired,
+    StartupRefused,
+    StateLocked,
+    own_personal_state,
+)
 from kora.standalone._worker_credential import COMPONENT, WorkerCredential, activate
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_installation import InstallationRefused
@@ -393,6 +398,8 @@ class PersonalStartupRefusal(StrEnum):
     STATE_PREPARATION_FAILED = "state_preparation_failed"
     STATE_FILESYSTEM_ERROR = "state_filesystem_error"
     STATE_LOCKED = "state_locked"
+    CREDENTIAL_OUTPUT_REQUIRED = "credential_output_required"
+    GROUP_LEADER_REQUIRED = "group_leader_required"
     OS_ERROR = "os_error"
 
 
@@ -417,6 +424,10 @@ def _refuse_personal(
         hint = "Use realpath and pass the resolved path to the executable."
         fields["hint"] = hint
         write_stderr(f"kora: KORA_PERSONAL_CODEX points to a symlink. {hint}\n")
+    elif reason is PersonalStartupRefusal.CREDENTIAL_OUTPUT_REQUIRED:
+        fields["hint"] = "Redirect stdout to a new private file for the initial tokens."
+    elif reason is PersonalStartupRefusal.GROUP_LEADER_REQUIRED:
+        fields["hint"] = "Run in the foreground with terminal job control enabled."
     diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, **fields)
     return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
 
@@ -491,18 +502,7 @@ def serve_personal(
                 return _refuse_personal(
                     diagnostics, log, classify_executable_error(error)
                 )
-        settings = prepare_local_state(Path.cwd(), clock, diagnostics, sys.stdout)
-        root = settings.sqlite_path.parent
-        with closing(open_local_directory(root)) as owner:
-            try:
-                fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as error:
-                reason = (
-                    PersonalStartupRefusal.STATE_LOCKED
-                    if error.errno in {errno.EAGAIN, errno.EWOULDBLOCK}
-                    else PersonalStartupRefusal.OS_ERROR
-                )
-                return _refuse_personal(diagnostics, log, reason)
+        with own_personal_state(Path.cwd(), clock, diagnostics, sys.stdout) as settings:
             return serve_sqlite(
                 settings,
                 port,
@@ -523,6 +523,16 @@ def serve_personal(
         return _refuse_personal(
             diagnostics, log, PersonalStartupRefusal.BINARY_MISMATCH
         )
+    except CredentialOutputRequired:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.CREDENTIAL_OUTPUT_REQUIRED
+        )
+    except GroupLeaderRequired:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.GROUP_LEADER_REQUIRED
+        )
+    except StateLocked:
+        return _refuse_personal(diagnostics, log, PersonalStartupRefusal.STATE_LOCKED)
     except StartupRefused:
         return _refuse_personal(
             diagnostics, log, PersonalStartupRefusal.STATE_PREPARATION_FAILED

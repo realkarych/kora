@@ -1,6 +1,8 @@
 import asyncio
 import errno
+import io
 import json
+import os
 import ssl
 import sys
 from copy import deepcopy
@@ -32,7 +34,12 @@ from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatg
 from kora.protocols.harness import EventSink
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
-from kora.standalone._startup import prepare_database, prepare_directory
+from kora.standalone._startup import (
+    CredentialOutputRequired,
+    prepare_database,
+    prepare_directory,
+    prepare_local_state,
+)
 from kora.standalone.console import InstalledConsole
 from kora.standalone.personal_exchange import PersonalClient
 from kora.standalone.personal_service import (
@@ -52,8 +59,41 @@ from tests.cli.test_compile_command import compile_json
 from tests.client.support import write_tls_material
 from tests.plugins.harness.codex.test_app_server_errors import CANARY
 from tests.plugins.harness.codex.test_personal import server
+from tests.support.databases import copy_sqlite_template
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_missing_personal_output_preserves_first_issuance(
+    storage_dir: Path, sqlite_template: Path, api_capture: Capture, prepared: bool
+) -> None:
+    clock = SystemClock()
+    if prepared:
+        settings, _ = prepare_directory(storage_dir)
+        copy_sqlite_template(sqlite_template, settings.sqlite_path)
+    output = io.StringIO()
+    closed = io.StringIO()
+    closed.close()
+    diagnostics = api_capture.diagnostics
+
+    with pytest.raises(CredentialOutputRequired):
+        prepare_local_state(storage_dir, clock, diagnostics, None)
+    with pytest.raises(CredentialOutputRequired):
+        prepare_local_state(storage_dir, clock, diagnostics, closed)
+    with open(os.devnull) as read_only, pytest.raises(CredentialOutputRequired):
+        prepare_local_state(storage_dir, clock, diagnostics, read_only)
+    with os.fdopen(os.open(os.devnull, os.O_RDONLY), "w") as redirected:
+        with pytest.raises(CredentialOutputRequired):
+            prepare_local_state(storage_dir, clock, diagnostics, redirected)
+    initialized = prepare_local_state(storage_dir, clock, diagnostics, output)
+    restarted = prepare_local_state(storage_dir, clock, diagnostics, None)
+
+    assert restarted == initialized
+    assert [line.partition("=")[0] for line in output.getvalue().splitlines()] == [
+        "KORA_TOKEN",
+        "KORA_MCP_TOKEN",
+    ]
 
 
 def test_personal_console_requires_complete_tls_for_https_and_webhooks(

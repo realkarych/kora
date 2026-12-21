@@ -1,10 +1,11 @@
 import asyncio
+import fcntl
 import json
 import os
 import signal
 import stat
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 import httpx
@@ -24,6 +25,7 @@ from kora.models.graphs import DeployResponse
 from kora.models.run_events import RunEventPage
 from kora.models.runs import AcceptedRun
 from kora.models.worker_claims import WorkerClaimRequest
+from kora.runner.filesystem import open_local_directory
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.peers import live_identity
 from tests.api.claim_restart_process import lose_claim_response
@@ -67,6 +69,7 @@ async def launch(
     *,
     stdout: int = asyncio.subprocess.PIPE,
     stderr: int = asyncio.subprocess.PIPE,
+    new_session: bool = True,
 ) -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec(
         python,
@@ -78,6 +81,7 @@ async def launch(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=stdout,
         stderr=stderr,
+        start_new_session=new_session,
     )
 
 
@@ -451,6 +455,37 @@ def broken_pipe() -> int:
     reader, writer = os.pipe()
     os.close(reader)
     return writer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locked", [True, False], ids=["locked", "not-group-leader"])
+async def test_standalone_checks_ownership_before_issuing_credentials(
+    serving_installation: Path, tmp_path: Path, locked: bool
+) -> None:
+    root = tmp_path / MAIN.parent
+    root.mkdir(mode=0o700)
+    with closing(open_local_directory(root)) as owner:
+        if locked:
+            fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        child = asyncio.create_task(
+            launch(serving_installation, tmp_path, new_session=locked)
+        )
+        result = await collect_cli(child, SERVE_TIMEOUT)
+        entries = list(root.iterdir())
+    async with running(serving_installation, tmp_path, []) as (_, started):
+        cli, mcp = await read_credentials(started)
+        with closing(open_local_directory(root)) as competitor:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(competitor.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    registry, _ = await saved(tmp_path)
+
+    assert result.code == 78
+    assert not result.stdout
+    assert b"api.serving_bound" not in result.stderr
+    assert b"db.bootstrap.completed" not in result.stderr
+    assert not entries
+    assert_grants(registry, cli, mcp)
 
 
 @pytest.mark.asyncio
