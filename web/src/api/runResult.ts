@@ -83,11 +83,11 @@ function usage(row: unknown) {
       && tokens(ttl['5m']) && tokens(ttl['1h']) && ttl['5m'] + ttl['1h'] === row.cache_creation_tokens))
 }
 
-export function validResult(value: unknown, run: string): value is RunResult {
+export function validResult(value: unknown, run: string, graphVersion: string): value is RunResult {
   if (!isRecord(value) || !hasExactKeys(value, fields)) return false
   const { graph_version_id, attempt_id, node_path } = value
   return value.run_id === run && value.status === 'succeeded'
-    && typeof graph_version_id === 'string' && exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graph_version_id)
+    && graph_version_id === graphVersion && exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graphVersion)
     && typeof attempt_id === 'string' && exactMatch(/^att_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, attempt_id)
     && typeof node_path === 'string' && exactMatch(/^[!-~]{1,1024}$/u, node_path)
     && isRecord(value.output) && withinOutputDepth(value.output)
@@ -105,7 +105,7 @@ function withinOutputDepth(value: unknown, depth = 1): boolean {
 export type ResultRead = ReadFailure | { kind: 'ready'; result: RunResult; json: string; full: boolean }
 
 export async function readRunResult(
-  namespace: string, run: string, signal: AbortSignal, onForbidden: () => void,
+  namespace: string, run: string, graphVersion: string, signal: AbortSignal, onForbidden: () => void,
 ): Promise<ResultRead> {
   const origin = window.location.origin
   if (!allowedBrowserOrigin(origin) || !validRunEventsScope(namespace, run)) {
@@ -135,7 +135,7 @@ export async function readRunResult(
       budget.check()
       return failure
     }
-    if (!validResult(value, run)) throw new RunEventsFailure('schema')
+    if (!validResult(value, run, graphVersion)) throw new RunEventsFailure('schema')
     const json = full ? text : JSON.stringify(value.output, null, 2)
     budget.check()
     return { kind: 'ready', result: value, json, full }

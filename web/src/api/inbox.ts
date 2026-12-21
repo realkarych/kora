@@ -59,7 +59,7 @@ function decode(ns: string, action: Action, text: string): View {
       return { kind: 'page', items: data.items, next: data.next_cursor }
     }
     if (action.kind === 'read' && item(ns, data.item) && data.item.id === action.id && digest(data.revision)
-      && validResult(data.result, data.item.run_id) && data.result.graph_version_id === data.item.graph_version_id
+      && validResult(data.result, data.item.run_id, data.item.graph_version_id)
       && data.result.attempt_id === 'att_' + data.item.attempt_id && data.result.node_path === data.item.agent && cost(data.cost)) {
       return { kind: 'review', item: data.item, revision: data.revision, result: data.result, cost: data.cost,
         json: raw ? text : JSON.stringify(data.result.output, null, 2) }

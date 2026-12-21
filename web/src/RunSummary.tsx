@@ -30,6 +30,7 @@ type Props = StepProps & {
   historical: boolean
   namespace: string
   run: string
+  graphVersion: string
   marker: string
   expire: () => void
   revokeReview: () => void
@@ -221,7 +222,7 @@ function terminalConflict(read: ResultRead | null) {
   return reason === 'run_failed' || reason === 'run_cancelled'
 }
 
-function Result({ namespace, run, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
+function Result({ namespace, run, graphVersion, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
   usage, revision: page, busy }: Props) {
   const [previousPage, setPreviousPage] = useState(page)
   const [revision, check] = useState(0)
@@ -243,7 +244,7 @@ function Result({ namespace, run, marker, expire, revokeReview, events, inspecti
     const aborted = () => request.signal.aborted
     async function load() {
       if (csrfToken() !== marker) { expire(); return }
-      const response = await readRunResult(namespace, run, request.signal, () => {
+      const response = await readRunResult(namespace, run, graphVersion, request.signal, () => {
         flushSync(() => {
           setRead(null)
           if (csrfToken() === marker) revokeReview()
@@ -272,7 +273,7 @@ function Result({ namespace, run, marker, expire, revokeReview, events, inspecti
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [namespace, run, marker, expire, revokeReview, page, revision, syncResult, autoRead])
+  }, [namespace, run, graphVersion, marker, expire, revokeReview, page, revision, syncResult, autoRead])
 
   const loading = (revision > 0 || automatic) && !read
   return <Summary usage={usage} events={events} inspectStep={inspectStep} inspecting={inspecting}
@@ -300,12 +301,12 @@ function RunStatus(props: Props) {
   return <Result {...props} />
 }
 
-function RunReview({ namespace, run, marker, expire, access, id }: Props & { id: string }) {
+function RunReview({ namespace, run, graphVersion, marker, expire, access, id }: Props & { id: string }) {
   const [review, open] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
   const offset = useRef(0)
   if (review) return <Inbox namespace={namespace} marker={marker} expire={expire}
-    initial={{ id, run }} checking={access !== 'reviewer'} close={() => {
+    initial={{ id, run, graphVersion }} checking={access !== 'reviewer'} close={() => {
       flushSync(() => { open(false) })
       window.scrollTo(0, offset.current)
       restoreFocus(opener.current)

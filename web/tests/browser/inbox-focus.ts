@@ -128,15 +128,17 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await feedback.fill(draft)
   const another = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
 
-  await refresh(route => route.fulfill({ json: {
-    ...review, item: { ...item, run_id: another }, result: { ...review.result, run_id: another },
-  } }))
-  await page.getByText('The question no longer matches this run.').waitFor()
+  for (const mismatch of [{ run_id: another }, { graph_version_id: 'gv_' + '2'.repeat(26) }]) {
+    await refresh(route => route.fulfill({ json: {
+      ...review, item: { ...item, ...mismatch }, result: { ...review.result, ...mismatch },
+    } }))
+    await page.getByText('The question no longer matches this run.').waitFor()
 
-  await hidden()
-  await refresh(route => route.fulfill({ json: review }))
-  assert.equal(await feedback.inputValue(), '')
-  await feedback.fill(draft)
+    await hidden()
+    await refresh(route => route.fulfill({ json: review }))
+    assert.equal(await feedback.inputValue(), '')
+    await feedback.fill(draft)
+  }
   const changed = waiting.items.map(event => event.node_instance_id
     ? { ...event, node_instance_id: 'node_01JCE8H63M86YBS2P0NN4R3JDX' } : event)
   await page.route(history, route => route.fulfill({ json: { ...waiting, items: changed } }))

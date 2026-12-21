@@ -306,6 +306,7 @@ export async function runResultChecks(directory: string) {
     const oversized = { ...saved, output: { large: 'x'.repeat(1024 * 1024) } }
     const expectedAborts = [held]
     for (const invalid of [single, oversized,
+      { ...saved, graph_version_id: 'gv_' + '2'.repeat(26) },
       { ...saved, output: nestedOutput('object', 17) },
       { ...saved, output: nestedOutput('array', 17) },
       { ...saved, usage: [{ ...saved.usage[0], source: { raw: 'private' } }] }]) {
@@ -321,6 +322,7 @@ export async function runResultChecks(directory: string) {
 
       assert.equal(received.status(), 200)
       assert.equal(await output.count(), 0)
+      assert.equal(await summary.locator('table').count(), 0)
       if (invalid === oversized && request.failure()) {
         assert.equal(request.failure()?.errorText, 'net::ERR_ABORTED')
         expectedAborts.push(request)

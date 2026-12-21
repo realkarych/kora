@@ -392,7 +392,8 @@ export default function RunTimeline({
     </div>}
     {!source && !origin && destination}
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
-    {page && keepSummary && <RunSummary historical={historical} namespace={namespace} run={run}
+    {page && keepSummary && <RunSummary key={page.graph_version_id} graphVersion={page.graph_version_id}
+      historical={historical} namespace={namespace} run={run}
       revision={revision} busy={busy} syncResult={syncResult} usage={usage}
       events={page.items} revokeReview={revokeReview}
       inspectStep={(event, stepId) => {
