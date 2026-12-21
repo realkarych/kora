@@ -90,11 +90,10 @@ export function csrfToken(): string | undefined {
 }
 
 export function sessionRequest(method: 'GET' | 'POST' | 'DELETE'): RequestInit {
-  const localMutation = method !== 'GET' && window.location.protocol === 'http:'
-    && allowedBrowserOrigin(window.location.origin)
+  const mutation = method !== 'GET' && allowedBrowserOrigin(window.location.origin)
   return {
     method, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-    ...(localMutation && { referrerPolicy: 'strict-origin' }),
+    ...(mutation && { referrerPolicy: 'strict-origin' }),
   }
 }
 

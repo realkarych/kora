@@ -22,7 +22,7 @@ The [session client](../web/src/api/currentSession.ts) reads `kora_csrf` only on
 
 When a current session, event or result read returns HTTP 401, the console clears the signed-in view even if the bounded body read fails. A superseded read cannot sign out the current view. Diagnostics use local messages and show validated request IDs, including the ULIDs issued by personal and team servers. IDs containing the session's CSRF value are omitted.
 
-Personal HTTP requests that change state, including sign-out, use `strict-origin` so Safari sends the exact Origin. These requests stay on the same origin and refuse redirects. The page keeps its `no-referrer` policy for navigation.
+In the personal and team consoles, POST and DELETE requests use `strict-origin` so WebKit sends the exact Origin on HTTP and HTTPS. These requests stay on the same origin and refuse redirects. Reads and navigation keep the page’s `no-referrer` policy.
 
 ### Finding work in a namespace
 

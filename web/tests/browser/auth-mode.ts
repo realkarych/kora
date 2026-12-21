@@ -75,6 +75,7 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
       } else if (pathname === '/api/v1/auth/current-session') {
         requests.push(request.method() + ' ' + request.url())
         assert.equal(await request.headerValue('authorization'), null)
+        assert.equal(await request.headerValue('referer'), null)
         await route.fulfill({ json: {
           owner: 'operator', approve: false, platform: false, items: [], next_cursor: null,
           observed_at: '2026-12-16T09:00:00.123456Z',
@@ -91,7 +92,7 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
         requests.push(request.method() + ' ' + request.url())
         assert.equal(await request.headerValue('x-csrf-token'), 'a'.repeat(64))
         assert.equal(await request.headerValue('origin'), site)
-        assert.equal(await request.headerValue('referer'), secure ? null : site + '/')
+        assert.equal(await request.headerValue('referer'), site + '/')
         assert.equal(await request.headerValue('authorization'), null)
         if (pathname === start) await route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
         else await route.fulfill({ status: 204 })
