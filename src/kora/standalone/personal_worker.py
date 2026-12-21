@@ -262,8 +262,8 @@ class PersonalWorker:
                     reason = ExecutionFailureReason.WORKER_SHUTDOWN
                 elif failure.args == ("server_failed",):
                     reason = ExecutionFailureReason.NONZERO_EXIT
-            except PersonalResultError:
-                outcome = ErrorClass.ARTIFACT_INVALID
+            except PersonalResultError as failure:
+                outcome = failure.error_class
         else:
             raise AgentExecutionRefused()
         delivery = TurnDelivery(attempt, digest, outcome, reason)

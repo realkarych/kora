@@ -34,6 +34,8 @@ The earliest applicable attempt, subgraph or run deadline governs execution (ADR
 
 The [executor](../src/kora/executor/launcher.py) owns both ends of each pipe from creation until a child starts. A failure to create a later pipe or launch the child closes every descriptor already acquired for that step. After a successful launch the executor retains only the parent ends.
 
+The personal and team workers preserve the [terminal Codex failure](../src/kora/plugins/harness/codex/terminal_result.py) in run history. A rate or usage limit yields `provider_limited`. An authorization failure yields `config_error`. Other failed turns and unexpected interruptions yield `harness_error`. A completed turn with an invalid answer yields `artifact_invalid`. Keep observed usage for failed turns and exclude provider messages from the history. Cancellation and worker shutdown retain their own handling.
+
 ### Docker worker closure contract
 
 Control-plane `attempt_dispatcher` rows remain the sole execution authority; no database migration stores Docker container IDs. The [`DockerRuntime`](../src/kora/plugins/runtime/docker/runtime.py) adapter keeps a host-side fsync-backed [`BindingRegistry`](../src/kora/plugins/runtime/docker/registry.py) (atomic JSON plus `flock`) tying each grant to its execution domain, request digest, nonce, full 64-hex container ID, immutable `sha256:` image digest, and initial `StartedAt` before launch.

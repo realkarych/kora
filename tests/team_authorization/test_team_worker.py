@@ -96,12 +96,13 @@ from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.team import membership
 from tests.plugins.authentication.test_oidc import SUBJECT, client, issued, signer
+from tests.plugins.harness.codex.test_app_server_errors import CANARY, detail
 from tests.plugins.harness.codex.test_app_server_output import (
     item,
     terminal_frame,
     terminal_params,
 )
-from tests.plugins.harness.codex.test_app_server_turn import THREAD, started
+from tests.plugins.harness.codex.test_app_server_turn import THREAD, completed, started
 from tests.plugins.harness.codex.wire_fixture import wire
 from tests.team_authorization.test_team_browser import (
     CALLBACK,
@@ -130,6 +131,7 @@ class RecordedSupervisor:
     scope: EvidenceScope = EvidenceScope.LEADER_GROUP_ENV_SWEEP
     personal: bool = False
     registry: Path | None = None
+    error_code: str | None = None
 
     def confirmed(
         self, installation: FirstAgentInstallation, registration: WorkerRegistration
@@ -215,7 +217,9 @@ class RecordedSupervisor:
             assert b"turn/start" in sent
             await connection.send(
                 started(),
-                terminal_frame(terminal_params([item(json.dumps(self.answer))])),
+                completed(status="failed", error=detail(self.error_code))
+                if self.error_code is not None
+                else terminal_frame(terminal_params([item(json.dumps(self.answer))])),
             )
             await operation
             terminal = project_terminal_result(
@@ -239,7 +243,7 @@ class RecordedSupervisor:
             installed_version=CODEX_VERSION,
             session_id=None,
             billing_class="subscription" if self.personal else "api_key",
-            stop_reason="completed",
+            stop_reason="failed" if self.error_code is not None else "completed",
             terminal_reason=terminal.data.terminal_reason,
             api_error_status=terminal.http_status,
             error_class=terminal.failure_class,
@@ -1225,6 +1229,54 @@ async def test_bearer_session_discovery_filters_team_memberships(
     assert foreign.json()["items"] == [{"name": "another", "transcripts": True}]
     assert denied.status_code == 403
     assert "default" not in denied.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        ("rateLimitExceeded", "provider_limited"),
+        ("unauthorized", "config_error"),
+        ("serverOverloaded", "harness_error"),
+    ],
+)
+async def test_team_worker_preserves_codex_terminal_failure_and_usage(
+    case: TeamCase, code: str, reason: str
+) -> None:
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        _, version = await case.publish(browser, operator)
+        run_id = await case.start(browser, operator, version)
+        path = f"/api/v1/namespaces/default/runs/{run_id}"
+        case.runner.error_code = code
+
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        history = await browser.get(path + "/events", headers=viewer)
+        result = await browser.get(path + "/result", headers=viewer)
+        async with case.service.database.read_transaction() as reader:
+            published = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+            error = await reader.scalar(select(attempt.c.error_class))
+
+    assert published == 0
+    assert usage == 1
+    assert error == reason
+    assert history.status_code == 200
+    assert CANARY not in history.text
+    page = RunEventPage.model_validate_json(history.content)
+    failed = [item for item in page.items if item.kind.endswith(".failed")]
+    assert [item.kind for item in failed] == [
+        "run.failed",
+        "node.failed",
+        "attempt.failed",
+    ]
+    assert all(item.reason == reason for item in failed)
+    assert result.status_code == 409
+    assert result.json()["error"]["details"]["reason"] == "run_failed"
 
 
 @pytest.mark.asyncio

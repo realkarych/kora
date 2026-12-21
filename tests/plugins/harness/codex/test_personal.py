@@ -32,6 +32,7 @@ from kora.protocols.time import SystemClock
 from kora.runner.filesystem import FilesystemError
 from kora.runner.processes import GatedProcess, start_gated
 from kora.runner.registry import FirstClosureRecord, RegistryHead, Retired
+from tests.plugins.harness.codex.test_app_server_errors import detail
 from tests.plugins.harness.codex.test_app_server_output import (
     item,
     terminal_frame,
@@ -117,6 +118,7 @@ def server(
     schema: JsonObject | None = None,
     answer: str = '{"id":1}',
     barrier: tuple[str, int] | None = None,
+    error_code: str | None = None,
 ) -> GatedProcess:
     workspace.mkdir()
     launch = personal_launch(Path(sys.executable), home, root)
@@ -177,7 +179,11 @@ def server(
         "tools": reply(5, {"data": [], "nextCursor": None}),
         "turn": reply(6, STARTED)
         + frame({"method": usage.method, "params": usage.params}).decode(),
-        "answer": terminal_frame(
+        "answer": completed(
+            thread=THREAD_ID, status="failed", error=detail(error_code)
+        ).decode()
+        if error_code is not None
+        else terminal_frame(
             terminal_params([item(answer)], thread=THREAD_ID, turn=TURN)
         ).decode(),
         "interrupt": reply(7, {})

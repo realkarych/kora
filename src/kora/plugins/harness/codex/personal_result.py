@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from kora.ir.agent_session import AgentSessionValidationError
 from kora.ir.cost import PriceRevision, UsageCoverage, UsageRow
 from kora.ir.json import JsonObject
+from kora.ir.node import ErrorClass
 from kora.ir.scalars import Digest
 from kora.ir.structured_output import StructuredOutputValidationError
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -39,7 +40,18 @@ from kora.runner.usage import UsageLedger
 
 
 class PersonalResultError(Exception):
-    pass
+    def __init__(self, error_class: ErrorClass = ErrorClass.ARTIFACT_INVALID) -> None:
+        super().__init__()
+        self.error_class = error_class
+
+
+def _turn_failure(error_class: ErrorClass | None) -> PersonalResultError:
+    if (
+        error_class is ErrorClass.PROVIDER_LIMITED
+        or error_class is ErrorClass.CONFIG_ERROR
+    ):
+        return PersonalResultError(error_class)
+    return PersonalResultError(ErrorClass.HARNESS_ERROR)
 
 
 class CodexUsageSink:
@@ -162,6 +174,10 @@ def prepare_personal_result(
     request_digest: str,
 ) -> PersonalResult:
     terminal = turn.result
+    if terminal.data.subtype == "codex_failed" and terminal.data.is_error:
+        raise _turn_failure(terminal.failure_class)
+    if terminal.data.subtype == "codex_interrupted":
+        raise PersonalResultError(ErrorClass.HARNESS_ERROR)
     if (
         terminal.data.subtype != "codex_completed"
         or terminal.data.is_error
@@ -217,6 +233,10 @@ def prepare_codex_artifacts(
     duration_ms: int,
     request_digest: str,
 ) -> PersonalResult:
+    if result.stop_reason == "failed":
+        raise _turn_failure(result.error_class)
+    if result.stop_reason != "completed" or result.error_class is not None:
+        raise PersonalResultError(ErrorClass.HARNESS_ERROR)
     try:
         output = checked_structured_output(result)
         summary = output.value

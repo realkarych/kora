@@ -50,6 +50,7 @@ from tests.api.test_console_sessions import CURRENT_SESSION, LOGOUT, SAME_ORIGIN
 from tests.api.test_packaging import https_environment, unused_loopback_port
 from tests.cli.test_compile_command import compile_json
 from tests.client.support import write_tls_material
+from tests.plugins.harness.codex.test_app_server_errors import CANARY
 from tests.plugins.harness.codex.test_personal import server
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
@@ -504,10 +505,19 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
         key: "delivery" if value == "billing" else "billing"
         for key, value in valid.items()
     }
-    answers = [valid, inverse, {**valid, "M4": "unrecognized"}, valid]
+    turns: tuple[tuple[str, dict[str, str], str | None, str | None], ...] = (
+        ("complete", valid, None, None),
+        ("complete", inverse, None, None),
+        ("complete", {**valid, "M4": "unrecognized"}, None, "artifact_invalid"),
+        ("interrupted", valid, None, "harness_error"),
+        ("complete", {}, "usageLimitExceeded", "provider_limited"),
+        ("complete", {}, "rateLimitExceeded", "provider_limited"),
+        ("complete", {}, "unauthorized", "config_error"),
+        ("complete", {}, "serverOverloaded", "harness_error"),
+    )
     inputs = [
         {"M1": f"order {i} {{% raw %}}", "M2": "refund", "M3": "late", "M4": "fee"}
-        for i in range(4)
+        for i in range(len(turns))
     ]
 
     async def recorded_turn(
@@ -529,14 +539,16 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
         root.mkdir(mode=0o700)
         home, workspace = root / "home", root / "workspace"
         home.mkdir()
+        mode, answer, code, _ = turns[index]
         gate = server(
             root,
             home,
             workspace,
-            "interrupted" if index == 3 else "complete",
+            mode,
             prompt=prompt,
             schema=output_schema,
-            answer=json.dumps(answers[index]),
+            answer=json.dumps(answer),
+            error_code=code,
         )
         return await run_gated_chatgpt_turn(
             gate,
@@ -654,10 +666,24 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
                     service.stop()
             for run in runs[:2]:
                 results.append((await operator.get_run_result("default", run)).document)
-            for run in runs[2:]:
+            for run, (_, _, _, expected) in zip(runs[2:], turns[2:], strict=True):
                 with pytest.raises(ApiError) as failed:
                     await operator.get_run_result("default", run)
+                history = await operator.list_run_events("default", run)
+                errors = [
+                    item
+                    for item in history.response.items
+                    if item.kind.endswith(".failed")
+                ]
+
                 assert failed.value.status == 409
+                assert [item.kind for item in errors] == [
+                    "run.failed",
+                    "node.failed",
+                    "attempt.failed",
+                ]
+                assert [item.reason for item in errors] == [expected] * 3
+                assert CANARY not in json.dumps(history.document)
             async with database.read_transaction() as connection:
                 statuses = (
                     (
@@ -679,11 +705,13 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
         await database.close_sqlite_serving()
 
     assert observed == inputs
-    assert statuses == ["succeeded", "succeeded", "failed", "failed"]
+    assert statuses == ["succeeded", "succeeded"] + ["failed"] * len(turns[2:])
     assert outputs == 4
-    assert usage == 4
+    assert usage == len(inputs)
     assert [result["run_id"] for result in results] == runs[:2]
     assert [result["output"] for result in results] == [valid, inverse]
-    assert [response.status_code for response in browser] == [200, 200, 409, 409]
+    assert [response.status_code for response in browser] == [200, 200] + [409] * len(
+        turns[2:]
+    )
     assert [response.json() for response in browser[:2]] == results
     assert all(result["graph_version_id"] == version for result in results)

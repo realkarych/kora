@@ -290,7 +290,6 @@ class TeamWorker:
             result.turns != 1
             or not result.denials_complete
             or result.denials.total
-            or result.error_class is not None
             or result.policy_bypass
             or duration > budget * 1_000_000_000
             or self.stop.is_set()
@@ -308,8 +307,8 @@ class TeamWorker:
                     duration_ms=duration // 1_000_000,
                     request_digest=digest,
                 )
-            except PersonalResultError:
-                outcome = ErrorClass.ARTIFACT_INVALID
+            except PersonalResultError as failure:
+                outcome = failure.error_class
         reason = ExecutionFailureReason.WORKER_SHUTDOWN if self.stop.is_set() else None
         self.channel.delivery = TurnDelivery(attempt, digest, outcome, reason)
         try:
