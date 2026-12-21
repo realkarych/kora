@@ -35,6 +35,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   const feedback = page.getByRole('textbox', { name: /Feedback/u })
   const open = page.getByRole('button', { name: 'Review in Inbox' })
   const draft = 'Private draft'
+  const respond = question + '/respond'
   const forbidden = { status: 403, json: { error: {
     code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_synthetic', retryable: false,
   } } }
@@ -63,6 +64,29 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert.equal(await page.getByRole('button', { name: 'Refresh Inbox' }).count(), 0)
   assert.equal(await page.locator('.run-header .run-id').textContent(), item.run_id)
   assert(await page.locator('.inbox article').getByText(item.run_id).isVisible())
+  const close = page.getByRole('button', { name: 'Close review' })
+  const confirm = await hold(page, respond, { id: item.id, decision: 'approve', run_status: 'succeeded' })
+  const posted = page.waitForRequest(respond)
+
+  await page.getByRole('button', { name: 'Approve and finish' }).press('Enter')
+  const submission = await posted
+  await page.getByText('Sending decision…').waitFor()
+  await page.keyboard.press('Escape')
+
+  assert(await close.isDisabled())
+  assert(await page.getByRole('button', { name: 'Refresh question' }).isDisabled())
+  assert.equal(submission.method(), 'POST')
+  assert.deepEqual(submission.postDataJSON(), { revision: review.revision, decision: 'approve', comments: draft })
+  await hidden()
+
+  confirm()
+  await page.getByText('Result approved. Run succeeded.').waitFor()
+
+  assert(await close.isEnabled())
+
+  await close.press('Enter')
+  await open.press('Enter')
+  await feedback.fill(draft)
   const eventsReady = await hold(page, history, waiting)
   const accessReady = await hold(page, session, account, { 'X-Kora-Inbox': 'default' })
   const stale = await hold(page, question, { ...review, revision: 'a'.repeat(64) })
@@ -233,15 +257,41 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await page.getByRole('button', { name: 'Refresh Inbox' }).press('Enter')
   await row.press('Enter')
   await feedback.fill(draft)
-  const respond = question + '/respond'
-  await page.route(respond, route => route.fulfill({ status: 503, contentType: 'application/json', body: '{' }))
+  const releaseFailure = new AbortController()
+  const blocked = page.waitForRequest(respond)
+  await page.route(respond, async route => {
+    if (!releaseFailure.signal.aborted) await once(releaseFailure.signal, 'abort')
+    await route.fulfill({ status: 503, contentType: 'application/json', body: '{' })
+  })
 
   await page.getByRole('button', { name: 'Reject' }).press('Enter')
+  await blocked
+  await page.keyboard.press('Escape')
+
+  assert(await page.getByRole('button', { name: 'Back to session' }).isDisabled())
+  assert(await page.getByText('Sending decision…').isVisible())
+  await hidden()
+
+  releaseFailure.abort()
   await error.getByText(/Could not confirm the decision/u).waitFor()
 
   assert(await error.evaluate(el => el === document.activeElement))
-  assert.equal(await error.locator('code').textContent(), 'CLT003')
+  assert.deepEqual(await error.locator('code').allTextContents(), [item.run_id, 'CLT003'])
+  assert.equal(await error.getByRole('link').getAttribute('href'), '/console/runs/default/' + item.run_id)
   await hidden()
+  await page.unroute(respond)
+  await page.keyboard.press('Escape')
+  await row.waitFor()
+
+  await page.route(respond, route => route.fulfill({ status: 403, contentType: 'application/json', body: '{' }))
+  await row.press('Enter')
+  await page.getByRole('button', { name: 'Reject' }).press('Enter')
+  await error.getByText(/Inbox requires Viewer/u).waitFor()
+
+  assert.equal(await error.getByRole('link').count(), 0)
+  assert(!(await error.innerText()).includes(item.run_id))
+  await hidden()
+
   await page.unroute(respond)
   await page.keyboard.press('Escape')
   await row.waitFor()
@@ -361,7 +411,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await hidden()
   await retained()
   const observed = diagnostics.events.slice(before)
-  const errors = ['403', '404', '503', '403', '403', '401', '403', '403', '403', '503']
+  const errors = ['403', '404', '503', '403', '403', '403', '401', '403', '403', '403', '503']
   assert.deepEqual(observed.map(event => event.kind).sort(),
     [...errors.flatMap(() => ['http', 'console']), 'requestfailed', 'requestfailed', 'requestfailed'].sort())
   assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), errors)

@@ -15,9 +15,10 @@ type Cost = { usd_estimate: string | null; pricing_status: string; completeness:
 export type Review = { kind: 'review'; item: Item; revision: string; result: RunResult; cost: Cost; json: string }
 export type View = Review | { kind: 'page'; items: Item[]; next: string | null }
   | { kind: 'finished'; status: 'succeeded' | 'failed' }
-  | { kind: 'error'; message: string; code?: string; requestId?: string | null; errorRequestId?: string | null } | { kind: 'expired' }
+  | { kind: 'error'; message: string; code?: string; requestId?: string | null; errorRequestId?: string | null; run?: string }
+  | { kind: 'expired' }
 export type Action = { kind: 'list'; cursor?: string } | { kind: 'read'; id: string }
-  | { kind: 'submit'; id: string; revision: string; decision: 'approve' | 'reject'; comments: string }
+  | { kind: 'submit'; id: string; run: string; revision: string; decision: 'approve' | 'reject'; comments: string }
 
 function key(value: unknown): value is string {
   return typeof value === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, value)
@@ -87,7 +88,7 @@ function problem(action: Action, status: number | undefined, failure: ReadFailur
   } else if (code === 'API003') {
     message = 'The Inbox request was invalid. Reopen the question and check your input.'
   } else if (action.kind === 'submit') {
-    message = unknown
+    return { kind: 'error', message: unknown, code, requestId, errorRequestId, run: action.run }
   } else if (code === 'API001') {
     message = 'The question or its evidence is missing. Reopen the Inbox to check pending questions.'
   } else if (code === 'API002') {

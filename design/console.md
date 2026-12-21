@@ -38,6 +38,8 @@ Opening a question moves keyboard focus to its heading. Tab to read the saved JS
 
 Press Escape to discard unsent feedback and return to the list or to **Review in Inbox** on the run. Returning to the list reads the originating page again and restores the row and scroll position when the question remains. If the row disappears, focus moves to the list heading. If a decision cannot be confirmed, check the run before answering again. A stale response can mean a changed result, expired question or previous answer. The console reports that uncertainty without interpreting server message text.
 
+While **Sending decision** is visible, the review ignores Escape and disables its close and refresh controls. Signing out still clears the view. If delivery is uncertain, the standalone Inbox links to the run identified by the reviewed evidence. A refusal of access does not expose that link. Checking the run never resubmits the decision.
+
 Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.
 
 ### Commit reviews

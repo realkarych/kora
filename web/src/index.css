@@ -600,8 +600,8 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   width: 100%;
   border: 0;
 }
-.graph-catalog li button:last-child { min-height: 44px; color: var(--accent); border-color: transparent; }
-.graph-catalog li button:last-child:hover { text-decoration: underline; }
+.graph-catalog li button + button { min-height: 44px; color: var(--accent); border-color: transparent; }
+.graph-catalog li button + button:hover { text-decoration: underline; }
 .graph-catalog li span { white-space: nowrap; color: var(--muted); }
 @media (max-width: 35rem) {
   .graph-filter label { flex-direction: column; align-items: flex-start; width: 100%; }
@@ -685,6 +685,8 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .inbox h3 { margin: 20px 0 10px; font-size: 16px; }
 .inbox p { margin-bottom: 12px; max-width: 70ch; }
 .inbox ul { max-width: 64rem; }
+.inbox li { grid-template-columns: minmax(0, 1fr); }
+.inbox-run { display: block; width: fit-content; padding: 12px 0; color: var(--accent); }
 .inbox li button, .review-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; justify-content: space-between; }
 .inbox li button { min-height: 80px; text-align: left; }
 .inbox li strong { font-size: 16px; }

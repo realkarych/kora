@@ -70,7 +70,7 @@ function Evidence({ review, now, send, comments, write }: {
 }) {
   const { item, result, cost, json, revision } = review
   const answer = (decision: 'approve' | 'reject') => {
-    if (Date.now() < Date.parse(item.deadline)) send({ kind: 'submit', id: item.id, revision, decision, comments })
+    if (Date.now() < Date.parse(item.deadline)) send({ kind: 'submit', id: item.id, run: item.run_id, revision, decision, comments })
   }
   return <article>
     <div className="review-heading">
@@ -114,7 +114,7 @@ function Evidence({ review, now, send, comments, write }: {
 }
 
 export default function Inbox({ namespace, marker, initial, checking, expire, close }: Props) {
-  const [view, show] = useState<View | null>(null)
+  const [view, show] = useState<View | { kind: 'sending' } | null>(null)
   const [draft, save] = useState<{ revision: string; comments: string } | null>(null)
   const [now, tick] = useState(Date.now)
   const region = useRef<HTMLElement>(null)
@@ -135,7 +135,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     }
     selected.current = action.kind === 'submit' ? null : action
     if (action.kind !== 'read') save(null)
-    show(null)
+    show(action.kind === 'submit' ? { kind: 'sending' } : null)
     void request(namespace, action, marker, controller.signal).then(result => {
       if (controller !== current.current) return
       current.current = null
@@ -217,7 +217,9 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
   const refresh = () => {
     send(initial ? { kind: 'read', ...initial } : { kind: 'list', cursor: origin.current?.cursor })
   }
+  const sending = view?.kind === 'sending'
   const back = () => {
+    if (sending) return
     if (view?.kind === 'page' || initial) close()
     else if (view) refresh()
   }
@@ -229,14 +231,18 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       }
     }}>
     <div className="graph-toolbar">
-      <button type="button" onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
-      {(!initial || view?.kind !== 'finished') && <button type="button" disabled={!view || checking} onClick={refresh}>
+      <button type="button" disabled={sending} onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
+      {(!initial || view?.kind !== 'finished') && <button type="button" disabled={!view || sending || checking} onClick={refresh}>
         {initial ? 'Refresh question' : view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
       </button>}
     </div>
     {!view && <p tabIndex={-1}>Checking Inbox…</p>}
+    {sending && <p role="status" tabIndex={-1}>Sending decision…</p>}
     {view?.kind === 'error' && <div className="inbox-error" role="alert" tabIndex={-1}>
       <p>{view.message}</p>
+      {view.run && !initial && <a className="inbox-run" href={`/console/runs/${namespace}/${view.run}`}>
+        Open run <code>{view.run}</code>
+      </a>}
       {view.code && <code>{view.code}</code>}
       {view.requestId && <p>Request <code>{view.requestId}</code></p>}
       {view.errorRequestId && view.errorRequestId !== view.requestId && <p>Error request <code>{view.errorRequestId}</code></p>}
