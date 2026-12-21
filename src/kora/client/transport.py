@@ -935,12 +935,25 @@ class KoraClient:
 
         def decode(value: JsonObject) -> ScheduleResult:
             response = ScheduleResponse.model_validate(value)
-            if (
-                command.action == "set"
-                and response.items
-                and response.items[0].graph_version != command.graph_version
-            ):
-                raise ValueError("The schedule identifies a different graph version.")
+            if response.items:
+                item = response.items[0]
+                if item.paused != (item.next_fire_at is None):
+                    raise ValueError(
+                        "The schedule state contradicts its next occurrence."
+                    )
+                if command.action in ("pause", "resume") and item.paused != (
+                    command.action == "pause"
+                ):
+                    raise ValueError("The schedule state contradicts the action.")
+                if command.action == "set" and (
+                    item.graph_version != command.graph_version
+                    or item.day != command.day
+                    or item.time != command.time
+                    or item.timezone != command.timezone
+                ):
+                    raise ValueError(
+                        "The schedule does not match the requested settings."
+                    )
             return ScheduleResult(response, value)
 
         ns, graph = command.namespace, command.graph
@@ -960,17 +973,13 @@ class KoraClient:
                 body=command.body().model_dump(mode="json"),
             )
         if command.action == "pause":
-            return await self._request_json(
-                "POST",
-                PAUSE_WEEKLY_PATH.format(ns=ns, graph=graph),
-                decode,
-                response_limit=16384,
-            )
+            path = PAUSE_WEEKLY_PATH
+        elif command.action == "resume":
+            path = RESUME_WEEKLY_PATH
+        else:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         return await self._request_json(
-            "POST",
-            RESUME_WEEKLY_PATH.format(ns=ns, graph=graph),
-            decode,
-            response_limit=16384,
+            "POST", path.format(ns=ns, graph=graph), decode, response_limit=16384
         )
 
     async def trigger(
