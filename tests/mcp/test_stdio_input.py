@@ -22,7 +22,7 @@ async def test_stdio_refuses_ambiguous_calls_without_losing_the_next_request(
     server: str,
 ) -> None:
     requests: list[bytes] = []
-    refused: list[JsonObject] = []
+    responses: dict[int | str, JsonObject] = {}
     receipt: JsonObject
     call: JsonObject
     if server == "operating":
@@ -67,26 +67,38 @@ async def test_stdio_refuses_ambiguous_calls_without_losing_the_next_request(
         assert stdin is not None
 
         try:
+            accepted = await session.begin_request("tools/call", call)
             for request_id, params in invalid:
                 envelope = json.dumps(
                     {"jsonrpc": "2.0", "id": request_id, "method": "tools/call"}
                 ).encode()
                 stdin.write(envelope[:-1] + b',"params":' + params + b"}\n")
-                await stdin.drain()
-                response = await session.response(request_id)
-                refused.append(child(response, "result"))
+            following_id = await session.begin_request("tools/call", call)
+            pending = {accepted, following_id, *(key for key, _ in invalid)}
+            while pending:
+                message = await session.receive()
+                if "id" not in message:
+                    continue
+                identifier = message["id"]
+                assert isinstance(identifier, int | str)
+                pending.remove(identifier)
+                responses[identifier] = child(message, "result")
             following = await session.request("tools/call", call)
         finally:
             code, stderr = await session.close()
 
+    refused = [responses[key] for key, _ in invalid]
     assert code == 0
     assert b"private" not in stderr
     assert "private" not in str(refused)
     assert all(result["isError"] is True for result in refused)
     assert all("structuredContent" not in result for result in refused)
     assert all("UTF-8" in str(result["content"]) for result in refused)
+    assert child(responses[accepted], "structuredContent") == receipt
+    assert child(responses[following_id], "structuredContent") == receipt
     assert child(following, "result", "structuredContent") == receipt
-    assert len(requests) == 1
+    assert len(requests) == 3
     if server == "operating":
-        body = cast("JsonObject", json.loads(requests[0].split(b"\r\n\r\n", 1)[1]))
-        assert body["params"] == {"items": [{"key": "a\ufffdb"}]}
+        for request in requests:
+            body = cast("JsonObject", json.loads(request.split(b"\r\n\r\n", 1)[1]))
+            assert body["params"] == {"items": [{"key": "a\ufffdb"}]}
