@@ -2050,7 +2050,7 @@ async function checkDestination(page: Page, other: string): Promise<void> {
       assert.equal(await input.getAttribute('aria-invalid'), 'true')
       assert.equal(await input.getAttribute('aria-describedby'), await message.getAttribute('id'))
     }
-    await page.getByRole('button', { name: 'Cancel' }).press('Enter')
+    await page.getByRole('form', { name: 'Open run by ID' }).getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
     assert(await openById(page).evaluate(el => el === document.activeElement))
     for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: theme })
