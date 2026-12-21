@@ -1,6 +1,6 @@
 # Decoupled Team Server Deployment
 
-This directory packages the decoupled `kora serve-team` control plane and `kora worker` runtime images alongside PostgreSQL 16 and RustFS object storage. It is separate from the isolated integration test harness in [`deploy/team/`](../team/).
+This directory packages the decoupled `kora serve-team` control plane and `kora worker` runtime images alongside PostgreSQL 16 and RustFS object storage. The steps below start the control plane. Browser sign-in needs an OIDC override, and the bundled worker cannot execute team runs. See [Verification and limitations](#verification-and-limitations) and the separate [storage integration harness](../team/).
 
 ## Image Profile and Pinned Artifacts
 
@@ -22,23 +22,22 @@ The Compose stack enforces three networks:
 
 ## Bootstrap Steps
 
-1. Copy `.env.example` to `.env` (never commit `.env`), set strong random values for `POSTGRES_PASSWORD` (use URL-safe alphanumeric/hex characters such as `openssl rand -hex 24` since it is embedded in `KORA_DATABASE_URL`), `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `KORA_TEAM_S3_STORE_ID` (64 lowercase hex characters), and `KORA_WORKER_TOKEN`.
-2. Provision an unencrypted TLS certificate/key pair (`server.crt`, `server.key`) and the issuing CA bundle (`ca.crt`). Include the hostname from `KORA_TEAM_HTTPS_ORIGIN` and `serve-team` in the server certificate’s subject alternative names (SANs). For the example origin, use `DNS:team.example.invalid` and `DNS:serve-team`. Use an IP SAN for a literal IP origin. Make the mounted files readable by UID/GID `10001:10001`.
+1. Copy `.env.example` to a private `.env`. For the default stack without OIDC, change `KORA_URL` to `https://serve-team:8443`. Set strong random values for `POSTGRES_PASSWORD` (use URL-safe alphanumeric/hex characters such as `openssl rand -hex 24` since it is embedded in `KORA_DATABASE_URL`), `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `KORA_TEAM_S3_STORE_ID` (64 lowercase hex characters), and a temporary `KORA_WORKER_TOKEN` for Compose validation. Only the token issued in step 4 can authenticate the worker.
+2. Under `./tls/`, provision an unencrypted TLS certificate/key pair (`server.crt`, `server.key`) and the issuing CA bundle (`ca.crt`). Include the hostname from `KORA_TEAM_HTTPS_ORIGIN` and `serve-team` in the server certificate’s subject alternative names (SANs). For the example origin, use `DNS:team.example.invalid` and `DNS:serve-team`. Use an IP SAN for a literal IP origin. Make the mounted files readable by UID/GID `10001:10001`.
 3. Build the images from this directory:
 
    ```sh
    docker compose --env-file .env build
    ```
 
-4. Load `.env` into your shell (so `${KORA_TEAM_NAMESPACE:-default}`, `${KORA_WORKER_ID:-worker-1}`, and `${KORA_WORKER_RUNTIME:-local}` expand cleanly), start PostgreSQL and RustFS, initialize the versioned bucket, apply migrations, bootstrap the team namespace and first admin identity, and issue a worker token before starting `serve-team`:
+4. Start PostgreSQL and RustFS, initialize the versioned bucket, apply migrations, bootstrap the first admin and issue a worker token. Replace the issuer and subject with the admin’s OIDC identity. Match the namespace, worker ID and runtime to `KORA_TEAM_NAMESPACE`, `KORA_WORKER_ID` and `KORA_WORKER_RUNTIME` in `.env`. The commands use the example values.
 
    ```sh
-   set -a && . ./.env && set +a
    docker compose --env-file .env up -d --wait postgres objects
    docker compose --env-file .env run --rm bucket-init
    docker compose --env-file .env run --rm --no-deps serve-team db upgrade
-   docker compose --env-file .env run --rm --no-deps serve-team db bootstrap-team --namespace "${KORA_TEAM_NAMESPACE:-default}" --issuer "<oidc-issuer>" --subject "<admin-subject>"
-   docker compose --env-file .env run --rm --no-deps serve-team db issue-worker-token --worker-id "${KORA_WORKER_ID:-worker-1}" --namespace "${KORA_TEAM_NAMESPACE:-default}" --runtime "${KORA_WORKER_RUNTIME:-local}"
+   docker compose --env-file .env run --rm --no-deps serve-team db bootstrap-team --namespace default --issuer "<oidc-issuer>" --subject "<admin-subject>"
+   docker compose --env-file .env run --rm --no-deps serve-team db issue-worker-token --worker-id worker-1 --namespace default --runtime local
    ```
 
 5. Start the team server:
@@ -57,12 +56,14 @@ The probe connects to `127.0.0.1:8443` inside the container. It verifies the cer
 
 When both OIDC and `KORA_TEAM_WORKER_PORT` are configured, the probe also checks the dedicated worker listener using the `serve-team` SAN and, in Compose, `Host: serve-team:8444`. Each listener must return HTTP 200 with `{"status":"ok"}`. This checks the HTTPS application only. It does not exercise sign-in, worker execution or ongoing storage availability.
 
+If `/healthz` returns 200 but both `/` and `/console/session` return 404, check the OIDC configuration of the running `serve-team` container. The default stack leaves those browser routes unmounted. With OIDC configured, `/` redirects to `/console/session` and the session page offers sign-in.
+
 ## TLS and Object Storage Notes
 
 - `serve-team` requires TLS 1.2+ and refuses encrypted private keys, missing files, or plain HTTP origins.
 - By default, `docker-compose.yml` provisions the bundled internal RustFS `objects` service and pins `bucket-init` to `http://objects:9000` on the internal `data` network. To use an external TLS-terminated S3 service instead, add a Compose override file that removes `objects` and `bucket-init` from `serve-team.depends_on`, disables `objects` and `bucket-init` (for example with `profiles: ["local-s3"]`), sets `KORA_TEAM_S3_ENDPOINT` to your `https://` URL, sets `KORA_TEAM_S3_ALLOW_HTTP=0`, and ensures `serve-team` can reach the S3 endpoint over `edge`.
 - `/staging` is mounted as a persistent Docker volume (`staging_data`) rather than `tmpfs`, matching the ext4 staging requirement documented in [`design/verification.md`](../../design/verification.md#isolated-team-storage-on-linux).
-- Mount optional OIDC variables (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) as a complete group; omit them all when running without browser sign-in. Partial groups fail closed at startup.
+- To enable browser sign-in, use a Compose override to pass the OIDC variables to `serve-team` and mount its public key file read-only. Setting variables only in `.env` does not add them to the service. Supply the variables (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) as a complete group; omit them all when running without browser sign-in. Partial groups fail closed at startup.
 
 ## Backup and Recovery
 
@@ -72,6 +73,6 @@ When both OIDC and `KORA_TEAM_WORKER_PORT` are configured, the probe also checks
 
 ## Verification and limitations
 
-- **`kora worker` exit 78 (`worker_runtime_unavailable`)**: The installed `kora worker` CLI validates environment variables, TLS CA bundle, and absence of DB/S3 credentials, then intentionally fails closed with exit code `78` (`worker_runtime_unavailable`) until an approved runtime executor is wired into the CLI distribution. The Compose service uses `restart: "no"` to avoid crash loops.
+- **Worker startup and execution.** The bundled Compose worker omits `--docker-config`. With valid HTTPS settings and credentials it exits with code `78` (`worker_runtime_unavailable`) before registration, even if you set `KORA_WORKER_RUNTIME=docker`. Compose uses `restart: "no"`. A separately configured [Docker worker](../../design/architecture.md#opting-in-to-a-docker-worker) supports registration, polling and candidate lifecycle. Stock `serve-team` admits only local work. The Docker worker has no trusted channel to return a session result.
 - **`KORA_TEAM_WORKER_*` binding**: Configuring `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID`, or `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` on `serve-team` requires supplying a qualified `prepare_request` callable through the composition root. Those variables are intentionally omitted from the default Compose environment.
 - Docker Desktop on Apple silicon ran PostgreSQL and RustFS on Linux arm64 and built the `linux/amd64` server and worker images under emulation. Migration, bootstrap, token issuance and HTTPS health checks passed with the bundled capability settings, including both listeners with a local OIDC configuration. Native Linux x86_64, external OIDC sign-in and the separate `seccomp`/`prctl` serving barrier remain unverified by this check.

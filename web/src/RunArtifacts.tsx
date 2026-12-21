@@ -15,6 +15,7 @@ type PanelProps<T> = {
   scope: RunScope
   label: string
   title: string
+  triggerId?: string
   identity?: string
   shortcut?: 'Version' | 'Inputs' | 'Artifacts' | 'Actions'
   hidden?: boolean
@@ -48,7 +49,7 @@ function PanelContent<T>({ value, load, children }: {
   return children(value, load)
 }
 
-export function RunPanel<T>({ identity, shortcut, hidden, dismissed: onDismiss, scope, label, title, initial,
+export function RunPanel<T>({ identity, shortcut, triggerId, hidden, dismissed: onDismiss, scope, label, title, initial,
   explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
   const titleId = useId()
@@ -118,7 +119,7 @@ export function RunPanel<T>({ identity, shortcut, hidden, dismissed: onDismiss, 
   }
   const locked = applying && view === 'loading'
   return <>
-    {!hidden && <button type="button" ref={trigger} data-inspect={shortcut} aria-haspopup="dialog" onClick={start}>{label}</button>}
+    {!hidden && <button type="button" id={triggerId} ref={trigger} data-inspect={shortcut} aria-haspopup="dialog" onClick={start}>{label}</button>}
     {view && <dialog ref={dialog} className="inspection" aria-labelledby={titleId}
       onClose={dismissed} onCancel={event => {
         event.stopPropagation()
@@ -209,6 +210,8 @@ export default function RunArtifacts(scope: Props) {
   const [selection, select] = useState<Selection>(first)
   const [path, setPath] = useState<Frame[]>([])
   const latest = path.at(-1)
+  const run = selection.kind === 'list' ? scope.run : selection.producer.run_id
+  const local = run === scope.run
   const title = selection.kind === 'detail' ? 'Artifact details' : selection.kind === 'lineage'
     ? selection.direction === 'upstream' ? 'Upstream artifacts' : 'Downstream artifacts'
     : scope.attempt ? 'Attempt artifacts' : 'Run artifacts'
@@ -221,7 +224,7 @@ export default function RunArtifacts(scope: Props) {
     load(read(scope, next))
   }
 
-  return <RunPanel scope={scope} title={title} shortcut={scope.attempt ? undefined : 'Artifacts'}
+  return <RunPanel scope={scope} title={title} shortcut={scope.attempt || !local ? undefined : 'Artifacts'}
     label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
     initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
     smaller={selection.kind !== 'detail' && selection.position.limit > 10 ? load => { restart(10, load) } : undefined}
@@ -239,9 +242,16 @@ export default function RunArtifacts(scope: Props) {
         select(next)
         load(read(scope, next))
       }
-      if (screen.kind === 'detail') return <ArtifactDetail item={screen.item} follow={direction => {
-        go({ kind: 'lineage', producer: producer(screen.item), direction, position: first.position }, direction)
-      }} />
+      const origin = !local && <p className="artifact-origin">
+        <strong>Produced in another run</strong>
+        <a href={`/console/runs/${scope.namespace}/${run}`}>Open run <code>{run}</code></a>
+      </p>
+      if (screen.kind === 'detail') return <>
+        {origin}
+        <ArtifactDetail item={screen.item} follow={direction => {
+          go({ kind: 'lineage', producer: producer(screen.item), direction, position: first.position }, direction)
+        }} />
+      </>
       if (selection.kind === 'detail') return null
       const { position } = selection
       const cursor = screen.page.next_cursor
@@ -249,6 +259,7 @@ export default function RunArtifacts(scope: Props) {
         || (item.attempt_id === scope.attempt && (!scope.node || item.node_instance_id === scope.node)))
         : screen.page.items
       return <>
+        {origin}
         <code>{selection.kind === 'lineage' ? selection.producer.id : scope.attempt ?? scope.run}</code>
         <div className="inspection-controls">
           <label>Per page <select value={position.limit} onChange={event => { restart(Number(event.target.value), load) }}>
@@ -266,8 +277,9 @@ export default function RunArtifacts(scope: Props) {
           }}>Next page</button>}
         </div>
         <p className="inspection-caption"><span>Page {position.cursors.length + 1} · Observed</span> <HistoryTime timestamp={screen.page.observed_at} /></p>
-        {!rows.length && selection.kind === 'lineage' && selection.direction === 'upstream'
-          && <p>Run inputs are available under “Show run inputs”.</p>}
+        {local && !scope.attempt && !rows.length && !cursor && !position.cursors.length
+          && selection.kind === 'lineage' && selection.direction === 'upstream'
+          && <p>Run inputs are available with transcript access. Choose Inputs to inspect them.</p>}
         {rows.length ? <ul className="artifact-list" role="list">{rows.map(row => {
           const edge = 'artifact' in row ? row : undefined
           const item = 'artifact' in row ? row.artifact : row

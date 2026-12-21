@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
 import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
-import SessionPanel from './SessionPanel'
+import SessionPanel, { SessionPreferences } from './SessionPanel'
 import RunList from './RunList'
 import BoundInbox from './BoundInbox'
 import Inbox from './Inbox'
@@ -82,7 +82,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     discard()
     const request = new AbortController()
     read.current = request
-    const result = await sessionPage(position, request.signal)
+    const result = await sessionPage(position, request.signal, { marker, expire })
     if (read.current !== request) return
     read.current = null
     if (marker !== csrfToken() || (result.kind === 'api-error' && result.error.error.code === 'API009')) {
@@ -184,7 +184,8 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           <circle cx="18" cy="5" r="2" /><circle cx="18" cy="19" r="2" />
         </svg>
         <strong>kora</strong>
-        {scope && <><span>Namespace</span><code>{scope.namespace}</code></>}
+        {!scope && !browser && enabled && <SessionPreferences theme={theme} chooseTheme={setTheme} signOut={() => { void signOut() }} />}
+        {(scope || browser) && <><span>Namespace</span><code>{scope?.namespace ?? browser?.namespace}</code></>}
         {browser && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}
         {scope && enabled && <button type="button" className="session-return" onClick={() => {
           if (marker !== csrfToken()) expire()
@@ -198,7 +199,6 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         </button>}
       </div>
       <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : view ?? 'Your session'}</h1>
-      {browser && <code className="run-id">{browser.namespace}</code>}
       {scope && <code className="run-id">{scope.run}</code>}
     </header>
     {enabled ? <>
@@ -228,8 +228,9 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         expire={expire} close={exitBrowser} position={navigation.listPosition()}
         visit={position => navigate(() => navigation.fromList(position))} />}
       {browser?.view === 'Graphs' && <GraphCatalog initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={endGraphSession}
+        runs={graph => { navigate(() => navigation.openList(browser.namespace, graph)) }}
         close={exitBrowser} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
-      {!browser && (!scope || open) && <SessionPanel access={access} dialog={open} close={close}
+      {!browser && (!scope || open) && <SessionPanel access={access} dialog={open} close={close} team={authMode === 'oidc'}
         browse={(namespace, view) => {
           if (marker !== csrfToken()) { expire(); return }
           if (view === 'Runs') {
@@ -246,9 +247,13 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       {(phase === 'signed-out' || phase === 'graph-session-ended') && <>
         <p>{scope ? 'Sign in to view this run’s events.' : 'Sign in to view your account.'}</p>
         {phase === 'graph-session-ended' && <p>If you submitted a run, check whether it started before trying again.</p>}
-        {authMode === 'oidc'
-          ? <a className="sign-in-link" href="/api/v1/auth/oidc/login">Sign in with OIDC</a>
-          : <code>{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>}
+        {authMode === 'oidc' ? <>
+          {scope && <p className="sign-in-guide">After signing in, reopen this link to view the run.</p>}
+          <a className="sign-in-link" href="/api/v1/auth/oidc/login">Sign in with OIDC</a>
+        </> : <>
+          <p className="sign-in-guide">Run this command in a terminal on the computer running Kora.</p>
+          <code className="sign-in-command">{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>
+        </>}
       </>}
       {phase === 'signing-out' && 'Signing out…'}
       {phase === 'failed' && <>

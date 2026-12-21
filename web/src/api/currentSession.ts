@@ -1,7 +1,7 @@
 import { readCurrentSession, type CurrentSessionPage } from './generated/run-events'
 import {
   apiFailure, allowedBrowserOrigin, cursor, exactMatch, hasExactKeys, instant, isRecord,
-  localFailure, namespacePattern, readResponse, runBudget, type ReadFailure,
+  localFailure, namespacePattern, readResponse, runBudget, type BrowserSession, type Exchange, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
@@ -23,7 +23,7 @@ function validSession(value: unknown): value is CurrentSessionPage {
       && typeof item.transcripts === 'boolean')
 }
 
-export async function sessionPage(position: string | null, signal: AbortSignal): Promise<SessionResult> {
+export async function sessionPage(position: string | null, signal: AbortSignal, session: BrowserSession): Promise<SessionResult> {
   const origin = window.location.origin
   if (!allowedBrowserOrigin(origin) || (position !== null && !cursor(position))) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
@@ -33,7 +33,7 @@ export async function sessionPage(position: string | null, signal: AbortSignal):
   if (position !== null) url.searchParams.set('cursor', position)
 
   const budget = runBudget(signal)
-  const exchange = { requestId: null, errorText: null }
+  const exchange: Exchange = { requestId: null, errorText: null, session: { ...session, signal } }
   try {
     let inbox: string | null = null
     const result = await readCurrentSession({
@@ -90,11 +90,10 @@ export function csrfToken(): string | undefined {
 }
 
 export function sessionRequest(method: 'GET' | 'POST' | 'DELETE'): RequestInit {
-  const localMutation = method !== 'GET' && window.location.protocol === 'http:'
-    && allowedBrowserOrigin(window.location.origin)
+  const mutation = method !== 'GET' && allowedBrowserOrigin(window.location.origin)
   return {
     method, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-    ...(localMutation && { referrerPolicy: 'strict-origin' }),
+    ...(mutation && { referrerPolicy: 'strict-origin' }),
   }
 }
 

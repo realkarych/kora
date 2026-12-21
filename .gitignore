@@ -19,6 +19,8 @@ src/kora/sqlite/_native-build.lock
 src/kora/sqlite/_native-tmp-*/
 .superpowers/
 /measurements/
+/deploy/team-server/.env
+/deploy/team-server/tls/
 *.db
 *.db-wal
 *.db-shm

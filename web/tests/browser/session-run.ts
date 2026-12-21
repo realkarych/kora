@@ -71,7 +71,8 @@ async function checkAction(button: Locator) {
 export async function checkSessionRow(page: Page) {
   const row = grant(page, 'default')
   const transcripts = row.getByRole('cell').filter({ hasText: 'Yes' })
-  const inbox = transcripts.getByRole('button', { name: 'Inbox' })
+  const actions = row.getByRole('cell').filter({ has: page.getByRole('button', { name: 'Runs' }) })
+  const inbox = actions.getByRole('button', { name: 'Inbox' })
   await inbox.waitFor()
   await page.evaluate(async () => { await document.fonts.ready })
 
@@ -82,6 +83,9 @@ export async function checkSessionRow(page: Page) {
     assert(await transcripts.getByText('Yes', { exact: true }).isVisible())
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await checkAction(row.getByRole('button', { name: 'default' }))
+    assert.equal(await transcripts.getByRole('button').count(), 0)
+    await checkAction(actions.getByRole('button', { name: 'Graphs' }))
+    await checkAction(actions.getByRole('button', { name: 'Runs' }))
     await checkAction(inbox)
     await checkAction(choice(page, 'default'))
   }

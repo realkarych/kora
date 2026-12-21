@@ -221,9 +221,9 @@ Run this offline check on Linux with a private workspace, ext4 for `/tmp`, Git, 
 )
 ```
 
-The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel’s console over loopback HTTPS. An editor publishes versions A and B from Git with the CLI. A colleague opens B in [Chromium](../web/tests/browser/team-release.ts) and enters four messages. The editor runs `kora set-default` to restore A, expecting B as the current version. The colleague submits the open form. Expect one turn with B’s prompt and the four messages. After a service restart and a fresh sign-in, the catalog should offer A and the saved result for B should match the original response byte for byte. The editor lacks transcript access and should receive a 403 with empty error details.
+The [fixture](../tests/team_authorization/installed_browser.py) serves the wheel’s console over loopback HTTPS. An editor publishes versions A and B from Git with the CLI. A colleague opens B in [Chromium](../web/tests/browser/team-release.ts) and enters four messages. The editor runs `kora set-default` to restore A, expecting B as the current version. The colleague submits the open form. Expect one turn with B’s prompt and the four messages. After a service restart and a fresh sign-in, the catalog should offer A and the saved result for B should match the original response byte for byte. Open Run identifiers to confirm the graph version and final attempt. The colleague should see the same four classifications in the structured artifact’s complete inline preview. The session artifact should have no preview. The editor lacks transcript access and should receive a 403 with empty error details for the result. Artifact metadata and digests remain visible to the editor, with the preview redacted.
 
-The test supplies signed OIDC replies and uses the [recorded supervisor](../tests/team_authorization/test_team_worker.py). It spends no model quota and makes no claim about live provider access or native isolation. The browser sends only a login nonce, run ID, result digest and fixed stage names through a private pipe. The check writes no screenshots or traces.
+The test supplies signed OIDC replies and uses the [recorded supervisor](../tests/team_authorization/test_team_worker.py). It spends no model quota and makes no claim about live provider access or native isolation. The browser sends only a login nonce, run ID, result and artifact digests and fixed stage names through a private pipe. The check writes no screenshots or traces.
 
 ### Team Inbox in Chromium
 
@@ -238,14 +238,14 @@ An editor publishes the [review graph](../examples/review/graph.py) from Git and
 
 The browser uses loopback HTTPS and receives real Kora responses. The fixture supplies locally signed OIDC replies, a fixed clock and a recorded supervisor with synthetic output, usage and process evidence. Expect partial usage coverage and no dollar estimate. No external account, live model or paid quota is involved.
 
-For the opt-in [commit review check](../tests/team_authorization/installed_bound_inbox.py), use the same Linux setup and wheel build with this final command inside the subshell.
+For the opt-in [commit review check](../tests/team_authorization/installed_bound_inbox.py), use the same Linux setup and wheel build with [Git 2.43 or newer](../src/kora/plugins/vcs/git/tools.py). Run this final command inside the subshell.
 
 ```sh
 PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
   "$app/bin/python" -I -m pytest tests/team_authorization/installed_bound_inbox.py
 ```
 
-This check serves the installed console from a fixture application that explicitly mounts the [commit-bound Inbox](console.md#commit-reviews). Stock `kora serve-team` currently mounts only the unbound Inbox. In [Chromium](../web/tests/browser/team-bound-inbox.ts), approving an unchanged head should record the reviewer, revision and feedback. If the candidate moves before approval, expect HTTP 409, an invalidated request with the new head and no recorded decision or approver.
+This check serves the installed console from a fixture application that explicitly mounts the [commit-bound Inbox](console.md#commit-reviews). Stock `kora serve-team` currently mounts only the unbound Inbox. In [Chromium](../web/tests/browser/team-bound-inbox.ts), approving an unchanged head should record the reviewer, revision and feedback. If the candidate moves before approval, expect HTTP 409, an invalidated request showing both the original commit and the new head, and no recorded decision or approver.
 
 ### Installed team Codex with local responses
 

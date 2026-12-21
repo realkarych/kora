@@ -92,7 +92,12 @@ async function decide(page: Page, data: Record<string, unknown>) {
     page.getByRole('button', { name: /approve_release/u }).press('Enter'),
   ])
   const revision = text(record(await review.json()).revision)
-  await page.getByText(sha, { exact: true }).first().waitFor()
+  const commits = page.getByRole('article').locator('dl').filter({
+    has: page.getByText('Last observed head', { exact: true }),
+  })
+  await commits.getByText(sha, { exact: true }).waitFor()
+  assert.deepEqual(await commits.locator('dt:visible, dd:visible').allInnerTexts(),
+    ['Bound commit', sha, 'Last observed head', 'No observation recorded.'])
   assert.equal(await page.getByRole('region', { name: 'Changed paths' }).innerText(), 'a.txt')
   await page.getByRole('textbox', { name: /Feedback/u }).fill('Checked a.txt')
   stage = 'response'
@@ -108,7 +113,8 @@ async function decide(page: Page, data: Record<string, unknown>) {
   if (data.moved) {
     assert.equal(response.status(), 409)
     await page.getByText(/candidate head moved/u).waitFor()
-    await page.getByText(text(data.moved), { exact: true }).waitFor()
+    assert.deepEqual(await commits.locator('dt:visible, dd:visible').allInnerTexts(),
+      ['Original bound commit', sha, 'Last observed head', text(data.moved)])
   } else {
     assert.equal(response.status(), 200)
     assert.deepEqual(await response.json(), { id: data.id, status: 'approved', decision: 'approve',

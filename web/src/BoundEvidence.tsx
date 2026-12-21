@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { commit, type Review, type Status, type Target } from './api/boundInbox'
+import { commit, type BoundItem, type Review, type Status, type Target } from './api/boundInbox'
 import { JsonEvidence } from './Inbox'
 
 const labels = {
@@ -15,6 +15,26 @@ export function BoundStatus({ status }: { status: Status }) {
 
 function printable(value: string) {
   return value.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
+function observationNote(item: BoundItem) {
+  if (item.error?.reason === 'candidate_moved') return { text: 'Candidate moved', caution: true }
+  if (item.error?.reason === 'vcs_ref_missing') return { text: 'Candidate reference missing', caution: true }
+  if (!item.observed_head_sha) return { text: 'No head observation recorded', caution: false }
+  if (item.observed_head_sha !== item.bound_commit_sha) return { text: 'Last observed head differs', caution: true }
+  return { text: 'Last observed head matched', caution: false }
+}
+
+export function CommitTarget({ item }: { item: BoundItem }) {
+  const ref = item.target_ref
+  const note = observationNote(item)
+  return <span className="bound-target">
+    {!ref ? <span>Repository and branch unavailable</span>
+      : ref.repo.length + ref.branch.length > 512 ? <span>Open review for the full repository and branch</span>
+        : <span><bdi className="bound-repo">{printable(ref.repo)}</bdi> on <bdi>{printable(ref.branch)}</bdi></span>}
+    <span className="bound-note" data-caution={note.caution}>{note.text}</span>
+    <span>Bound commit <code>{item.bound_commit_sha}</code></span>
+  </span>
 }
 
 function Producer({ who }: { who: Target['pushed_by'] }) {
@@ -47,8 +67,8 @@ function Diff({ target, disclosures }: { target: Target; disclosures?: ReadonlyM
   </>
 }
 
-export default function BoundEvidence({ review, children, disclosures }: {
-  review: Review; children: ReactNode; disclosures?: ReadonlyMap<string, boolean>
+export default function BoundEvidence({ namespace, review, children, disclosures }: {
+  namespace: string; review: Review; children: ReactNode; disclosures?: ReadonlyMap<string, boolean>
 }) {
   const { item, cost, revision, raw } = review
   const digests = Object.entries(item.bound_digests)
@@ -71,12 +91,12 @@ export default function BoundEvidence({ review, children, disclosures }: {
         </dl>
         {item.target_ref ? <Diff target={item.target_ref} disclosures={disclosures} /> : <p>No target reference or diff available for this request.</p>}
         <h3>Bound evidence</h3>
-        {digests.length ? <>
-          <p>SHA-256 digests identify evidence. Check results and alternatives are not included.</p>
-          <dl className="bound-hashes">{digests.map(([name, digest]) => <div key={name}>
-            <dt>{name}</dt><dd><code>{digest}</code></dd>
-          </div>)}</dl>
-        </> : <p>No evidence digests supplied.</p>}
+        <p>{digests.length ? 'SHA-256 digests identify evidence. They do not show whether checks passed.' : 'No evidence digests supplied.'}</p>
+        <p><a data-focus="history" rel="noreferrer noopener" target="_blank" href={`/console/runs/${namespace}/${item.run_id}`}>
+          Open run history (new tab)</a> to inspect saved artifacts and external action status when available.</p>
+        {digests.length > 0 && <dl className="bound-hashes">{digests.map(([name, digest]) => <div key={name}>
+          <dt>{name}</dt><dd><code>{digest}</code></dd>
+        </div>)}</dl>}
         {item.context_artifact_version_id
           ? <p>Context artifact <code>art_{item.context_artifact_version_id}</code></p>
           : <p>No context artifact supplied.</p>}

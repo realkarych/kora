@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Page, Route } from 'playwright'
-import type { Diagnostics } from './page.ts'
+import { checkKeyboardFocus, type Diagnostics } from './page.ts'
 import type { events } from './run-result.ts'
 
 type Review = { item: { id: string; run_id: string; question: string; deadline: string }; result: object; revision: string; cost: object }
@@ -35,6 +35,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   const feedback = page.getByRole('textbox', { name: /Feedback/u })
   const open = page.getByRole('button', { name: 'Review in Inbox' })
   const draft = 'Private draft'
+  const respond = question + '/respond'
   const forbidden = { status: 403, json: { error: {
     code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_synthetic', retryable: false,
   } } }
@@ -51,6 +52,39 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   }
 
   await page.goto(origin + '/console/runs/default/' + item.run_id)
+  await open.press('Enter')
+  await feedback.fill(draft)
+  const reread = page.waitForResponse(question)
+
+  await page.getByRole('button', { name: 'Refresh question' }).press('Enter')
+  await reread
+
+  assert.equal(await feedback.inputValue(), draft)
+  assert.equal(await page.getByRole('button', { name: 'All questions' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Refresh Inbox' }).count(), 0)
+  assert.equal(await page.locator('.run-header .run-id').textContent(), item.run_id)
+  assert(await page.locator('.inbox article').getByText(item.run_id).isVisible())
+  const close = page.getByRole('button', { name: 'Close review' })
+  const confirm = await hold(page, respond, { id: item.id, decision: 'approve', run_status: 'succeeded' })
+  const posted = page.waitForRequest(respond)
+
+  await page.getByRole('button', { name: 'Approve and finish' }).press('Enter')
+  const submission = await posted
+  await page.getByText('Sending decision…').waitFor()
+  await page.keyboard.press('Escape')
+
+  assert(await close.isDisabled())
+  assert(await page.getByRole('button', { name: 'Refresh question' }).isDisabled())
+  assert.equal(submission.method(), 'POST')
+  assert.deepEqual(submission.postDataJSON(), { revision: review.revision, decision: 'approve', comments: draft })
+  await hidden()
+
+  confirm()
+  await page.getByText('Result approved. Run succeeded.').waitFor()
+
+  assert(await close.isEnabled())
+
+  await close.press('Enter')
   await open.press('Enter')
   await feedback.fill(draft)
   const eventsReady = await hold(page, history, waiting)
@@ -118,15 +152,17 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await feedback.fill(draft)
   const another = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
 
-  await refresh(route => route.fulfill({ json: {
-    ...review, item: { ...item, run_id: another }, result: { ...review.result, run_id: another },
-  } }))
-  await page.getByText('The question no longer matches this run.').waitFor()
+  for (const mismatch of [{ run_id: another }, { graph_version_id: 'gv_' + '2'.repeat(26) }]) {
+    await refresh(route => route.fulfill({ json: {
+      ...review, item: { ...item, ...mismatch }, result: { ...review.result, ...mismatch },
+    } }))
+    await page.getByText('The question no longer matches this run.').waitFor()
 
-  await hidden()
-  await refresh(route => route.fulfill({ json: review }))
-  assert.equal(await feedback.inputValue(), '')
-  await feedback.fill(draft)
+    await hidden()
+    await refresh(route => route.fulfill({ json: review }))
+    assert.equal(await feedback.inputValue(), '')
+    await feedback.fill(draft)
+  }
   const changed = waiting.items.map(event => event.node_instance_id
     ? { ...event, node_instance_id: 'node_01JCE8H63M86YBS2P0NN4R3JDX' } : event)
   await page.route(history, route => route.fulfill({ json: { ...waiting, items: changed } }))
@@ -176,7 +212,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   const row = page.getByRole('button', { name: item.question })
   await row.focus()
   const position = await page.evaluate(() => window.scrollY)
-  const inert = { value: '<img src=x>\u202e\u2028\u2029' }
+  const inert = { value: '<img src=x>\u202e\u2028\u2029', rows: Array.from({ length: 140 }, (_, i) => i) }
   await page.route(question, route => route.fulfill({ json: { ...review, result: { ...review.result, output: inert } } }))
 
   await page.keyboard.press('Enter')
@@ -193,6 +229,20 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert(await json.evaluate(el => el === document.activeElement))
   assert.match(await json.innerText(), /\\u202e\\u2028\\u2029/u)
   assert.deepEqual(JSON.parse(await json.innerText()), inert)
+  const expand = page.getByRole('button', { name: 'Expand full JSON' })
+  const collapse = page.getByRole('button', { name: 'Collapse JSON' })
+  await expand.waitFor()
+
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await collapse.waitFor()
+
+  await checkKeyboardFocus(collapse)
+
+  await page.keyboard.press('Enter')
+  await expand.waitFor()
+
+  await checkKeyboardFocus(expand)
   await page.keyboard.press('Escape')
   await row.waitFor()
 
@@ -221,15 +271,41 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await page.getByRole('button', { name: 'Refresh Inbox' }).press('Enter')
   await row.press('Enter')
   await feedback.fill(draft)
-  const respond = question + '/respond'
-  await page.route(respond, route => route.fulfill({ status: 503, contentType: 'application/json', body: '{' }))
+  const releaseFailure = new AbortController()
+  const blocked = page.waitForRequest(respond)
+  await page.route(respond, async route => {
+    if (!releaseFailure.signal.aborted) await once(releaseFailure.signal, 'abort')
+    await route.fulfill({ status: 503, contentType: 'application/json', body: '{' })
+  })
 
   await page.getByRole('button', { name: 'Reject' }).press('Enter')
+  await blocked
+  await page.keyboard.press('Escape')
+
+  assert(await page.getByRole('button', { name: 'Back to session' }).isDisabled())
+  assert(await page.getByText('Sending decision…').isVisible())
+  await hidden()
+
+  releaseFailure.abort()
   await error.getByText(/Could not confirm the decision/u).waitFor()
 
   assert(await error.evaluate(el => el === document.activeElement))
-  assert.equal(await error.locator('code').textContent(), 'CLT003')
+  assert.deepEqual(await error.locator('code').allTextContents(), [item.run_id, 'CLT003'])
+  assert.equal(await error.getByRole('link').getAttribute('href'), '/console/runs/default/' + item.run_id)
   await hidden()
+  await page.unroute(respond)
+  await page.keyboard.press('Escape')
+  await row.waitFor()
+
+  await page.route(respond, route => route.fulfill({ status: 403, contentType: 'application/json', body: '{' }))
+  await row.press('Enter')
+  await page.getByRole('button', { name: 'Reject' }).press('Enter')
+  await error.getByText(/Inbox requires Viewer/u).waitFor()
+
+  assert.equal(await error.getByRole('link').count(), 0)
+  assert(!(await error.innerText()).includes(item.run_id))
+  await hidden()
+
   await page.unroute(respond)
   await page.keyboard.press('Escape')
   await row.waitFor()
@@ -349,7 +425,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await hidden()
   await retained()
   const observed = diagnostics.events.slice(before)
-  const errors = ['403', '404', '503', '403', '403', '401', '403', '403', '403', '503']
+  const errors = ['403', '404', '503', '403', '403', '403', '401', '403', '403', '403', '503']
   assert.deepEqual(observed.map(event => event.kind).sort(),
     [...errors.flatMap(() => ['http', 'console']), 'requestfailed', 'requestfailed', 'requestfailed'].sort())
   assert.deepEqual(observed.filter(event => event.kind === 'http').map(event => event.detail), errors)

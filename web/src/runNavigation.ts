@@ -20,11 +20,19 @@ function focusKey(element: Element) {
     ?? (element.matches('pre') ? element.getAttribute('aria-label') : null)
 }
 
+export function inView(element: Element) {
+  const bounds = element.getBoundingClientRect()
+  return bounds.height > 0 && bounds.top >= 0 && bounds.bottom <= window.innerHeight
+}
+
 export function rememberRecheck(panel: HTMLElement) {
   const offset = window.scrollY
   const active = document.activeElement
   const key = active && panel.contains(active) ? focusKey(active) : null
+  const visible = key && active?.matches(':focus-visible') && inView(active)
   const innerOffset = active?.scrollTop ?? 0
+  const selection = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === 'search')
+    ? { start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection } : null
   const disclosures = new Map(Array.from(panel.querySelectorAll('details'), element =>
     [element.dataset.disclosure, element.open] as const))
 
@@ -38,12 +46,15 @@ export function rememberRecheck(panel: HTMLElement) {
     if (current === active || current !== document.body) return
     const replacement = key && Array.from(panel.querySelectorAll<HTMLElement>('[data-focus], [data-run], pre'))
       .find(element => focusKey(element) === key)
+    const target = replacement || panel.querySelector<HTMLElement>('[role="alert"][tabindex], h2')
+    target?.focus({ preventScroll: true })
     if (replacement) {
+      if (selection && (replacement instanceof HTMLTextAreaElement || (replacement instanceof HTMLInputElement && replacement.type === 'search'))) {
+        replacement.setSelectionRange(selection.start, selection.end, selection.direction ?? 'none')
+      }
       replacement.scrollTop = innerOffset
-      replacement.focus({ preventScroll: true })
-    } else {
-      panel.querySelector<HTMLElement>('[role="alert"][tabindex], h2')?.focus({ preventScroll: true })
     }
+    if (visible && target && !inView(target)) target.scrollIntoView({ block: 'nearest' })
   }
 }
 
@@ -106,7 +117,7 @@ export class RunNavigation {
   }
 
   openList(namespace: string, graph = '', selected = '') {
-    if (graph && !this.displayed) return false
+    if (selected && !this.displayed) return false
     const filters = { graph, target: '', status: '', since: '', until: '' }
     return this.push('/console/session', window.scrollY, { namespace, selected, filters, cursor: null, offset: 0 })
   }

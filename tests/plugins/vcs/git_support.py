@@ -384,6 +384,8 @@ def seeded_remote(root: Path, home: Path) -> tuple[Path, Path, str]:
     seed = root / "seed"
     git(home, "init", "-q", "--bare", str(remote))
     git(home, "init", "-q", str(seed))
+    for repo in (seed, remote):
+        git(home, "config", "maintenance.autoDetach", "false", cwd=repo)
     write(seed, {"a.txt": "alpha\n", "keep/old.txt": "old\n", "run.sh": "#!/bin/sh\n"})
     (seed / "run.sh").chmod(0o755)
     git(home, "add", "-A", cwd=seed)

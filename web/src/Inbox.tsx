@@ -5,7 +5,7 @@ import { request, type Action, type Review, type View } from './api/inbox'
 import RunState from './RunState'
 import Usage from './Usage'
 
-type Question = { id: string; run: string }
+type Question = { id: string; run: string; graphVersion: string }
 type Selection = Extract<Action, { kind: 'list' }> | ({ kind: 'read' } & Question)
 type Decision = Extract<Action, { kind: 'submit' }>
 type Props = {
@@ -23,6 +23,10 @@ export function JsonEvidence({ title, json, disclosures, copy }: {
   const [expanded, expand] = useState(disclosures?.get(key) ?? false)
   const [overflow, measure] = useState(disclosures?.has(key) ?? false)
   const id = useId()
+  useLayoutEffect(() => {
+    const button = toggle.current
+    if (button?.matches(':focus-visible')) button.scrollIntoView({ block: 'nearest' })
+  }, [expanded])
   useLayoutEffect(() => {
     const element = region.current
     if (!element || expanded) return
@@ -70,7 +74,7 @@ function Evidence({ review, now, send, comments, write }: {
 }) {
   const { item, result, cost, json, revision } = review
   const answer = (decision: 'approve' | 'reject') => {
-    if (Date.now() < Date.parse(item.deadline)) send({ kind: 'submit', id: item.id, revision, decision, comments })
+    if (Date.now() < Date.parse(item.deadline)) send({ kind: 'submit', id: item.id, run: item.run_id, revision, decision, comments })
   }
   return <article>
     <div className="review-heading">
@@ -114,7 +118,7 @@ function Evidence({ review, now, send, comments, write }: {
 }
 
 export default function Inbox({ namespace, marker, initial, checking, expire, close }: Props) {
-  const [view, show] = useState<View | null>(null)
+  const [view, show] = useState<View | { kind: 'sending' } | null>(null)
   const [draft, save] = useState<{ revision: string; comments: string } | null>(null)
   const [now, tick] = useState(Date.now)
   const region = useRef<HTMLElement>(null)
@@ -135,13 +139,14 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     }
     selected.current = action.kind === 'submit' ? null : action
     if (action.kind !== 'read') save(null)
-    show(null)
+    show(action.kind === 'submit' ? { kind: 'sending' } : null)
     void request(namespace, action, marker, controller.signal).then(result => {
       if (controller !== current.current) return
       current.current = null
       if (result.kind === 'expired' || marker !== csrfToken()) { expire(); return }
       tick(Date.now())
-      if (result.kind === 'review' && (action.kind !== 'read' || action.run !== result.item.run_id)) {
+      if (result.kind === 'review' && (action.kind !== 'read' || action.run !== result.item.run_id
+        || action.graphVersion !== result.item.graph_version_id)) {
         save(null)
         show({ kind: 'error', message: 'The question no longer matches this run.' })
         return
@@ -213,10 +218,14 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     save(null)
     show({ kind: 'error', message: 'The deadline has passed.' })
   }
-  const list = () => { send({ kind: 'list', cursor: origin.current?.cursor }) }
+  const refresh = () => {
+    send(initial ? { kind: 'read', ...initial } : { kind: 'list', cursor: origin.current?.cursor })
+  }
+  const sending = view?.kind === 'sending'
   const back = () => {
+    if (sending) return
     if (view?.kind === 'page' || initial) close()
-    else if (view) list()
+    else if (view) refresh()
   }
   return <section className="graph-catalog inbox" ref={region} data-personal="" aria-label="Inbox"
     onKeyDown={event => {
@@ -226,14 +235,18 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       }
     }}>
     <div className="graph-toolbar">
-      <button type="button" onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
-      <button type="button" disabled={!view || checking} onClick={list}>
-        {view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
-      </button>
+      <button type="button" disabled={sending} onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
+      {(!initial || view?.kind !== 'finished') && <button type="button" disabled={!view || sending || checking} onClick={refresh}>
+        {initial ? 'Refresh question' : view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
+      </button>}
     </div>
     {!view && <p tabIndex={-1}>Checking Inbox…</p>}
+    {sending && <p role="status" tabIndex={-1}>Sending decision…</p>}
     {view?.kind === 'error' && <div className="inbox-error" role="alert" tabIndex={-1}>
       <p>{view.message}</p>
+      {view.run && !initial && <a className="inbox-run" href={`/console/runs/${namespace}/${view.run}`}>
+        Open run <code>{view.run}</code>
+      </a>}
       {view.code && <code>{view.code}</code>}
       {view.requestId && <p>Request <code>{view.requestId}</code></p>}
       {view.errorRequestId && view.errorRequestId !== view.requestId && <p>Error request <code>{view.errorRequestId}</code></p>}
@@ -245,7 +258,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       {!view.items.length && <p role="status">No pending questions on this page.</p>}
       <ul>{view.items.map(entry => <li key={entry.id}>
         <button type="button" data-question={entry.id} onClick={() => {
-          send({ kind: 'read', id: entry.id, run: entry.run_id })
+          send({ kind: 'read', id: entry.id, run: entry.run_id, graphVersion: entry.graph_version_id })
         }}>
           <strong><bdi>{entry.question}</bdi></strong>
           <Deadline deadline={entry.deadline} now={now} />

@@ -131,13 +131,18 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
   </dialog>
 }
 
-function RelatedEvents({ related, selected }: { related: RunEvent[]; selected?: string }) {
+function AttemptReference({ id }: { id: string }) {
+  return <div className="event-attempt">Attempt <code>{id}</code></div>
+}
+
+function RelatedEvents({ related, selected, showAttempts }: { related: RunEvent[]; selected?: string; showAttempts?: boolean }) {
   return <ol aria-label="Related events" role="list">
     {related.map(event => <li key={event.id}>
       <strong><EventKind event={event} /></strong>
       {selected === event.id && <>{' '}<span className="source-marker">Selected</span></>}
       <HistoryTime timestamp={event.at} />
       <EventDetails event={event} />
+      {showAttempts && event.attempt_id && <AttemptReference id={event.attempt_id} />}
       <code>{event.id}</code>
       <Actor event={event} />
     </li>)}
@@ -208,7 +213,10 @@ export default function EventInspector({ source, stepId, events, attempt, finish
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
     : node !== null && event.node_instance_id === node)
-  const attempts = new Set(related.flatMap(event => event.attempt_id === null ? [] : [event.attempt_id]))
+  const attempts = new Map<string, RunEvent>()
+  for (const event of related) {
+    if (event.attempt_id && !attempts.has(event.attempt_id)) attempts.set(event.attempt_id, event)
+  }
 
   return <InspectorPanel title={attempt === null ? 'Node instance' : 'Attempt'}
     identity={attempt ?? node ?? ''} openerId={source.id} stepId={stepId} close={close} freshness={freshness}>
@@ -218,20 +226,30 @@ export default function EventInspector({ source, stepId, events, attempt, finish
       onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
     {attempt !== null && cost}
     {artifacts}
+    {attempt === null && attempts.size > 0 && <>
+      <h3>Attempts on this page</h3>
+      {attempts.size > 1 && <p className="attempt-context">Latest visible event per attempt</p>}
+      {Array.from(attempts, ([id, event]) => <button key={id} type="button" className="relation"
+        aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>
+        <span className="attempt-choice">
+          {attempts.size > 1 && <strong><EventKind event={event} /></strong>}
+          <span>Inspect attempt <span aria-hidden="true">→</span></span>
+        </span>
+        {attempts.size > 1 && <HistoryTime timestamp={event.at} />}
+        <code>{id}</code>
+      </button>)}
+    </>}
+    <h3>{attempt === null ? 'Events on this page' : 'Attempt events on this page'}</h3>
+    <RelatedEvents related={related} selected={source.id} showAttempts={attempts.size > 1} />
     {attempt !== null && source.attempt_id !== attempt && <>
-      <h3>Selected event</h3>
+      <h3 className="original-event">{source.attempt_id ? 'Original event from another attempt' : 'Original event without an attempt ID'}</h3>
       <strong><EventKind event={source} /></strong>
+      <HistoryTime timestamp={source.at} />
       <EventDetails event={source} />
+      {source.attempt_id && <AttemptReference id={source.attempt_id} />}
       <code>{source.id}</code>
       <Actor event={source} />
     </>}
-    {attempt === null && attempts.size > 0 && <>
-      <h3>Attempts on this page</h3>
-      {Array.from(attempts, id => <button key={id} type="button" className="relation"
-        aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>Inspect attempt →<code>{id}</code></button>)}
-    </>}
-    <h3>Events on this page</h3>
-    <RelatedEvents related={related} selected={source.id} />
     {children}
   </InspectorPanel>
 }

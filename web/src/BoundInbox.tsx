@@ -4,21 +4,22 @@ import { actionable, requestBound, statuses, type Decision, type Page, type Revi
 import { csrfToken } from './api/currentSession'
 import type { Problem } from './api/runList'
 import { rememberRecheck } from './runNavigation'
-import BoundEvidence, { BoundStatus } from './BoundEvidence'
+import BoundEvidence, { BoundStatus, CommitTarget } from './BoundEvidence'
 import './boundInbox.css'
 
 type Props = { namespace: string; marker: string; expire: () => void; close: () => void }
 type List = Extract<Selection, { kind: 'list' }>
-type Draft = { binding: string; comments: string }
+type Draft = { review: Review; comments: string }
 type Notice = { message: string; problem?: Problem }
 type View = Page | Review | Problem
 type Position = { offset: number; focus: string | undefined }
 type Recheck = { restore: () => void; disclosures: ReadonlyMap<string, boolean> }
 const initial: List = { kind: 'list', status: 'pending' }
 
-function binding(review: Review) {
-  const { revision, item } = review
-  return JSON.stringify([revision, item])
+function sameReview(previous: Review, next: Review) {
+  if (previous.raw !== null || next.raw !== null) return previous.raw === next.raw
+  return previous.revision === next.revision && JSON.stringify(previous.item) === JSON.stringify(next.item)
+    && JSON.stringify(previous.cost) === JSON.stringify(next.cost)
 }
 
 function readError(problem: Problem) {
@@ -77,7 +78,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     let note: Notice | null = null
     if (answer && result.kind === 'review') {
       save(null)
-      if (!actionable(result, Date.now()) || binding(answer.review) !== binding(result)) {
+      if (!actionable(result, Date.now()) || !sameReview(answer.review, result)) {
         note = { message: 'The request changed. No decision was sent. Review the current evidence.' }
       } else {
         posting.current = true
@@ -106,7 +107,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     tick(time)
     if (next.kind === 'receipt') return
     save(previous => previous && next.kind === 'review' && actionable(next, time)
-      && previous.binding === binding(next) ? previous : null)
+      && sameReview(previous.review, next) ? previous : null)
     inform(note)
     setDisclosures(next.kind === 'review' ? recheck.current?.disclosures : undefined)
     show(next)
@@ -234,12 +235,13 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
       <ol>{view.items.map(item => <li key={item.id}>
         <button type="button" data-focus={item.id} onClick={() => {
           setOrigin({ focus: item.id, offset: window.scrollY })
-          void load({ kind: 'read', id: item.id, run: item.run_id })
+          void load({ kind: 'read', id: item.id, run: item.run_id, graphVersion: item.graph_version_id, commit: item.bound_commit_sha })
         }}>
           <BoundStatus status={item.status} />
           <strong>{item.step}</strong>
-          <span>{item.deadline ? <time dateTime={item.deadline}>Deadline {item.deadline}</time> : 'No deadline'}</span>
-          <code>{item.run_id}</code><code>Request {item.id}</code><code>{item.bound_commit_sha}</code>
+          <span className="bound-deadline">{item.deadline ? <time dateTime={item.deadline}>Deadline {item.deadline}</time> : 'No deadline'}</span>
+          <CommitTarget item={item} />
+          <code>{item.run_id}</code><code>Request {item.id}</code>
         </button>
       </li>)}</ol>
       <div className="graph-pages">
@@ -247,7 +249,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
         {list.cursor && <button type="button" data-focus="first" onClick={() => { void load({ kind: 'list', status: list.status }) }}>First page</button>}
       </div>
     </>}
-    {view?.kind === 'review' && <BoundEvidence review={view} disclosures={disclosures}>
+    {view?.kind === 'review' && <BoundEvidence namespace={namespace} review={view} disclosures={disclosures}>
       {view.item.status === 'pending' && (expired ? <p>The deadline has passed. Refresh to check the recorded status.</p>
         : !actionable(view, now) ? <p>No decision is available for this target.</p>
           : notice ? <p>Refresh and review the evidence before responding.</p> : <div className="bound-decision">
@@ -256,7 +258,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
               Rejection fails the step. Neither outcome confirms publication.</p>
             <label>Feedback (optional)
               <textarea data-focus="feedback" rows={3} maxLength={2048} aria-describedby="bound-effects"
-                value={draft?.comments ?? ''} onChange={event => { save({ binding: binding(view), comments: event.target.value }) }} />
+                value={draft?.comments ?? ''} onChange={event => { save({ review: view, comments: event.target.value }) }} />
             </label>
             <div className="graph-pages">
               <button type="button" className="bound-approve" data-focus="approve" onClick={() => { answer('approve') }}>Approve commit</button>

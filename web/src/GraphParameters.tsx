@@ -102,7 +102,8 @@ export default function GraphParameters({ details, draft, change, submit, locked
 
   function editor(name: string | null, index: number, rows: number, placeholder: string, required = false) {
     const description = inputs[index]?.description ? 'description-' + String(index) : 'parameter-help'
-    return <><textarea id={`parameter-${String(index)}`} value={draft.get(name) ?? ''} rows={rows}
+    const id = `parameter-${String(index)}`
+    return <><textarea id={id} data-focus={id} value={draft.get(name) ?? ''} rows={rows}
       autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
       placeholder={placeholder} readOnly={locked} aria-invalid={error?.name === name}
       aria-describedby={error?.name === name ? description + ' input-error' : description}
@@ -143,6 +144,6 @@ export default function GraphParameters({ details, draft, change, submit, locked
       {editor(null, inputs.length, inputs.length ? 2 : 7, '{}')}
     </div>}
     {error?.name === null && !extra && <p id="input-error" tabIndex={-1} role="alert">{error.message}</p>}
-    {canStart && !locked && <button type="submit">Start run</button>}
+    {canStart && !locked && <button type="submit" data-focus="start">Start run</button>}
   </form>
 }

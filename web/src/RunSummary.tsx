@@ -11,7 +11,7 @@ import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
 import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
-import { EventDetails, EventKind } from './EventInspector'
+import { EventDetails, EventKind, HistoryTime } from './EventInspector'
 import './runSteps.css'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
@@ -28,8 +28,10 @@ type Props = StepProps & {
   busy: boolean
   syncResult: () => Promise<RunEvent[] | undefined>
   historical: boolean
+  observedEnd: ReturnType<typeof terminal>
   namespace: string
   run: string
+  graphVersion: string
   marker: string
   expire: () => void
   revokeReview: () => void
@@ -89,12 +91,16 @@ function reviewRequested(events: RunEvent[], wait: RunEvent) {
     && events.find(event => event.node_instance_id === node && event.kind.startsWith('node.')) === wait
 }
 
-function activeAttempt(events: RunEvent[], queued: RunEvent) {
+function attemptUpdate(events: RunEvent[], queued: RunEvent) {
   if (queued.kind !== 'node.queued' || queued.attempt_id === null) return
   const latest = events.find(event => event.node_instance_id === queued.node_instance_id
     && event.attempt_id === queued.attempt_id)
-  if (latest?.kind === 'attempt.claimed') return 'running'
-  if (latest?.kind === 'attempt.retired' || latest?.kind === 'attempt.dispatcher_closed') return 'finishing'
+  if (!latest?.kind.startsWith('attempt.')) return
+  if (latest.kind === 'attempt.claimed') return { event: latest, state: 'running', note: 'Attempt claimed' }
+  if (latest.kind === 'attempt.retired' || latest.kind === 'attempt.dispatcher_closed') {
+    return { event: latest, state: 'finishing', note: 'Attempt closing' }
+  }
+  return { event: latest, observation: latest.kind }
 }
 
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
@@ -119,22 +125,33 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
   return <div className="run-steps">
     {nodes.size > 0 && <>
       <h2>Step events on this page</h2>
-      <p>Latest node event per instance, newest first</p>
+      <p>Latest visible updates, ordered by node event</p>
       <ul ref={list}>{Array.from(nodes, ([node, event]) => {
-        const active = activeAttempt(events, event)
-        const state = active ?? event.kind.slice('node.'.length)
+        const update = attemptUpdate(events, event)
+        const evidence = update?.event ?? event
+        const state = update?.state ?? event.kind.slice('node.'.length)
         const final = result && event.attempt_id === result.attempt_id
-        const stepId = 'step-' + event.id
+        const path = event.node_path ?? evidence.node_path ?? (final ? result.node_path : null)
+        const stepId = 'step-' + node
         return <li key={node}>
-          <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
-          {active && <span className="step-claim">{active === 'running' ? 'Attempt claimed' : 'Attempt closing'}</span>}
-          <EventDetails event={event} />
-          {final && !event.node_path && <code>{result.node_path}</code>}
+          <div className="step-context" id={stepId + '-context'}>
+            <div className="step-status">
+              <RunState state={state} observation={update?.observation} review={reviewRequested(events, event)}>
+                <EventKind event={evidence} />
+              </RunState>
+              {update?.note && <span className="step-claim">{update.note}</span>}
+            </div>
+            <EventDetails event={{ ...evidence, node_path: path }} />
+          </div>
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
+            aria-describedby={stepId + '-context ' + stepId + '-time'}
             aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
             Inspect step <span aria-hidden="true">→</span>
           </button>
-          <code>{node}</code>
+          <div className="step-record">
+            <span id={stepId + '-time'}><HistoryTime timestamp={evidence.at} /></span>
+            <code>{node}</code>
+          </div>
         </li>
       })}</ul>
     </>}
@@ -221,7 +238,7 @@ function terminalConflict(read: ResultRead | null) {
   return reason === 'run_failed' || reason === 'run_cancelled'
 }
 
-function Result({ namespace, run, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
+function Result({ namespace, run, graphVersion, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
   usage, revision: page, busy }: Props) {
   const [previousPage, setPreviousPage] = useState(page)
   const [revision, check] = useState(0)
@@ -243,13 +260,13 @@ function Result({ namespace, run, marker, expire, revokeReview, events, inspecti
     const aborted = () => request.signal.aborted
     async function load() {
       if (csrfToken() !== marker) { expire(); return }
-      const response = await readRunResult(namespace, run, request.signal, () => {
+      const response = await readRunResult(namespace, run, graphVersion, request.signal, () => {
         flushSync(() => {
           setRead(null)
           if (csrfToken() === marker) revokeReview()
           else expire()
         })
-      })
+      }, { marker, expire })
       if (aborted()) return
       if (csrfToken() !== marker || (response.kind === 'api-error' && response.status === 401)) {
         expire()
@@ -272,7 +289,7 @@ function Result({ namespace, run, marker, expire, revokeReview, events, inspecti
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [namespace, run, marker, expire, revokeReview, page, revision, syncResult, autoRead])
+  }, [namespace, run, graphVersion, marker, expire, revokeReview, page, revision, syncResult, autoRead])
 
   const loading = (revision > 0 || automatic) && !read
   return <Summary usage={usage} events={events} inspectStep={inspectStep} inspecting={inspecting}
@@ -297,37 +314,46 @@ function RunStatus(props: Props) {
   if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
   if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
   if (access === 'denied') return <Summary {...props}>{denied}</Summary>
+  if (props.observedEnd === 'run.failed' || props.observedEnd === 'run.cancelled') {
+    const outcome = props.observedEnd === 'run.failed' ? 'Run failed. ' : 'Run cancelled. '
+    return <Summary {...props}>
+      <span>{!terminal(props.events) && outcome}No saved result. Inspect the events, inputs or available artifacts.</span>
+    </Summary>
+  }
   return <Result {...props} />
 }
 
-function RunReview({ namespace, run, marker, expire, access, id }: Props & { id: string }) {
+function RunReview({ namespace, run, graphVersion, marker, expire, access, id }: Props & { id: string }) {
   const [review, open] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
   const offset = useRef(0)
   if (review) return <Inbox namespace={namespace} marker={marker} expire={expire}
-    initial={{ id, run }} checking={access !== 'reviewer'} close={() => {
+    initial={{ id, run, graphVersion }} checking={access !== 'reviewer'} close={() => {
       flushSync(() => { open(false) })
       window.scrollTo(0, offset.current)
       restoreFocus(opener.current)
     }} />
-  return access === 'reviewer' && <button ref={opener} type="button" onClick={() => {
-    offset.current = window.scrollY
-    open(true)
-  }}>Review in Inbox</button>
+  return access === 'reviewer' && <div className="review-prompt">
+    <strong>A step is waiting for review</strong>
+    <button ref={opener} type="button" onClick={() => {
+      offset.current = window.scrollY
+      open(true)
+    }}>Review in Inbox</button>
+  </div>
 }
 
 export default function RunSummary(props: Props) {
   const { access, events } = props
-  const requests = events.filter(event => reviewRequested(events, event))
+  const requests = props.observedEnd ? [] : events.filter(event => reviewRequested(events, event))
   const mixed = boundEnabled()
   const id = !mixed && requests.length === 1 ? requests[0]?.node_instance_id : null
   const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
   return <>
-    <RunStatus {...props} />
     {mixed && (access === 'reviewer' || access === 'requestable') && requests.length > 0 && !props.historical && !props.inspecting &&
-      <p>Open Your session and choose {access === 'reviewer' ? 'Inbox or Commit reviews' : 'Commit reviews'} to find the request by run ID.</p>}
+      <p className="review-prompt">Open Your session and choose {access === 'reviewer' ? 'Inbox or Commit reviews' : 'Commit reviews'} to find the request by run ID.</p>}
     {!mixed && access === 'reviewer' && requests.length > 1 && !props.historical && !props.inspecting &&
-      <p>Several steps await review. Open Inbox from Your session to choose a question.</p>}
+      <p className="review-prompt">Several steps await review. Open Inbox from Your session to choose a question.</p>}
     {keepReview && id && !props.historical && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
+    <RunStatus {...props} />
   </>
 }

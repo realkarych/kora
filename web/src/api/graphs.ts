@@ -15,6 +15,7 @@ export type GraphView =
   | { kind: 'changed' }
   | { kind: 'accepted'; run: string }
   | { kind: 'skipped' }
+  | { kind: 'access-error'; status: 401 | 403; requestId: string | null }
   | (ReadFailure & { validation?: string })
 
 const releaseKeys = ['graph', 'graph_version_id', 'number'] satisfies (keyof LaunchableGraph)[]
@@ -79,7 +80,8 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
   marker: string, signal: AbortSignal): Promise<GraphView> {
   const origin = window.location.origin
   const budget = runBudget(signal, action.kind === 'start' ? 15000 : 5000)
-  const exchange = { requestId: null, errorText: null }
+  const exchange: Parameters<typeof readResponse>[2] = { requestId: null, errorText: null }
+  let status: number | undefined
   try {
     if (!allowedBrowserOrigin(origin) || !exactMatch(namespacePattern, namespace)
       || marker !== csrfToken() || (action.kind === 'default' ? !exactMatch(namespacePattern, action.graph)
@@ -110,9 +112,10 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
         ...sessionRequest(action.kind === 'start' ? 'POST' : 'GET'), headers, signal: budget.signal,
         body: action.kind === 'start' ? action.body : undefined,
       })
+      status = wire.status
       access = wire.headers.get('X-Kora-Start')
       return wire
-    }, budget.check, exchange, undefined, action.kind === 'start')
+    }, budget.check, exchange, marker, action.kind === 'start')
     const text = await response.text()
     let full = text.length > 65536
     const value: unknown = JSON.parse(text, (_, item: unknown): unknown => {
@@ -120,7 +123,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
       return item
     })
     const result = response.ok ? parseResponse(namespace, action, response.status, value, full ? text : null, access)
-      : apiFailure(response.status, value, exchange)
+      : apiFailure(response.status, value, exchange, marker)
     budget.check()
     if (action.kind === 'start' && result.kind === 'api-error' && result.status === 422 && result.error.error.code === 'API003') {
       const { field_path: path, rule, expected } = result.error.error.details
@@ -132,6 +135,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
     }
     return result
   } catch (error) {
+    if (!signal.aborted && (status === 401 || status === 403)) return { kind: 'access-error', status, requestId: exchange.requestId }
     try {
       budget.check()
     } catch (expired) {

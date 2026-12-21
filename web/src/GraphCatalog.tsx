@@ -1,14 +1,17 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import type { LaunchableGraph } from './api/generated/run-events'
 import { graphRequest, type Browse, type GraphView, type Submission } from './api/graphs'
 import { localMessages } from './historyFailure'
+import { rememberRecheck } from './runNavigation'
 import GraphParameters, { type Draft } from './GraphParameters'
 
 type Props = {
   initialGraph?: string; namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
+  runs: (graph: string) => void
 }
-type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' }>
+type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' | 'access-error' }>
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
 
@@ -17,7 +20,8 @@ function interrupted(result: GraphView) {
 }
 
 function FailureMessage({ failure, starting }: { failure: Failure; starting: boolean }) {
-  const code = failure.kind === 'api-error' ? failure.error.error.code : failure.code
+  const code = failure.kind === 'api-error' ? failure.error.error.code
+    : failure.kind === 'access-error' ? 'HTTP ' + String(failure.status) : failure.code
   const messages: Record<string, string> = {
     API001: starting ? 'This release is no longer available.' : 'This graph or catalog is unavailable.',
     API002: starting ? 'Kora could not accept this run. Check capacity and try again later.' : 'The graph read exceeded its limit.',
@@ -26,7 +30,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
     API005: starting ? 'Check Operator access, the graph account and worker availability.' : 'You no longer have access to these graphs.',
     API011: 'The service is unavailable.',
   }
-  const message = failure.kind === 'client-error' ? localMessages[failure.code] : messages[code] ?? 'The request failed.'
+  const message = failure.kind === 'client-error' ? localMessages[failure.code]
+    : messages[failure.status === 403 ? 'API005' : code] ?? 'The request failed.'
   return <div role="alert"><p><code>{code}</code> {message}</p>
     {failure.kind === 'api-error' && failure.validation && <p><bdi>{failure.validation}</bdi></p>}
     {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
@@ -35,7 +40,10 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
   </div>
 }
 
-export default function GraphCatalog({ initialGraph, namespace, marker, expire, close, visit }: Props) {
+export default function GraphCatalog({ initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
+  const [filter, setFilter] = useState('')
+  const panel = useRef<HTMLElement>(null)
+  const recheck = useRef<(() => void) | null>(null)
   const [position, setPosition] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
   const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
@@ -62,7 +70,8 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     const result = await graphRequest(namespace, action, marker, controller.signal)
     if (request.current !== controller || !current()) return
     request.current = null
-    if (result.kind === 'api-error' && result.status === 401) { expire(); return }
+    if ('status' in result && result.status === 401) { expire(); return }
+    if ('status' in result && result.status === 403) setFilter('')
     if (!interrupted(result) && (result.kind !== 'release' || result.access !== 'request')) {
       setDraft(new Map())
       setOutcome(previous => previous?.kind === 'unknown' || previous?.kind === 'unconfirmed'
@@ -91,13 +100,25 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
   }, [refresh])
 
   useLayoutEffect(() => {
-    const focus = () => { if (current() && !pending) refresh() }
+    const focus = () => {
+      if (!current() || pending) return
+      if (panel.current) recheck.current ??= rememberRecheck(panel.current)
+      flushSync(refresh)
+    }
     window.addEventListener('focus', focus)
     return () => { window.removeEventListener('focus', focus) }
   }, [current, pending, refresh])
 
+  useLayoutEffect(() => {
+    if (!view || !recheck.current) return
+    if (view.kind === 'page' || view.kind === 'release') recheck.current()
+    else if (document.activeElement === document.body) title.current?.focus()
+    recheck.current = null
+  }, [view])
+
   function browse(next: string | null, graph: LaunchableGraph | null = null) {
     if (!current() || outcome?.kind === 'pending') return
+    recheck.current = null
     setDraft(new Map())
     setOutcome(null)
     setView(null)
@@ -118,11 +139,11 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     request.current = null
     if (result.kind === 'accepted') {
       if (!visit(result.run)) window.location.assign(`/console/runs/${namespace}/${result.run}`)
-    } else if (result.kind === 'api-error' && result.status === 401) {
+    } else if ('status' in result && result.status === 401) {
       expire()
     } else if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
       setOutcome({ kind: 'unknown', retry: action, failure: result })
-    } else if (result.kind === 'api-error' && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
+    } else if ('status' in result && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
       setDraft(new Map())
       setView({ kind: 'refused', failure: result })
       setOutcome(outcome?.kind === 'unknown' || result.status === 403 ? { kind: 'unconfirmed' } : null)
@@ -131,7 +152,10 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     }
   }
 
-  return <section className="graph-catalog" aria-labelledby="graph-title" data-personal="">
+  const query = filter.trim().toLowerCase()
+  const matches = view?.kind === 'page' ? view.page.items.filter(item => item.graph.toLowerCase().includes(query)) : []
+
+  return <section ref={panel} className="graph-catalog" aria-labelledby="graph-title" data-personal="">
     <div className="graph-toolbar">
       <button type="button" disabled={outcome?.kind === 'pending'}
         onClick={() => { if (selected) browse(position); else close() }}>{selected ? 'Back to graphs' : 'Your session'}</button>
@@ -142,12 +166,23 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
       Check with an operator before starting again to avoid a duplicate.</p>}
     {!view && <p role="status">Loading {selected ? 'parameters' : 'graphs'}…</p>}
     {view?.kind === 'page' && <>
-      {view.page.items.length > 0 ? <p>Choose a graph to inspect its default version.</p>
+      {view.page.items.length > 0 ? <div className="graph-filter">
+        <label>Filter graphs on this page
+          <input type="search" autoComplete="off" spellCheck={false} maxLength={64} data-focus="filter" value={filter}
+            onChange={event => { setFilter(event.currentTarget.value) }} />
+        </label>
+        <p role="status">{query ? matches.length ? `${String(matches.length)} of ${String(view.page.items.length)} on this page`
+          : 'No matching graphs on this page.' : 'Choose a graph to inspect its default version.'}</p>
+      </div>
         : <p role="status">{view.page.next_cursor || position ? 'No compatible graphs on this page.'
           : <>No published graphs yet. Publish one with <code>kora deploy</code>, then refresh the list.</>}</p>}
-      <ul>{view.page.items.map(item => <li key={item.graph}>
-        <button type="button" onClick={() => { browse(position, item) }}>
-          <code>{item.graph}</code><span>Version {item.number}</span>
+      <ul>{matches.map(item => <li key={item.graph}>
+        <button type="button" data-focus={item.graph_version_id} onClick={() => { browse(position, item) }}>
+          <code id={item.graph_version_id}>{item.graph}</code><span>Version {item.number}</span>
+        </button>
+        <button type="button" aria-describedby={item.graph_version_id} data-focus={'runs-' + item.graph_version_id}
+          onClick={() => { if (current()) runs(item.graph) }}>
+          View runs
         </button>
       </li>)}</ul>
       <div className="graph-pages">
@@ -159,7 +194,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
       <p role="alert">The default version changed. Reload the list to check the selected release.</p>
       <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
     </>}
-    {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'refused') && <>
+    {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'access-error' || view?.kind === 'refused') && <>
       <FailureMessage failure={view.kind === 'refused' ? view.failure : view} starting={view.kind === 'refused'} />
       {view.kind !== 'refused' && interrupted(view) && <>
         {outcome?.kind === 'unknown' && <p role="status">The run may have started. Recheck access before retrying.</p>}
@@ -182,10 +217,10 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
           {outcome?.kind === 'unknown' && <>
             <FailureMessage failure={outcome.failure} starting />
             <p role="status">The run may have started. Retry this request to check. Starting over could create a second run.</p>
-            <button type="button" onClick={() => { void start(outcome.retry) }}>Retry same request</button>
+            <button type="button" data-focus="retry" onClick={() => { void start(outcome.retry) }}>Retry same request</button>
           </>}
         </div>
-        <details><summary>{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
+        <details data-disclosure="schema"><summary data-focus="schema">{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
           <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
       </div>
     </>}

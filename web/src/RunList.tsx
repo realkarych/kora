@@ -21,20 +21,24 @@ function Row({ personal, row, open, selected, history }: {
   const actor = row.initiator
   const target = row.target_key
   return <li data-selected={selected}>
-    <div><RunState state={row.status} /><span>Created</span><HistoryTime timestamp={row.created_at} /></div>
+    <div className="run-created"><RunState state={row.status} /><span>Created</span><HistoryTime timestamp={row.created_at} /></div>
     <div>
       <button type="button" data-run={row.run_id} aria-current={selected || undefined} onClick={open}>
         <strong>{row.graph}</strong><code>{row.run_id}</code>
       </button>
-      <span className="version-label">Version …{row.graph_version_id.slice(-6)}</span>
-      <code aria-label="Graph version">{row.graph_version_id}</code>
+      <div className="run-release">
+        <span>Version …{row.graph_version_id.slice(-6)}</span>
+        <code aria-label="Graph version">{row.graph_version_id}</code>
+      </div>
     </div>
-    {!personal && <div><span>Target</span>{target
+    {!personal && <div className="run-target"><span>Target</span>{target
       ? <button type="button" data-focus={'target-' + row.run_id} aria-label={'Target history for ' + target} onClick={() => { history(target) }}><code>{target}</code></button>
       : 'Unknown'}</div>}
-    <div><span>Initiator</span>{actor ? <><bdi>{actor.owner}</bdi> ({actor.kind})</> : 'Unknown'}</div>
-    {!personal && <div><span>Graph service account</span>{row.graph_account_id
-      ? <><code>{row.graph_account_id}</code>Revision {row.graph_account_revision}</> : 'Unknown'}</div>}
+    <div className="run-initiator"><span>Initiator</span>
+      <div>{actor ? <><bdi>{actor.owner}</bdi> ({actor.kind})</> : 'Unknown'}</div>
+    </div>
+    {!personal && <div className="run-account"><span>Graph service account</span>{row.graph_account_id
+      ? <>Revision {row.graph_account_revision}<code>{row.graph_account_id}</code></> : 'Unknown'}</div>}
   </li>
 }
 
@@ -43,14 +47,24 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   const [draft, edit] = useState(position?.filters ?? empty)
   const [query, change] = useState<RunQuery>(position ?? { filters: empty, cursor: null })
   const [selected, select] = useState(position?.selected)
-  const [error, warn] = useState('')
+  const [error, warn] = useState<{ field?: keyof RunFilters; message: string }>()
+  const [expanded, expand] = useState(false)
   const [view, show] = useState<Awaited<ReturnType<typeof readRuns>> | null>(null)
   const section = useRef<HTMLElement>(null)
   const recheck = useRef<(() => void) | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const restore = useRef(position?.offset)
   const { filters, cursor } = query
-  const filtered = Object.values(filters).some(Boolean)
+  const applied = [
+    filters.graph && 'Graph ' + filters.graph,
+    filters.target && 'Target ' + filters.target,
+    filters.status && 'Status ' + filters.status,
+    filters.since && 'From ' + filters.since.replace('T', ' ') + ' UTC',
+    filters.until && 'Before ' + filters.until.replace('T', ' ') + ' UTC',
+  ].filter(Boolean)
+  const filtered = applied.length > 0
+  const edited = filters.graph !== draft.graph || filters.target !== draft.target
+    || filters.status !== draft.status || filters.since !== draft.since || filters.until !== draft.until
   const targetOnly = filters.target && !filters.graph && !filters.status && !filters.since && !filters.until
 
   useLayoutEffect(() => {
@@ -105,15 +119,20 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     heading.current?.focus()
   }, [view, selected])
 
+  useLayoutEffect(() => {
+    if (error?.field) section.current?.querySelector<HTMLElement>('.run-filters [aria-invalid="true"]')?.focus()
+  }, [error])
+
   function apply(next: RunFilters, nextCursor: string | null = null) {
-    const message = filterError(next)
-    warn(message)
-    if (message) return
+    const issue = filterError(next)
+    warn(issue)
+    if (issue) return
     if (!save({ namespace, filters: next, cursor: nextCursor, selected: '', offset: 0 })) {
-      warn('Could not save these filters in browser history.')
+      warn({ message: 'Could not save these filters in browser history.' })
       return
     }
     recheck.current = null
+    expand(false)
     edit(next)
     select(undefined)
     show(null)
@@ -121,34 +140,56 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     heading.current?.focus()
   }
 
-  const field = (key: keyof RunFilters) => ({
-    value: draft[key], onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-      edit({ ...draft, [key]: event.target.value })
-      warn('')
-    },
-  })
+  function field(key: keyof RunFilters, title: string, input?: React.InputHTMLAttributes<HTMLInputElement>) {
+    const invalid = error?.field === key
+    const props = {
+      id: 'run-filter-' + key, value: draft[key],
+      'aria-invalid': invalid || undefined, 'aria-describedby': invalid ? 'filter-error' : undefined,
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+        edit({ ...draft, [key]: event.target.value })
+        warn(undefined)
+      },
+    }
+    return <div className="filter-control">
+      <label htmlFor={props.id}>{title}</label>
+      {key === 'status' ? <select {...props}><option value="">All statuses</option>
+        {runStatuses.map(status => <option key={status} value={status}>{status}</option>)}
+      </select> : <input {...input} {...props} />}
+      {invalid && <p id="filter-error" role="alert">{error.message}</p>}
+    </div>
+  }
   return <section ref={section} className="run-list" data-local={personal} data-personal="" aria-label="Namespace runs"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
-      <button type="button" onClick={close}>Back to session</button>
-      <button type="button" onClick={() => { apply(filters, cursor) }}>Refresh runs</button>
+      <button type="button" onClick={close} aria-label="Back to session">Back<span> to session</span></button>
+      <button type="button" className="filters-toggle" aria-expanded={expanded} aria-controls="run-filters"
+        onClick={() => { expand(!expanded) }}>Filters{filtered && ` (${String(applied.length)})`}</button>
+      <button type="button" className="refresh-runs" aria-label="Refresh runs" onClick={() => {
+        if (!error?.field) warn(undefined)
+        show(null)
+        change({ filters, cursor })
+      }}>Refresh<span> runs</span></button>
+      <RunDestination namespace={namespace} busy={false} visit={(selected, offset) => {
+        if (marker !== csrfToken()) { expire(); return false }
+        return visit({ namespace, filters, cursor, selected, offset })
+      }} />
     </div>
-    <RunDestination namespace={namespace} busy={false} visit={(selected, offset) => {
-      if (marker !== csrfToken()) { expire(); return false }
-      return visit({ namespace, filters, cursor, selected, offset })
-    }} />
-    <form className="run-filters" aria-label="Filter runs" autoComplete="off" onSubmit={event => { event.preventDefault(); apply(draft) }}>
-      <label>Graph<input maxLength={64} spellCheck={false} {...field('graph')} /></label>
-      {!personal && <label>Target<input maxLength={256} spellCheck={false} {...field('target')} /></label>}
-      <label>Status<select {...field('status')}><option value="">All statuses</option>
-        {runStatuses.map(status => <option key={status} value={status}>{status}</option>)}
-      </select></label>
-      <label>From (UTC)<input type="datetime-local" step={1} {...field('since')} /></label>
-      <label>Before (UTC)<input type="datetime-local" step={1} {...field('until')} /></label>
+    <form className="run-filters" id="run-filters" data-expanded={expanded} aria-label="Filter runs" autoComplete="off"
+      onSubmit={event => { event.preventDefault(); apply(draft) }}>
+      {field('graph', 'Graph', { maxLength: 64, spellCheck: false })}
+      {!personal && field('target', 'Target', { maxLength: 256, spellCheck: false })}
+      {field('status', 'Status')}
+      {field('since', 'From (UTC)', { type: 'datetime-local', step: 1 })}
+      {field('until', 'Before (UTC)', { type: 'datetime-local', step: 1 })}
       <div><button type="submit">Apply filters</button>
         <button type="button" onClick={() => { apply(empty) }}>Clear</button></div>
     </form>
-    {error && <p role="alert">{error}</p>}
+    {(edited || (filtered && !expanded)) && <div className="active-filters" data-edited={edited}>
+      <p role={edited ? 'status' : undefined}>{edited && <><strong>Filter changes not applied.</strong> Showing </>}
+        {filtered ? applied.join(' · ') : 'all runs.'}</p>
+      {filtered && !expanded && <button type="button" onClick={() => { apply(empty) }}>Clear filters</button>}
+    </div>}
+    {error && !error.field && <p role="alert">{error.message}</p>}
     <div className="runs-caption">
       <h2 ref={heading} tabIndex={-1}>{targetOnly ? <>Target history across versions · <code>{filters.target}</code></>
         : filtered ? 'Filtered runs' : 'All runs'}</h2>
@@ -170,7 +211,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
           <Row personal={personal} key={row.run_id} row={row} selected={selected === row.run_id}
             history={target => { apply({ ...empty, target }) }} open={() => {
               if (marker !== csrfToken()) { expire(); return }
-              if (!visit({ namespace, filters, cursor, selected: row.run_id, offset: window.scrollY })) warn('Could not open this run.')
+              if (!visit({ namespace, filters, cursor, selected: row.run_id, offset: window.scrollY })) warn({ message: 'Could not open this run.' })
             }} />)}</ol>
       </>}
     <div className="graph-pages">

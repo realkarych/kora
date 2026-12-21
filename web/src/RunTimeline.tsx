@@ -6,12 +6,12 @@ import { terminal } from './runStates'
 import RunCost from './RunCost'
 import RunArtifacts from './RunArtifacts'
 import { RunInputs, RunVersion } from './RunInputs'
-import RunCancellation from './RunCancellation'
+import RunCancellation, { RunCleanup } from './RunCancellation'
 import ActionStatus from './ActionStatus'
 import './artifacts.css'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
-import type { RunNavigation, Selection } from './runNavigation'
+import { inView, restoreFocus, type RunNavigation, type Selection } from './runNavigation'
 import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
 import { readBrowserRunEvents } from './api/runEvents'
@@ -22,6 +22,8 @@ type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Inspection = Selection & { stepId?: string }
+const changedStep = 'The selected step or attempt has changed. Inspect the step again.'
+const missingEvent = 'The selected event or its attempt is no longer on this page.'
 type Origin = Readonly<{ usage: boolean; cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; quiet?: boolean; label?: string; reload?: boolean; retry?: boolean }
@@ -105,11 +107,12 @@ export default function RunTimeline({
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [polling, setPolling] = useState(false)
   const poll = useRef<AbortController | null>(null)
-  const [latestTerminal, setLatestTerminal] = useState(false)
+  const [observedEnd, setObservedEnd] = useState<ReturnType<typeof terminal>>()
   const [revision, revise] = useState(0)
   const [usage, setUsage] = useState(false)
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
-  const [selection, select] = useState<Inspection | null>(null)
+  const [inspection, select] = useState<Inspection | 'step-changed' | 'event-missing' | null>(null)
+  const selection = typeof inspection === 'string' ? null : inspection
   const [origin, follow] = useState<Origin | null>(null)
   const returning = useRef<Origin | null>(null)
   const moving = useRef<{ previous: string | null; revalidating: boolean } | null>(null)
@@ -120,11 +123,13 @@ export default function RunTimeline({
 
   const retryButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const restore = useRef(false)
+  const tools = useRef<HTMLDivElement>(null)
+  const restore = useRef<'history' | 'cancellation' | null>(null)
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
   const displayed = 'displayed' in view ? view.displayed : undefined
   if (unlisted && displayed) {
+    setObservedEnd(undefined)
     select(null)
     follow(null)
     setView({ kind: 'unlisted', reload: false, retry: false })
@@ -139,7 +144,7 @@ export default function RunTimeline({
       returning.current = null
       restoring.current = null
       requested.current = null
-      restore.current = true
+      restore.current = 'history'
     }
     if (!displayed) return
     navigation.display({ cursor: displayed.cursor, selection })
@@ -153,8 +158,13 @@ export default function RunTimeline({
 
   useLayoutEffect(() => {
     if (view.kind === 'loading' || !restore.current) return
-    restore.current = false
+    const fromCancellation = restore.current === 'cancellation'
+    restore.current = null
     if (suspended || document.querySelector('dialog[open]')) return
+    if (fromCancellation) {
+      if (document.activeElement === document.body) restoreFocus(document.getElementById('check-cleanup') ?? heading.current)
+      return
+    }
     const target = view.kind === 'ready' ? heading.current : retryButton.current ?? latest.current ?? heading.current
     target?.focus()
   }, [view, suspended])
@@ -202,7 +212,8 @@ export default function RunTimeline({
         ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
     request.signal.addEventListener('abort', () => { window.clearTimeout(timer) }, { once: true })
-    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: 20, signal: request.signal })
+    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: 20, signal: request.signal },
+      { marker, expire })
     window.clearTimeout(timer)
     if (request.signal.aborted || owned.current !== request) return
     owned.current = null
@@ -216,10 +227,11 @@ export default function RunTimeline({
     if (!authorized) { expire(); return }
 
     const active = document.activeElement
-    restore.current = active !== null && active === retryButton.current
+    restore.current = active && active === retryButton.current ? 'history' : null
     if (result.kind === 'page') {
       const finished = terminal(result.page.items)
-      if (cursor === null) setLatestTerminal(finished)
+      if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
+      if (finished) setObservedEnd(finished)
       if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       const target = returning.current
@@ -229,13 +241,18 @@ export default function RunTimeline({
         const confirmed = checkedSelection(result.page, target.selection)
         select(confirmed)
         if (confirmed) restoring.current = target
-        else restore.current = true
-        const missing = target.selection.stepId ? 'The selected step or attempt has changed. Inspect the step again.'
-          : 'The selected event or its attempt is no longer on this page.'
+        else restore.current = 'history'
+        const missing = target.selection.stepId ? changedStep : missingEvent
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
       } else {
         const position = restoring.current
-        select(current => checkedSelection(result.page, position?.selection ?? current))
+        select(current => {
+          if (typeof current === 'string') return current
+          const before: Inspection | null = position?.selection ?? current
+          const confirmed = checkedSelection(result.page, before)
+          if (before && !confirmed) return before.stepId ? 'step-changed' : 'event-missing'
+          return confirmed
+        })
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate })
       }
     } else if (result.kind !== 'cancelled') {
@@ -244,12 +261,13 @@ export default function RunTimeline({
       if (failure.code === 'API005') navigation.clear()
       if (failure.code === 'API009') { expire(); return }
       if (!failure.retry) {
+        setObservedEnd(undefined)
         requested.current = null
         returning.current = null
         follow(null)
       }
       if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
-        restore.current = true
+        restore.current = 'history'
       }
       setView(failure)
     }
@@ -276,7 +294,8 @@ export default function RunTimeline({
   const checking = view.kind === 'ready' && !!view.checkingAccess && access === 'checking'
   const quiet = busy && !!view.quiet && !!page
   const stale = (busy && !quiet) || checking || interrupted
-  const finished = latestTerminal || (!!page && terminal(page.items))
+  const finished = observedEnd !== undefined
+  const cancelled = observedEnd === 'run.cancelled'
   const live = !!page && !historical && !finished && !busy && !stale && !unlisted && !suspended
     && access !== 'checking' && access !== 'unavailable'
 
@@ -310,6 +329,7 @@ export default function RunTimeline({
   const keepSummary = view.kind === 'ready' || quiet || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
   const inspectingStep = selection?.stepId ?? origin?.selection.stepId
+  const showActions = (!source && !origin) || !!inspectingStep
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload
   const retry = view.kind !== 'ready' && view.retry
@@ -366,9 +386,10 @@ export default function RunTimeline({
       owned.current?.abort()
       owned.current = null
       navigation.clear()
+      setObservedEnd(undefined)
       select(null)
       requested.current = null
-      restore.current = true
+      restore.current = 'history'
       setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
         message: 'Access to this run was denied. Check your namespace access in Your session.' })
       refreshed()
@@ -381,18 +402,28 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {page && <div className="run-graph">
-      <strong>{page.graph} v{page.graph_version_number}</strong>
-      <code>{page.graph_version_id}</code>
-      {!source && !origin && !suspended && <>
-        <button type="button" disabled={stale} onClick={() => { graphRuns(page.graph) }}>Graph runs</button>
-        <button type="button" disabled={stale} onClick={() => { newRun(page.graph) }}>New run</button>
-        {inspectable && <RunVersion scope={scope} page={page} />}
-      </>}
+      <div className="run-version">
+        <strong>{page.graph} v{page.graph_version_number}</strong>
+        <code>{page.graph_version_id}</code>
+      </div>
       <span className="refreshing" data-visible={quiet || polling}>Refreshing…</span>
+      {showActions && !suspended && <div className="run-options">
+        <button type="button" disabled={stale} onClick={() => { graphRuns(page.graph) }}>Graph runs</button>
+        {inspectable && <RunVersion scope={scope} page={page} />}
+        <button type="button" disabled={stale} onClick={() => { newRun(page.graph) }}>New run <span>on default</span></button>
+      </div>}
     </div>}
-    {!source && !origin && destination}
+    {showActions && destination && <div className="run-shortcuts">
+      {cost && <button type="button" onClick={() => { restoreFocus(tools.current?.querySelector('button') ?? null) }}>
+        {inspectable ? 'Cost and actions' : 'Run cost'} <span aria-hidden="true">↓</span>
+      </button>}
+      <button type="button" onClick={() => { restoreFocus(heading.current) }}>Events <span aria-hidden="true">↓</span></button>
+      {destination}
+    </div>}
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
-    {page && keepSummary && <RunSummary historical={historical} namespace={namespace} run={run}
+    {inspection === 'step-changed' && <p className="review-prompt" role="status">{changedStep}</p>}
+    {page && keepSummary && <RunSummary key={page.graph_version_id} graphVersion={page.graph_version_id}
+      historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
       revision={revision} busy={busy} syncResult={syncResult} usage={usage}
       events={page.items} revokeReview={revokeReview}
       inspectStep={(event, stepId) => {
@@ -401,16 +432,20 @@ export default function RunTimeline({
       }}
       access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
       inspecting={!inspectingStep && (!!source || !!origin)} />}
-    {!source && cost}
-    {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
-      <RunInputs scope={scope} page={page} />
-      {artifacts && <RunArtifacts {...scope} />}
-      <ActionStatus {...scope} />
-      <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
-    </div>}
-    {uncertainCancellation && inspectable && !source && <p role="status">
-      Cancellation delivery is unknown. Preview cancellation again to check this run.
-    </p>}
+    <div ref={tools}>
+      {!source && cost}
+      {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
+        <RunInputs scope={scope} page={page} />
+        {artifacts && <RunArtifacts {...scope} />}
+        <ActionStatus {...scope} />
+        <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
+        {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}
+      </div>}
+      {uncertainCancellation && inspectable && !source && <p role="status">
+        Cancellation delivery is unknown. {cancelled ? 'Check cleanup for this run.' : finished
+          ? 'Reload latest to check the run status.' : 'Preview cancellation again to check this run.'}
+      </p>}
+    </div>
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>
@@ -422,7 +457,8 @@ export default function RunTimeline({
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
           : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
-            : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
+            : busy ? view.label : view.missing ?? (inspection === 'event-missing' ? missingEvent
+              : page?.items.length === 0 ? 'No events yet.' : null)}
       </div>
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}

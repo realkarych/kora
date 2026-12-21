@@ -46,7 +46,6 @@ export function requestInspection<T>(
     const budget = runBudget(signal, 5000)
     const exchange: Parameters<typeof readResponse>[2] = { requestId: null, errorText: null }
     let status: number | undefined
-    let serverId: string | null = null
     try {
       budget.check()
       if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)
@@ -62,16 +61,11 @@ export function requestInspection<T>(
         body: revision === undefined ? undefined : JSON.stringify({ revision }),
       }).then(wire => {
         status = wire.status
-        const id = wire.headers.get('x-request-id')
-        if (identity(id, '')) serverId = id
         return wire
       }), budget.check, exchange, marker)
       const data: unknown = JSON.parse(await response.text(), preserveNumbers)
       budget.check()
-      if (status !== 200) {
-        exchange.requestId ??= serverId
-        return failure(apiFailure(response.status, data, exchange, marker), status)
-      }
+      if (status !== 200) return failure(apiFailure(response.status, data, exchange, marker), status)
       const value = validJsonUnicode(data) ? decode(data) : null
       if (value === null) throw new RunEventsFailure('schema')
       budget.check()
@@ -79,7 +73,7 @@ export function requestInspection<T>(
     } catch (error) {
       let cause = error
       try { budget.check() } catch (expired) { cause = expired }
-      return failure(localFailure(cause, exchange.requestId ?? serverId), status)
+      return failure(localFailure(cause, exchange.requestId), status)
     } finally {
       budget.release()
     }

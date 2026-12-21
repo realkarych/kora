@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { Ownership, checkCleanup } from './ownership.ts'
-import { contextFor, Diagnostics } from './page.ts'
+import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
 import { chooseRun } from './session-run.ts'
 import { events, saved } from './run-result.ts'
 
@@ -34,7 +35,7 @@ export async function journey(marker: string, check: (page: Page, diagnostics: D
     const context = await contextFor(await owner.startBrowser(), origin, diagnostics)
     const page = await context.newPage()
     await context.addCookies([{ url: origin, name: '__Host-kora_csrf', value: csrf, secure: true, sameSite: 'Strict' }])
-    await page.addInitScript(() => {
+    await context.addInitScript(() => {
       const fetch = window.fetch.bind(window)
       window.fetch = (input, init) => {
         const req = new Request(input, init)
@@ -45,7 +46,7 @@ export async function journey(marker: string, check: (page: Page, diagnostics: D
         return fetch(input, init)
       }
     })
-    await page.route(origin + '/**', async (route, request) => {
+    await context.route(origin + '/**', async (route, request) => {
       const path = new URL(request.url()).pathname
       assert.equal(await request.headerValue('authorization'), null)
       if (path === '/console/session' || path.startsWith('/console/runs/')) {
@@ -110,6 +111,107 @@ export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator
 
 export async function runListChecks(output: string) {
   await journey('disabled', async (page, diagnostics) => {
+    const newer = Array.from({ length: 10 }, (_, i) => ({ ...run, run_id: 'run_2' + '0'.repeat(24) + String(9 - i) }))
+    const recheck = () => page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    const selected = page.getByRole('button', { name: new RegExp(run.run_id, 'u') })
+    const first = page.locator('[data-run]').first()
+    const opener = page.getByRole('button', { name: 'Open run by ID', exact: true })
+    const release = new AbortController()
+    let held = false
+    let items = [run]
+    await page.route(origin + root + 'runs?**', async route => {
+      if (held && !release.signal.aborted) await once(release.signal, 'abort')
+      await route.fulfill({ json: { items, next_cursor: null, observed_at: observed } })
+    })
+    await page.setViewportSize({ width: 320, height: 480 })
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Runs', exact: true }).press('Enter')
+    await selected.waitFor()
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(selected)
+
+    items = [...newer, run]
+    await recheck()
+    await selected.waitFor()
+
+    await checkKeyboardFocus(selected)
+
+    await page.evaluate(() => { window.scrollTo(0, 0) })
+    await recheck()
+    await selected.waitFor()
+
+    assert.equal(await page.evaluate(() => window.scrollY), 0)
+    assert(await selected.evaluate(element => element === document.activeElement))
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Shift+Tab')
+    await checkKeyboardFocus(selected)
+
+    items = newer
+    await recheck()
+    await first.waitFor()
+
+    await checkKeyboardFocus(page.getByRole('heading', { name: 'All runs' }))
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(first)
+    held = true
+
+    try {
+      await recheck()
+      await page.keyboard.press('Shift+Tab')
+      await checkKeyboardFocus(opener)
+    } finally {
+      release.abort()
+    }
+    await first.waitFor()
+
+    await checkKeyboardFocus(opener)
+    diagnostics.check()
+  })
+
+  await journey('disabled', async (page, diagnostics) => {
+    const refresh = page.getByRole('button', { name: 'Refresh access' })
+    const names = page.getByRole('heading', { name: 'Namespaces' })
+    let reads = 0
+    await page.route(origin + '/api/v1/auth/current-session**', route =>
+      route.fulfill({ json: reads++ === 0 ? { ...account, items: [] } : account }))
+    await page.setViewportSize({ width: 320, height: 740 })
+
+    await page.goto(session)
+    await page.getByText('No namespaces available.').waitFor()
+
+    assert(await page.getByText(/Viewer access/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Runs' }).count(), 0)
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+    await refresh.press('Enter')
+    await page.getByRole('button', { name: 'Runs' }).waitFor()
+
+    assert.equal(reads, 2)
+    assert.equal(await refresh.count(), 0)
+    assert(await names.evaluate(el => el === document.activeElement))
+
+    const dark = page.getByRole('radio', { name: 'Dark' })
+    const system = page.getByRole('radio', { name: 'System' })
+
+    await system.press('ArrowLeft')
+
+    assert(await dark.isChecked())
+    assert(await dark.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'))
+    assert(await page.getByRole('radio').evaluateAll(inputs => inputs.every(input => {
+      const box = input.getBoundingClientRect()
+      return box.width >= 44 && box.height >= 44 && document.elementFromPoint(box.x + 22, box.y + 22) === input
+    })))
+
+    await page.emulateMedia({ forcedColors: 'active' })
+    await dark.press('ArrowRight')
+
+    assert(await system.isChecked())
+    assert(await system.evaluate(el => getComputedStyle(el).appearance !== 'none'))
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    diagnostics.check()
+  })
+
+  await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     let items = [run]
     await page.route(origin + root + 'runs?**', route => route.fulfill({ json: { items, next_cursor: null, observed_at: observed } }))
@@ -137,6 +239,49 @@ export async function runListChecks(output: string) {
 
     diagnostics.check()
   }, true)
+
+  await journey('enabled', async (page, diagnostics) => {
+    const queries: URLSearchParams[] = []
+    const search = page.getByRole('searchbox', { name: 'Filter graphs on this page' })
+    const history = page.getByRole('button', { name: 'View runs' })
+    const items = [
+      { graph: 'inventory', graph_version_id: previous.graph_version_id, number: 1 },
+      { graph: run.graph, graph_version_id: run.graph_version_id, number: 2 },
+    ]
+    await page.route(origin + root + 'launchable-graphs?**', route =>
+      route.fulfill({ json: { items, next_cursor: 'more' } }))
+    await page.route(origin + root + 'runs?**', (route, request) => {
+      queries.push(new URL(request.url()).searchParams)
+      return route.fulfill({ json: { items: [run, previous], next_cursor: null, observed_at: observed } })
+    })
+
+    await page.goto(session)
+    await page.getByRole('button', { name: 'default', exact: true }).click()
+    await search.fill('absent')
+
+    assert(await page.getByText('No matching graphs on this page.').isVisible())
+    assert(await page.getByRole('button', { name: 'Next page', exact: true }).isVisible())
+    assert.equal(await history.count(), 0)
+
+    await search.fill(' ORDe ')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+
+    assert.equal(await history.count(), 1)
+    assert(await history.evaluate(el => el === document.activeElement))
+    assert.equal(await history.getAttribute('aria-describedby'), run.graph_version_id)
+    assert.equal(queries.length, 0)
+
+    await page.keyboard.press('Enter')
+    await page.getByText('elena (user)').waitFor()
+
+    assert.equal(queries.length, 1)
+    assert.deepEqual(Object.fromEntries(queries[0] ?? []), { limit: '50', graph: run.graph })
+    assert.equal(await page.locator('[data-run]').count(), 2)
+    assert.equal(page.url(), session)
+    diagnostics.check()
+  })
+
   await journey('Enabled', async (page, diagnostics) => {
     const listing = origin + root + 'runs'
     const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -163,9 +308,45 @@ export async function runListChecks(output: string) {
     assert(await page.getByText(run.graph_account_id).isVisible())
 
     await appearance(page, output, 'run-list')
+    const filters = button('Filters')
+    const form = page.getByRole('form', { name: 'Filter runs' })
+
+    assert.equal(await filters.getAttribute('aria-expanded'), 'false')
+    assert.equal(await form.count(), 0)
+    assert(await page.locator('[data-run]').first().evaluate(element => element.getBoundingClientRect().bottom <= 640))
+
+    await filters.press('Enter')
+
+    assert.equal(await filters.getAttribute('aria-expanded'), 'true')
+    assert(await form.isVisible())
+    const graphField = page.getByLabel('Graph', { exact: true }).first()
+    const edits = page.getByRole('status').filter({ hasText: 'Filter changes not applied' })
+    const beforeTime = page.getByLabel('Before (UTC)')
+    await graphField.fill('unfinished')
+    await page.evaluate(() => { history.replaceState = () => { throw new DOMException('History unavailable') } })
+
+    await page.locator('[data-run]').first().click()
+    await page.getByText('Could not open this run.').waitFor()
+
+    assert(await edits.isVisible())
+    await page.evaluate(() => { Reflect.deleteProperty(history, 'replaceState') })
+    const before = queries.length
+
+    await button('Refresh runs').click()
+    await page.getByText(previous.graph_version_id).waitFor()
+
+    assert.equal(queries.length, before + 1)
+    assert.equal(queries.at(-1)?.has('graph'), false)
+    assert.equal(await graphField.inputValue(), 'unfinished')
+    assert(await edits.isVisible())
+    assert.equal(await page.getByRole('alert').count(), 0)
+    assert.match(await edits.innerText(), /Showing all runs/u)
     const target = button('Target history for ' + run.target_key).first()
     await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
     const statusFilter = page.getByRole('combobox', { name: 'Status' })
+    await page.setViewportSize({ width: 375, height: 900 })
+    await checkNativeSelect(statusFilter, 44)
+    await page.setViewportSize({ width: 320, height: 900 })
     await statusFilter.focus()
 
     await statusFilter.evaluate(element => {
@@ -183,6 +364,11 @@ export async function runListChecks(output: string) {
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', target: run.target_key })
 
     const count = queries.length
+    const active = button('Filters (1)')
+    assert.equal(await active.getAttribute('aria-expanded'), 'false')
+    assert(await page.getByText('Target ' + run.target_key, { exact: true }).isVisible())
+
+    await active.click()
     await page.getByLabel('Graph', { exact: true }).first().fill('orders')
     await statusFilter.selectOption('running')
     await page.getByLabel('From (UTC)').fill('2026-12-15T00:00')
@@ -192,6 +378,16 @@ export async function runListChecks(output: string) {
     await page.getByRole('alert').getByText(/later/u).waitFor()
 
     assert.equal(queries.length, count)
+    assert(await beforeTime.evaluate(el => el === document.activeElement))
+    assert.equal(await beforeTime.getAttribute('aria-invalid'), 'true')
+    assert(await beforeTime.getAttribute('aria-describedby'))
+    assert.equal(await beforeTime.getAttribute('aria-describedby'), await page.getByRole('alert').getAttribute('id'))
+
+    await button('Refresh runs').click()
+    await page.getByText(previous.graph_version_id).waitFor()
+
+    assert.equal(await beforeTime.getAttribute('aria-invalid'), 'true')
+    assert.match(await page.getByRole('alert').innerText(), /later/u)
 
     await page.getByLabel('Before (UTC)').fill('2026-12-17T00:00')
     reply = route => route.fulfill(rows([run], 'more'))
@@ -199,6 +395,7 @@ export async function runListChecks(output: string) {
     await button('Apply filters').click()
     await button('Next page').waitFor()
 
+    assert.equal(await edits.count(), 0)
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', graph: run.graph, target: run.target_key,
       status: run.status, since: '2026-12-15T00:00:00.000000Z', until: '2026-12-17T00:00:00.000000Z' })
 
@@ -216,8 +413,15 @@ export async function runListChecks(output: string) {
     await open.waitFor()
 
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), applied)
+    const appliedToggle = button('Filters (5)')
+
+    assert.equal(await appliedToggle.getAttribute('aria-expanded'), 'false')
+    assert(await page.getByText(/Status running/u).isVisible())
+    await appliedToggle.press('Enter')
+
     assert.equal(await statusFilter.inputValue(), 'running')
     assert.equal(await page.getByLabel('Before (UTC)').inputValue(), '2026-12-17T00:00')
+    await appliedToggle.press('Enter')
     await open.focus()
     const offset = await page.evaluate(() => scrollY)
 
@@ -250,6 +454,23 @@ export async function runListChecks(output: string) {
     assert.equal(queries.at(-1)?.has('cursor'), false)
     assert.equal(queries.at(-1)?.get('target'), run.target_key)
 
+    await page.setViewportSize({ width: 1280, height: 720 })
+    const appliedPage = Object.fromEntries(queries.at(-1) ?? [])
+
+    await statusFilter.selectOption('failed')
+    await button('Refresh runs').click()
+    await open.waitFor()
+
+    assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), appliedPage)
+    assert.equal(await statusFilter.inputValue(), 'failed')
+    assert(await edits.isVisible())
+    assert.match(await edits.innerText(), /Status running/u)
+
+    await statusFilter.selectOption('running')
+
+    assert.equal(await edits.count(), 0)
+    await page.setViewportSize({ width: 320, height: 900 })
+
     await open.press('Enter')
     await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
     await button('Your session').press('Enter')
@@ -269,9 +490,28 @@ export async function runListChecks(output: string) {
 
     await page.getByText(/No runs match/u).waitFor()
 
-    await button('Clear').click()
+    await button('Clear filters').click()
 
     await page.getByText(/No runs in this namespace/u).waitFor()
+    assert.equal(queries.at(-1)?.has('target'), false)
+    await button('Filters').click()
+    await graphField.fill('Draft')
+    const beforeInvalid = queries.length
+
+    await button('Apply filters').click()
+
+    assert.equal(queries.length, beforeInvalid)
+    assert(await graphField.evaluate(el => el === document.activeElement))
+    assert.equal(await graphField.getAttribute('aria-invalid'), 'true')
+    assert.match(await page.getByRole('alert').innerText(), /lowercase letter/u)
+
+    await graphField.fill('draft')
+    await button('Clear').click()
+    await page.getByText(/No runs in this namespace/u).waitFor()
+
+    assert.equal(await graphField.inputValue(), '')
+    assert.equal(await graphField.getAttribute('aria-invalid'), null)
+    assert.equal(await edits.count(), 0)
 
     reply = route => route.fulfill(rows([{ ...run, graph_account_revision: null }]))
 

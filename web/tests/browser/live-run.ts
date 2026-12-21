@@ -1,9 +1,160 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { journey, origin, root } from './run-list.ts'
+import { checkKeyboardFocus } from './page.ts'
+import { csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
+async function sessionReadChecks() {
+  await journey('disabled', async (page, diagnostics) => {
+    const header = '01JCE8H63M86YBS2P0NN4R3JDH'
+    const body = '01JCE8H63M86YBS2P0NN4R3JDK'
+    const endpoint = origin + '/api/v1/auth/current-session?**'
+    for (const valid of [true, false]) {
+      const requestId = valid ? header : '8' + header.slice(1)
+      const errorId = valid ? body : body.slice(0, -1) + 'I'
+      await page.route(endpoint, route => route.fulfill({ status: 422, headers: { 'X-Request-ID': requestId },
+        json: { error: { code: 'API003', request_id: errorId, message: 'private', location: null,
+          details: {}, retryable: false } } }))
+
+      await page.goto(session)
+      await page.getByText('API003', { exact: true }).waitFor()
+
+      const text = await page.locator('main').innerText()
+      assert.equal(text.includes(requestId), valid)
+      assert.equal(text.includes(errorId), valid)
+      assert(!text.includes('private'))
+      await page.unroute(endpoint)
+    }
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const history = origin + '/console/runs/default/' + run
+    const path = origin + root + 'runs/' + run
+    const latest = path + '/events?**'
+    const signIn = page.getByRole('link', { name: 'Sign in with OIDC' })
+    const account = page.getByRole('button', { name: 'Account and access, reviewer' })
+    const headers = { 'X-Request-ID': 'req_header_' + csrf }
+    const error = { code: 'API003', request_id: 'req_body_' + csrf, message: 'private: ' + csrf,
+      details: {}, location: null, retryable: false }
+    for (const [url, endpoint] of [
+      [session, origin + '/api/v1/auth/current-session?**'],
+      [history, latest],
+      [history, path + '/result'],
+    ] as const) {
+      if (endpoint === path + '/result') {
+        await page.route(latest, route => route.fulfill({ json: events(run, true) }))
+      }
+      await page.route(endpoint, route => route.fulfill({ status: 422, headers, json: { error } }))
+
+      await page.goto(url)
+      await page.getByText('API003', { exact: true }).waitFor()
+
+      assert(!(await page.locator('main').innerText()).includes(csrf))
+      await page.unroute(endpoint)
+      await page.route(endpoint, async route => {
+        if (endpoint === latest) await account.waitFor()
+        await route.fulfill({ status: 401, headers, body: '{', contentType: 'application/json' })
+      })
+
+      await page.reload()
+      await signIn.waitFor()
+
+      assert.equal(await page.locator('.history-list, .run-summary, .account-summary').count(), 0)
+      assert(!(await page.locator('main').innerText()).includes(csrf))
+      await page.unroute(endpoint)
+    }
+    await page.unroute(latest)
+    const reload = page.getByRole('button', { name: 'Reload latest' })
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    for (const mode of ['html', 'interrupted', 'deadline', 'superseded']) {
+      await page.goto(history)
+      await page.clock.runFor(10)
+      await account.waitFor()
+      await reload.waitFor()
+      await page.evaluate(mode => {
+        const fetch = window.fetch.bind(window)
+        window.fetch = (input, init) => {
+          const request = new Request(input, init)
+          if (!request.url.includes('/events?')) return fetch(input, init)
+          const contentType = mode === 'html' ? 'text/html' : 'application/json'
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (mode === 'html') controller.close()
+              else if (mode === 'interrupted') controller.error(new TypeError('Interrupted'))
+              else {
+                document.body.dataset.read = 'held'
+                request.signal.addEventListener('abort', () => {
+                  document.body.dataset.read = 'aborted'
+                  controller.error(new TypeError('Aborted'))
+                }, { once: true })
+              }
+            },
+          })
+          return Promise.resolve(new Response(body, { status: 401, headers: { 'Content-Type': contentType } }))
+        }
+      }, mode)
+
+      await reload.press('Enter')
+      if (mode === 'deadline' || mode === 'superseded') {
+        await page.locator('body[data-read="held"]').waitFor()
+        if (mode === 'deadline') await page.clock.runFor(15000)
+        else await page.getByRole('button', { name: 'Your session' }).press('Enter')
+        await page.locator('body[data-read="aborted"]').waitFor()
+      }
+      if (mode === 'superseded') {
+        await page.clock.runFor(10)
+        await page.getByRole('button', { name: 'default', exact: true }).waitFor()
+
+        assert.equal(await signIn.count(), 0)
+        continue
+      }
+      await signIn.waitFor()
+
+      assert.equal(await page.locator('.history-list, .run-summary').count(), 0)
+    }
+
+    assert.deepEqual(diagnostics.events.map(event => event.kind),
+      Array<string[]>(3).fill(['http', 'console', 'http', 'console']).flat())
+  })
+}
+
 export async function liveRunChecks() {
+  await sessionReadChecks()
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const active = events(run, false)
+    const [newest, step, started] = active.items
+    assert(newest && step && started)
+    let items = [step, started]
+    const inspect = page.getByRole('button', { name: 'Inspect step ' + String(step.node_instance_id), exact: true })
+    const changed = page.getByText(/The selected step or attempt has changed/u)
+    await page.route(origin + root + 'runs/' + run + '/events?**', route => route.fulfill({ json: { ...active, items } }))
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + run)
+    await page.clock.runFor(10)
+    await inspect.press('Enter')
+    await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+    await page.getByRole('dialog', { name: 'Attempt', exact: true }).waitFor()
+
+    items = [{ ...newest, kind: 'node.queued', node_instance_id: step.node_instance_id }, ...items]
+    await page.clock.runFor(2500)
+    await changed.waitFor()
+
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert(await inspect.evaluate(button => button === document.activeElement))
+    assert.equal(await changed.getAttribute('role'), 'status')
+
+    await inspect.press('Enter')
+    await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
+
+    assert.equal(await changed.count(), 0)
+    assert.equal(await page.getByRole('dialog').locator('.inspected-id').textContent(), step.node_instance_id)
+    diagnostics.check()
+  })
+
   await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const path = origin + root + 'runs/' + run
@@ -59,13 +210,23 @@ export async function liveRunChecks() {
     const active = events(run, false)
     const [latest] = events(run, true).items
     assert(latest)
+    const cancelled = { ...latest, kind: 'run.cancelled' }
     let items = active.items.slice(1)
-    await page.route(path + '/events?**', route => route.fulfill({ json: { ...active, items } }))
-    await page.route(path + '/cancel-preview', route => route.fulfill({ json: {
-      run_id: run, run_status: 'running', revision: 'a'.repeat(64), cancellable: true,
-      affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, offset: 0,
-      node_ids: [], attempt_ids: [], next_cursor: null,
-    } }))
+    const methods: string[] = []
+    let remaining: number | null = null
+    await page.route(path + '/events?**', (route, request) => {
+      const earlier = new URL(request.url()).searchParams.has('cursor')
+      return route.fulfill({ json: { ...active, items: earlier ? [cancelled, ...active.items.slice(1)] : items,
+        next_cursor: !earlier && items.length === 20 ? 'earlier' : null } })
+    })
+    await page.route(path + '/cancel-preview', (route, request) => {
+      methods.push(request.method())
+      return route.fulfill({ json: {
+        run_id: run, run_status: remaining === null ? 'running' : 'cancelled', revision: 'a'.repeat(64), cancellable: remaining === null,
+        affected_nodes: 0, affected_attempts: 0, outstanding_attempts: remaining ?? 0, offset: 0,
+        node_ids: [], attempt_ids: [], next_cursor: null,
+      } })
+    })
     await page.clock.install({ time: 1000 })
     await page.clock.pauseAt(5000)
     await page.goto(origin + '/console/runs/default/' + run)
@@ -73,13 +234,108 @@ export async function liveRunChecks() {
     await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
     await page.getByRole('button', { name: 'Confirm run cancellation' }).waitFor()
 
-    items = [{ ...latest, kind: 'run.cancelled' }, ...items]
+    items = [cancelled, ...items]
     await page.clock.runFor(2500)
     await page.locator('.history-list').getByText('run.cancelled').waitFor()
+
+    assert(await page.getByText(/ended while the preview was open/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
+
     await page.keyboard.press('Escape')
     await page.locator('.run-header h1:focus').waitFor()
 
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    const cleanup = page.getByRole('button', { name: 'Check cleanup' })
+    const refresh = page.getByRole('button', { name: 'Refresh cleanup' })
+
+    await cleanup.press('Enter')
+    await page.getByText(/preview does not match/u).waitFor()
+
+    assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
+    remaining = 2
+
+    await refresh.press('Enter')
+    await page.getByText(/Outstanding attempts: 2/u).waitFor()
+
+    assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
+    remaining = 0
+
+    await refresh.press('Enter')
+    await page.getByText('No attempts remain outstanding.').waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+
+    assert(await cleanup.evaluate(button => button === document.activeElement))
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
+    items = Array.from({ length: 20 }, (_, index) => {
+      const suffix = String(99 - index)
+      return { ...latest, id: 'event_02' + '0'.repeat(22) + suffix, kind: 'attempt.cancelled',
+        attempt_id: 'att_' + '0'.repeat(24) + suffix, node_instance_id: 'node_' + '0'.repeat(24) + suffix }
+    })
+
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.locator('.history-list').getByText('attempt.cancelled').first().waitFor()
+
+    assert(await cleanup.isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Check for result' }).count(), 0)
+    assert(await page.getByText(/Run cancelled\. No saved result/u).isVisible())
+
+    await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
+    await page.locator('.history-list').getByText('run.started').waitFor()
+
+    assert(await cleanup.isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
+    const history = items.slice(0, 16)
+    items = active.items.slice(1)
+    remaining = null
+    await page.route(path + '/cancel', (route, request) => {
+      methods.push(request.method())
+      remaining = 0
+      items = [cancelled, ...items]
+      return route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 0 } })
+    })
+    await page.reload()
+    await page.clock.runFor(10)
+    await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
+    await page.getByRole('button', { name: 'Confirm run cancellation' }).press('Enter')
+
+    await page.getByRole('button', { name: 'Close and refresh' }).press('Enter')
+    await cleanup.waitFor()
+
+    await checkKeyboardFocus(cleanup)
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET', 'GET', 'POST'])
+
+    const preview = page.getByRole('button', { name: 'Preview cancellation' })
+    const heading = page.getByRole('heading', { name: 'Events', exact: true })
+    const event = history[10]
+    assert(event)
+    const reading = page.locator('.history-list').getByText(event.id, { exact: true })
+    await page.setViewportSize({ width: 320, height: 480 })
+    for (const kind of ['run.failed', 'run.cancelled']) {
+      items = [...history, ...active.items.slice(1)]
+      await page.reload()
+      await page.clock.runFor(10)
+      await preview.waitFor()
+      await page.getByRole('button', { name: 'Events', exact: true }).press('Enter')
+      await page.keyboard.press('Shift+Tab')
+      await checkKeyboardFocus(preview)
+      if (kind === 'run.cancelled') {
+        await reading.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+        assert(await preview.evaluate(element => element === document.activeElement && element.getBoundingClientRect().bottom < 0))
+      }
+
+      items = [{ ...latest, id: 'event_03' + '0'.repeat(24), kind }, ...items]
+      await page.clock.runFor(2500)
+      await page.locator('.history-list').getByText(kind).waitFor()
+
+      if (kind === 'run.failed') await checkKeyboardFocus(heading)
+      else assert(await reading.evaluate(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.top >= 0 && rect.bottom <= innerHeight
+      }))
+    }
     diagnostics.check()
   })
   await journey('disabled', async (page, diagnostics) => {

@@ -29,10 +29,11 @@ function row(index: number, kind: string, instance: string | null, attempt: stri
 
 const queued = row(7, 'node.queued', node, retry)
 const started = row(6, 'attempt.started', node, retry)
-const failed = row(4, 'node.failed', node, first)
+const ready = row(5, 'node.ready', peer, null)
+const failed = { ...row(4, 'node.failed', node, first), at: '2026-12-16T08:59:00.123456Z' }
 const latest = [
   row(8, 'node.queued', peer, unrelated), queued, started,
-  row(5, 'node.ready', peer, null), failed,
+  ready, failed,
 ]
 const earlier = row(3, 'node.queued', node, first)
 const review = {
@@ -68,6 +69,7 @@ async function inspectStates(page: Page, directory: string) {
       await page.setViewportSize({ width, height: 900 })
 
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      assert(await request.evaluate(el => el.getBoundingClientRect().bottom + window.scrollY <= 680))
       assert.equal(await summary.locator('[data-shape="person"]').evaluate(el => getComputedStyle(el).color),
         colorScheme === 'light' ? 'rgb(134, 84, 0)' : 'rgb(255, 196, 110)')
       assert.equal(await summary.locator('[data-state="waiting"][data-shape="active"]').evaluate(el => getComputedStyle(el).color),
@@ -85,6 +87,13 @@ async function inspectStates(page: Page, directory: string) {
   assert(await request.evaluate(el => getComputedStyle(el).outlineStyle !== 'none'))
   await summary.evaluate(el => { el.style.zoom = '' })
   await page.emulateMedia({ forcedColors: 'none' })
+  await page.getByRole('button', { name: 'Cost and actions' }).press('Enter')
+
+  assert(await page.getByRole('button', { name: 'Show cost by attempt' }).evaluate(el => el === document.activeElement))
+
+  await page.getByRole('button', { name: 'Events', exact: true }).press('Enter')
+
+  assert(await page.getByRole('heading', { name: 'Events', exact: true }).evaluate(el => el === document.activeElement))
 }
 
 async function inspectSteps(page: Page, width: number, directory: string) {
@@ -117,9 +126,15 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert(await dialog.locator('h2').evaluate(element => element === document.activeElement
     && element.getBoundingClientRect().bottom <= innerHeight))
   assert.equal(await dialog.locator('.inspected-id').textContent(), node)
-  assert.deepEqual(await related.locator('code').allTextContents(), [queued.id, started.id, failed.id])
-  assert.equal(await related.locator('li:has(.source-marker) code').textContent(), queued.id)
+  assert.deepEqual(await related.locator('li > code').allTextContents(), [queued.id, started.id, failed.id])
+  assert.deepEqual(await related.locator('.event-attempt code').allTextContents(), [retry, retry, first])
+  assert.equal(await related.locator('li:has(.source-marker) > code').textContent(), queued.id)
   assert.match(await related.locator('li:has(.source-marker)').textContent() ?? '', /node\.queued Selected/u)
+  const choices = dialog.getByRole('button', { name: /Inspect attempt/u })
+  assert.deepEqual(await choices.locator('strong').allTextContents(), [queued.kind, failed.kind])
+  assert.equal(await choices.first().locator('time').getAttribute('datetime'), queued.at)
+  assert.equal(await choices.last().locator('time').getAttribute('datetime'), failed.at)
+  await dialog.screenshot({ path: join(directory, `attempt-choices-${String(width)}.png`) })
   assert(await dialog.evaluate(element => {
     const attempt = element.querySelector('.relation')
     const events = element.querySelector('ol')
@@ -134,16 +149,27 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
+
+  assert(await dialog.getByRole('button', { name: /node\.failed.*Inspect attempt/u })
+    .evaluate(button => button === document.activeElement && button.matches(':focus-visible')))
+
   await page.keyboard.press('Space')
   await dialog.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
 
   assert.equal(await dialog.locator('.inspected-id').textContent(), first)
   assert.deepEqual(await related.locator('code').allTextContents(), [failed.id])
+  assert.equal(await related.locator('strong').textContent(), failed.kind)
+  assert.equal(await dialog.locator('.event-attempt code').textContent(), retry)
+  assert(await dialog.getByRole('heading', { name: 'Original event from another attempt' }).isVisible())
+  assert.deepEqual(await dialog.locator('h3').allTextContents(), [
+    'Attempt events on this page', 'Original event from another attempt',
+  ])
 
   await dialog.getByRole('button', { name: /Node instance/u }).press('Enter')
   await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: retry }).press('Enter')
 
   assert.deepEqual(await related.locator('code').allTextContents(), [queued.id, started.id])
+  assert.equal(await dialog.locator('.original-event').count(), 0)
 
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
@@ -152,6 +178,14 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert(offset > 0)
   assert.equal(await page.evaluate(() => window.scrollY), offset)
   assert.equal(page.url(), origin + address)
+
+  await page.getByRole('button', { name: 'Inspect step for ' + ready.id }).press('Enter')
+  await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+
+  assert.equal(await dialog.locator('.inspected-id').textContent(), unrelated)
+  assert(await dialog.getByRole('heading', { name: 'Original event without an attempt ID' }).isVisible())
+  assert.equal(await dialog.locator('.event-attempt').count(), 0)
+  await page.keyboard.press('Escape')
 }
 
 async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
@@ -181,6 +215,59 @@ async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
   assert.equal(await steps.getByText('Queued · waiting on system').count(), 2)
   assert.equal(await steps.locator('[data-state="running"]').count(), 1)
   assert.equal(await steps.locator('[data-state="queued"]').count(), 2)
+
+  const recovery = row(9, 'attempt.recovery_required', node, retry)
+  const uncertain = row(8, 'attempt.execution_unknown', node, retry)
+  const admitted = { ...queued, at: failed.at }
+  show([recovery, uncertain, admitted])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await page.locator('.history-list').getByText(recovery.kind).waitFor()
+
+  assert(await steps.getByText('Recovery required').isVisible())
+  assert.equal(await steps.locator('[data-state="queued"]').count(), 0)
+  assert.equal(await steps.locator('time').getAttribute('datetime'), recovery.at)
+
+  for (const [kind, label] of [
+    ['attempt.execution_unknown', 'Execution state unknown'],
+    ['attempt.execution_observed', 'Execution observed'],
+    ['attempt.failed', 'Attempt failed'],
+    ['attempt.cancelled', 'Attempt cancelled'],
+    ['attempt.succeeded', 'Attempt succeeded'],
+    ['attempt.lost', 'Attempt lost'],
+    ['attempt.future', 'Unknown state · attempt.future'],
+  ] as const) {
+    show([row(9, kind, node, retry), row(8, 'attempt.claimed', node, retry), admitted])
+
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.locator('.history-list li').first().getByText(kind).waitFor()
+
+    assert.equal(await steps.locator('.run-state').innerText(), label)
+    assert.equal(await steps.locator('[data-state="queued"], [data-state="running"]').count(), 0)
+  }
+
+  show([row(9, recovery.kind, node, first), row(8, recovery.kind, sibling, retry), admitted,
+    row(6, recovery.kind, node, retry)])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await steps.getByText('Queued · waiting on system').waitFor()
+
+  assert.equal(await steps.getByText('Recovery required').count(), 0)
+  assert.equal(await steps.locator('time').getAttribute('datetime'), admitted.at)
+
+  const attemptFailure = { ...row(9, 'attempt.failed', node, retry), reason: 'provider_limited' }
+  const named = { ...admitted, node_path: 'classify' }
+  show([attemptFailure, named])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await steps.getByText('Attempt failed').waitFor()
+
+  assert.equal(await steps.locator('.step-path').innerText(), named.node_path)
+  assert.equal(await steps.locator('.event-reason code').innerText(), attemptFailure.reason)
+  const opener = steps.getByRole('button', { name: 'Inspect step ' + node })
+  assert(await opener.evaluate(button => button.getAttribute('aria-describedby')?.split(' ')
+    .map(id => document.getElementById(id)?.textContent).join(' ').includes('provider_limited')))
+
   for (const kind of ['attempt.retired', 'attempt.dispatcher_closed']) {
     show([row(9, kind, node, retry), row(8, 'attempt.claimed', node, retry), queued])
 
@@ -255,6 +342,25 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto(origin + address)
   await page.getByText(/need transcript access/u).waitFor()
+  const empty = { ...failure.cost, models: [], usd_estimate: '0', known_usd_estimate: '0', observed_at: null }
+  const created = { ...failure, node_path: 'triage[0]', status: 'created', unsettled: true, cost: empty }
+  const running = { ...created, node_path: 'triage[1]', node_instance_id: peer, attempt_id: retry, status: 'running' }
+  const totals = { input_tokens: 0, cached_input_tokens: 0, cache_creation_tokens: 0, output_tokens: 0, reasoning_tokens: 0,
+    unknown_token_fields: [] }
+  const ledger = page.getByRole('region', { name: 'Run cost' })
+  respond = route => route.fulfill({ json: { ...tree, cost: empty, token_totals: totals,
+    nodes: [{ ...step, cost: empty, attempts: [created, running] }] } })
+
+  await ledger.getByRole('button', { name: 'Show cost by attempt' }).press('Enter')
+  await ledger.getByText('triage[1] #1 · running').waitFor()
+
+  assert.match(await ledger.locator('.cost-total').innerText(), /No usage recorded yet/u)
+  assert.equal(await ledger.locator('h3').innerText(), 'Step triage · No usage recorded yet')
+  assert.match(await ledger.locator('.cost-attempt').first().innerText(), /Waiting for attempt to start/u)
+  assert.match(await ledger.locator('.cost-attempt').last().innerText(), /No usage recorded yet/u)
+  assert.doesNotMatch(await ledger.innerText(), /Estimated USD 0|complete usage coverage/u)
+  await ledger.getByRole('button', { name: 'Hide cost' }).press('Enter')
+  respond = route => route.fulfill({ json: priced })
   await opener.press('Enter')
 
   await choose(first)
@@ -311,7 +417,6 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await cost.getByText(/Subscription usage — tokens recorded/u).waitFor()
 
   assert(await cost.getByText(/Oldest observation/u).isVisible())
-  const empty = { ...failure.cost, models: [], usd_estimate: '0', known_usd_estimate: '0', observed_at: null }
   respond = route => route.fulfill({ json: { ...tree,
     nodes: [{ ...step, attempts: [{ ...success, status: 'created', unsettled: true, cost: empty }] }],
   } })
@@ -320,6 +425,15 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await cost.getByText(/Waiting for attempt to start/u).waitFor()
 
   assert.doesNotMatch(await cost.innerText(), /Estimated USD 0|complete usage coverage/u)
+  respond = route => route.fulfill({ json: { ...tree, cost: empty, token_totals: totals,
+    nodes: [{ ...step, cost: empty, attempts: [{ ...success, status: 'cancelled', unsettled: true, cost: empty }] }] } })
+
+  await refresh.press('Enter')
+  await cost.getByText('triage #2 · cancelled').waitFor()
+
+  assert.match(await cost.innerText(), /No usage recorded yet/u)
+  assert.match(await cost.innerText(), /resource release is unconfirmed/u)
+  assert.doesNotMatch(await cost.innerText(), /Waiting for attempt to start|Estimated USD 0|complete usage coverage/u)
   const missing = { ...success.cost, models: [], pricing_status: 'unpriced', completeness: 'unavailable',
     observed_at: null, missing_report_attempts: 1 }
   respond = route => route.fulfill({ json: { ...tree, nodes: [{ ...step, attempts: [{ ...success, cost: missing }] }] } })
@@ -481,7 +595,10 @@ export async function runStepChecks(directory: string) {
     items = [row(9, 'run.future', null, null), row(8, 'node.waiting', peer, null), ...waiting,
       row(5, 'node.running', node.slice(0, -1) + 'A', first), row(4, 'node.skipped', node.slice(0, -1) + 'B', null),
       row(3, 'node.cancel_requested', node.slice(0, -1) + 'C', retry), row(2, 'node.future', node.slice(0, -1) + 'D', null)]
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
     await page.goto(origin + address)
+    await page.clock.runFor(10)
     await opener.press('Enter')
     await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
 
@@ -536,6 +653,7 @@ export async function runStepChecks(directory: string) {
 
     assert.equal(await page.getByText(/Cleanup may still be pending/u).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Check for result' }).count(), 0)
 
     assert.equal(await page.locator('[data-shape="person"]').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
@@ -553,6 +671,7 @@ export async function runStepChecks(directory: string) {
     items = latest
     reads.length = 0
     await page.goto(origin + address)
+    await page.clock.runFor(10)
     await page.getByText(/need transcript access/u).waitFor()
     await page.evaluate(async () => { await document.fonts.ready })
     assert.equal(await page.locator('.run-steps').getByText('Queued · waiting on system').count(), 2)
@@ -580,6 +699,7 @@ export async function runStepChecks(directory: string) {
     assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
     assert.deepEqual(reads, ['?limit=20', '?limit=20&cursor=older', '?limit=20'])
 
+    await page.clock.resume()
     await dialog.getByRole('button', { name: 'Close details' }).press('Enter')
     await opener.waitFor()
 

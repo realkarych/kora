@@ -22,19 +22,31 @@ const states = new Map<string, [Shape, string]>([
   ['lost', ['failure', 'Lost']],
 ])
 
+const observations = new Map<string, [Shape, string]>([
+  ['attempt.execution_observed', ['unknown', 'Execution observed']],
+  ['attempt.execution_unknown', ['unknown', 'Execution state unknown']],
+  ['attempt.recovery_required', ['unknown', 'Recovery required']],
+  ['attempt.cancelled', ['cancelled', 'Attempt cancelled']],
+  ['attempt.succeeded', ['success', 'Attempt succeeded']],
+  ['attempt.failed', ['failure', 'Attempt failed']],
+  ['attempt.lost', ['failure', 'Attempt lost']],
+])
+
 type Props = {
   state: string
+  observation?: string
   run?: boolean
   review?: boolean
   attempt?: string
   children?: ReactNode
 }
 
-export default function RunState({ state, run, review, attempt, children }: Props) {
+export default function RunState({ state, observation, run, review, attempt, children }: Props) {
+  const known = observation ? observations.get(observation) : states.get(state)
   const [shape, word] = review && state === 'waiting'
     ? ['person', 'Waiting for review'] as const
-    : states.get(state) ?? ['unknown', 'Unknown state']
-  return <strong className="run-state" data-state={shape === 'unknown' ? 'unknown' : state} data-shape={shape}>
+    : known ?? ['unknown', 'Unknown state']
+  return <strong className="run-state" data-state={known ? observation ?? state : 'unknown'} data-shape={shape}>
     <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
       {shape === 'unknown' && <path d="M8 1.5L14.5 8 8 14.5 1.5 8Z" />}
       {shape === 'success' && <path d="M2 8l4 4 8-9" />}
@@ -44,7 +56,7 @@ export default function RunState({ state, run, review, attempt, children }: Prop
       {shape === 'active' && <circle cx="8" cy="8" r="4" fill="currentColor" />}
       {shape === 'person' && <circle cx="8" cy="8" r="5" />}
     </svg>
-    {shape === 'unknown' ? <span>{word} · {children}</span>
+    {!known ? <span>{word} · {children}</span>
       : attempt ? attempt + ' · ' + word.toLowerCase() : run ? 'Run ' + word.toLowerCase() : word}
   </strong>
 }

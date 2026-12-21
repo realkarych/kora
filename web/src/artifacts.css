@@ -63,7 +63,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-body .inspection-back { margin-bottom: 12px; border-color: transparent; color: var(--accent); }
 .inspection-caption, .inspection dt, .artifact-row > span, .artifact-row strong span { color: var(--muted); }
 .inspection-body select {
-  min-height: 40px;
+  height: max(40px, 2em);
   margin-inline: 4px 8px;
   padding: 6px 8px;
   background: var(--canvas);
@@ -82,6 +82,19 @@ body:has(.inspection[open]) { overflow: hidden; }
 }
 
 .inspection-body dd { margin: 0; }
+.recorded-comparison {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.recorded-comparison caption { text-align: left; margin: 10px 0 8px; font-size: 16px; font-weight: bold; }
+.recorded-comparison th, .recorded-comparison td { text-align: right; padding: 6px; border-bottom: 1px solid var(--line-gray); }
+.recorded-comparison thead { background: var(--fill-gray); font-size: 13px; }
+.recorded-comparison th:first-child { text-align: left; width: 35%; }
+.recorded-comparison tbody th { font-weight: 400; }
+.recorded-comparison [data-difference="true"] { color: var(--danger); font-weight: bold; }
 .inspection-body [role="alert"] { color: var(--danger); }
 .inspection-body [role="alert"] code { display: inline; }
 .inspection-body pre {
@@ -98,6 +111,17 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-body ul { margin: 12px 0 0; padding: 0; list-style: none; }
 .inspection-body li { padding: 16px 0; border-top: 1px solid var(--line-gray); }
 .inspection-body .artifact-list li { padding: 0; }
+.artifact-origin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 16px;
+  border-left: 3px solid var(--accent);
+  padding: 8px 12px;
+  background: var(--fill-gray);
+}
+.artifact-origin a { color: var(--accent); padding-block: 8px; text-underline-offset: 3px; }
+.artifact-origin a code { display: inline; }
 .inspection-body .artifact-row {
   position: relative;
   display: block;
@@ -134,5 +158,6 @@ body:has(.inspection[open]) { overflow: hidden; }
   .inspection-body { padding: 16px; }
   .inspection-body dl:not(.impact) { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .inspection-body dd + dt { margin-top: 10px; }
-  .inspection-body .inspection-controls > button, .inspection-body select { min-height: 44px; }
+  .inspection-body .inspection-controls > button { min-height: 44px; }
+  .inspection-body select { height: max(44px, 2em); }
 }
