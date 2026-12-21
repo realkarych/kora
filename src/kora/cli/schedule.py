@@ -54,6 +54,18 @@ def schedule_command(
     as_json: bool,
 ) -> None:
     async def call() -> ScheduleResult:
+        if action == "set":
+            missing = [
+                "--" + name.replace("_", "-")
+                for name, value in fields.items()
+                if value is None
+            ]
+            if missing:
+                typer.echo(
+                    f"kora: schedule set requires {', '.join(missing)}",
+                    err=True,
+                )
+                raise typer.Exit(EXIT_USAGE)
         ns = read_namespace(environment, namespace)
         try:
             command = ScheduleCommand.model_validate(

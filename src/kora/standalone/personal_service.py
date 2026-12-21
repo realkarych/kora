@@ -46,7 +46,7 @@ from kora.api.weekly import WeeklyRunner
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
-from kora.cli.app import kora_version
+from kora.cli.app import kora_version, write_stderr
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
@@ -398,6 +398,11 @@ def _refuse_personal(
     reason: PersonalStartupRefusal,
 ) -> int:
     diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, reason=reason.value)
+    if reason is PersonalStartupRefusal.EXECUTABLE_SYMLINK:
+        write_stderr(
+            "kora: KORA_PERSONAL_CODEX points to a symlink. "
+            "Use realpath and pass the resolved path to the executable.\n"
+        )
     return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
 
 

@@ -50,6 +50,39 @@ def schedule(version: str) -> JsonObject:
 
 
 @pytest.mark.asyncio
+async def test_schedule_help_lists_required_set_options() -> None:
+    arguments = ["schedule", "--help"]
+
+    result = await kora(arguments, {})
+
+    assert result.code == 0
+    assert b"set requires --graph-version, --day, --time and --timezone" in b" ".join(
+        result.stdout.split()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "missing"),
+    [
+        ([], "--graph-version, --day, --time, --timezone"),
+        (["--day", "fri", "--timezone", PRIVATE], "--graph-version, --time"),
+        (["--graph-version", PRIVATE, "--day", "fri", "--time", "09:00"], "--timezone"),
+    ],
+)
+async def test_schedule_set_names_only_missing_options(
+    options: list[str], missing: str
+) -> None:
+    arguments = ["schedule", "set", PRIVATE, "--json", *options]
+
+    result = await kora(arguments, {})
+
+    assert result.code == 2
+    assert result.stdout == b""
+    assert result.stderr == f"kora: schedule set requires {missing}\n".encode()
+
+
+@pytest.mark.asyncio
 async def test_schedule_pins_input_and_version_and_restarts_once(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:

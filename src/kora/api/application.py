@@ -61,6 +61,7 @@ from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
+from kora.db.types import NAME_LENGTH
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
 from kora.models.action_status import ActionsQuery, ExternalActionPage
@@ -612,6 +613,23 @@ def create_application(
                 }
             },
             openapi_extra={
+                "parameters": [
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": False,
+                        "description": (
+                            "Reuse the same key and arguments to replay a saved "
+                            "outcome. A retry without a key can start another run."
+                        ),
+                        "schema": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": NAME_LENGTH,
+                            "pattern": "^[!-~]+$",
+                        },
+                    }
+                ],
                 "requestBody": {
                     "required": True,
                     "content": {
@@ -619,7 +637,7 @@ def create_application(
                             "schema": TriggerRequest.model_json_schema()
                         }
                     },
-                }
+                },
             },
         )
 

@@ -1,3 +1,4 @@
+import os
 from importlib.metadata import PackageNotFoundError, version
 
 import typer
@@ -5,6 +6,7 @@ import typer
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 
 PROGRAM_NAME: str = "kora"
+STDERR_DESCRIPTOR: int = 2
 UNINSTALLED_VERSION: str = "uninstalled"
 CLI_COMPONENT: str = CATALOG.register_component("cli")
 
@@ -44,6 +46,17 @@ THREAD_FAILED: EventSpec = CATALOG.register(
         fields={"exception": FieldKind.EXCEPTION},
     )
 )
+
+
+def write_stderr(text: str) -> None:
+    data = text.encode("utf-8", errors="replace")
+    view = memoryview(data)
+    try:
+        while view:
+            written = os.write(STDERR_DESCRIPTOR, view)
+            view = view[written:]
+    except OSError:
+        return
 
 
 def kora_version() -> str:
