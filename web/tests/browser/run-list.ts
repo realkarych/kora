@@ -285,8 +285,15 @@ export async function runListChecks(output: string) {
     await open.waitFor()
 
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), applied)
+    const appliedToggle = button('Filters (5)')
+
+    assert.equal(await appliedToggle.getAttribute('aria-expanded'), 'false')
+    assert(await page.getByText(/Status running/u).isVisible())
+    await appliedToggle.press('Enter')
+
     assert.equal(await statusFilter.inputValue(), 'running')
     assert.equal(await page.getByLabel('Before (UTC)').inputValue(), '2026-12-17T00:00')
+    await appliedToggle.press('Enter')
     await open.focus()
     const offset = await page.evaluate(() => scrollY)
 

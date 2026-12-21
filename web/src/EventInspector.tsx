@@ -228,14 +228,14 @@ export default function EventInspector({ source, stepId, events, attempt, finish
     {artifacts}
     {attempt === null && attempts.size > 0 && <>
       <h3>Attempts on this page</h3>
-      <p className="attempt-context">Latest visible event per attempt</p>
+      {attempts.size > 1 && <p className="attempt-context">Latest visible event per attempt</p>}
       {Array.from(attempts, ([id, event]) => <button key={id} type="button" className="relation"
         aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>
         <span className="attempt-choice">
-          <strong><EventKind event={event} /></strong>
+          {attempts.size > 1 && <strong><EventKind event={event} /></strong>}
           <span>Inspect attempt <span aria-hidden="true">→</span></span>
         </span>
-        <HistoryTime timestamp={event.at} />
+        {attempts.size > 1 && <HistoryTime timestamp={event.at} />}
         <code>{id}</code>
       </button>)}
     </>}
