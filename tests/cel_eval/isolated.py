@@ -8,15 +8,27 @@ from kora.cel_eval.binding import load_binding
 from kora.cel_eval.thread import EvaluationThread, Settings
 
 
+class _Retired(Exception):
+    pass
+
+
 class _IsolatedThread(EvaluationThread):
     def __init__(self, settings: Settings | None) -> None:
         self.retiring = Event()
+        self.retired_cleanly = False
         super().__init__(load_binding(), settings)
 
-    def _step(self) -> bool:
+    def _reap_loops(self) -> None:
+        super()._reap_loops()
         if self.retiring.is_set() and not self.snapshot().diagnostics:
+            raise _Retired
+
+    def _advance(self) -> bool:
+        try:
+            return super()._advance()
+        except _Retired:
+            self.retired_cleanly = not self.snapshot().failed
             return False
-        return super()._step()
 
 
 @contextmanager
@@ -31,8 +43,10 @@ def isolated_owner(settings: Settings | None = None) -> Generator[EvaluationThre
             owner.condition.notify_all()
         owner.worker.join(timeout=5)
         assert not owner.worker.is_alive()
-        assert not before.failed
-        assert before.handles == before.outstanding == before.bytes == 0
+    assert not before.failed
+    assert owner.retired_cleanly
+    assert before.handles == 0, "open CEL handles"
+    assert before.outstanding == before.bytes == 0
 
 
 CelOwnerFactory = Callable[[Settings], EvaluationThread]

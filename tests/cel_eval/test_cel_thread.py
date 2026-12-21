@@ -4,11 +4,23 @@ import pytest
 
 from kora.cel_eval.errors import ErrorContext, EvaluatorUnavailable, UnavailableReason
 from tests.cel_eval.children import ROOT, full_path, run_child
-from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
+from tests.cel_eval.isolated import CelOwnerFactory, isolated_owner, make_cel_owner
 from tests.cel_eval.test_cel_conversion import expression
 from tests.cel_eval.test_cel_evaluation import clock
 
 __all__ = ["make_cel_owner"]
+
+
+@pytest.mark.asyncio
+async def test_isolated_owner_rejects_an_unclosed_handle() -> None:
+    from kora.cel_eval.thread import Evaluator
+
+    scope = isolated_owner()
+
+    with pytest.raises(AssertionError, match="open CEL handles"), scope as owner:
+        Evaluator(clock, owner)
+
+    assert not owner.worker.is_alive()
 
 
 @pytest.mark.asyncio
