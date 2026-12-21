@@ -5,9 +5,8 @@ import pytest
 
 from kora.api.graph_deployment import DeploymentRefusal, PreparedDeployment
 from kora.api.graph_deployment_worker import THREAD_NAME, DeploymentPreparer
-from kora.cel_eval.binding import load_binding
 from kora.cel_eval.errors import EvaluatorUnavailable
-from kora.cel_eval.thread import EvaluationThread, Evaluator, Settings
+from kora.cel_eval.thread import Evaluator, Settings
 from kora.ir.json import JsonObject
 from tests.api.deployment_cases import (
     DEFAULT_POLICY,
@@ -15,16 +14,18 @@ from tests.api.deployment_cases import (
     SELECTORS,
     evaluation_clock,
     evaluator,
+    owned_evaluator,
     prepared,
     skeleton_ir,
 )
+from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.closing import until
 from tests.plugins.authentication.support import AuthorityClock
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
-__all__ = ["evaluator"]
+__all__ = ["evaluator", "make_cel_owner"]
 
 
 def preparation_threads() -> list[threading.Thread]:
@@ -46,10 +47,45 @@ def heavy_ir() -> JsonObject:
 
 
 @pytest.mark.asyncio
+async def test_deployment_fixture_releases_its_own_evaluation_thread() -> None:
+    async with owned_evaluator() as peer:
+        retained = peer.owner.worker
+
+        async with owned_evaluator() as isolated:
+            released = isolated.owner.worker
+        still_running = retained.is_alive()
+
+    assert retained is not released
+    assert still_running
+    assert not released.is_alive()
+    assert not retained.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_deployment_fixture_releases_its_thread_on_cancellation() -> None:
+    started: asyncio.Future[threading.Thread] = (
+        asyncio.get_running_loop().create_future()
+    )
+
+    async def hold() -> None:
+        async with owned_evaluator() as isolated:
+            started.set_result(isolated.owner.worker)
+            await asyncio.Event().wait()
+
+    async with asyncio.TaskGroup() as group:
+        task = group.create_task(hold())
+        released = await started
+        task.cancel()
+
+    assert task.cancelled()
+    assert not released.is_alive()
+
+
+@pytest.mark.asyncio
 async def test_preparer_prepares_off_the_caller_loop_and_releases_its_thread(
-    evaluator: Evaluator,
+    evaluator: Evaluator, make_cel_owner: CelOwnerFactory
 ) -> None:
-    owner = EvaluationThread(load_binding())
+    owner = make_cel_owner(Settings())
     expected = await prepared(evaluator)
 
     async with DeploymentPreparer(
@@ -74,8 +110,10 @@ async def test_preparer_prepares_off_the_caller_loop_and_releases_its_thread(
 
 
 @pytest.mark.asyncio
-async def test_preparer_keeps_its_slot_until_cancelled_work_ends() -> None:
-    owner = EvaluationThread(load_binding())
+async def test_preparer_keeps_its_slot_until_cancelled_work_ends(
+    make_cel_owner: CelOwnerFactory,
+) -> None:
+    owner = make_cel_owner(Settings())
 
     async with DeploymentPreparer(
         AuthorityClock(),
@@ -108,8 +146,10 @@ async def test_preparer_keeps_its_slot_until_cancelled_work_ends() -> None:
 
 
 @pytest.mark.asyncio
-async def test_preparer_stops_its_thread_when_opening_fails() -> None:
-    owner = EvaluationThread(load_binding(), Settings(handles=1))
+async def test_preparer_stops_its_thread_when_opening_fails(
+    make_cel_owner: CelOwnerFactory,
+) -> None:
+    owner = make_cel_owner(Settings(handles=1))
     occupying = Evaluator(evaluation_clock, owner)
 
     with pytest.raises(EvaluatorUnavailable):
@@ -127,8 +167,10 @@ async def test_preparer_stops_its_thread_when_opening_fails() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reservation_keeps_its_slot_until_cancelled_work_ends() -> None:
-    owner = EvaluationThread(load_binding())
+async def test_reservation_keeps_its_slot_until_cancelled_work_ends(
+    make_cel_owner: CelOwnerFactory,
+) -> None:
+    owner = make_cel_owner(Settings())
     gate = threading.Event()
 
     async def blocked(_: Evaluator) -> str:

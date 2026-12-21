@@ -4,15 +4,18 @@ import pytest
 
 from kora.cel_eval.errors import ErrorContext, EvaluatorUnavailable, UnavailableReason
 from tests.cel_eval.children import ROOT, full_path, run_child
+from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
 from tests.cel_eval.test_cel_conversion import expression
 from tests.cel_eval.test_cel_evaluation import clock
+
+__all__ = ["make_cel_owner"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["validate", "evaluate"])
 @pytest.mark.parametrize("prepared", [False, True])
 async def test_cel_admission_charges_retained_projection_metadata(
-    operation: str, prepared: bool
+    operation: str, prepared: bool, make_cel_owner: CelOwnerFactory
 ) -> None:
     from kora.cel import (
         CheckedExpression,
@@ -23,8 +26,7 @@ async def test_cel_admission_charges_retained_projection_metadata(
         prepare,
     )
     from kora.cel.types import DYN
-    from kora.cel_eval.binding import load_binding
-    from kora.cel_eval.thread import EvaluationThread, Evaluator, Settings
+    from kora.cel_eval.thread import Evaluator, Settings
 
     environment = Environment({"p": Variable(DYN)}, ResultKind.BOOL)
     selected = prepare(environment) if prepared else environment
@@ -33,7 +35,7 @@ async def test_cel_admission_charges_retained_projection_metadata(
     small = check_typed("has(p.x)", selected)
     assert isinstance(checked, CheckedExpression)
     assert isinstance(small, CheckedExpression)
-    owner = EvaluationThread(load_binding(), Settings(outstanding_bytes=8192))
+    owner = make_cel_owner(Settings(outstanding_bytes=8192))
     evaluator = Evaluator(clock, owner)
 
     try:
@@ -68,7 +70,7 @@ async def test_cel_admission_charges_retained_projection_metadata(
 @pytest.mark.parametrize("operation", ["validate", "evaluate"])
 @pytest.mark.parametrize("prepared", [False, True])
 async def test_cel_admission_charges_retained_bound_metadata(
-    operation: str, prepared: bool
+    operation: str, prepared: bool, make_cel_owner: CelOwnerFactory
 ) -> None:
     from kora.cel import (
         CheckedExpression,
@@ -80,8 +82,7 @@ async def test_cel_admission_charges_retained_bound_metadata(
     )
     from kora.cel.cost import ValueBound, Variable
     from kora.cel.types import DYN
-    from kora.cel_eval.binding import load_binding
-    from kora.cel_eval.thread import EvaluationThread, Evaluator, Settings
+    from kora.cel_eval.thread import Evaluator, Settings
 
     fields = {str(index): ValueBound(4096, 256, 1, 16384) for index in range(128)}
     bound = ValueBound(4096, 256, 1000, 16384, fields=fields)
@@ -94,7 +95,7 @@ async def test_cel_admission_charges_retained_bound_metadata(
     small = check("v == v", {"v": Variable(DYN)})
     assert isinstance(checked, CheckedExpression)
     assert isinstance(small, CheckedExpression)
-    owner = EvaluationThread(load_binding(), Settings(outstanding_bytes=16384))
+    owner = make_cel_owner(Settings(outstanding_bytes=16384))
     evaluator = Evaluator(clock, owner)
 
     try:
@@ -207,12 +208,13 @@ def test_cel_evaluation_thread_survives_closed_loops_and_fails_closed(
 
 
 @pytest.mark.asyncio
-async def test_cel_completed_results_obey_outstanding_byte_limit() -> None:
-    from kora.cel_eval.binding import load_binding
+async def test_cel_completed_results_obey_outstanding_byte_limit(
+    make_cel_owner: CelOwnerFactory,
+) -> None:
     from kora.cel_eval.evaluate import ResultType
-    from kora.cel_eval.thread import EvaluationThread, Evaluator, Settings
+    from kora.cel_eval.thread import Evaluator, Settings
 
-    owner = EvaluationThread(load_binding(), Settings(outstanding_bytes=32768))
+    owner = make_cel_owner(Settings(outstanding_bytes=32768))
     evaluator = Evaluator(clock, owner)
     from kora.cel import CheckedExpression, check
     from kora.cel.cost import ValueBound, Variable

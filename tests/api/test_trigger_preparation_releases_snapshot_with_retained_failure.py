@@ -8,8 +8,7 @@ from sqlalchemy import select, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.run_trigger_route import manual_start_preparation
-from kora.cel_eval.binding import load_binding
-from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.cel_eval.thread import Evaluator, Settings
 from kora.db.connection import Database
 from kora.db.tables import graph_version
 from kora.engine.start_acceptance import StartCandidate, select_manual_start
@@ -17,6 +16,7 @@ from kora.engine.start_facts import SelectedStartVersion, read_manual_start_fact
 from tests.api.deployment_cases import HARNESS, evaluator, preparer
 from tests.api.support import deployment_services
 from tests.api.test_graph_deployment_worker import preparation_threads
+from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.closing import until
 from tests.engine.start_cases import KEY, deploy, request_for, start_read_deadline
@@ -24,13 +24,16 @@ from tests.plugins.authentication.support import AuthorityClock
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
-__all__ = ["evaluator", "preparer"]
+__all__ = ["evaluator", "make_cel_owner", "preparer"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancelled", [False, True])
 async def test_trigger_preparation_releases_snapshot_with_retained_failure(
-    database: Database, evaluator: Evaluator, cancelled: bool
+    database: Database,
+    evaluator: Evaluator,
+    cancelled: bool,
+    make_cel_owner: CelOwnerFactory,
 ) -> None:
     case = await deploy(database, evaluator)
     request = request_for(case)
@@ -50,7 +53,7 @@ async def test_trigger_preparation_releases_snapshot_with_retained_failure(
                 .where(graph_version.c.id == case.version_id)
                 .values(ir=stored.replace("repository", "repositorx"))
             )
-    owner = EvaluationThread(load_binding())
+    owner = make_cel_owner(Settings())
     entered, release = threading.Event(), threading.Event()
     selected_ids: list[int] = []
 

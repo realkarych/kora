@@ -18,17 +18,19 @@ from kora.api.graph_preparation_completion import (
     invoke_preparation,
     start_preparation,
 )
-from kora.cel_eval.binding import load_binding
 from kora.cel_eval.errors import EvaluatorUnavailable, UnavailableReason
-from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.cel_eval.thread import Evaluator, Settings
 from kora.protocols.effective_artifact_type import EffectiveArtifactType
 from tests.api.test_graph_deployment_worker import preparation_threads
+from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.closing import until
 from tests.plugins.authentication.support import AuthorityClock
 from tests.protocols.effective_artifact_cases import prepared
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
+
+__all__ = ["make_cel_owner"]
 
 Mode = Literal["value", "fault", "group", "cancelled", "unavailable", "invocation"]
 
@@ -97,9 +99,9 @@ async def invoke(preparer: DeploymentPreparer, work: PreparedWork) -> PreparedSo
     "mode", ["fault", "group", "cancelled", "unavailable", "invocation"]
 )
 async def test_preparation_failure_disposes_sources_before_next_slot(
-    mode: Mode,
+    mode: Mode, make_cel_owner: CelOwnerFactory
 ) -> None:
-    owner = EvaluationThread(load_binding())
+    owner = make_cel_owner(Settings())
     sources: list[weakref.ReferenceType[PreparedSource]] = []
     tasks: list[weakref.ReferenceType[asyncio.Task[object]]] = []
     release = threading.Event()
@@ -141,9 +143,9 @@ async def test_preparation_failure_disposes_sources_before_next_slot(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", [start_preparation, invoke_preparation])
 async def test_cancelled_queued_preparation_never_invokes_work(
-    boundary: object,
+    boundary: object, make_cel_owner: CelOwnerFactory
 ) -> None:
-    owner = EvaluationThread(load_binding())
+    owner = make_cel_owner(Settings())
     entered, release, called = threading.Event(), threading.Event(), threading.Event()
     sources: list[weakref.ReferenceType[PreparedSource]] = []
     tasks: list[weakref.ReferenceType[asyncio.Task[object]]] = []
@@ -197,8 +199,10 @@ async def test_cancelled_queued_preparation_never_invokes_work(
 @pytest.mark.parametrize(
     "mode", ["value", "fault", "group", "cancelled", "unavailable"]
 )
-async def test_abandoned_preparation_disposes_success_and_failure(mode: Mode) -> None:
-    owner = EvaluationThread(load_binding())
+async def test_abandoned_preparation_disposes_success_and_failure(
+    mode: Mode, make_cel_owner: CelOwnerFactory
+) -> None:
+    owner = make_cel_owner(Settings())
     sources: list[weakref.ReferenceType[PreparedSource]] = []
     tasks: list[weakref.ReferenceType[asyncio.Task[object]]] = []
     release, started = threading.Event(), threading.Event()
@@ -239,8 +243,10 @@ async def test_abandoned_preparation_disposes_success_and_failure(mode: Mode) ->
 
 
 @pytest.mark.asyncio
-async def test_preparation_success_transfers_only_the_live_result() -> None:
-    owner = EvaluationThread(load_binding())
+async def test_preparation_success_transfers_only_the_live_result(
+    make_cel_owner: CelOwnerFactory,
+) -> None:
+    owner = make_cel_owner(Settings())
     sources: list[weakref.ReferenceType[PreparedSource]] = []
     tasks: list[weakref.ReferenceType[asyncio.Task[object]]] = []
     release = threading.Event()
@@ -290,9 +296,9 @@ async def test_preparation_unconfirmed_frame_cleanup_cannot_settle() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["value", "fault"])
 async def test_cancellation_after_delivery_discards_unclaimed_completion(
-    mode: Mode,
+    mode: Mode, make_cel_owner: CelOwnerFactory
 ) -> None:
-    owner = EvaluationThread(load_binding())
+    owner = make_cel_owner(Settings())
     sources: list[weakref.ReferenceType[PreparedSource]] = []
     tasks: list[weakref.ReferenceType[asyncio.Task[object]]] = []
     release = threading.Event()

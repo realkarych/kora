@@ -14,8 +14,6 @@ from sqlalchemy import Connection, event
 from sqlalchemy.util import await_
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.cel_eval.binding import load_binding
-from kora.cel_eval.thread import EvaluationThread
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, DatabaseSettings
 from kora.engine.start_acceptance import acquire_manual_start, select_manual_start
@@ -28,6 +26,7 @@ from tests.api.deployment_cases import GRAPH, HARNESS, skeleton_ir
 from tests.api.support import api_capture, application, client_for, deployment_services
 from tests.api.test_graph_deployment import with_prompt
 from tests.api.test_trigger_route import RUNS, VERSIONS, error_of, keyed, user
+from tests.cel_eval.isolated import isolated_owner
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.closing import (
     CONDITION_DEADLINE_SECONDS,
@@ -51,25 +50,25 @@ async def trigger_client(
     database: Database, capture: Capture, graph: JsonObject
 ) -> AsyncGenerator[tuple[httpx.AsyncClient, dict[str, str], DeploymentPreparer], None]:
     headers, _ = await user(database)
-    owner = EvaluationThread(load_binding())
-    async with DeploymentPreparer(
-        AuthorityClock(),
-        owner,
-        binding=publication_binding(),
-        parameter_binding=parameter_binding(),
-    ) as preparer:
-        app = application(
-            database, capture, deployment_services(database, preparer, HARNESS)
-        )
-        async with client_for(app) as client:
-            deployment = await client.post(
-                VERSIONS,
-                json={"graph": GRAPH, "ir": graph, "resources": []},
-                headers=headers,
+    with isolated_owner() as owner:
+        async with DeploymentPreparer(
+            AuthorityClock(),
+            owner,
+            binding=publication_binding(),
+            parameter_binding=parameter_binding(),
+        ) as preparer:
+            app = application(
+                database, capture, deployment_services(database, preparer, HARNESS)
             )
-            assert deployment.status_code == 201
-            yield client, headers, preparer
-    assert_settled(owner)
+            async with client_for(app) as client:
+                deployment = await client.post(
+                    VERSIONS,
+                    json={"graph": GRAPH, "ir": graph, "resources": []},
+                    headers=headers,
+                )
+                assert deployment.status_code == 201
+                yield client, headers, preparer
+        assert_settled(owner)
 
 
 def assert_retryable_unavailable(response: httpx.Response) -> None:

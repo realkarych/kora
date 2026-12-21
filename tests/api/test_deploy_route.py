@@ -8,8 +8,7 @@ from sqlalchemy import func, select, update
 from starlette.types import Message
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.cel_eval.binding import load_binding
-from kora.cel_eval.thread import EvaluationThread, Settings
+from kora.cel_eval.thread import Settings
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import graph, graph_version, namespace
@@ -35,12 +34,13 @@ from tests.api.support import (
     client_for,
     deployment_services,
 )
+from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
 from tests.engine.test_saved_output_publication import ObservedInstallation
 from tests.plugins.authentication.support import AuthorityClock, seed_case
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
-__all__ = ["api_capture", "preparer"]
+__all__ = ["api_capture", "make_cel_owner", "preparer"]
 
 PATH = f"/api/v1/namespaces/{NAMESPACE}/graphs/{GRAPH}/versions"
 EMPTY_FILE: JsonObject = {
@@ -282,10 +282,10 @@ async def test_deploy_route_reports_operations_that_could_not_complete(
 
 @pytest.mark.asyncio
 async def test_deploy_route_reports_an_unavailable_evaluator(
-    database: Database, api_capture: Capture
+    database: Database, api_capture: Capture, make_cel_owner: CelOwnerFactory
 ) -> None:
     headers = await authorized(database)
-    owner = EvaluationThread(load_binding(), Settings(outstanding_bytes=1))
+    owner = make_cel_owner(Settings(outstanding_bytes=1))
 
     async with DeploymentPreparer(
         AuthorityClock(),
@@ -518,11 +518,10 @@ class FailingInstallation(ObservedInstallation):
 
 @pytest.mark.asyncio
 async def test_deploy_unexpected_preparation_failure_keeps_safe_api010(
-    database: Database,
-    api_capture: Capture,
+    database: Database, api_capture: Capture, make_cel_owner: CelOwnerFactory
 ) -> None:
     headers = await authorized(database)
-    owner = EvaluationThread(load_binding())
+    owner = make_cel_owner(Settings())
     installed = publication_binding()
     broken = OutputPublicationBinding(
         installed.policy(),
