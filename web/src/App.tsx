@@ -49,7 +49,12 @@ export default function App() {
       && validRunEventsScope(namespace, run)) {
       return <RunPage {...page} scope={{ namespace, run }} />
     }
-    return <main className="run-timeline"><h1>Run history</h1><p>This run link is invalid.</p></main>
+    return <main className="run-timeline">
+      <h1>Run history</h1>
+      <p>This run link is invalid.</p>
+      <p className="sign-in-guide">Choose Runs beside your namespace or use Open run by ID if you know the run ID.</p>
+      <a className="sign-in-link" href="/console/session">Go to your session</a>
+    </main>
   }
 
   return (

@@ -247,9 +247,13 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       {(phase === 'signed-out' || phase === 'graph-session-ended') && <>
         <p>{scope ? 'Sign in to view this run’s events.' : 'Sign in to view your account.'}</p>
         {phase === 'graph-session-ended' && <p>If you submitted a run, check whether it started before trying again.</p>}
-        {authMode === 'oidc'
-          ? <a className="sign-in-link" href="/api/v1/auth/oidc/login">Sign in with OIDC</a>
-          : <code>{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>}
+        {authMode === 'oidc' ? <>
+          {scope && <p className="sign-in-guide">After signing in, reopen this link to view the run.</p>}
+          <a className="sign-in-link" href="/api/v1/auth/oidc/login">Sign in with OIDC</a>
+        </> : <>
+          <p className="sign-in-guide">Run this command in a terminal on the computer running Kora.</p>
+          <code className="sign-in-command">{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>
+        </>}
       </>}
       {phase === 'signing-out' && 'Signing out…'}
       {phase === 'failed' && <>

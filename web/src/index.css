@@ -75,6 +75,17 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .run-timeline time { font-variant-numeric: tabular-nums; }
 .run-timeline [role="status"] { padding: 16px 0; }
 .run-timeline [role="status"] code { margin-top: 8px; }
+.run-timeline .sign-in-guide { margin-top: 8px; color: var(--muted); }
+.run-timeline .sign-in-command {
+  width: fit-content;
+  max-width: 100%;
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: var(--fill-gray);
+  font-size: 14px;
+  line-height: 20px;
+  user-select: all;
+}
 .run-timeline .sign-in-link {
   display: inline-flex;
   align-items: center;

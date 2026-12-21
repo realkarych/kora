@@ -214,9 +214,14 @@ export async function authModeChecks(): Promise<void> {
 
     await page.goto(origin + '/console/runs/default/run_00000000000000000000000001')
     await page.getByRole('link', { name: 'Sign in with OIDC', exact: true }).waitFor({ state: 'visible' })
+    assert.equal(await page.getByText('After signing in, reopen this link to view the run.').count(), 1)
     assert.equal(await page.locator('code', { hasText: 'kora open' }).count(), 0)
 
-    await page.goto(origin + '/console/session')
+    await page.goto(origin + '/console/runs/default/malformed')
+    await page.getByText('This run link is invalid.').waitFor()
+    assert.equal(await page.getByText('malformed', { exact: false }).count(), 0)
+    await page.getByRole('link', { name: 'Go to your session' }).click()
+    assert.equal(page.url(), origin + '/console/session')
     await page.getByRole('link', { name: 'Sign in with OIDC', exact: true }).click()
     await page.getByText('oidc-login-reached', { exact: true }).waitFor()
     assert.deepEqual(loginRequests, ['GET /api/v1/auth/oidc/login'])
@@ -225,9 +230,19 @@ export async function authModeChecks(): Promise<void> {
       activeMode = mode
       await page.goto(origin + '/console/session')
       await page.locator('code', { hasText: 'kora open' }).waitFor({ state: 'visible' })
+      assert.equal(await page.getByText('Run this command in a terminal on the computer running Kora.').count(), 1)
       assert.equal(await page.getByRole('link', { name: 'Sign in with OIDC' }).count(), 0)
       assert.equal(await page.locator('a[href="/api/v1/auth/oidc/login"]').count(), 0)
     }
+
+    activeMode = 'local'
+    await page.setViewportSize({ width: 320, height: 640 })
+    const namespace = 'a'.repeat(64)
+    await page.goto(origin + '/console/runs/' + namespace + '/run_00000000000000000000000001')
+    const command = page.getByText('kora open run_00000000000000000000000001 --namespace ' + namespace, { exact: true })
+    await command.waitFor()
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    assert.equal(await page.getByRole('link', { name: 'Sign in with OIDC' }).count(), 0)
 
     await context.close()
     await browserOrigins(browser, diagnostics, baseHtml)
