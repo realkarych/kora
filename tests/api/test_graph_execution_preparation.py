@@ -31,9 +31,8 @@ from kora.api.graph_execution_preparation import (
     prepare_graph_deployment_inputs,
     prepare_logical_execution_contract,
 )
-from kora.cel_eval.binding import load_binding
 from kora.cel_eval.errors import EvaluatorUnavailable, UnavailableReason
-from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.cel_eval.thread import Evaluator
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
@@ -73,6 +72,7 @@ from tests.api.cel_pattern_validation_scenarios import (
     wait_for_delivery,
 )
 from tests.cel_eval.children import ROOT, full_path, run_child
+from tests.cel_eval.isolated import isolated_owner
 from tests.cel_eval.pattern_validation_scenarios import (
     assert_settled,
     open_evaluator,
@@ -154,14 +154,14 @@ def source(
 
 @contextmanager
 def borrowed() -> Generator[tuple[asyncio.Runner, Evaluator]]:
-    owner = EvaluationThread(load_binding())
-    with asyncio.Runner() as runner:
-        evaluator = runner.run(open_evaluator(owner))
-        try:
-            yield runner, evaluator
-        finally:
-            runner.run(evaluator.close())
-    assert_settled(owner)
+    with isolated_owner() as owner:
+        with asyncio.Runner() as runner:
+            evaluator = runner.run(open_evaluator(owner))
+            try:
+                yield runner, evaluator
+            finally:
+                runner.run(evaluator.close())
+        assert_settled(owner)
 
 
 def digest(value: str) -> str:
