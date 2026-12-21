@@ -8,7 +8,7 @@ ADR-0015 makes the graph the primary inspection view. Authors edit the graph in 
 
 ## Current surface
 
-The [app](../web/src/App.tsx) has a [session panel](../web/src/SessionPanel.tsx), a [known-run page](../web/src/RunPage.tsx), a [timeline](../web/src/RunTimeline.tsx) and an [event inspector](../web/src/EventInspector.tsx). These locate the implemented views. The wider navigation and decision flow below are design targets.
+Use the [session panel](../web/src/SessionPanel.tsx) to browse published graphs, [find runs](#runs-and-target-history) and open reviews. The [run page](../web/src/RunPage.tsx) brings together the [timeline](../web/src/RunTimeline.tsx), [event inspector](../web/src/EventInspector.tsx) and run actions. The wider navigation and decision flow below are design targets.
 
 In server mode, `GET /` redirects (`303`) to `/console/session`. When serving console HTML, the API injects `<meta name="kora-auth-mode" content="oidc" />` when team OIDC sign-in is active or `"local"` in personal mode. When signed out, team mode displays a **Sign in with OIDC** link to `/api/v1/auth/oidc/login`; personal mode keeps the `kora open` command and does not render that link. Static Vite previews omit the meta tag and default to `"local"`.
 
@@ -18,7 +18,7 @@ The [browser clients](../web/src/api/runEvents.ts) use the console page’s own 
 
 The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.
 
-On **Your session**, choose **Inbox** beside the namespace, or choose **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
+On **Your session**, choose **Inbox** beside the namespace. Servers that offer only the unbound Inbox also support **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
 
 A 403 on the saved result closes the review and clears the draft as soon as the status arrives, even if the response body is unreadable. A malformed response alone does not revoke review access. The run history stays available, and the next session check can restore the option to review. A refusal from Inbox alone can reflect missing approval rights and does not sign the reviewer out.
 
@@ -28,6 +28,20 @@ Press Escape to discard unsent feedback and return to the list or to **Review in
 
 Add feedback if needed. **Approve and finish** completes the run and makes its saved result available. **Reject** fails the run. Neither action publishes anything. The server closes the question after an hour even if nobody opens it. A changed result, expired question or earlier answer prevents submission. Reopen the list before acting on any new request.
 
+### Commit reviews
+
+When the server sets `kora-bound-inbox` to `enabled`, **Your session** offers [Commit reviews](../web/src/BoundInbox.tsx) beside namespaces with transcript access. The [commit-bound Inbox](interfaces.md#review-a-commit-bound-approval) also requires Viewer and approval access. On servers with both queues, a waiting run directs reviewers to **Your session** to find the run ID in **Inbox** or **Commit reviews**. The timeline cannot identify the queue from a node ID.
+
+The queue opens on **Pending**. Choose **Approved**, **Rejected**, **Expired**, **Invalidated** or **All** to inspect other requests. Open a row to compare the bound commit (`bound_commit_sha`) with the last observed head. The SHA-256 digests in `bound_digests` identify the evidence. The [review](../web/src/BoundEvidence.tsx) shows the repository, branch, base commit, producer, diff statistics and changed paths when supplied in `target_ref`. Expand **Revision and cost evidence** to check the revision and any cost snapshot.
+
+The review links to a commit only when `commit_url` exactly matches `https://github.com/{owner}/{repo}/commit/{bound_commit_sha}` for the validated repository. A comparison requires `compare_url` to match the same repository with the path `/compare/{base_commit}...{bound_commit_sha}` and a full hexadecimal base SHA. The review omits unverified links and the supplied pull request URL.
+
+**Approve commit** lets the step succeed and the run continue. **Reject** fails the step. Neither confirms publication. Before submitting a decision and optional feedback, the console rereads the request. It sends the displayed revision only if the evidence is unchanged, the target is available and the request is still pending and unexpired.
+
+After a receipt or an HTTP 409 refusal, the console rereads the request to show its recorded status. For `candidate_moved`, compare **Original bound commit** with **Last observed head** on the invalidated request. The decision cannot carry over to the new head. If the request is still pending after a refusal, choose **Refresh** and review the evidence before responding again.
+
+Returning to the window hides the review during the access check. Feedback survives only for the same actionable request and revision. **Back to queue** or Escape discards the draft and rereads the original page, restoring focus and scroll position if the row remains.
+
 ### Starting a published graph
 
 Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a publication or rollback changed the default before the form opened, reload the list and choose again.
@@ -35,6 +49,14 @@ Sign in through OIDC or open the HTTPS console with `kora open` and choose a nam
 The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission. Each input references its description and any local error. An invalid submission moves focus to the affected field. Tab into the expanded schema to scroll it with the keyboard.
 
 **Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page. Use **Reload latest** to follow progress and read the saved result when available. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. A 403 can arrive after the server records a run. In this case the console clears the form and warns the operator to check for an existing run. Leaving the form discards the key and the draft. Starting again can create a second run.
+
+### Runs and target history
+
+On **Your session**, choose [Runs](../web/src/RunList.tsx) beside a namespace. The [list](interfaces.md#find-runs) shows the newest runs first, with each pinned graph version and separate entries for the initiator and graph service account. **Apply filters** matches graph, target and status exactly. Creation times include **From (UTC)** and exclude **Before (UTC)**. Choose a target in a row to clear the other filters and see its history across graphs and versions in this namespace.
+
+Open a run and choose **Back to runs** to reread the same page with the applied filters. The console restores the scroll position and focuses the selected run if it remains on the page. Otherwise it focuses the list heading. Choosing **Your session** clears this in-memory selection.
+
+When the window regains focus, both **Runs** and **Commit reviews** hide the current data and recheck access. The console restores the scroll position, open disclosures and keyboard focus without moving focus away from a control you chose during the check.
 
 ### Reading a known run
 
