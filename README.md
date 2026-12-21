@@ -121,7 +121,9 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 On an Apple silicon Mac, start in a trusted checkout with `uv`, [Node 24](web/.node-version), [pnpm](web/package.json) and `realpath` on your `PATH`. Sign in to Codex 0.179.0 with ChatGPT. A run uses your subscription. Use `realpath` to resolve a Homebrew symlink to the native Codex executable. If your `codex` command is a wrapper, use the absolute path of the native binary instead.
 
-For a fresh installation, use an interactive terminal with job control enabled. Run the entire parenthesized block in the foreground and keep the service running there. Its working directory holds `.kora-data`. This walkthrough uses `$base/personal` throughout. The separate verification script uses `$base/feedback` for its own runs. Protect stdout from the first start because it contains the only copy of the CLI and MCP tokens.
+The personal `kora api` process must lead its process group (PID = PGID) on each start. For this walkthrough, run the entire parenthesized block in the foreground in an interactive terminal with job control enabled. Keep the service running there.
+
+Its working directory holds `.kora-data`. This walkthrough uses `$base/personal` throughout. The separate verification script uses `$base/feedback` for its own runs. Protect stdout from the first start because it contains the only copy of the CLI and MCP tokens.
 
 ```sh
 base="$HOME/.local/share/kora"

@@ -427,7 +427,7 @@ def _refuse_personal(
     elif reason is PersonalStartupRefusal.CREDENTIAL_OUTPUT_REQUIRED:
         fields["hint"] = "Redirect stdout to a new private file for the initial tokens."
     elif reason is PersonalStartupRefusal.GROUP_LEADER_REQUIRED:
-        fields["hint"] = "Run in the foreground with terminal job control enabled."
+        fields["hint"] = "Start kora api as the process group leader (PID = PGID)."
     diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, **fields)
     return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
 

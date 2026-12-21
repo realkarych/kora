@@ -1365,8 +1365,8 @@ def compose_application(
         name="api",
         help=(
             "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
-            "to the absolute path of the real Codex executable. Run in the "
-            "foreground with terminal job control enabled. Start in a private "
+            "to the absolute path of the real Codex executable. The personal "
+            "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
             "startup because it contains credentials."
         ),

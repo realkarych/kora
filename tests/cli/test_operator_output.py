@@ -147,7 +147,15 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr(
     [
         ([], ["KORA_PERSONAL_CODEX", "working directory"]),
         (["deploy"], ["without external command files"]),
-        (["api"], ["KORA_PERSONAL_CODEX", "working directory"]),
+        (
+            ["api"],
+            [
+                "KORA_PERSONAL_CODEX",
+                "process group leader",
+                "PID = PGID",
+                "working directory",
+            ],
+        ),
         (["doctor"], ["--state-root", "personal API"]),
         (["schedule"], ["--param KEY=JSON"]),
         (["cancel"], ["private", "public events"]),

@@ -108,7 +108,9 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 "$base/app/bin/kora" result run_ID --json
 ```
 
-On a fresh manual start Kora writes its two initial access tokens to stdout once. Redirect stdout to a new private file. The personal service must lead its process group and lock `.kora-data` before preparing the database. It refuses first issuance with closed or read-only stdout. Retry with a writable destination. Once issuance commits, a write failure cannot be recovered by restarting. Later starts work with stdout closed and never issue the tokens again.
+On each start the [personal worker](../src/kora/standalone/personal_service.py) requires the `kora api` process to lead its process group (PID = PGID). A supervisor can start the executable in a new process group or session without a terminal. A wrapper that already leads the group can use `exec` to preserve that identity. Kora checks group leadership and locks `.kora-data` before preparing the database.
+
+On a fresh manual start Kora writes its two initial access tokens to stdout once. Redirect stdout to a new private file. Kora refuses first issuance with closed or read-only stdout. Retry with a writable destination. Once issuance commits, a write failure cannot be recovered by restarting. Later starts work with stdout closed and never issue the tokens again.
 
 Use the [offline worker scenario](../tests/api/test_local_scenario.py) and [installed startup tests](../tests/api/test_standalone_startup.py) in CI. They cover separate run inputs, an invalid topic, an interrupted turn, competing starts and restart behavior without accessing a user profile.
 
