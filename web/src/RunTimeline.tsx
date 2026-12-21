@@ -6,12 +6,12 @@ import { terminal } from './runStates'
 import RunCost from './RunCost'
 import RunArtifacts from './RunArtifacts'
 import { RunInputs, RunVersion } from './RunInputs'
-import RunCancellation from './RunCancellation'
+import RunCancellation, { RunCleanup } from './RunCancellation'
 import ActionStatus from './ActionStatus'
 import './artifacts.css'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
-import type { RunNavigation, Selection } from './runNavigation'
+import { restoreFocus, type RunNavigation, type Selection } from './runNavigation'
 import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
 import { readBrowserRunEvents } from './api/runEvents'
@@ -120,6 +120,7 @@ export default function RunTimeline({
 
   const retryButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const tools = useRef<HTMLDivElement>(null)
   const restore = useRef(false)
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
@@ -277,6 +278,7 @@ export default function RunTimeline({
   const quiet = busy && !!view.quiet && !!page
   const stale = (busy && !quiet) || checking || interrupted
   const finished = latestTerminal || (!!page && terminal(page.items))
+  const cancelled = page?.items.some(event => event.node_instance_id === null && event.attempt_id === null && event.kind === 'run.cancelled')
   const live = !!page && !historical && !finished && !busy && !stale && !unlisted && !suspended
     && access !== 'checking' && access !== 'unavailable'
 
@@ -310,6 +312,7 @@ export default function RunTimeline({
   const keepSummary = view.kind === 'ready' || quiet || (busy && view.revalidating)
   const source = page?.items.find(event => event.id === selection?.event)
   const inspectingStep = selection?.stepId ?? origin?.selection.stepId
+  const showActions = (!source && !origin) || !!inspectingStep
   const cursor = page?.next_cursor
   const reload = view.kind === 'ready' || view.reload
   const retry = view.kind !== 'ready' && view.retry
@@ -381,16 +384,24 @@ export default function RunTimeline({
       <button type="button" onClick={signOut}>Sign out</button>
     </div>}
     {page && <div className="run-graph">
-      <strong>{page.graph} v{page.graph_version_number}</strong>
-      <code>{page.graph_version_id}</code>
-      {!source && !origin && !suspended && <>
-        <button type="button" disabled={stale} onClick={() => { graphRuns(page.graph) }}>Graph runs</button>
-        <button type="button" disabled={stale} onClick={() => { newRun(page.graph) }}>New run</button>
-        {inspectable && <RunVersion scope={scope} page={page} />}
-      </>}
+      <div className="run-version">
+        <strong>{page.graph} v{page.graph_version_number}</strong>
+        <code>{page.graph_version_id}</code>
+      </div>
       <span className="refreshing" data-visible={quiet || polling}>Refreshing…</span>
+      {showActions && !suspended && <div className="run-options">
+        <button type="button" disabled={stale} onClick={() => { graphRuns(page.graph) }}>Graph runs</button>
+        {inspectable && <RunVersion scope={scope} page={page} />}
+        <button type="button" disabled={stale} onClick={() => { newRun(page.graph) }}>New run <span>on default</span></button>
+      </div>}
     </div>}
-    {!source && !origin && destination}
+    {showActions && destination && <div className="run-shortcuts">
+      {cost && <button type="button" onClick={() => { restoreFocus(tools.current?.querySelector('button') ?? null) }}>
+        {inspectable ? 'Cost and actions' : 'Run cost'} <span aria-hidden="true">↓</span>
+      </button>}
+      <button type="button" onClick={() => { restoreFocus(heading.current) }}>Events <span aria-hidden="true">↓</span></button>
+      {destination}
+    </div>}
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
     {page && keepSummary && <RunSummary key={page.graph_version_id} graphVersion={page.graph_version_id}
       historical={historical} namespace={namespace} run={run}
@@ -402,16 +413,20 @@ export default function RunTimeline({
       }}
       access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
       inspecting={!inspectingStep && (!!source || !!origin)} />}
-    {!source && cost}
-    {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
-      <RunInputs scope={scope} page={page} />
-      {artifacts && <RunArtifacts {...scope} />}
-      <ActionStatus {...scope} />
-      <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
-    </div>}
-    {uncertainCancellation && inspectable && !source && <p role="status">
-      Cancellation delivery is unknown. Preview cancellation again to check this run.
-    </p>}
+    <div ref={tools}>
+      {!source && cost}
+      {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
+        <RunInputs scope={scope} page={page} />
+        {artifacts && <RunArtifacts {...scope} />}
+        <ActionStatus {...scope} />
+        <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
+        {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}
+      </div>}
+      {uncertainCancellation && inspectable && !source && <p role="status">
+        Cancellation delivery is unknown. {cancelled ? 'Check cleanup for this run.' : finished
+          ? 'Reload latest to check the run status.' : 'Preview cancellation again to check this run.'}
+      </p>}
+    </div>
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>

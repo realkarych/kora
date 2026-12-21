@@ -12,6 +12,24 @@ function Cleanup({ outstanding }: { outstanding: number }) {
 
 type Props = RunScope & { events: RunEvent[]; finished: boolean; refresh: () => void; uncertain: (value: boolean) => void }
 
+export function RunCleanup({ uncertain, ...scope }: RunScope & Pick<Props, 'uncertain'>) {
+  const read = async (signal: AbortSignal) => {
+    const preview = await previewCancellation(scope)(signal)
+    if (!signal.aborted && preview.kind === 'ready' && preview.value.run_status === 'cancelled') uncertain(false)
+    return preview
+  }
+  return <RunPanel scope={scope} title="Run cleanup" label="Check cleanup" initial={read}>
+    {(result, load) => <>
+      <code>{result.run_id}</code>
+      {result.run_status === 'cancelled' ? <>
+        <Cleanup outstanding={result.outstanding_attempts} />
+        <p>This count tracks outstanding attempts. It cannot confirm that every resource was released.</p>
+      </> : <p role="alert">The preview does not match the cancelled run. Reload the latest events.</p>}
+      <button type="button" onClick={() => { load(read) }}>Refresh cleanup</button>
+    </>}
+  </RunPanel>
+}
+
 export default function RunCancellation({ uncertain, events, finished, refresh, ...scope }: Props) {
   const confirmed = useRef(false)
   const submitting = useRef(false)
@@ -43,6 +61,7 @@ export default function RunCancellation({ uncertain, events, finished, refresh, 
         <button type="button" onClick={event => { event.currentTarget.closest('dialog')?.close() }}>Close and refresh</button>
         {refreshPreview}
       </>
+      if (finished && result.cancellable) return <p role="status">This run ended while the preview was open.</p>
       const total = result.affected_nodes + result.affected_attempts
       return <>
         <RunState state={result.run_status} run />

@@ -60,12 +60,17 @@ export async function liveRunChecks() {
     const [latest] = events(run, true).items
     assert(latest)
     let items = active.items.slice(1)
+    const methods: string[] = []
+    let remaining: number | null = null
     await page.route(path + '/events?**', route => route.fulfill({ json: { ...active, items } }))
-    await page.route(path + '/cancel-preview', route => route.fulfill({ json: {
-      run_id: run, run_status: 'running', revision: 'a'.repeat(64), cancellable: true,
-      affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, offset: 0,
-      node_ids: [], attempt_ids: [], next_cursor: null,
-    } }))
+    await page.route(path + '/cancel-preview', (route, request) => {
+      methods.push(request.method())
+      return route.fulfill({ json: {
+        run_id: run, run_status: remaining === null ? 'running' : 'cancelled', revision: 'a'.repeat(64), cancellable: remaining === null,
+        affected_nodes: 0, affected_attempts: 0, outstanding_attempts: remaining ?? 0, offset: 0,
+        node_ids: [], attempt_ids: [], next_cursor: null,
+      } })
+    })
     await page.clock.install({ time: 1000 })
     await page.clock.pauseAt(5000)
     await page.goto(origin + '/console/runs/default/' + run)
@@ -76,10 +81,36 @@ export async function liveRunChecks() {
     items = [{ ...latest, kind: 'run.cancelled' }, ...items]
     await page.clock.runFor(2500)
     await page.locator('.history-list').getByText('run.cancelled').waitFor()
+
+    assert(await page.getByText(/ended while the preview was open/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
+
     await page.keyboard.press('Escape')
     await page.locator('.run-header h1:focus').waitFor()
 
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    const cleanup = page.getByRole('button', { name: 'Check cleanup' })
+    const refresh = page.getByRole('button', { name: 'Refresh cleanup' })
+
+    await cleanup.press('Enter')
+    await page.getByText(/preview does not match/u).waitFor()
+
+    assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
+    remaining = 2
+
+    await refresh.press('Enter')
+    await page.getByText(/Outstanding attempts: 2/u).waitFor()
+
+    assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
+    remaining = 0
+
+    await refresh.press('Enter')
+    await page.getByText('No attempts remain outstanding.').waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+
+    assert(await cleanup.evaluate(button => button === document.activeElement))
+    assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
     diagnostics.check()
   })
   await journey('disabled', async (page, diagnostics) => {

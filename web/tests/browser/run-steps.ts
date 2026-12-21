@@ -69,6 +69,7 @@ async function inspectStates(page: Page, directory: string) {
       await page.setViewportSize({ width, height: 900 })
 
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      assert(await request.evaluate(el => el.getBoundingClientRect().bottom + window.scrollY <= 680))
       assert.equal(await summary.locator('[data-shape="person"]').evaluate(el => getComputedStyle(el).color),
         colorScheme === 'light' ? 'rgb(134, 84, 0)' : 'rgb(255, 196, 110)')
       assert.equal(await summary.locator('[data-state="waiting"][data-shape="active"]').evaluate(el => getComputedStyle(el).color),
@@ -86,6 +87,13 @@ async function inspectStates(page: Page, directory: string) {
   assert(await request.evaluate(el => getComputedStyle(el).outlineStyle !== 'none'))
   await summary.evaluate(el => { el.style.zoom = '' })
   await page.emulateMedia({ forcedColors: 'none' })
+  await page.getByRole('button', { name: 'Cost and actions' }).press('Enter')
+
+  assert(await page.getByRole('button', { name: 'Show cost by attempt' }).evaluate(el => el === document.activeElement))
+
+  await page.getByRole('button', { name: 'Events', exact: true }).press('Enter')
+
+  assert(await page.getByRole('heading', { name: 'Events', exact: true }).evaluate(el => el === document.activeElement))
 }
 
 async function inspectSteps(page: Page, width: number, directory: string) {
@@ -592,6 +600,7 @@ export async function runStepChecks(directory: string) {
 
     assert.equal(await page.getByText(/Cleanup may still be pending/u).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Check for result' }).count(), 0)
 
     assert.equal(await page.locator('[data-shape="person"]').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)

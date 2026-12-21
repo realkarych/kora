@@ -298,6 +298,10 @@ function RunStatus(props: Props) {
   if (access === 'checking') return <Summary {...props}>Checking access…</Summary>
   if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
   if (access === 'denied') return <Summary {...props}>{denied}</Summary>
+  const event = runEvent(props.events)
+  if (event?.kind === 'run.failed' || event?.kind === 'run.cancelled') return <Summary {...props}>
+    <span>No saved result. Inspect the events, inputs or available artifacts.</span>
+  </Summary>
   return <Result {...props} />
 }
 
@@ -311,10 +315,13 @@ function RunReview({ namespace, run, graphVersion, marker, expire, access, id }:
       window.scrollTo(0, offset.current)
       restoreFocus(opener.current)
     }} />
-  return access === 'reviewer' && <button ref={opener} type="button" onClick={() => {
-    offset.current = window.scrollY
-    open(true)
-  }}>Review in Inbox</button>
+  return access === 'reviewer' && <div className="review-prompt">
+    <strong>One step is waiting for review</strong>
+    <button ref={opener} type="button" onClick={() => {
+      offset.current = window.scrollY
+      open(true)
+    }}>Review in Inbox</button>
+  </div>
 }
 
 export default function RunSummary(props: Props) {
@@ -324,11 +331,11 @@ export default function RunSummary(props: Props) {
   const id = !mixed && requests.length === 1 ? requests[0]?.node_instance_id : null
   const keepReview = access === 'reviewer' || access === 'checking' || access === 'refreshing'
   return <>
-    <RunStatus {...props} />
     {mixed && (access === 'reviewer' || access === 'requestable') && requests.length > 0 && !props.historical && !props.inspecting &&
-      <p>Open Your session and choose {access === 'reviewer' ? 'Inbox or Commit reviews' : 'Commit reviews'} to find the request by run ID.</p>}
+      <p className="review-prompt">Open Your session and choose {access === 'reviewer' ? 'Inbox or Commit reviews' : 'Commit reviews'} to find the request by run ID.</p>}
     {!mixed && access === 'reviewer' && requests.length > 1 && !props.historical && !props.inspecting &&
-      <p>Several steps await review. Open Inbox from Your session to choose a question.</p>}
+      <p className="review-prompt">Several steps await review. Open Inbox from Your session to choose a question.</p>}
     {keepReview && id && !props.historical && !props.inspecting && <RunReview key={id} {...props} id={id.slice(5)} />}
+    <RunStatus {...props} />
   </>
 }

@@ -36,20 +36,50 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
-  margin-top: 12px;
+  gap: 4px;
+  margin-top: 16px;
+  padding-block: 8px;
+  border-block: 1px solid var(--fill-gray);
 }
 
-.run-graph > strong { font-size: 16px; line-height: 24px; }
-.run-graph > code { color: var(--muted); }
-.run-graph > button { color: var(--accent); font-weight: 600; }
+.run-version strong { font-size: 16px; line-height: 24px; }
+.run-version code { color: var(--muted); }
+.run-options, .run-shortcuts { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.run-timeline .run-options > button, .run-timeline .run-shortcuts > button {
+  border-color: transparent;
+  color: var(--accent);
+  padding-inline: 8px;
+  min-height: 44px;
+}
+.run-graph .refreshing { margin: 0 auto 0 8px; color: var(--muted); font-size: 13px; }
 .run-graph .refreshing[data-visible="false"] { visibility: hidden; }
-.run-graph .refreshing { color: var(--muted); font-size: 13px; }
+.run-timeline .run-shortcuts > .open-run { margin: 0 0 0 auto; text-decoration: none; }
+.run-shortcuts > .run-destination { flex-basis: 100%; }
+.review-prompt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--attention);
+  background: light-dark(#fff6e5, #302617);
+  color: var(--attention);
+}
+.review-prompt button { border-color: currentColor; min-height: 44px; margin-left: auto; }
 .copy-json { display: flex; gap: 12px; align-items: center; margin-block: 8px; }
 .run-timeline .step-path { max-width: 100%; min-width: 0; overflow-wrap: break-word; color: var(--text); font-weight: 600; font-size: 14px; }
 .event-reason, .event-targets { display: block; color: var(--muted); line-height: 20px; }
 .run-timeline :is(.event-reason, .event-targets) code { display: inline; color: var(--text); }
 
 @media (max-width: 767px) {
-  .run-graph > code { flex-basis: 100%; }
+  .run-version { flex: 1 1 12rem; }
+  .run-graph .refreshing { margin: 0 0 0 auto; }
+  .run-timeline .run-options > button, .run-timeline .run-shortcuts > button { padding-inline: 4px; }
+  .run-options, .run-shortcuts { width: 100%; justify-content: space-between; }
+  .run-timeline .run-shortcuts > .open-run { margin-left: 0; }
+}
+@media (max-width: 360px) {
+  .run-options button span { display: block; }
+  .run-shortcuts button span[aria-hidden] { display: none; }
 }

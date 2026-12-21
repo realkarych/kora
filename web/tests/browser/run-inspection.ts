@@ -133,6 +133,8 @@ export async function runInspectionChecks(output: string) {
     await ledger.getByText('triage #2 · failed').waitFor()
     await summary.getByText('Run failed').waitFor()
 
+    assert.equal(await button('Check for result').count(), 0)
+    assert(await summary.getByText(/No saved result/u).isVisible())
     assert.equal(await summary.getByText(/Run started|Queued/u).count(), 0)
     assert(await summary.locator('.run-steps').getByText('worker_shutdown').isVisible())
     assert(await list.getByText('reroute, report').isVisible())
@@ -164,7 +166,7 @@ export async function runInspectionChecks(output: string) {
       headers: { 'X-Kora-Start': 'request' },
       json: { graph: pin.graph, graph_version_id: pin.graph_version_id, number: 8, params_schema: {} },
     }))
-    await button('New run').click()
+    await button('New run on default').click()
     await page.getByText('Default version · v8').waitFor()
 
     assert(await button('Start run').isVisible())
