@@ -264,6 +264,13 @@ export async function runListChecks(output: string) {
     const edits = page.getByRole('status').filter({ hasText: 'Filter changes not applied' })
     const beforeTime = page.getByLabel('Before (UTC)')
     await graphField.fill('unfinished')
+    await page.evaluate(() => { history.replaceState = () => { throw new DOMException('History unavailable') } })
+
+    await page.locator('[data-run]').first().click()
+    await page.getByText('Could not open this run.').waitFor()
+
+    assert(await edits.isVisible())
+    await page.evaluate(() => { Reflect.deleteProperty(history, 'replaceState') })
     const before = queries.length
 
     await button('Refresh runs').click()
@@ -273,6 +280,7 @@ export async function runListChecks(output: string) {
     assert.equal(queries.at(-1)?.has('graph'), false)
     assert.equal(await graphField.inputValue(), 'unfinished')
     assert(await edits.isVisible())
+    assert.equal(await page.getByRole('alert').count(), 0)
     assert.match(await edits.innerText(), /Showing all runs/u)
     const target = button('Target history for ' + run.target_key).first()
     await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
@@ -312,6 +320,12 @@ export async function runListChecks(output: string) {
     assert.equal(await beforeTime.getAttribute('aria-invalid'), 'true')
     assert(await beforeTime.getAttribute('aria-describedby'))
     assert.equal(await beforeTime.getAttribute('aria-describedby'), await page.getByRole('alert').getAttribute('id'))
+
+    await button('Refresh runs').click()
+    await page.getByText(previous.graph_version_id).waitFor()
+
+    assert.equal(await beforeTime.getAttribute('aria-invalid'), 'true')
+    assert.match(await page.getByRole('alert').innerText(), /later/u)
 
     await page.getByLabel('Before (UTC)').fill('2026-12-17T00:00')
     reply = route => route.fulfill(rows([run], 'more'))

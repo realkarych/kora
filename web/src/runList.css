@@ -4,7 +4,7 @@
 .runs-toolbar, .runs-caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .run-list .runs-toolbar .open-run { margin: 0; color: var(--accent); }
 .runs-toolbar .run-destination { flex-basis: 100%; margin-top: 0; }
-.active-filters[data-edited="true"] { display: block; padding: 8px 12px; border-left: 3px solid var(--attention); }
+.active-filters[data-edited="true"] { display: flex; padding: 8px 12px; border-left: 3px solid var(--attention); }
 .run-list .active-filters p[role="status"] { padding: 0; }
 .active-filters strong { color: var(--attention); }
 @media (min-width: 768px) {

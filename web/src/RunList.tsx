@@ -165,6 +165,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       <button type="button" className="filters-toggle" aria-expanded={expanded} aria-controls="run-filters"
         onClick={() => { expand(!expanded) }}>Filters{filtered && ` (${String(applied.length)})`}</button>
       <button type="button" className="refresh-runs" aria-label="Refresh runs" onClick={() => {
+        if (!error?.field) warn(undefined)
         show(null)
         change({ filters, cursor })
       }}>Refresh<span> runs</span></button>

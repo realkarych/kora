@@ -24,6 +24,8 @@ const entry = {
 }
 const moved = { ...entry, target_ref: null, status: 'invalidated', observed_head_sha: base,
   error: { error_class: 'candidate_moved', reason: 'candidate_moved' } }
+const missing = { ...entry, target_ref: { ...target, branch: 'fix/' + 'a'.repeat(512) }, status: 'invalidated',
+  error: { error_class: 'artifact_invalid', reason: 'vcs_ref_missing' } }
 const queue = origin + root + 'inbox/bound'
 const detail = queue + '/' + entry.id
 const respond = detail + '/respond'
@@ -66,7 +68,7 @@ export async function boundInboxChecks(output: string) {
         const items = status === 'approved' ? [{ ...entry, status, observed_head_sha: sha }]
           : status === 'rejected' ? [{ ...entry, status, observed_head_sha: base,
             target_ref: { ...target, branch: 'fix/\u202eorders' } }]
-            : status === 'all' || status === 'pending' ? [entry] : status === 'invalidated' ? [moved] : []
+            : status === 'all' ? [missing] : status === 'pending' ? [entry] : status === 'invalidated' ? [moved] : []
         await route.fulfill({ json: { items, next_cursor: null } })
       }
     })
@@ -176,6 +178,11 @@ export async function boundInboxChecks(output: string) {
       if (status === 'Invalidated') {
         assert(await row.getByText('Candidate moved').isVisible())
         assert(await row.getByText('Repository and branch unavailable').isVisible())
+      }
+      if (status === 'All') {
+        assert(await row.getByText('Candidate reference missing').isVisible())
+        assert(await row.getByText('Open review for the full repository and branch').isVisible())
+        assert.equal(await row.getByText(missing.target_ref.branch).count(), 0)
       }
     }
 
@@ -332,7 +339,7 @@ export async function boundInboxChecks(output: string) {
     count = '9007199254740993'
 
     await approve.click()
-    await page.getByText(/No decision was sent|Commit approved/u).waitFor()
+    await page.getByText(/No decision was sent/u).waitFor()
 
     assert.deepEqual({ retained, decisions }, { retained: '', decisions: 0 })
     assert.equal(await approve.count(), 0)
